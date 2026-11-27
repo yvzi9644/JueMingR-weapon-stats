@@ -37,6 +37,7 @@ namespace JueMingR.ArchitectureTests
             Add("BlueprintWorldMatchChecks", "blueprint-host", (root, failures) => BlueprintWorldMatchChecks.Check(failures));
             Add("BlueprintMaterialsChecks", "blueprint-host", (root, failures) => BlueprintMaterialsChecks.Check(failures));
             Add("CombatChecks", "combat-host", (root, failures) => CombatChecks.Check(failures));
+            Add("WeaponStatsChecks", "combat-host", (root, failures) => WeaponStatsChecks.Check(failures));
             Add("BrowserCoreChecks", "browser-host", (root, failures) => BrowserCoreChecks.Check(failures));
             Add("RelationChecks", "browser-host", (root, failures) => RelationChecks.Check(failures));
             Add("BrowserHistoryChecks", "browser-host", (root, failures) => BrowserHistoryChecks.Check(failures));

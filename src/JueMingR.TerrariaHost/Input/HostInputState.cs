@@ -14,6 +14,7 @@ namespace JueMingR.TerrariaHost.Input
     {
         private readonly Func<IntPtr> gameWindow, foregroundWindow;
         private bool observed, rearming, quarantine, mapped, finalized, nativePermission, nativeUiOwnsFrame;
+        private int quarantineFocusedTicks;
         internal enum ExternalModalPhase { None, ModalOwned, AwaitFocusedNeutral }
         internal enum InventoryMouseClick { Native, Interface, CloseMenu }
         private Guid externalModalRequest;
@@ -371,24 +372,32 @@ namespace JueMingR.TerrariaHost.Input
             if (HotkeyCapture || Hotkeys.HasSuppressedKeys) ConsumeHotkeyActions();
             if (!quarantine)
             {
+                quarantineFocusedTicks = 0;
 #if JMR_INPUT_DIAGNOSTIC
                 ObserveDiagnostics(2);
 #endif
                 return;
             }
             Main.keyState = default(KeyboardState);
-            // A native synthesized release is never neutral proof. The complete
-            // activating chord must genuinely end; this is not a timed cooldown.
             MouseState mouse = PlayerInput.MouseInfo;
-            if (SampleFocused && mouse.LeftButton == ButtonState.Released && mouse.RightButton == ButtonState.Released &&
-                mouse.MiddleButton == ButtonState.Released && mouse.XButton1 == ButtonState.Released && mouse.XButton2 == ButtonState.Released &&
-                !heldOperationKey && ExternalModalState != ExternalModalPhase.ModalOwned)
+            bool mouseNeutral = mouse.LeftButton == ButtonState.Released && mouse.RightButton == ButtonState.Released &&
+                mouse.MiddleButton == ButtonState.Released && mouse.XButton1 == ButtonState.Released && mouse.XButton2 == ButtonState.Released;
+            if (SampleFocused && mouseNeutral && ExternalModalState != ExternalModalPhase.ModalOwned)
+                quarantineFocusedTicks++;
+            else
+                quarantineFocusedTicks = 0;
+            // Release quarantine immediately on clean neutral sample, or after ~0.33s (20 ticks)
+            // of sustained focused mouse-neutral state so ghost Alt/Tab keys from Windows Alt+Tab
+            // never permanently lock out keyboard and mouse input.
+            if (SampleFocused && mouseNeutral && (!heldOperationKey || quarantineFocusedTicks >= 20) &&
+                ExternalModalState != ExternalModalPhase.ModalOwned)
             {
                 // The early mapping still ran inside the rearm barrier. This
                 // trusted neutral sample retires the old UI mouse sources so
                 // the next physical press cannot be filtered as their tail.
                 uiMouseTail = 0;
                 rearming = false;
+                quarantineFocusedTicks = 0;
                 if (ExternalModalState == ExternalModalPhase.AwaitFocusedNeutral)
                 { ExternalModalState = ExternalModalPhase.None; externalModalRequest = Guid.Empty; }
             }

@@ -776,6 +776,12 @@ namespace JueMingR.TerrariaHost
                     if (information.Adjustment.Active) information.Pointer.Begin(information.Tick, information.Session);
                     information.Hud.Draw(Terraria.Main.spriteBatch, information.Adjustment.Active);
                 }
+                var weaponStats = postfixContext?.WeaponStats;
+                if (weaponStats != null)
+                {
+                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); }
+                    catch { weaponStats.DisplayFailed(); }
+                }
             }
             catch (Exception exception)
             {
@@ -857,6 +863,7 @@ namespace JueMingR.TerrariaHost
             internal WorldTargets.HostWorldTargets WorldTargets { get; private set; }
             internal WorldObjectText.HostWorldObjectText WorldObjects { get; private set; }
             internal Information.HostInformation Information { get; private set; }
+            internal WeaponStats.HostWeaponStats WeaponStats { get; private set; }
             internal Guidance.HostGuidance Guidance { get; private set; }
             private readonly Features.HiddenFeatures.HiddenFeatureAccess hiddenAccess = new Features.HiddenFeatures.HiddenFeatureAccess();
             internal DeathHistory.HostDeathRecords DeathRecords { get; private set; }
@@ -991,6 +998,8 @@ namespace JueMingR.TerrariaHost
                 if (objectPackage) { WorldObjects = new WorldObjectText.HostWorldObjectText(gameDirectory, runtime.SharedRuntime, worldTiles, () => items != null && items.World.AutomaticOperation || Blueprint?.AutomaticContainerOperation == true) { LayerStatus = entityLayerStatus }; runtime.SharedRuntime.AddFeature(WorldObjects); }
                 Information = new Information.HostInformation(gameDirectory, runtime, preferences, InformationReadiness, error => RecordBiomeFailure("BIOME_DRAW", error), nativeNpcs);
                 runtime.SharedRuntime.AddFeature(Information);
+                WeaponStats = new WeaponStats.HostWeaponStats(gameDirectory);
+                runtime.SharedRuntime.AddFeature(WeaponStats);
                 Fishing?.AttachInformation(Information);
                 if (guidancePackage) { Guidance = new Guidance.HostGuidance(gameDirectory, runtime.SharedRuntime, nativeNpcs, () => Input.CanStartActions, () => Shell != null && Shell.CanExecuteMerchantInput, () => Input.CanPrepareText, hiddenAccess) { LayerStatus = entityLayerStatus }; runtime.SharedRuntime.AddFeature(Guidance); }
                 if (deathPackage) { DeathRecords = new DeathHistory.HostDeathRecords(gameDirectory, runtime.SharedRuntime, itemProbe); runtime.SharedRuntime.AddFeature(DeathRecords); }
@@ -1022,6 +1031,7 @@ namespace JueMingR.TerrariaHost
                 hotkeyFeedback = hotkeys?.Feedback;
                 Shell = new F5Shell(runtime, preferences, notes, items, Input, hotkeys, Labels, WorldTargets, WorldObjects, Information, Guidance, DeathRecords, MapFeatures, Footprints, Browser?.Announcements, hiddenAccess)
                 { LayersReady = f5LayersReady, FailureReport = new F5FailureReport(gameDirectory) };
+                if (WeaponStats != null) Shell.AttachWeaponStats(WeaponStats);
                 if (Blueprint != null) { Blueprint.Shell = Shell; Shell.AttachBlueprint(Blueprint); }
                 if (Journey != null) Shell.AttachJourney(Journey);
                 if (View != null) Shell.AttachView(View);
@@ -1100,6 +1110,7 @@ namespace JueMingR.TerrariaHost
                 WorldTargets?.PollPreferences();
                 WorldObjects?.PollPreferences();
                 Information?.PollPreferences();
+                WeaponStats?.PollPreferences();
                 Guidance?.PollPreferences();
                 DeathRecords?.PollPreferences(); MapFeatures?.PollPreferences(); Footprints?.PollPreferences();
                 current.SetFeatureEnabled(preferences.BiomeLoaded && preferences.BiomeEnabled);

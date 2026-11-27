@@ -50,7 +50,7 @@ namespace JueMingR.TerrariaHost.F5
         MovementFallAllow10, MovementFallDeny10, MovementFallAllow11, MovementFallDeny11, MovementFallAllow12, MovementFallDeny12,
         BlueprintCapture, BlueprintSave, BlueprintToolbarOn, BlueprintToolbarOff, BlueprintLibrary, BlueprintMove, BlueprintRemove,
         BlueprintMirror, BlueprintTrim, BlueprintConfirmTrim, BlueprintAutoBuildOn, BlueprintAutoBuildOff, BlueprintMaterials,
-        BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff }
+        BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, WeaponStatsOn, WeaponStatsOff }
 
     internal sealed class F5Element
     {
@@ -228,7 +228,7 @@ namespace JueMingR.TerrariaHost.F5
                 CombatObservationControls.AddRows(elements,TextSize,observation,ref y);
                 CombatObservationControls.AddHiddenPathRow(elements,TextSize,ref y,hiddenVisible);
                 CombatExperimentControls.AddRows(elements,TextSize,ref y,hiddenVisible);
-                CombatControls.AddRows(elements,TextSize,ref y,0,6);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,6,2);
+                WeaponStats.WeaponStatsControls.AddRow(elements,TextSize,ref y);CombatControls.AddRows(elements,TextSize,ref y,0,6);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,6,2);
             }
             else if (currentPage == 1 || currentPage == 2) GuidanceControls.AddRows(elements, TextSize, ref y, currentPage, hiddenVisible);
             if (currentPage == 1) JourneyControls.AddRows(elements, TextSize, ref y, hiddenVisible);

@@ -216,6 +216,7 @@ namespace JueMingR.TerrariaHost.F5
         private Combat.HostCombat combat;
         private Combat.HostCombatObservation combatObservation;
         private Combat.HostCombatExperiments combatExperiments;
+        internal void AttachWeaponStats(WeaponStats.HostWeaponStats owner) { renderer.WeaponStatsControls = owner == null ? null : new WeaponStats.WeaponStatsControls(owner); }
         internal void AttachCombatExperiments(Combat.HostCombatExperiments owner){combatExperiments=owner;renderer.CombatExperimentControls=owner==null?null:new CombatExperimentControls(owner);}
         internal CombatRadiusDrag CombatRadius {get;private set;}
         internal void AttachCombatObservation(Combat.HostCombatObservation owner)
@@ -1035,6 +1036,7 @@ namespace JueMingR.TerrariaHost.F5
                     renderer.GuidanceControls?.Execute(State.Command);
                     if (JourneyControls.Owns(State.Command) && renderer.JourneyControls != null && renderer.JourneyControls.Available(State.Command))
                         RequestJourneyCommand(State.Command, false);
+                    renderer.WeaponStatsControls?.Execute(State.Command);
                     renderer.CombatControls?.Execute(State.Command);
                     renderer.CombatExperimentControls?.Execute(State.Command);
                     renderer.CombatObservationControls?.Execute(State.Command);
