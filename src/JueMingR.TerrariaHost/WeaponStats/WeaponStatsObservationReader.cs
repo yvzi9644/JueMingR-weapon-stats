@@ -16,6 +16,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static readonly MethodInfo GetDpsMethod = typeof(Player).GetMethod("getDPS", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
         private static readonly FieldInfo MinionDamageField = typeof(Player).GetField("minionDamage", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         private static readonly FieldInfo AllDamageField = typeof(Player).GetField("allDamage", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        private static readonly FieldInfo PlayerSlotsMinionsField = typeof(Player).GetField("slotsMinions", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        private static readonly FieldInfo ProjMinionSlotsField = typeof(Projectile).GetField("minionSlots", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
         internal static bool TryRead(Player player, WeaponStatsTracker tracker, out WeaponObservationSnapshot snapshot)
         {
@@ -29,11 +31,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
             snapshot.IsDay = Main.dayTime;
             snapshot.IsNight = !Main.dayTime;
             snapshot.IsInWater = player.wet;
+            snapshot.PlayerLuck = player.luck;
             snapshot.IsVortexStealth = player.vortexStealthActive;
             snapshot.ShroomiteStealthFactor = player.shroomiteStealth && player.stealth < 1f ? Math.Max(0f, Math.Min(1f, 1f - player.stealth)) : 0f;
 
             // Summon stats (always collected even if not holding a weapon)
             snapshot.MaxMinions = Math.Max(1, player.maxMinions);
+            float summedMinionSlots = ReadActiveMinions(player, snapshot.ActiveMinions);
+            float liveSlotsMinions = ReadFloatField(player, PlayerSlotsMinionsField, -1f);
+            snapshot.UsedMinionSlots = liveSlotsMinions >= 0f ? liveSlotsMinions : summedMinionSlots;
             snapshot.WhipRangeBonus = Math.Max(0f, player.whipRangeMultiplier - 1f);
             float minionMult = ReadFloatField(player, MinionDamageField, 1f);
             float allDmgMult = ReadFloatField(player, AllDamageField, 1f);
@@ -187,6 +193,68 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return true;
         }
 
+        private static float ReadActiveMinions(Player player, System.Collections.Generic.List<ActiveMinionUsageEntry> output)
+        {
+            if (player == null || Main.projectile == null) return 0f;
+            // Group by localized display name so multi-segment minions (e.g. Stardust Dragon
+            // head/body/tail) merge cleanly into a single row with accurate total slot usage.
+            var counts = new System.Collections.Generic.Dictionary<string, int>(StringComparer.Ordinal);
+            var totals = new System.Collections.Generic.Dictionary<string, float>(StringComparer.Ordinal);
+            var perUnit = new System.Collections.Generic.Dictionary<string, float>(StringComparer.Ordinal);
+            var repType = new System.Collections.Generic.Dictionary<string, int>(StringComparer.Ordinal);
+            var order = new System.Collections.Generic.List<string>();
+            float totalUsed = 0f;
+
+            int limit = Math.Min(Main.maxProjectiles, Main.projectile.Length);
+            for (int i = 0; i < limit; i++)
+            {
+                Projectile p = Main.projectile[i];
+                if (p == null || !p.active || p.owner != player.whoAmI || !p.minion) continue;
+                float slots = ReadProjectileSlots(p);
+                if (slots <= 0.001f) continue;
+
+                totalUsed += slots;
+                int type = p.type;
+                string pName = !string.IsNullOrEmpty(p.Name) ? p.Name : Lang.GetProjectileName(type).Value;
+                string key = string.IsNullOrEmpty(pName) ? ("召唤物 #" + type) : pName;
+                int cnt;
+                if (!counts.TryGetValue(key, out cnt))
+                {
+                    order.Add(key);
+                    perUnit[key] = slots;
+                    repType[key] = type;
+                }
+                counts[key] = cnt + 1;
+                float prev;
+                totals.TryGetValue(key, out prev);
+                totals[key] = prev + slots;
+            }
+
+            for (int i = 0; i < order.Count; i++)
+            {
+                string key = order[i];
+                output.Add(new ActiveMinionUsageEntry(repType[key], key, counts[key], totals[key], perUnit[key]));
+            }
+            return totalUsed;
+        }
+
+        private static float ReadProjectileSlots(Projectile p)
+        {
+            if (ProjMinionSlotsField == null) return 0f;
+            try
+            {
+                // Terraria 1.4.6 stores Projectile.minionSlots as int, while 1.4.5.8 uses float.
+                object val = ProjMinionSlotsField.GetValue(p);
+                if (val is float) return (float)val;
+                if (val is int) return (int)val;
+                return 0f;
+            }
+            catch
+            {
+                return 0f;
+            }
+        }
+
         private static WeaponDamageClass ClassifyWeapon(Item item, bool isWhip)
         {
             if (isWhip) return WeaponDamageClass.Whip;
@@ -264,6 +332,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 internal float MeleeDmg, RangedDmg, MagicDmg, SummonDmg;
                 internal float MeleeSpeed, WhipSpeed;
                 internal int MeleeCrit, RangedCrit, MagicCrit;
+                internal int MaxMinions;
             }
 
             private static readonly System.Collections.Generic.Dictionary<long, SourceBonusDefinition> ItemCache =
@@ -383,7 +452,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     WhipSpeed = 1f / wf,
                     MeleeCrit = p.GetWeaponCrit(dummyMelee),
                     RangedCrit = p.GetWeaponCrit(dummyRanged),
-                    MagicCrit = p.GetWeaponCrit(dummyMagic)
+                    MagicCrit = p.GetWeaponCrit(dummyMagic),
+                    MaxMinions = p.maxMinions
                 };
             }
 
@@ -486,6 +556,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 float dMeleeCrit = after.MeleeCrit - before.MeleeCrit;
                 float dRangedCrit = after.RangedCrit - before.RangedCrit;
                 float dMagicCrit = after.MagicCrit - before.MagicCrit;
+                int dMinions = after.MaxMinions - before.MaxMinions;
 
                 // Separate shared "all" bonus vs class-specific bonus for clean display
                 float allDmg = 0f;
@@ -505,7 +576,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 bool any = Math.Abs(allDmg) > 0.004f || Math.Abs(dMelee) > 0.004f || Math.Abs(dRanged) > 0.004f ||
                     Math.Abs(dMagic) > 0.004f || Math.Abs(dSummon) > 0.004f || Math.Abs(dMeleeSpd) > 0.004f ||
                     Math.Abs(dWhipSpd) > 0.004f || Math.Abs(allCrit) >= 0.5f || Math.Abs(dMeleeCrit) >= 0.5f ||
-                    Math.Abs(dRangedCrit) >= 0.5f || Math.Abs(dMagicCrit) >= 0.5f;
+                    Math.Abs(dRangedCrit) >= 0.5f || Math.Abs(dMagicCrit) >= 0.5f || dMinions != 0;
 
                 if (!any) return null;
 
@@ -521,7 +592,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     allCrit: Math.Abs(allCrit) >= 0.5f ? allCrit : 0f,
                     meleeCrit: Math.Abs(dMeleeCrit) >= 0.5f ? dMeleeCrit : 0f,
                     rangedCrit: Math.Abs(dRangedCrit) >= 0.5f ? dRangedCrit : 0f,
-                    magicCrit: Math.Abs(dMagicCrit) >= 0.5f ? dMagicCrit : 0f);
+                    magicCrit: Math.Abs(dMagicCrit) >= 0.5f ? dMagicCrit : 0f,
+                    minionSlots: dMinions > 0 ? dMinions : 0);
             }
         }
     }

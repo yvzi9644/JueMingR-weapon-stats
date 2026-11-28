@@ -147,17 +147,20 @@ namespace JueMingR.Features.WeaponStats
 
         // Summon stats
         public int MaxMinions;
+        public float UsedMinionSlots;
         public float MinionDamageBonus;
         public float WhipRangeBonus;
         public int SummonTagSlots;
         public string SummonTagSlotSource;
         public float SummonTagDurationMultiplier;
         public float SummonTagDurationSeconds;
+        public readonly List<ActiveMinionUsageEntry> ActiveMinions = new List<ActiveMinionUsageEntry>();
 
         // Environment conditions that affect certain accessories/buffs
         public bool IsNight;
         public bool IsDay;
         public bool IsInWater;
+        public float PlayerLuck;
         public bool IsVortexStealth;
         public float ShroomiteStealthFactor;
         public bool UsesArrowAmmo;
@@ -259,12 +262,50 @@ namespace JueMingR.Features.WeaponStats
         public int CritChancePercent;
         public int VanillaDps;
         public int PluginDps;
+        public float PlayerLuck;
+        public float LuckDamageBonusPercent;
+        public float LuckExpectedHitDamage;
+        public float LuckExpectedCritDamage;
     }
 
     public sealed class DotResult
     {
         public float CurrentDps;
         public float AverageDps;
+    }
+
+    public sealed class MinionSlotSourceEntry
+    {
+        public readonly int IconId;
+        public readonly bool IsBuffIcon;
+        public readonly string DisplayName;
+        public readonly int SlotsBonus;
+
+        public MinionSlotSourceEntry(int iconId, bool isBuffIcon, string displayName, int slotsBonus)
+        {
+            IconId = iconId;
+            IsBuffIcon = isBuffIcon;
+            DisplayName = displayName ?? string.Empty;
+            SlotsBonus = slotsBonus;
+        }
+    }
+
+    public sealed class ActiveMinionUsageEntry
+    {
+        public readonly int ProjectileType;
+        public readonly string DisplayName;
+        public readonly int Count;
+        public readonly float TotalSlots;
+        public readonly float SlotsPerUnit;
+
+        public ActiveMinionUsageEntry(int projectileType, string displayName, int count, float totalSlots, float slotsPerUnit)
+        {
+            ProjectileType = projectileType;
+            DisplayName = displayName ?? string.Empty;
+            Count = count;
+            TotalSlots = totalSlots;
+            SlotsPerUnit = slotsPerUnit;
+        }
     }
 
     public sealed class SummonResult
@@ -276,6 +317,9 @@ namespace JueMingR.Features.WeaponStats
         public float WhipRangeBonusPercent;
         public float MinionDamageBonusPercent;
         public int MaxMinions;
+        public float UsedMinionSlots;
+        public readonly List<MinionSlotSourceEntry> SlotSources = new List<MinionSlotSourceEntry>();
+        public readonly List<ActiveMinionUsageEntry> ActiveMinions = new List<ActiveMinionUsageEntry>();
     }
 
     public sealed class WeaponStatsViewModel

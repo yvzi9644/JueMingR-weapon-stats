@@ -26,6 +26,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly WeaponStatsTracker tracker = new WeaponStatsTracker();
         private readonly Stopwatch startup = Stopwatch.StartNew();
         private WindowPosition draftPosition;
+        private int? draftUiScaleXPercent;
+        private int? draftUiScaleYPercent;
         private bool stopping;
         private bool hudFailed;
 
@@ -75,6 +77,30 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal WindowPosition ActivePosition
         {
             get { return draftPosition ?? position.Snapshot.Value; }
+        }
+
+        internal int ActiveUiScaleXPercent
+        {
+            get { return draftUiScaleXPercent ?? Preferences.Value.UiScaleXPercent; }
+        }
+
+        internal int ActiveUiScaleYPercent
+        {
+            get { return draftUiScaleYPercent ?? Preferences.Value.UiScaleYPercent; }
+        }
+
+        internal void SetDraftUiScale(int xPercent, int yPercent)
+        {
+            draftUiScaleXPercent = WeaponStatsPreferences.ClampScale(xPercent);
+            draftUiScaleYPercent = WeaponStatsPreferences.ClampScale(yPercent);
+        }
+
+        internal void SaveUiScale(int xPercent, int yPercent)
+        {
+            draftUiScaleXPercent = null;
+            draftUiScaleYPercent = null;
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithUiScalePercent(xPercent, yPercent));
         }
 
         public void SetEnabled(bool enabled)
@@ -131,6 +157,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             hudFailed = false;
             draftPosition = null;
+            draftUiScaleXPercent = null;
+            draftUiScaleYPercent = null;
             tracker.Clear();
             CurrentViewModel = null;
             Hud.Clear();
@@ -140,6 +168,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         public void OnSessionEnded()
         {
             draftPosition = null;
+            draftUiScaleXPercent = null;
+            draftUiScaleYPercent = null;
             tracker.Clear();
             CurrentViewModel = null;
             Hud.Clear();
@@ -176,12 +206,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 }
             }
 
-            Hud.UpdateInteraction(true);
         }
 
         public void FailClosed()
         {
             draftPosition = null;
+            draftUiScaleXPercent = null;
+            draftUiScaleYPercent = null;
             tracker.Clear();
             CurrentViewModel = null;
             Hud.Clear();

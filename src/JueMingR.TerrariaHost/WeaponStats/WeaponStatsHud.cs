@@ -16,9 +16,18 @@ namespace JueMingR.TerrariaHost.WeaponStats
 {
     // Floating translucent dark-navy combat stats panel modeled on the user's
     // reference screenshot. Supports L collapse/expand, I or click to toggle
-    // itemized buff/equipment sources, and Middle-click or Alt+Left-click drag.
+    // itemized buff/equipment sources, Middle-click or Alt+Left-click drag,
+    // and independent horizontal/vertical resizing clamped to screen bounds.
     internal sealed class WeaponStatsHud
     {
+        private enum ResizeMode
+        {
+            None = 0,
+            Horizontal = 1,
+            Vertical = 2,
+            Both = 3
+        }
+
         private const float PanelWidth = 560f;
         private const float PadX = 12f;
         private const float TitleBarHeight = 26f;
@@ -26,6 +35,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const float SectionHeaderHeight = 22f;
         private const float TextScale = 0.78f;
         private const float SmallScale = 0.72f;
+        private const float ScreenMargin = 4f;
 
         private static readonly Color WindowTint = new Color(235, 235, 235);
         private static readonly Color ContentTint = new Color(200, 205, 218);
@@ -47,15 +57,22 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly Dictionary<int, Texture2D> buffIconCache = new Dictionary<int, Texture2D>();
 
         private bool dragging;
+        private ResizeMode resizeMode;
         private Vector2 dragOffset;
+        private float lastUnscaledHeight = 400f;
         private bool prevLDown;
         private bool prevIDown;
         private bool prevLeftDown;
+        private bool leftTail;
         private F5Rect sourcesToggleRect;
+        private F5Rect resizeCornerRect;
+        private F5Rect resizeRightRect;
+        private F5Rect resizeBottomRect;
 
         internal F5Rect Bounds { get; private set; }
         internal bool Visible { get; private set; }
         internal bool OwnsPointer { get; private set; }
+        internal bool ConsumeLeft { get; private set; }
 
         internal WeaponStatsHud(HostWeaponStats host)
         {
@@ -66,9 +83,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             Visible = false;
             dragging = false;
+            resizeMode = ResizeMode.None;
             OwnsPointer = false;
+            ConsumeLeft = false;
+            leftTail = false;
             Bounds = default(F5Rect);
             sourcesToggleRect = default(F5Rect);
+            resizeCornerRect = default(F5Rect);
+            resizeRightRect = default(F5Rect);
+            resizeBottomRect = default(F5Rect);
         }
 
         internal void UpdateInteraction(bool canProcessHotkeys)
@@ -79,16 +102,23 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 return;
             }
 
-            // Never hold drag state, edge triggers, or pointer ownership when the
-            // game loses focus, is paused, or has modal/options/text UI active.
-            if ((Main.instance == null || !Main.instance.IsActive) || !FocusHelper.IsSelectedApplication || Main.gamePaused || Main.ingameOptionsWindow || Main.inFancyUI || Main.blockInput)
+            // Never hold drag state, edge triggers, or pointer ownership when blocked
+            // by a higher UI, unfocused, paused, or in modal/options/text UI.
+            if (!canProcessHotkeys || (Main.instance == null || !Main.instance.IsActive) || !FocusHelper.IsSelectedApplication || Main.gamePaused || Main.ingameOptionsWindow || Main.inFancyUI || Main.blockInput)
             {
                 if (dragging)
                 {
                     dragging = false;
                     host.SavePosition(new WindowPosition((int)Math.Round(Bounds.X), (int)Math.Round(Bounds.Y)));
                 }
+                if (resizeMode != ResizeMode.None)
+                {
+                    resizeMode = ResizeMode.None;
+                    host.SaveUiScale(host.ActiveUiScaleXPercent, host.ActiveUiScaleYPercent);
+                }
                 OwnsPointer = false;
+                ConsumeLeft = false;
+                leftTail = false;
                 prevLDown = false;
                 prevIDown = false;
                 prevLeftDown = false;
@@ -121,7 +151,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (!Visible)
             {
                 dragging = false;
+                resizeMode = ResizeMode.None;
                 OwnsPointer = false;
+                ConsumeLeft = false;
+                leftTail = false;
                 return;
             }
 
@@ -140,12 +173,64 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool inside = Bounds.Contains(mx, my);
             bool clickedToggle = false;
 
-            if (!dragging)
+            if (resizeMode != ResizeMode.None)
+            {
+                if (!leftDown)
+                {
+                    resizeMode = ResizeMode.None;
+                    host.SaveUiScale(host.ActiveUiScaleXPercent, host.ActiveUiScaleYPercent);
+                }
+                else
+                {
+                    Vector2 screen = ScreenSize();
+                    float uiW = screen.X / uiMatrix.M11;
+                    float uiH = screen.Y / uiMatrix.M22;
+
+                    int nextSx = host.ActiveUiScaleXPercent;
+                    int nextSy = host.ActiveUiScaleYPercent;
+                    float minScale = WeaponStatsPreferences.MinScalePercent / 100f;
+                    float maxScale = WeaponStatsPreferences.MaxScalePercent / 100f;
+
+                    if (resizeMode == ResizeMode.Horizontal || resizeMode == ResizeMode.Both)
+                    {
+                        float availW = Math.Max(40f, uiW - Bounds.X - ScreenMargin);
+                        float maxW = Math.Min(PanelWidth * maxScale, Math.Min(Math.Max(40f, uiW - ScreenMargin * 2f), availW));
+                        float minW = Math.Min(PanelWidth * minScale, maxW);
+                        float targetW = Clamp(mx - Bounds.X, minW, maxW);
+                        nextSx = WeaponStatsPreferences.ClampScale((int)Math.Round(targetW / PanelWidth * 100f));
+                    }
+
+                    if (resizeMode == ResizeMode.Vertical || resizeMode == ResizeMode.Both)
+                    {
+                        float baseH = lastUnscaledHeight > 20f ? lastUnscaledHeight : 400f;
+                        float availH = Math.Max(40f, uiH - Bounds.Y - ScreenMargin);
+                        float maxH = Math.Min(baseH * maxScale, Math.Min(Math.Max(40f, uiH - ScreenMargin * 2f), availH));
+                        float minH = Math.Min(baseH * minScale, maxH);
+                        float targetH = Clamp(my - Bounds.Y, minH, maxH);
+                        nextSy = WeaponStatsPreferences.ClampScale((int)Math.Round(targetH / baseH * 100f));
+                    }
+
+                    host.SetDraftUiScale(nextSx, nextSy);
+                }
+            }
+            else if (!dragging)
             {
                 if (inside && dragTrigger)
                 {
                     dragging = true;
                     dragOffset = new Vector2(mx - Bounds.X, my - Bounds.Y);
+                }
+                else if (leftDown && !prevLeftDown && !altDown && resizeCornerRect.Contains(mx, my))
+                {
+                    resizeMode = ResizeMode.Both;
+                }
+                else if (leftDown && !prevLeftDown && !altDown && resizeRightRect.Contains(mx, my))
+                {
+                    resizeMode = ResizeMode.Horizontal;
+                }
+                else if (leftDown && !prevLeftDown && !altDown && resizeBottomRect.Contains(mx, my))
+                {
+                    resizeMode = ResizeMode.Vertical;
                 }
                 else if (inside && leftDown && !prevLeftDown && !altDown && sourcesToggleRect.Contains(mx, my))
                 {
@@ -165,15 +250,24 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     Vector2 screen = ScreenSize();
                     float uiW = screen.X / uiMatrix.M11;
                     float uiH = screen.Y / uiMatrix.M22;
-                    float nx = Clamp(mx - dragOffset.X, 4f, Math.Max(4f, uiW - Bounds.Width - 4f));
-                    float ny = Clamp(my - dragOffset.Y, 4f, Math.Max(4f, uiH - Bounds.Height - 4f));
+                    float nx = Clamp(mx - dragOffset.X, ScreenMargin, Math.Max(ScreenMargin, uiW - Bounds.Width - ScreenMargin));
+                    float ny = Clamp(my - dragOffset.Y, ScreenMargin, Math.Max(ScreenMargin, uiH - Bounds.Height - ScreenMargin));
                     host.SetDraftPosition(new WindowPosition((int)Math.Round(nx), (int)Math.Round(ny)));
                 }
             }
 
+            if (!leftDown)
+            {
+                leftTail = false;
+            }
+            else if (inside || dragging || resizeMode != ResizeMode.None)
+            {
+                leftTail = true;
+            }
+
             prevLeftDown = leftDown;
-            OwnsPointer = dragging || clickedToggle;
-            // Never mutate Main.LocalPlayer.mouseInterface from Update() to avoid input lockouts.
+            ConsumeLeft = leftTail || (inside && leftDown) || resizeMode != ResizeMode.None || (dragging && leftDown);
+            OwnsPointer = inside || dragging || resizeMode != ResizeMode.None || leftTail || clickedToggle;
         }
 
         internal void Draw(SpriteBatch batch)
@@ -212,82 +306,122 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool sourcesExpanded = prefs.SourcesExpanded;
             bool showSummon = prefs.ShowSummonSection;
 
-            float totalHeight = MeasurePanelHeight(model, collapsed, sourcesExpanded, showSummon);
-            WindowPosition pos = host.ActivePosition;
-            float x = pos != null ? pos.X : Math.Max(12f, uiW - PanelWidth - 18f);
-            float y = pos != null ? pos.Y : 48f;
-            x = Clamp(x, 4f, Math.Max(4f, uiW - PanelWidth - 4f));
-            y = Clamp(y, 4f, Math.Max(4f, uiH - totalHeight - 4f));
+            float unscaledHeight = MeasurePanelHeight(model, collapsed, sourcesExpanded, showSummon);
+            lastUnscaledHeight = unscaledHeight;
 
-            Bounds = new F5Rect(x, y, PanelWidth, totalHeight);
+            // Clamp both horizontal and vertical scale so the panel never exceeds the screen.
+            float maxPanelW = Math.Max(180f, uiW - ScreenMargin * 2f);
+            float maxPanelH = Math.Max(80f, uiH - ScreenMargin * 2f);
+            float maxSx = maxPanelW / PanelWidth;
+            float maxSy = unscaledHeight > 1f ? (maxPanelH / unscaledHeight) : maxSx;
+
+            float sx = Math.Min(host.ActiveUiScaleXPercent / 100f, maxSx);
+            float sy = Math.Min(host.ActiveUiScaleYPercent / 100f, maxSy);
+            float sFont = Math.Min(sx, sy);
+
+            float panelW = PanelWidth * sx;
+            float totalHeight = unscaledHeight * sy;
+            float padX = Math.Max(6f, PadX * sx);
+            float titleH = TitleBarHeight * sy;
+            float rowH = RowHeight * sy;
+            float secH = SectionHeaderHeight * sy;
+            float tScale = TextScale * sFont;
+            float sScale = SmallScale * sFont;
+            float iconSmall = 16f * sFont;
+            float iconWeapon = 18f * sFont;
+
+            WindowPosition pos = host.ActivePosition;
+            float x = pos != null ? pos.X : Math.Max(12f, uiW - panelW - 18f);
+            float y = pos != null ? pos.Y : 48f;
+            x = Clamp(x, ScreenMargin, Math.Max(ScreenMargin, uiW - panelW - ScreenMargin));
+            y = Clamp(y, ScreenMargin, Math.Max(ScreenMargin, uiH - totalHeight - ScreenMargin));
+
+            Bounds = new F5Rect(x, y, panelW, totalHeight);
             Visible = true;
             sourcesToggleRect = default(F5Rect);
+
+            float gripSize = Math.Max(14f, 18f * sFont);
+            float edgeThickness = 8f;
+            if (collapsed)
+            {
+                resizeCornerRect = default(F5Rect);
+                resizeRightRect = default(F5Rect);
+                resizeBottomRect = default(F5Rect);
+            }
+            else
+            {
+                resizeCornerRect = new F5Rect(Bounds.Right - gripSize, Bounds.Bottom - gripSize, gripSize, gripSize);
+                float rightEdgeHeight = Math.Max(0f, Bounds.Height - titleH - gripSize);
+                resizeRightRect = new F5Rect(Bounds.Right - edgeThickness, Bounds.Y + titleH, edgeThickness, rightEdgeHeight);
+                float bottomEdgeWidth = Math.Max(0f, Bounds.Width - gripSize - edgeThickness);
+                resizeBottomRect = new F5Rect(Bounds.X + edgeThickness, Bounds.Bottom - edgeThickness, bottomEdgeWidth, edgeThickness);
+            }
 
             // F5-matched native Terraria 9-slice rounded panel chrome
             Texture2D skin = TextureAssets.InventoryBack?.Value;
             UiSurface.Panel(batch, pixel, Bounds, skin, WindowTint, roundedOuter: true);
 
-            // Title bar (matches F5 header style)
-            DrawText(batch, font, "伤害类数值面板 v1.0", x + PadX, y + 4f, TitleTextColor, TextScale);
-            string hint = collapsed ? "L展开 · 拖动: 中键 或 Alt+左键" : "L收缩 · 拖动: 中键 或 Alt+左键";
-            DrawRightText(batch, font, hint, x + PanelWidth - PadX, y + 5f, HintTextColor, SmallScale);
+            // Title bar
+            DrawText(batch, font, "伤害类数值面板 v1.0", x + padX, y + 4f * sy, TitleTextColor, tScale);
+            string hint = collapsed ? "L展开 · 拖动: 中键/Alt+左键" : "L收缩 · 中键拖动 · 拖边缘/右下角缩放";
+            DrawRightText(batch, font, hint, x + panelW - padX, y + 5f * sy, HintTextColor, sScale);
 
             if (collapsed)
             {
                 return;
             }
 
-            float cursorY = y + TitleBarHeight;
-            DrawDivider(batch, pixel, x, cursorY, PanelWidth);
-            cursorY += 5f;
+            float cursorY = y + titleH;
+            DrawDivider(batch, pixel, x, cursorY, panelW, sx);
+            cursorY += 5f * sy;
 
             // Inner content surface matching F5's ContentPanel
-            float contentBottom = Bounds.Bottom - 32f;
-            if (contentBottom > cursorY + 20f)
+            float contentBottom = Bounds.Bottom - 54f * sy;
+            if (contentBottom > cursorY + 20f * sy)
             {
-                UiSurface.Panel(batch, pixel, new F5Rect(x + 6f, cursorY - 2f, PanelWidth - 12f, contentBottom - cursorY + 4f), skin, ContentTint);
+                UiSurface.Panel(batch, pixel, new F5Rect(x + 6f * sx, cursorY - 2f * sy, panelW - 12f * sx, contentBottom - cursorY + 4f * sy), skin, ContentTint);
             }
 
             // 1. Weapon Header & Prefix Effects
             if (model.HasWeapon && model.WeaponIconType > 0)
             {
-                DrawItemIcon(batch, model.WeaponIconType, x + PadX, cursorY + 1f, 18f);
-                DrawText(batch, font, model.WeaponHeaderText, x + PadX + 24f, cursorY, ValueWhite, TextScale);
+                DrawItemIcon(batch, model.WeaponIconType, x + padX, cursorY + 1f * sy, iconWeapon);
+                DrawText(batch, font, model.WeaponHeaderText, x + padX + 24f * sFont, cursorY, ValueWhite, tScale);
             }
             else
             {
-                DrawText(batch, font, model.WeaponHeaderText, x + PadX, cursorY, HintTextColor, TextScale);
+                DrawText(batch, font, model.WeaponHeaderText, x + padX, cursorY, HintTextColor, tScale);
             }
-            cursorY += RowHeight;
+            cursorY += rowH;
 
-            DrawText(batch, font, "武器前缀效果", x + PadX, cursorY, LabelColor, SmallScale);
+            DrawText(batch, font, "武器前缀效果", x + padX, cursorY, LabelColor, sScale);
             DrawRightText(batch, font, string.IsNullOrEmpty(model.WeaponPrefixEffectText) ? "无" : model.WeaponPrefixEffectText,
-                x + PanelWidth - PadX, cursorY, ValueCyan, SmallScale);
-            cursorY += RowHeight + 2f;
+                x + panelW - padX, cursorY, ValueCyan, sScale);
+            cursorY += rowH + 2f * sy;
 
-            DrawDivider(batch, pixel, x, cursorY, PanelWidth);
-            cursorY += 4f;
+            DrawDivider(batch, pixel, x, cursorY, panelW, sx);
+            cursorY += 4f * sy;
 
             // 2. Attack Speed Section (攻速)
             AttackSpeedResult spd = model.AttackSpeed;
-            DrawText(batch, font, "攻速", x + PadX, cursorY, SectionTitleColor, TextScale);
-            cursorY += SectionHeaderHeight;
+            DrawText(batch, font, "攻速", x + padX, cursorY, SectionTitleColor, tScale);
+            cursorY += secH;
 
-            DrawKeyValue(batch, font, x, ref cursorY, "累计攻速倍率",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "累计攻速倍率",
                 string.Format(CultureInfo.InvariantCulture, "{0:0.000}x", spd.CumulativeMultiplier), ValueWhite);
-            DrawKeyValue(batch, font, x, ref cursorY, "攻速加成",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "攻速加成",
                 FormatSignedPercent(spd.CumulativeBonusPercent, 1), spd.CumulativeBonusPercent >= 0f ? ValueGreen : ValueOrange);
-            DrawKeyValue(batch, font, x, ref cursorY, "当前武器攻速系数",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "当前武器攻速系数",
                 spd.SpeedUnaffected ? "不受攻速加成" : string.Format(CultureInfo.InvariantCulture, "×{0:0.##}", spd.WeaponCoefficient),
                 spd.SpeedUnaffected ? HintTextColor : ValueWhite);
-            DrawKeyValue(batch, font, x, ref cursorY, "该武器实际吃到",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "该武器实际吃到",
                 string.Format(CultureInfo.InvariantCulture, "{0:0.000}x  {1}", spd.EffectiveMultiplier, FormatSignedPercent(spd.EffectiveBonusPercent, 1)),
                 ValueCyan);
 
             string framesValue = spd.ShowSwingFrames
                 ? string.Format(CultureInfo.InvariantCulture, "{0:0.00} (取整 {1})  (实际挥砍帧 {2})", spd.RawUseTimeFrames, spd.RoundedUseTimeFrames, spd.ActualSwingFrames)
                 : string.Format(CultureInfo.InvariantCulture, "{0:0.00} (取整 {1})", spd.RawUseTimeFrames, spd.RoundedUseTimeFrames);
-            DrawKeyValue(batch, font, x, ref cursorY, "使用时间/帧", framesValue, ValueWhite);
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "使用时间/帧", framesValue, ValueWhite);
 
             string thresholdText;
             Color thresholdColor;
@@ -312,80 +446,80 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 thresholdText = "-";
                 thresholdColor = HintTextColor;
             }
-            DrawKeyValue(batch, font, x, ref cursorY, "下一阈值", thresholdText, thresholdColor);
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "下一阈值", thresholdText, thresholdColor);
 
-            DrawKeyValue(batch, font, x, ref cursorY, "每秒攻击次数",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "每秒攻击次数",
                 string.Format(CultureInfo.InvariantCulture, "{0:0.00}", spd.AttacksPerSecond), ValueWhite);
 
-            cursorY += 2f;
-            DrawDivider(batch, pixel, x, cursorY, PanelWidth);
-            cursorY += 4f;
+            cursorY += 2f * sy;
+            DrawDivider(batch, pixel, x, cursorY, panelW, sx);
+            cursorY += 4f * sy;
 
             // 3. Damage Section (伤害)
             DamageResult dmg = model.Damage;
-            DrawText(batch, font, "伤害", x + PadX, cursorY, SectionTitleColor, TextScale);
-            cursorY += SectionHeaderHeight;
+            DrawText(batch, font, "伤害", x + padX, cursorY, SectionTitleColor, tScale);
+            cursorY += secH;
 
-            DrawKeyValue(batch, font, x, ref cursorY, "总伤害倍率",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "总伤害倍率",
                 string.Format(CultureInfo.InvariantCulture, "{0:0.000}x", dmg.TotalDamageMultiplier), ValueWhite);
-            DrawKeyValue(batch, font, x, ref cursorY, "伤害加成",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "伤害加成",
                 FormatSignedPercent(dmg.DamageBonusPercent, 1), dmg.DamageBonusPercent >= 0f ? ValueGreen : ValueOrange);
-            DrawKeyValue(batch, font, x, ref cursorY, "单次伤害(0.85-1.15)",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "单次伤害(0.85-1.15)",
                 string.Format(CultureInfo.InvariantCulture, "{0} - {1}", dmg.MinDamage, dmg.MaxDamage), ValueWhite);
-            DrawKeyValue(batch, font, x, ref cursorY, "暴击率",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "暴击率",
                 string.Format(CultureInfo.InvariantCulture, "{0}%", dmg.CritChancePercent), ValueWhite);
-            DrawKeyValue(batch, font, x, ref cursorY, "每秒伤害(原版)",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "每秒伤害(原版)",
                 dmg.VanillaDps.ToString(CultureInfo.InvariantCulture), ValueWhite);
-            DrawKeyValue(batch, font, x, ref cursorY, "每秒伤害(插件)",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "每秒伤害(插件)",
                 dmg.PluginDps.ToString(CultureInfo.InvariantCulture), ValueWhite);
 
-            cursorY += 2f;
-            DrawDivider(batch, pixel, x, cursorY, PanelWidth);
-            cursorY += 4f;
+            cursorY += 2f * sy;
+            DrawDivider(batch, pixel, x, cursorY, panelW, sx);
+            cursorY += 4f * sy;
 
             // 4. DoT Section (减益伤害)
-            DrawText(batch, font, "减益伤害 (DoT)", x + PadX, cursorY, SectionTitleColor, TextScale);
-            cursorY += SectionHeaderHeight;
-            DrawKeyValue(batch, font, x, ref cursorY, "当前秒伤",
+            DrawText(batch, font, "减益伤害 (DoT)", x + padX, cursorY, SectionTitleColor, tScale);
+            cursorY += secH;
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "当前秒伤",
                 Math.Round(model.Dot.CurrentDps).ToString(CultureInfo.InvariantCulture), ValueWhite);
-            DrawKeyValue(batch, font, x, ref cursorY, "平均秒伤",
+            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "平均秒伤",
                 Math.Round(model.Dot.AverageDps).ToString(CultureInfo.InvariantCulture), ValueGold);
 
-            cursorY += 2f;
-            DrawDivider(batch, pixel, x, cursorY, PanelWidth);
-            cursorY += 4f;
+            cursorY += 2f * sy;
+            DrawDivider(batch, pixel, x, cursorY, panelW, sx);
+            cursorY += 4f * sy;
 
             // 5. Sources Breakdown Section (加成来源明细)
-            DrawText(batch, font, "加成来源明细", x + PadX, cursorY, SectionTitleColor, TextScale);
-            cursorY += SectionHeaderHeight;
+            DrawText(batch, font, "加成来源明细", x + padX, cursorY, SectionTitleColor, tScale);
+            cursorY += secH;
 
-            sourcesToggleRect = new F5Rect(x + PadX, cursorY - 2f, PanelWidth - PadX * 2f, RowHeight);
+            sourcesToggleRect = new F5Rect(x + padX, cursorY - 2f * sy, panelW - padX * 2f, rowH);
             string toggleLabel = sourcesExpanded
                 ? string.Format(CultureInfo.InvariantCulture, "… 明细共 {0} 项 (点此或按 I 收起)", model.Sources.Count)
                 : string.Format(CultureInfo.InvariantCulture, "… 明细已收起 ({0} 项，点此或按 I 展开)", model.Sources.Count);
-            DrawText(batch, font, toggleLabel, x + PadX, cursorY, HintTextColor, SmallScale);
-            cursorY += RowHeight;
+            DrawText(batch, font, toggleLabel, x + padX, cursorY, HintTextColor, sScale);
+            cursorY += rowH;
 
             if (sourcesExpanded)
             {
                 if (model.Sources.Count == 0)
                 {
-                    DrawText(batch, font, "当前无生效的装备/药水加成", x + PadX + 8f, cursorY, HintTextColor, SmallScale);
-                    cursorY += RowHeight;
+                    DrawText(batch, font, "当前无生效的装备/药水加成", x + padX + 8f * sx, cursorY, HintTextColor, sScale);
+                    cursorY += rowH;
                 }
                 else
                 {
                     int maxVisible = Math.Min(model.Sources.Count, 18);
                     for (int i = 0; i < maxVisible; i++)
                     {
-                        DrawSourceRow(batch, font, x, cursorY, model.Sources[i]);
-                        cursorY += RowHeight;
+                        DrawSourceRowScaled(batch, font, x, panelW, padX, sy, sFont, sScale, iconSmall, cursorY, model.Sources[i]);
+                        cursorY += rowH;
                     }
                     if (model.Sources.Count > maxVisible)
                     {
                         DrawText(batch, font, string.Format(CultureInfo.InvariantCulture, "… 另有 {0} 项未显示", model.Sources.Count - maxVisible),
-                            x + PadX + 20f, cursorY, HintTextColor, SmallScale);
-                        cursorY += RowHeight;
+                            x + padX + 20f * sFont, cursorY, HintTextColor, sScale);
+                        cursorY += rowH;
                     }
                 }
             }
@@ -393,31 +527,77 @@ namespace JueMingR.TerrariaHost.WeaponStats
             // 6. Summon Section (召唤类加成)
             if (showSummon && model.Summon != null)
             {
-                cursorY += 2f;
-                DrawDivider(batch, pixel, x, cursorY, PanelWidth);
-                cursorY += 4f;
+                cursorY += 2f * sy;
+                DrawDivider(batch, pixel, x, cursorY, panelW, sx);
+                cursorY += 4f * sy;
 
-                DrawText(batch, font, "召唤类加成", x + PadX, cursorY, SectionTitleColor, TextScale);
-                cursorY += SectionHeaderHeight;
+                DrawText(batch, font, "召唤类加成", x + padX, cursorY, SectionTitleColor, tScale);
+                cursorY += secH;
 
-                DrawKeyValue(batch, font, x, ref cursorY, "召唤标记效果栏数量",
-                    string.Format(CultureInfo.InvariantCulture, "{0} 格", model.Summon.TagSlots), ValueWhite);
-                DrawKeyValue(batch, font, x, ref cursorY, "栏位来源", model.Summon.TagSlotSource, HintTextColor);
-                DrawKeyValue(batch, font, x, ref cursorY, "标记持续时间",
+                DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "最大生效标记数",
+                    model.Summon.TagSlots.ToString(CultureInfo.InvariantCulture), ValueWhite);
+                DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "标记持续时间",
                     string.Format(CultureInfo.InvariantCulture, "×{0:0.##} ({1:0.#} 秒)", model.Summon.TagDurationMultiplier, model.Summon.TagDurationSeconds), ValueWhite);
-                DrawKeyValue(batch, font, x, ref cursorY, "鞭子范围",
+                DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "鞭子范围",
                     FormatSignedPercent(model.Summon.WhipRangeBonusPercent, 1), ValueWhite);
-                DrawKeyValue(batch, font, x, ref cursorY, "仆从伤害加成",
+                DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "仆从伤害加成",
                     FormatSignedPercent(model.Summon.MinionDamageBonusPercent, 1), ValueGreen);
-                DrawKeyValue(batch, font, x, ref cursorY, "仆从栏位",
-                    string.Format(CultureInfo.InvariantCulture, "{0} 个", model.Summon.MaxMinions), ValueWhite);
+
+                string slotRatio = string.Format(CultureInfo.InvariantCulture, "{0:0.##} / {1}",
+                    model.Summon.UsedMinionSlots, model.Summon.MaxMinions);
+                Color slotColor = model.Summon.UsedMinionSlots >= model.Summon.MaxMinions - 0.001f
+                    ? ValueGold
+                    : (model.Summon.UsedMinionSlots > 0.001f ? ValueCyan : ValueWhite);
+                DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "仆从栏位 (已用/上限)", slotRatio, slotColor);
+
+                // Itemized minion slot sources
+                DrawText(batch, font, "栏位来源明细", x + padX, cursorY, HintTextColor, sScale);
+                cursorY += rowH;
+                int maxSlotSrc = Math.Min(model.Summon.SlotSources.Count, 10);
+                for (int i = 0; i < maxSlotSrc; i++)
+                {
+                    MinionSlotSourceEntry src = model.Summon.SlotSources[i];
+                    float nameX = x + padX;
+                    if (src.IsBuffIcon && src.IconId > 0)
+                    {
+                        DrawBuffIcon(batch, src.IconId, nameX, cursorY + 1f * sy, iconSmall);
+                    }
+                    else if (!src.IsBuffIcon && src.IconId > 0)
+                    {
+                        DrawItemIcon(batch, src.IconId, nameX, cursorY + 1f * sy, iconSmall);
+                    }
+                    DrawText(batch, font, src.DisplayName, nameX + 20f * sFont, cursorY, ValueWhite, sScale);
+                    DrawRightText(batch, font, string.Format(CultureInfo.InvariantCulture, "仆从栏位 +{0}", src.SlotsBonus),
+                        x + panelW - padX, cursorY, ValueGreen, sScale);
+                    cursorY += rowH;
+                }
+
+                // Active summoned minions and per-minion slot usage
+                if (model.Summon.ActiveMinions.Count > 0)
+                {
+                    DrawText(batch, font, "当前召唤物占用", x + padX, cursorY, HintTextColor, sScale);
+                    cursorY += rowH;
+                    int maxMinionsShown = Math.Min(model.Summon.ActiveMinions.Count, 8);
+                    for (int i = 0; i < maxMinionsShown; i++)
+                    {
+                        ActiveMinionUsageEntry m = model.Summon.ActiveMinions[i];
+                        string left = m.Count > 1
+                            ? string.Format(CultureInfo.InvariantCulture, "· {0} ×{1}", m.DisplayName, m.Count)
+                            : ("· " + m.DisplayName);
+                        string right = Math.Abs(m.SlotsPerUnit - 1f) > 0.01f
+                            ? string.Format(CultureInfo.InvariantCulture, "占用 {0:0.##} 栏 ({1:0.##}/只)", m.TotalSlots, m.SlotsPerUnit)
+                            : string.Format(CultureInfo.InvariantCulture, "占用 {0:0.##} 栏", m.TotalSlots);
+                        DrawText(batch, font, left, x + padX + 8f * sx, cursorY, ValueWhite, sScale);
+                        DrawRightText(batch, font, right, x + panelW - padX, cursorY, ValueCyan, sScale);
+                        cursorY += rowH;
+                    }
+                }
             }
 
-            // 7. Footer (合计 - 与武器无关)
-            cursorY += 3f;
-            float footerY = Bounds.Bottom - 28f;
-            UiSurface.Panel(batch, pixel, new F5Rect(x + 6f, footerY, PanelWidth - 12f, 23f), skin, FooterTint);
-            DrawText(batch, font, "合计 (与武器无关)", x + PadX, footerY + 4f, ValueWhite, SmallScale);
+            // 7. Footer (当前武器合计加成 + 幸运伤害期望百分比)
+            float footerY = Bounds.Bottom - 50f * sy;
+            UiSurface.Panel(batch, pixel, new F5Rect(x + 6f * sx, footerY, panelW - 12f * sx, 45f * sy), skin, FooterTint);
+            DrawText(batch, font, "当前武器合计加成", x + padX, footerY + 4f * sy, ValueWhite, sScale);
 
             string footerSummary = string.Format(
                 CultureInfo.InvariantCulture,
@@ -425,7 +605,35 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 FormatSignedPercent(model.TotalNonWeaponDamagePercent, 1),
                 FormatSignedPercent(model.TotalNonWeaponSpeedPercent, 1),
                 FormatSignedPercent(model.TotalNonWeaponCritPercent, 1));
-            DrawRightText(batch, font, footerSummary, x + PanelWidth - PadX, footerY + 4f, ValueGold, SmallScale);
+            DrawRightText(batch, font, footerSummary, x + panelW - padX - 8f * sx, footerY + 4f * sy, ValueGold, sScale);
+
+            string luckSign = dmg.PlayerLuck >= 0f ? "+" : string.Empty;
+            string luckLabel = string.Format(CultureInfo.InvariantCulture, "幸运伤害期望 (幸运 {0}{1:0.00})", luckSign, dmg.PlayerLuck);
+            string luckValue = string.Format(CultureInfo.InvariantCulture, "预计 {0}", FormatSignedPercent(dmg.LuckDamageBonusPercent, 1));
+            Color luckColor = dmg.LuckDamageBonusPercent > 0.05f ? ValueGreen : (dmg.LuckDamageBonusPercent < -0.05f ? ValueOrange : ValueWhite);
+            DrawText(batch, font, luckLabel, x + padX, footerY + 24f * sy, LabelColor, sScale);
+            DrawRightText(batch, font, luckValue, x + panelW - padX - 8f * sx, footerY + 24f * sy, luckColor, sScale);
+
+            // Edge & bottom-right resize indicators
+            MouseState curMouse = PlayerInput.MouseInfo;
+            float curMx = curMouse.X / matrix.M11;
+            float curMy = curMouse.Y / matrix.M22;
+
+            bool cornerHot = resizeMode == ResizeMode.Both || resizeCornerRect.Contains(curMx, curMy);
+            bool rightHot = resizeMode == ResizeMode.Horizontal || (resizeMode == ResizeMode.None && resizeRightRect.Contains(curMx, curMy));
+            bool bottomHot = resizeMode == ResizeMode.Vertical || (resizeMode == ResizeMode.None && resizeBottomRect.Contains(curMx, curMy));
+
+            if (rightHot && resizeRightRect.Height > 4f)
+            {
+                batch.Draw(pixel, new Rectangle((int)(Bounds.Right - 3f), (int)resizeRightRect.Y, 2, (int)resizeRightRect.Height), ValueGold * 0.85f);
+            }
+            if (bottomHot && resizeBottomRect.Width > 4f)
+            {
+                batch.Draw(pixel, new Rectangle((int)resizeBottomRect.X, (int)(Bounds.Bottom - 3f), (int)resizeBottomRect.Width, 2), ValueGold * 0.85f);
+            }
+
+            Color gripColor = cornerHot ? ValueGold : (Color.White * 0.55f);
+            DrawResizeGrip(batch, pixel, Bounds.Right - 4f, Bounds.Bottom - 4f, gripColor);
         }
 
         private float MeasurePanelHeight(WeaponStatsViewModel model, bool collapsed, bool sourcesExpanded, bool showSummon)
@@ -443,42 +651,38 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 int count = model.Sources.Count == 0 ? 1 : Math.Min(model.Sources.Count, 18) + (model.Sources.Count > 18 ? 1 : 0);
                 h += count * RowHeight;
             }
-            if (showSummon)
+            if (showSummon && model.Summon != null)
             {
-                h += 6f + SectionHeaderHeight + RowHeight * 6f;
+                int slotRows = Math.Min(model.Summon.SlotSources.Count, 10);
+                int minionRows = model.Summon.ActiveMinions.Count > 0 ? (1 + Math.Min(model.Summon.ActiveMinions.Count, 8)) : 0;
+                h += 6f + SectionHeaderHeight + RowHeight * (6 + slotRows + minionRows);
             }
-            h += 30f; // footer
+            h += 52f; // footer (2 rows)
             return h;
         }
 
-        private void DrawKeyValue(SpriteBatch batch, DynamicSpriteFont font, float panelX, ref float y, string label, string value, Color valueColor)
+        private static void DrawKeyValueScaled(SpriteBatch batch, DynamicSpriteFont font, float panelX, float panelW, float padX, float rowH, float scale, ref float y, string label, string value, Color valueColor)
         {
-            DrawText(batch, font, label, panelX + PadX, y, LabelColor, SmallScale);
-            DrawRightText(batch, font, value, panelX + PanelWidth - PadX, y, valueColor, SmallScale);
-            y += RowHeight;
+            DrawText(batch, font, label, panelX + padX, y, LabelColor, scale);
+            DrawRightText(batch, font, value, panelX + panelW - padX, y, valueColor, scale);
+            y += rowH;
         }
 
-        private void DrawSourceRow(SpriteBatch batch, DynamicSpriteFont font, float panelX, float y, StatSourceEntry entry)
+        private void DrawSourceRowScaled(SpriteBatch batch, DynamicSpriteFont font, float panelX, float panelW, float padX, float sy, float sFont, float scale, float iconSize, float y, StatSourceEntry entry)
         {
-            float nameX = panelX + PadX;
+            float nameX = panelX + padX;
             if (entry.IsBuffIcon && entry.IconId > 0)
             {
-                DrawBuffIcon(batch, entry.IconId, nameX, y + 1f, 16f);
-                nameX += 20f;
+                DrawBuffIcon(batch, entry.IconId, nameX, y + 1f * sy, iconSize);
             }
             else if (!entry.IsBuffIcon && entry.Kind != StatSourceKind.AccessoryPrefix && entry.IconId > 0)
             {
-                DrawItemIcon(batch, entry.IconId, nameX, y + 1f, 16f);
-                nameX += 20f;
+                DrawItemIcon(batch, entry.IconId, nameX, y + 1f * sy, iconSize);
             }
-            else
-            {
-                nameX += 20f;
-            }
+            nameX += 20f * sFont;
 
-            DrawText(batch, font, entry.DisplayName, nameX, y, ValueWhite, SmallScale);
+            DrawText(batch, font, entry.DisplayName, nameX, y, ValueWhite, scale);
 
-            // Build right-aligned stat summary for this source
             var parts = new List<string>(3);
             if (Math.Abs(entry.DamageBonus) > 0.0005f)
             {
@@ -488,7 +692,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} ×{1:0.00} ({2})", entry.DamageLabel, factor, FormatSignedPercent(entry.DamageBonus * 100f, 1)));
                 }
                 else
+                {
                     parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1}", entry.DamageLabel, FormatSignedPercent(entry.DamageBonus * 100f, 1)));
+                }
             }
             if (Math.Abs(entry.SpeedBonus) > 0.0005f)
             {
@@ -502,7 +708,19 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (parts.Count > 0)
             {
                 string summary = string.Join("   ", parts.ToArray());
-                DrawRightText(batch, font, summary, panelX + PanelWidth - PadX, y, ValueWhite, SmallScale);
+                DrawRightText(batch, font, summary, panelX + panelW - padX, y, ValueWhite, scale);
+            }
+        }
+
+        private static void DrawResizeGrip(SpriteBatch batch, Texture2D pixel, float rightX, float bottomY, Color color)
+        {
+            for (int line = 0; line < 3; line++)
+            {
+                int span = 3 + line * 3;
+                for (int step = 0; step < span; step++)
+                {
+                    batch.Draw(pixel, new Rectangle((int)(rightX - step), (int)(bottomY - (span - 1 - step)), 1, 1), color);
+                }
             }
         }
 
@@ -558,9 +776,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Utils.DrawBorderStringFourWay(batch, font, text, rightX - size.X, y, color, Color.Black, Vector2.Zero, scale);
         }
 
-        private static void DrawDivider(SpriteBatch batch, Texture2D pixel, float x, float y, float width)
+        private static void DrawDivider(SpriteBatch batch, Texture2D pixel, float x, float y, float width, float sx)
         {
-            batch.Draw(pixel, new Rectangle((int)(x + 6f), (int)y, (int)(width - 12f), 1), DividerColor);
+            float margin = 6f * sx;
+            int w = Math.Max(1, (int)(width - margin * 2f));
+            batch.Draw(pixel, new Rectangle((int)(x + margin), (int)y, w, 1), DividerColor);
         }
 
         private static string FormatSignedPercent(float value, int decimals)
@@ -578,6 +798,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private static float Clamp(float value, float min, float max)
         {
+            if (max < min) return min;
             return value < min ? min : (value > max ? max : value);
         }
     }

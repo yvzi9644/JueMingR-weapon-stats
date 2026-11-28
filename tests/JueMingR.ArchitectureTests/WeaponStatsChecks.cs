@@ -151,10 +151,15 @@ namespace JueMingR.ArchitectureTests
         private static void CheckPreferenceCodecRoundTrip(List<string> failures)
         {
             var codec = new WeaponStatsPreferenceCodec();
-            var original = new WeaponStatsPreferences(true, true, false, true);
+            var original = new WeaponStatsPreferences(true, true, false, true, 125, 85);
             byte[] encoded = codec.Encode(original);
             WeaponStatsPreferences decoded = codec.Decode(encoded);
             Require(failures, original.Equals(decoded), "WeaponStatsPreferenceCodec round-trip mismatch.");
+            Require(failures, decoded.UiScaleXPercent == 125 && decoded.UiScaleYPercent == 85, "Independent X/Y scale round-trip mismatch.");
+
+            WeaponStatsPreferences legacyDecoded = codec.Decode(
+                System.Text.Encoding.UTF8.GetBytes("{\"format\":\"JueMingR.WeaponStats\",\"version\":1,\"enabled\":true,\"collapsed\":false,\"sourcesExpanded\":true,\"showSummonSection\":true,\"uiScalePercent\":110}"));
+            Require(failures, legacyDecoded.UiScaleXPercent == 110 && legacyDecoded.UiScaleYPercent == 110, "Legacy uiScalePercent migration mismatch.");
 
             bool threw = false;
             try

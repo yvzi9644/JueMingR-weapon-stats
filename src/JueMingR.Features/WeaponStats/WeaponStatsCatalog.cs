@@ -19,6 +19,7 @@ namespace JueMingR.Features.WeaponStats
         public readonly float MeleeCrit;
         public readonly float RangedCrit;
         public readonly float MagicCrit;
+        public readonly int MinionSlots;
 
         public SourceBonusDefinition(
             float allDamage = 0f,
@@ -32,7 +33,8 @@ namespace JueMingR.Features.WeaponStats
             float allCrit = 0f,
             float meleeCrit = 0f,
             float rangedCrit = 0f,
-            float magicCrit = 0f)
+            float magicCrit = 0f,
+            int minionSlots = 0)
         {
             AllDamage = allDamage;
             MeleeDamage = meleeDamage;
@@ -46,6 +48,7 @@ namespace JueMingR.Features.WeaponStats
             MeleeCrit = meleeCrit;
             RangedCrit = rangedCrit;
             MagicCrit = magicCrit;
+            MinionSlots = minionSlots;
         }
     }
 
@@ -307,6 +310,9 @@ namespace JueMingR.Features.WeaponStats
                 { 179, new SourceBonusDefinition(allDamage: 0.15f) },
                 { 180, new SourceBonusDefinition(allDamage: 0.30f) },
                 { 181, new SourceBonusDefinition(allDamage: 0.45f) },
+                // Summon slot buffs: Summoning Potion (110), Bewitched / Bewitching Table (150)
+                { 110, new SourceBonusDefinition(minionSlots: 1) },
+                { 150, new SourceBonusDefinition(minionSlots: 1) },
                 // Whip speed buffs: Snapthorn (310), Durendal (315), Dark Harvest (316)
                 { 310, new SourceBonusDefinition(meleeSpeed: 0.12f, whipSpeed: 0.12f) },
                 { 315, new SourceBonusDefinition(meleeSpeed: 0.25f, whipSpeed: 0.25f) },
@@ -535,8 +541,9 @@ namespace JueMingR.Features.WeaponStats
                 { 4002, new SourceBonusDefinition(rangedDamage: 0.10f) }, // Molten Quiver 熔火箭袋
 
                 // Summon accessories
-                { 1864, new SourceBonusDefinition(summonDamage: 0.15f) }, // Papyrus Scarab 甲虫莎草纸
-                { 1845, new SourceBonusDefinition(summonDamage: 0.10f) }, // Necromantic Scroll 死灵卷轴
+                { 1157, new SourceBonusDefinition(minionSlots: 1) }, // Pygmy Necklace 矮人项链
+                { 1864, new SourceBonusDefinition(summonDamage: 0.15f, minionSlots: 1) }, // Papyrus Scarab 甲虫莎草纸
+                { 1845, new SourceBonusDefinition(summonDamage: 0.10f, minionSlots: 1) }, // Necromantic Scroll 死灵卷轴
                 { 1158, new SourceBonusDefinition(summonDamage: 0.15f) }, // Hercules Beetle 大力士甲虫
                 { 3809, new SourceBonusDefinition(summonDamage: 0.10f) }, // Apprentice's Scarf
                 { 3810, new SourceBonusDefinition(summonDamage: 0.10f) }, // Squire's Shield

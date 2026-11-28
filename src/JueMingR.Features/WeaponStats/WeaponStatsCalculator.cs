@@ -331,6 +331,15 @@ namespace JueMingR.Features.WeaponStats
 
             int minDamage = finalDamage > 0 ? Math.Max(1, (int)Math.Round(finalDamage * 0.85f)) : 0;
             int maxDamage = finalDamage > 0 ? Math.Max(1, (int)Math.Round(finalDamage * 1.15f)) : 0;
+            int critPct = Math.Max(0, Math.Min(100, snapshot.LiveTotalCritPercent));
+
+            // Vanilla Terraria Main.DamageVar(dmg, luck):
+            // With probability |clamp(luck, -1, 1)|, re-rolls Uniform(-0.15, +0.15) and takes max (luck > 0) or min (luck < 0).
+            // E[max(U1, U2)] = +0.05, E[min(U1, U2)] = -0.05 => E[multiplier] = 1 + 0.05 * clamp(luck, -1, 1).
+            float clampedLuck = Math.Max(-1f, Math.Min(1f, snapshot.PlayerLuck));
+            float luckMult = 1f + 0.05f * clampedLuck;
+            float expectedHit = finalDamage * luckMult;
+            float expectedWithCrit = expectedHit * (1f + critPct / 100f);
 
             return new DamageResult
             {
@@ -339,9 +348,13 @@ namespace JueMingR.Features.WeaponStats
                 FinalDamage = finalDamage,
                 MinDamage = minDamage,
                 MaxDamage = maxDamage,
-                CritChancePercent = Math.Max(0, Math.Min(100, snapshot.LiveTotalCritPercent)),
+                CritChancePercent = critPct,
                 VanillaDps = Math.Max(0, snapshot.VanillaDps),
-                PluginDps = Math.Max(0, snapshot.PluginDps)
+                PluginDps = Math.Max(0, snapshot.PluginDps),
+                PlayerLuck = snapshot.PlayerLuck,
+                LuckDamageBonusPercent = 5f * clampedLuck,
+                LuckExpectedHitDamage = expectedHit,
+                LuckExpectedCritDamage = expectedWithCrit
             };
         }
 
@@ -349,16 +362,20 @@ namespace JueMingR.Features.WeaponStats
         {
             if (snapshot == null)
             {
-                return new SummonResult
+                var empty = new SummonResult
                 {
                     TagSlots = 1,
                     TagSlotSource = "基础 1",
                     TagDurationMultiplier = 1f,
-                    TagDurationSeconds = 4f
+                    TagDurationSeconds = 4f,
+                    MaxMinions = 1,
+                    UsedMinionSlots = 0f
                 };
+                empty.SlotSources.Add(new MinionSlotSourceEntry(0, false, "基础栏位", 1));
+                return empty;
             }
 
-            return new SummonResult
+            var res = new SummonResult
             {
                 TagSlots = snapshot.SummonTagSlots > 0 ? snapshot.SummonTagSlots : 1,
                 TagSlotSource = string.IsNullOrEmpty(snapshot.SummonTagSlotSource) ? "基础 1" : snapshot.SummonTagSlotSource,
@@ -366,8 +383,74 @@ namespace JueMingR.Features.WeaponStats
                 TagDurationSeconds = snapshot.SummonTagDurationSeconds > 0f ? snapshot.SummonTagDurationSeconds : 4f,
                 WhipRangeBonusPercent = snapshot.WhipRangeBonus * 100f,
                 MinionDamageBonusPercent = snapshot.MinionDamageBonus * 100f,
-                MaxMinions = Math.Max(1, snapshot.MaxMinions)
+                MaxMinions = Math.Max(1, snapshot.MaxMinions),
+                UsedMinionSlots = Math.Max(0f, snapshot.UsedMinionSlots)
             };
+
+            // Build itemized minion slot sources (matching the style of damage sources)
+            int accountedSlots = 1;
+            res.SlotSources.Add(new MinionSlotSourceEntry(0, false, "基础栏位", 1));
+
+            for (int i = 0; i < snapshot.Buffs.Count; i++)
+            {
+                ActiveBuffObservation buff = snapshot.Buffs[i];
+                if (buff == null || buff.BuffType <= 0) continue;
+                SourceBonusDefinition def;
+                if (WeaponStatsCatalog.TryGetBuffBonus(buff.BuffType, out def) && def.MinionSlots > 0)
+                {
+                    res.SlotSources.Add(new MinionSlotSourceEntry(buff.BuffType, true, buff.Name, def.MinionSlots));
+                    accountedSlots += def.MinionSlots;
+                }
+            }
+
+            int headId = 0;
+            for (int i = 0; i < snapshot.Armor.Count; i++)
+            {
+                EquipmentItemObservation piece = snapshot.Armor[i];
+                if (piece == null || piece.ItemType <= 0) continue;
+                if (piece.Slot == 0) headId = piece.ItemType;
+                SourceBonusDefinition def = piece.ProbedBonus;
+                if (def == null) WeaponStatsCatalog.TryGetArmorBonus(piece.ItemType, out def);
+                if (def != null && def.MinionSlots > 0)
+                {
+                    res.SlotSources.Add(new MinionSlotSourceEntry(piece.ItemType, false, piece.Name, def.MinionSlots));
+                    accountedSlots += def.MinionSlots;
+                }
+            }
+
+            if (snapshot.ProbedArmorSetBonus != null && snapshot.ProbedArmorSetBonus.MinionSlots > 0)
+            {
+                string setName = string.IsNullOrEmpty(snapshot.ProbedArmorSetName) ? "套装奖励" : snapshot.ProbedArmorSetName;
+                res.SlotSources.Add(new MinionSlotSourceEntry(headId, false, setName, snapshot.ProbedArmorSetBonus.MinionSlots));
+                accountedSlots += snapshot.ProbedArmorSetBonus.MinionSlots;
+            }
+
+            var seenAcc = new HashSet<int>();
+            for (int i = 0; i < snapshot.Accessories.Count; i++)
+            {
+                EquipmentItemObservation acc = snapshot.Accessories[i];
+                if (acc == null || acc.ItemType <= 0 || !seenAcc.Add(acc.ItemType)) continue;
+                SourceBonusDefinition def = acc.ProbedBonus;
+                if (def == null) WeaponStatsCatalog.TryGetAccessoryBonus(acc.ItemType, out def);
+                if (def != null && def.MinionSlots > 0)
+                {
+                    res.SlotSources.Add(new MinionSlotSourceEntry(acc.ItemType, false, acc.Name, def.MinionSlots));
+                    accountedSlots += def.MinionSlots;
+                }
+            }
+
+            int remainingSlots = res.MaxMinions - accountedSlots;
+            if (remainingSlots > 0)
+            {
+                res.SlotSources.Add(new MinionSlotSourceEntry(0, false, "其他栏位增益", remainingSlots));
+            }
+
+            for (int i = 0; i < snapshot.ActiveMinions.Count; i++)
+            {
+                res.ActiveMinions.Add(snapshot.ActiveMinions[i]);
+            }
+
+            return res;
         }
 
         private static void CollectSources(
