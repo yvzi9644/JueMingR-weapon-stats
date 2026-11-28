@@ -17,13 +17,6 @@ namespace JueMingR.ArchitectureTests
 
         private static void CheckTerraBladeScreenshotScenario(List<string> failures)
         {
-            // Mirrors the user's reference screenshot:
-            // Terra Blade (757) · Legendary (81), Melee, 0.75 attack speed coefficient
-            // Accessories: Mechanical Glove (938), Fire Gauntlet (1343), Warrior Emblem (490),
-            //              Avenger Emblem (935), Celestial Shell (3110)
-            // Accessory prefixes: 3x Menacing (72), 2x Violent (80)
-            // Armor: Beetle Helmet (2199), Beetle Scale Mail (2200), Beetle Leggings (2202)
-            // Buffs: Exquisitely Stuffed (207), Wrath (117), Rage (115), Tipsy (25), Werewolf (28)
             var snapshot = new WeaponObservationSnapshot
             {
                 HasWeapon = true,
@@ -115,7 +108,6 @@ namespace JueMingR.ArchitectureTests
                 LiveCumulativeSpeedMultiplier = 1.24f,
                 LiveTotalCritPercent = 4
             };
-            // Melee-only glove should NOT appear for a ranged weapon; Avenger Emblem (all damage) SHOULD appear.
             snapshot.Accessories.Add(new EquipmentItemObservation(3, 938, 0, "机械手套", string.Empty));
             snapshot.Accessories.Add(new EquipmentItemObservation(4, 935, 0, "复仇者徽章", string.Empty));
 
@@ -151,15 +143,19 @@ namespace JueMingR.ArchitectureTests
         private static void CheckPreferenceCodecRoundTrip(List<string> failures)
         {
             var codec = new WeaponStatsPreferenceCodec();
-            var original = new WeaponStatsPreferences(true, true, false, true, 125, 85);
+            var original = new WeaponStatsPreferences(true, true, false, true, 125, 85, true, 3, "0:3,1:1,2:2", false);
             byte[] encoded = codec.Encode(original);
             WeaponStatsPreferences decoded = codec.Decode(encoded);
             Require(failures, original.Equals(decoded), "WeaponStatsPreferenceCodec round-trip mismatch.");
             Require(failures, decoded.UiScaleXPercent == 125 && decoded.UiScaleYPercent == 85, "Independent X/Y scale round-trip mismatch.");
+            Require(failures, decoded.WhipSwitchEnabled && decoded.WhipCycle == "0:3,1:1,2:2" && !decoded.WhipReturnToFirst, "Custom whip cycle round-trip mismatch.");
+
+            List<WhipCycleStep> parsed = WhipCycleCodec.Parse(decoded.WhipCycle);
+            Require(failures, parsed.Count == 3 && parsed[0].Slot == 0 && parsed[0].Hits == 3 && parsed[2].Slot == 2 && parsed[2].Hits == 2, "WhipCycleCodec.Parse mismatch.");
 
             WeaponStatsPreferences legacyDecoded = codec.Decode(
                 System.Text.Encoding.UTF8.GetBytes("{\"format\":\"JueMingR.WeaponStats\",\"version\":1,\"enabled\":true,\"collapsed\":false,\"sourcesExpanded\":true,\"showSummonSection\":true,\"uiScalePercent\":110}"));
-            Require(failures, legacyDecoded.UiScaleXPercent == 110 && legacyDecoded.UiScaleYPercent == 110, "Legacy uiScalePercent migration mismatch.");
+            Require(failures, legacyDecoded.UiScaleXPercent == 110 && legacyDecoded.UiScaleYPercent == 110 && !legacyDecoded.WhipSwitchEnabled && legacyDecoded.WhipCycle == string.Empty && legacyDecoded.WhipReturnToFirst, "Legacy migration mismatch.");
 
             bool threw = false;
             try

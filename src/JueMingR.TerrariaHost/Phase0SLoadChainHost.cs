@@ -779,7 +779,7 @@ namespace JueMingR.TerrariaHost
                 var weaponStats = postfixContext?.WeaponStats;
                 if (weaponStats != null)
                 {
-                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); }
+                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); weaponStats.WhipConfigPanel.Draw(Terraria.Main.spriteBatch); }
                     catch { weaponStats.DisplayFailed(); }
                 }
             }

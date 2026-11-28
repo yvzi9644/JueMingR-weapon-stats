@@ -14,11 +14,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
         bool CanConfigure { get; }
         bool Enabled { get; }
         void SetEnabled(bool enabled);
+        bool WhipSwitchEnabled { get; }
+        void SetWhipSwitchEnabled(bool enabled);
+        void OpenWhipConfig();
         string UnavailableReason { get; }
     }
 
-    // Session-scoped host owner for the Weapon Stats & Attack-Speed Threshold HUD.
-    // Persists user toggle/collapse preferences and window position independently.
+    // Session-scoped host owner for the Weapon Stats & Attack-Speed Threshold HUD
+    // and the companion Auto Whip Switcher.
     internal sealed class HostWeaponStats : IWeaponStatsControls, IRuntimeFeature
     {
         private readonly PreferenceDocument<WeaponStatsPreferences> preferences;
@@ -32,6 +35,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private bool hudFailed;
 
         internal readonly WeaponStatsHud Hud;
+        internal readonly WhipAutoSwitcher WhipSwitcher = new WhipAutoSwitcher();
+        internal readonly WhipSwitchConfigPanel WhipConfigPanel;
         internal WeaponStatsViewModel CurrentViewModel { get; private set; }
 
         internal HostWeaponStats(string gameDirectory)
@@ -46,6 +51,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 new UiPreferenceCodec(),
                 null);
             Hud = new WeaponStatsHud(this);
+            WhipConfigPanel = new WhipSwitchConfigPanel(this);
             AppDomain.CurrentDomain.ProcessExit += OnExit;
         }
 
@@ -57,6 +63,26 @@ namespace JueMingR.TerrariaHost.WeaponStats
         public bool Enabled
         {
             get { return Preferences.Value.Enabled; }
+        }
+
+        public bool WhipSwitchEnabled
+        {
+            get { return Preferences.Value.WhipSwitchEnabled; }
+        }
+
+        internal int WhipSwitchEveryHits
+        {
+            get { return Preferences.Value.WhipSwitchEveryHits; }
+        }
+
+        internal string WhipCycle
+        {
+            get { return Preferences.Value.WhipCycle; }
+        }
+
+        internal bool WhipReturnToFirst
+        {
+            get { return Preferences.Value.WhipReturnToFirst; }
         }
 
         public bool CanConfigure
@@ -118,6 +144,35 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
         }
 
+        public void SetWhipSwitchEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWhipSwitchEnabled(enabled));
+            if (!enabled)
+            {
+                WhipSwitcher.Reset();
+            }
+        }
+
+        internal void SetWhipCycle(string cycle)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWhipCycle(cycle));
+            WhipSwitcher.Reset();
+        }
+
+        internal void SetWhipReturnToFirst(bool value)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWhipReturnToFirst(value));
+        }
+
+        public void OpenWhipConfig()
+        {
+            if (!CanConfigure) return;
+            WhipConfigPanel.Open();
+        }
+
         internal void ToggleCollapsed()
         {
             if (!CanConfigure) return;
@@ -162,6 +217,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             tracker.Clear();
             CurrentViewModel = null;
             Hud.Clear();
+            WhipSwitcher.Reset();
+            WhipConfigPanel.Close();
             if (Enabled) tracker.EnsureHook();
         }
 
@@ -173,6 +230,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             tracker.Clear();
             CurrentViewModel = null;
             Hud.Clear();
+            WhipSwitcher.Reset();
+            WhipConfigPanel.Close();
         }
 
         public void Update(ulong tick)
@@ -205,7 +264,6 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     CurrentViewModel = null;
                 }
             }
-
         }
 
         public void FailClosed()
@@ -216,6 +274,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             tracker.Clear();
             CurrentViewModel = null;
             Hud.Clear();
+            WhipSwitcher.Reset();
+            WhipConfigPanel.Close();
         }
 
         internal void DisplayFailed()
