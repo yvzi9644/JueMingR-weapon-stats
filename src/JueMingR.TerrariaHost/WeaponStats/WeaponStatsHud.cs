@@ -34,7 +34,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const float RowHeight = 20f;
         private const float SectionHeaderHeight = 22f;
         private const float TextScale = 0.78f;
-        private const float SmallScale = 0.72f;
+        private const float SmallScale = 0.76f;
         private const float ScreenMargin = 4f;
 
         private static readonly Color WindowTint = new Color(235, 235, 235);
@@ -50,7 +50,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static readonly Color ValueGreen = Color.LightGreen;
         private static readonly Color ValueCyan = Color.LightSkyBlue;
         private static readonly Color ValueGold = Color.Gold;
-        private static readonly Color ValueOrange = Color.IndianRed;
+        private static readonly Color ValueOrange = new Color(255, 115, 115);
 
         private readonly HostWeaponStats host;
         private readonly Dictionary<int, Texture2D> itemIconCache = new Dictionary<int, Texture2D>();
@@ -683,32 +683,42 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             DrawText(batch, font, entry.DisplayName, nameX, y, ValueWhite, scale);
 
-            var parts = new List<string>(3);
+            var partTexts = new List<string>(3);
+            var partColors = new List<Color>(3);
             if (Math.Abs(entry.DamageBonus) > 0.0005f)
             {
                 if (entry.IsMultiplicative)
                 {
                     float factor = entry.MultiplicativeFactor > 1.001f ? entry.MultiplicativeFactor : 1.10f;
-                    parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} ×{1:0.00} ({2})", entry.DamageLabel, factor, FormatSignedPercent(entry.DamageBonus * 100f, 1)));
+                    partTexts.Add(string.Format(CultureInfo.InvariantCulture, "{0} ×{1:0.00} ({2})", entry.DamageLabel, factor, FormatSignedPercent(entry.DamageBonus * 100f, 1)));
                 }
                 else
                 {
-                    parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1}", entry.DamageLabel, FormatSignedPercent(entry.DamageBonus * 100f, 1)));
+                    partTexts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1}", entry.DamageLabel, FormatSignedPercent(entry.DamageBonus * 100f, 1)));
                 }
+                partColors.Add(entry.DamageBonus >= 0f ? ValueGreen : ValueOrange);
             }
             if (Math.Abs(entry.SpeedBonus) > 0.0005f)
             {
-                parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1}", entry.SpeedLabel, FormatSignedPercent(entry.SpeedBonus * 100f, 1)));
+                partTexts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1}", entry.SpeedLabel, FormatSignedPercent(entry.SpeedBonus * 100f, 1)));
+                partColors.Add(entry.SpeedBonus >= 0f ? ValueGreen : ValueOrange);
             }
             if (Math.Abs(entry.CritBonus) > 0.05f)
             {
-                parts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1}", entry.CritLabel, FormatSignedPercent(entry.CritBonus, 1)));
+                partTexts.Add(string.Format(CultureInfo.InvariantCulture, "{0} {1}", entry.CritLabel, FormatSignedPercent(entry.CritBonus, 1)));
+                partColors.Add(entry.CritBonus >= 0f ? ValueGreen : ValueOrange);
             }
 
-            if (parts.Count > 0)
+            if (partTexts.Count > 0)
             {
-                string summary = string.Join("   ", parts.ToArray());
-                DrawRightText(batch, font, summary, panelX + panelW - padX, y, ValueWhite, scale);
+                float rightCursor = panelX + panelW - padX;
+                float gap = font.MeasureString("   ").X * scale;
+                for (int i = partTexts.Count - 1; i >= 0; i--)
+                {
+                    string seg = partTexts[i];
+                    DrawRightText(batch, font, seg, rightCursor, y, partColors[i], scale);
+                    rightCursor -= font.MeasureString(seg).X * scale + gap;
+                }
             }
         }
 
@@ -766,6 +776,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static void DrawText(SpriteBatch batch, DynamicSpriteFont font, string text, float x, float y, Color color, float scale)
         {
             if (string.IsNullOrEmpty(text)) return;
+            if (scale < 0.75f)
+            {
+                // At small scales / low resolutions, 4-way 2px borders swallow '+' strokes.
+                // Use a crisp 1px drop-shadow so '+'/'-' and CJK glyphs remain sharp.
+                batch.DrawString(font, text, new Vector2(x + 1f, y + 1f), Color.Black * 0.85f, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                batch.DrawString(font, text, new Vector2(x, y), color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                return;
+            }
             Utils.DrawBorderStringFourWay(batch, font, text, x, y, color, Color.Black, Vector2.Zero, scale);
         }
 
@@ -773,7 +791,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             if (string.IsNullOrEmpty(text)) return;
             Vector2 size = font.MeasureString(text) * scale;
-            Utils.DrawBorderStringFourWay(batch, font, text, rightX - size.X, y, color, Color.Black, Vector2.Zero, scale);
+            DrawText(batch, font, text, rightX - size.X, y, color, scale);
         }
 
         private static void DrawDivider(SpriteBatch batch, Texture2D pixel, float x, float y, float width, float sx)
@@ -786,8 +804,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static string FormatSignedPercent(float value, int decimals)
         {
             string format = decimals == 1 ? "0.0" : "0";
-            string sign = value >= 0f ? "+" : string.Empty;
-            return sign + value.ToString(format, CultureInfo.InvariantCulture) + "%";
+            string sign = value >= 0f ? "+ " : "- ";
+            return sign + Math.Abs(value).ToString(format, CultureInfo.InvariantCulture) + "%";
         }
 
         private static Vector2 ScreenSize()

@@ -693,7 +693,8 @@ namespace JueMingR.Features.WeaponStats
                 }
                 else if (snapshot.ShroomiteStealthFactor > 0.01f)
                 {
-                    float sDmg = snapshot.ShroomiteStealthFactor * 0.60f;
+                    // Terraria 1.4.5.7+ / 1.4.6.1 reduced Shroomite Stealth max ranged damage bonus from 60% to 50%.
+                    float sDmg = snapshot.ShroomiteStealthFactor * 0.50f;
                     float sCrit = (float)Math.Floor(snapshot.ShroomiteStealthFactor * 10f);
                     if (sDmg > 0.005f || sCrit >= 1f)
                     {
