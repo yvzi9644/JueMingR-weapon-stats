@@ -103,14 +103,29 @@ namespace JueMingR.Features.Blueprint
         }
         public long Revision { get; }
         public string TargetVersion { get; }
-        public static bool SupportsVersion(string version) => version == "1.4.5.8" || version == "1.4.6.0" || version == "1.4.6.1";
+        // Only these checked capture layouts may be read forward. In .2 the
+        // original tile/wall IDs, object frames and placement producers used by
+        // the .1 decoder are unchanged. A known layout is not an action permit:
+        // each target still needs current native geometry and world proof.
+        private static int VersionOrder(string version)
+        {
+            switch (version)
+            {
+                case "1.4.5.8": return 1;
+                case "1.4.6.0": return 2;
+                case "1.4.6.1": return 3;
+                case "1.4.6.2": return 4;
+                default: return 0;
+            }
+        }
+        public static bool SupportsVersion(string version) => VersionOrder(version) != 0;
         public static bool CanReadVersion(string captured, string current)
         {
-            // The admitted versions share the original IDs and frame metadata.
-            // Older captures retain their identity and are qualified
-            // against the current catalog before any native action.
-            return SupportsVersion(current) && (captured == current || captured == "1.4.5.8" ||
-                captured == "1.4.6.0" && current == "1.4.6.1");
+            int target = VersionOrder(current);
+            if (target == 0) return false;
+            if (captured == current) return true;
+            int source = VersionOrder(captured);
+            return source != 0 && source < target;
         }
         public bool CanReadVersion(string captured) => CanReadVersion(captured, TargetVersion);
         public BlueprintProducerCoverage Coverage { get; }

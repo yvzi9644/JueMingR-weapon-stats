@@ -410,13 +410,19 @@ namespace NativeWorldTextProbe
             var actor = Call(host, "Owned", first);
             var state = Get(Get(actor, "FishingLine"), "Storage");
             var sources = (IList)Get(state, "Queued");
-            first.inventory[14].SetDefaults(ItemID.Bass);
+            first.inventory[14] = new Item(ItemID.Bass) { stack = 3 };
+            first.inventory[16] = new Item(ItemID.Bass) { stack = 2 };
             DefineBite(bobber, ItemID.Bass);
             for (int i = 0; i < 180 && sources.Count == 0; i++) Step(context, input, first, second);
-            Require(sources.Count == 1, "a second actual native grant queues precisely one unprotected main inventory source");
-            object source = sources[0];
-            int slot = (int)Get(source, "Slot");
+            Require(sources.Count == 2, "a second real native grant queues two non-favorite sources, not the favorited fish");
+            var offered = sources.Cast<object>().ToArray();
+            int slot = (int)Get(offered[0], "Slot"), otherSlot = (int)Get(offered[1], "Slot");
             var original = first.inventory[slot];
+            var otherOriginal = first.inventory[otherSlot];
+            int originalStack = original.stack, otherStack = otherOriginal.stack;
+            ulong mask = (1UL << slot) | (1UL << otherSlot);
+            var profiles = Get(host, "profiles");
+            CompanionProfile ActorRevision() => (CompanionProfile)Get(actor, "Profile");
             var hostType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
             var wire = new List<byte[]>();
             var snapshot = Main.clientPlayer;
@@ -435,7 +441,7 @@ namespace NativeWorldTextProbe
                 try
                 {
                     Set(actor, "Connection", connection);
-                    Set(actor, "NetworkSlotIds", new[] { PlayerItemSlotID.Inventory0 + slot });
+                    Set(actor, "NetworkSlotIds", new[] { PlayerItemSlotID.Inventory0 + slot, PlayerItemSlotID.Inventory0 + otherSlot });
                     // Original NetMessage only publishes through a connected
                     // primary client. The connected fixture never does real I/O;
                     // the actor relay below must receive the original frames.
@@ -445,34 +451,97 @@ namespace NativeWorldTextProbe
                     Main.sectionManager.SetAllSectionsLoaded();
                     Main.netMode = 1;
                     Call(host, "AdvanceFishStorage", actor);
-                    Require(wire.Select(x => x[2]).SequenceEqual(new byte[] { 5, 85 }) && first.inventoryChestStack[slot] &&
-                        primary.Packets.Count == 0,
-                        "native quick-stack sends one locked real source frame then 85 specifically on the actor relay: " +
-                        "wire=" + String.Join(",", wire.Select(x => x[2])) + " lock=" + first.inventoryChestStack[slot] +
-                        " primary=" + primary.Packets.Count + " pending=" + (GetOptional(state, "Pending") != null));
-                    Require((ulong)Call(host, "FishingDepositEvidence", actor) == (1UL << slot) &&
-                        ReferenceEquals(first.inventory[slot], original), "an unresolved slot remains original marked archive evidence while awaiting receipt");
-                    Set(actor, "TerminalFailure", priorFailure);
+                    var firstPrepared = ActorRevision();
+                    Require(wire.Count == 0 && firstPrepared.FishingDepositUnconfirmedSlots == mask &&
+                        first.inventoryChestStack[slot] && first.inventoryChestStack[otherSlot] &&
+                        !(bool)Call(host, "HasUnconfirmedStorage", firstPrepared.Id),
+                        "staging reserves only the two real slots before any 5/85 and is not yet an offline uncertainty");
+                    Call(connection, "ReceiveRelay", Reply(first.whoAmI, slot));
+                    Call(host, "PumpConnection", actor);
+                    Require(ReferenceEquals(first.inventory[slot], original), "even an otherwise matching reply cannot clear an unsent reservation");
+                    // Newer archive receipts must not let an older staged transfer send.
+                    Call(host, "CaptureActorState", actor, null, null);
+                    var replacementRevision = ActorRevision();
+                    NativeCompanionCraftWireChecks.WaitForArchive(profiles, replacementRevision);
+                    Call(host, "AdvanceFishStorage", actor);
+                    Call(host, "PumpConnection", actor);
+                    Require(wire.Count == 0 && ActorRevision().FishingDepositUnconfirmedSlots == 0 &&
+                        !first.inventoryChestStack[slot] && !first.inventoryChestStack[otherSlot] &&
+                        ReferenceEquals(first.inventory[slot], original) && ReferenceEquals(first.inventory[otherSlot], otherOriginal),
+                        "a superseded candidate is proven unsent; its old receipt never unlocks a send or changes real stock");
+
+                    // Re-offer the same intact stock as a separate catch opportunity.
+                    foreach (var source in offered) sources.Add(source);
+                    Call(host, "AdvanceFishStorage", actor);
+                    var prepared = ActorRevision();
+                    NativeCompanionCraftWireChecks.WaitForArchive(profiles, prepared);
+                    Call(host, "AdvanceFishStorage", actor);
+                    Require(wire.Select(x => x[2]).SequenceEqual(new byte[] { 5, 5, 85 }) && first.inventoryChestStack[slot] &&
+                        first.inventoryChestStack[otherSlot] && primary.Packets.Count == 0 &&
+                        (ulong)Call(host, "FishingDepositEvidence", actor) == mask,
+                        "native quick-stack sends two exact source frames then 85 on the actor relay only after durable isolation");
+                    NativeCompanionCraftWireChecks.VerifyArchiveReopen(profiles, prepared, reopened => Require(
+                        reopened.inventory[slot].stack == originalStack && reopened.inventory[otherSlot].stack == otherStack,
+                        "reopening after the world send preserves the real, now quarantined source bytes"), checkBackup: true);
+
+                    byte[] correctFirst = Reply(first.whoAmI, slot, ItemID.Bass, originalStack - 1);
                     byte[] wrong = Reply(second.whoAmI, slot);
                     Call(connection, "ReceiveRelay", wrong);
                     Call(host, "PumpConnection", actor);
+                    using (var wrongConnection = (IDisposable)Activator.CreateInstance(hostType, BindingFlags.Instance | BindingFlags.NonPublic,
+                        null, new object[] { (Action<byte[]>)(_ => { }), (Action)(() => { }) }, null))
+                    {
+                        Set(actor, "Connection", wrongConnection);
+                        try
+                        {
+                            Call(wrongConnection, "ReceiveRelay", correctFirst);
+                            Call(host, "PumpConnection", actor);
+                        }
+                        finally { Set(actor, "Connection", connection); }
+                    }
                     Require(ReferenceEquals(first.inventory[slot], original) && first.inventoryChestStack[slot],
-                        "a different actor's inventory frame cannot settle the in-flight source");
+                        "wrong player or replacement connection cannot settle even an exact slot and quantity");
                     int beforeCount = first.inventory.Where(x => x.type == ItemID.Bass).Sum(x => x.stack);
-                    int sourceStack = original.stack;
-                    var additional = new Item();
-                    additional.SetDefaults(ItemID.Bass);
-                    Require(first.GetItem(additional, GetItemSettings.PickupItemFromWorld).IsAir &&
-                        original.stack == sourceStack &&
+                    Require(first.GetItem(new Item(ItemID.Bass), GetItemSettings.PickupItemFromWorld).IsAir &&
+                        original.stack == originalStack && otherOriginal.stack == otherStack &&
                         first.inventory.Where(x => x.type == ItemID.Bass).Sum(x => x.stack) == beforeCount + 1,
-                        "the actual native pickup fills another real slot while the original same-type source awaits confirmation");
-                    Call(connection, "ReceiveRelay", Reply(first.whoAmI, slot));
+                        "the original occupied pickup scanner cannot merge into either held fish source");
+
+                    Call(connection, "ReceiveRelay", correctFirst);
                     Call(host, "PumpConnection", actor);
-                    Require(first.inventory[slot].IsAir && !first.inventoryChestStack[slot] &&
-                        GetOptional(state, "Pending") == null && ReferenceEquals(Main.clientPlayer, snapshot) &&
-                        (ulong)Call(host, "FishingDepositEvidence", actor) == 0,
-                        "native case 5 applies the exact actor receipt, unlocks the slot and excludes it from unresolved archive evidence");
-                    Console.WriteLine("PASS AI storage relay: real native 5/85, wrong actor isolation, original id5 consumer and unresolved-slot evidence before receipt.");
+                    var partial = ActorRevision();
+                    var confirmed = first.inventory[slot];
+                    Call(connection, "ReceiveRelay", correctFirst);
+                    Call(host, "PumpConnection", actor);
+                    Call(host, "AdvanceFishStorage", actor);
+                    Require(confirmed.stack == originalStack - 1 && ReferenceEquals(first.inventory[slot], confirmed) &&
+                        ReferenceEquals(first.inventory[otherSlot], otherOriginal) && !first.inventoryChestStack[slot] && first.inventoryChestStack[otherSlot] &&
+                        partial.FishingDepositUnconfirmedSlots == 1UL << otherSlot &&
+                        (ulong)Call(host, "FishingDepositEvidence", actor) == 1UL << otherSlot && wire.Count == 3,
+                        "a partial native reply clears only its slot, including after a duplicate and another update");
+                    NativeCompanionCraftWireChecks.WaitForArchive(profiles, partial);
+                    NativeCompanionCraftWireChecks.VerifyArchiveReopen(profiles, partial, reopened => Require(
+                        reopened.inventory[slot].stack == originalStack - 1 && reopened.inventory[otherSlot].stack == otherStack,
+                        "the isolated archive restores the confirmed remainder plus only the other quarantine"));
+
+                    NativeCompanionCraftWireChecks.QueueOrdinaryFrames(connection, 96);
+                    Call(connection, "ReceiveRelay", Reply(first.whoAmI, otherSlot));
+                    Call(connection, "Disconnect", "测试已接收鱼获回执后的断线");
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "Update", 0UL);
+                    Require(!(bool)Get(actor, "Closing") && (bool)Call(host, "FishDepositCanStillReply", actor) &&
+                        ReferenceEquals(first.inventory[otherSlot], otherOriginal) && first.inventoryChestStack[otherSlot],
+                        "after normal Update at EOF an already received fish reply beyond frame 96 still owns its original slot");
+                    // Exercise the next real bounded receiver directly so this
+                    // shared fishing fixture can continue with the same body.
+                    // CraftWire exercises both outer Update calls and detach.
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpConnection", actor);
+                    Require((bool)Get(connection, "FinishedAndDrained") && first.inventory[otherSlot].IsAir && !first.inventoryChestStack[otherSlot] &&
+                        ActorRevision().FishingDepositUnconfirmedSlots == 0 && GetOptional(state, "Pending") == null &&
+                        ReferenceEquals(Main.clientPlayer, snapshot) && (ulong)Call(host, "FishingDepositEvidence", actor) == 0,
+                        "original case 5 settles the last exact source without mutating the human snapshot");
+                    Console.WriteLine("PASS AI storage relay: exact pre-send archive, wrong revision/player/connection, partial and duplicate native id5, protected backup reopen.");
                 }
                 finally
                 {
@@ -548,7 +617,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static byte[] Reply(int player, int slot)
+        private static byte[] Reply(int player, int slot, int type = 0, int stack = 0)
         {
             // Deterministic isolated server receiver input. The live product
             // submit is original, and the client GetData owns the mutation.
@@ -557,6 +626,8 @@ namespace NativeWorldTextProbe
             packet[2] = 5;
             packet[3] = (byte)player;
             Buffer.BlockCopy(BitConverter.GetBytes((short)(PlayerItemSlotID.Inventory0 + slot)), 0, packet, 4, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes((short)stack), 0, packet, 6, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes((short)type), 0, packet, 9, 2);
             return packet;
         }
 

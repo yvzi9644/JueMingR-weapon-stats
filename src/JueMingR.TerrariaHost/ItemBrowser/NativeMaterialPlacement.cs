@@ -12,6 +12,10 @@ namespace JueMingR.TerrariaHost.ItemBrowser
 {
     internal sealed partial class NativeItemCatalog
     {
+        // The running assembly owns this identity, not the compiler baseline.
+        // A companion can check it before opening a raw work page, without
+        // waiting for the host's incremental placement catalog publication.
+        internal static readonly string PlacementTargetVersion = typeof(Main).Assembly.GetName().Version.ToString();
         private readonly List<BlueprintPlacementRule> materialRules = new List<BlueprintPlacementRule>();
         private readonly List<BlueprintPlacementDeclaration> materialDeclarations = new List<BlueprintPlacementDeclaration>();
         private readonly Dictionary<int, BlueprintPlacementDescriptor> materialWalls = new Dictionary<int, BlueprintPlacementDescriptor>();
@@ -47,7 +51,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             var wallDomains = MaterialSpecialDomains(typeof(WallID.Sets.Conversion));
             tileDomains.Add(127); // Ice Rod projectile, not createTile.
             tileDomains.Add(51);  // Original projectile 1054 and other web writers.
-            string targetVersion = typeof(Main).Assembly.GetName().Version.ToString();
+            string targetVersion = PlacementTargetVersion;
             bool version = BlueprintPlacementCatalog.SupportsVersion(targetVersion);
             var coverage = new BlueprintProducerCoverage(materialTileSourceComplete && version, materialWallSourceComplete && version,
                 materialAbiValid && version, tileDomains, wallDomains, "Terraria " + targetVersion + "; canonical createTile/createWall + tileWand + FlexibleTileWand options; special conversion/projectile domains retained unknown",

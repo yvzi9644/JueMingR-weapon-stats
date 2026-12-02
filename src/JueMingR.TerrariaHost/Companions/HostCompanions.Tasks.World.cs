@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.Blueprint;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
@@ -16,6 +17,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal TaskExecution Execution;
             internal Action<CompanionTaskOutcome> Completed;
+            internal Action ContinueBlueprint;
+            internal bool BlueprintLocalEffect, NeedsDebit;
             internal Point Point;
             internal string Operation;
             internal TileFact Before;
@@ -33,6 +36,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal uint CritterDeadline;
             internal bool CritterContact;
             internal Func<bool> ObjectReady, ObjectPlaced;
+            internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
             internal uint NativeAt, RetryAt, NextPickupCheck;
             internal bool Pressed, Submitted, SentToWorld, TileEcho, Cancelled;
         }
@@ -77,6 +81,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal int ExpectedPaint, ExpectedCoating, Facing;
             internal uint? Started;
             internal Func<bool> ObjectReady, ObjectPlaced;
+            internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
         }
 
         internal readonly struct TargetTile
@@ -263,6 +268,7 @@ namespace JueMingR.TerrariaHost.Companions
                 AuxiliarySlot = auxiliary, Auxiliary = auxiliary >= 0 ? actor.Body.inventory[auxiliary] : null,
                 AuxiliaryStack = auxiliary >= 0 ? actor.Body.inventory[auxiliary].stack : 0,
                 Facing = work.Facing, ObjectReady = work.ObjectReady, ObjectPlaced = work.ObjectPlaced,
+                BlueprintPrediction = work.BlueprintPrediction, NeedsDebit = item?.consumable==true || auxiliary>=0,
                 ProductType = productType, ProductBefore = productType > 0 ? CountTaskInventory(actor,productType) : 0
             };
             actor.TaskWorldHand = work.Hand;
@@ -428,6 +434,10 @@ namespace JueMingR.TerrariaHost.Companions
         private void ReleaseWorldHand(Actor actor, TaskWorldHand hand)
         {
             if (!ReferenceEquals(actor.TaskWorldHand,hand)) return;
+            // A timed-out/recalled hand relinquishes input, not an optimistic
+            // world value. The Blueprint owner retains affected layers.
+            if (hand.BlueprintPrediction is HostBlueprint.TaskBuildPrediction blueprint)
+                blueprint.Owner.EndTaskBuildNative(blueprint);
             actor.TaskWorldHand = null;
             if (hand.Previous >= 0 && actor.Body.selectedItem == hand.Slot)
                 actor.Body.selectedItemState.Select(hand.Previous);
@@ -522,6 +532,12 @@ namespace JueMingR.TerrariaHost.Companions
                 actor.Body.controlUseItem = false;
                 return false;
             }
+            if (hand.BlueprintPrediction is HostBlueprint.TaskBuildPrediction blueprint &&
+                !blueprint.Owner.BeginTaskBuildNative(blueprint,hand.Execution.AttemptId))
+            {
+                actor.Body.controlUseItem=false;
+                return false;
+            }
             point = hand.Critter?.Center ?? new Vector2(hand.Point.X * 16f + 8f,hand.Point.Y * 16f + 8f);
             if (hand.Critter != null) hand.Facing = point.X < actor.Body.Center.X ? -1 : 1;
             if (hand.Facing != 0 && actor.Body.direction != hand.Facing) actor.Body.ChangeDir(hand.Facing);
@@ -574,8 +590,27 @@ namespace JueMingR.TerrariaHost.Companions
                 case 48: case 59: case 63: case 64: case 79: offset = 3; break;
                 default: return;
             }
-            if (BitConverter.ToInt16(packet,offset) == hand.Point.X && BitConverter.ToInt16(packet,offset+2) == hand.Point.Y)
-                hand.SentToWorld = true;
+            if (packet.Length>=offset+4 && BitConverter.ToInt16(packet,offset) == hand.Point.X &&
+                BitConverter.ToInt16(packet,offset+2) == hand.Point.Y &&
+                (hand.BlueprintPrediction==null || BlueprintWorldSend(hand,packet))) hand.SentToWorld = true;
+        }
+
+        private static bool BlueprintWorldSend(TaskWorldHand hand,byte[] packet)
+        {
+            int kind=packet[2],edit=kind==17?packet[3]:-1;
+            switch(hand.Operation)
+            {
+                case "place_tile": return kind==79 && packet.Length>=14 && BitConverter.ToInt16(packet,7)==hand.CreatedTile ||
+                    edit==1 && packet.Length>=11 && BitConverter.ToInt16(packet,8)==hand.CreatedTile;
+                case "place_wall": return edit==3 && packet.Length>=11 && BitConverter.ToInt16(packet,8)==hand.CreatedWall;
+                case "hammer": return edit==7 || edit==14 || edit==23;
+                case "place_wire": return edit==5 || edit==10 || edit==12 || edit==16;
+                case "place_actuator": return edit==8;
+                case "actuate": return edit==19;
+                case "paint_tile": case "coat_tile": case "scrape_tile": return kind==63;
+                case "paint_wall": case "coat_wall": case "scrape_wall": return kind==64;
+                default: return false;
+            }
         }
 
         private void AfterWorldTaskHand(Actor actor)
@@ -583,6 +618,9 @@ namespace JueMingR.TerrariaHost.Companions
             var hand = actor.TaskWorldHand;
             if (hand == null) return;
             if (hand.Critter != null) { AfterCritterTaskHand(actor,hand); return; }
+            var blueprint=hand.BlueprintPrediction;
+            bool blueprintNativeTail=blueprint?.Before!=null;
+            blueprint?.Owner.EndTaskBuildNative(blueprint);
             bool known = CompanionNativeContact.Loaded(hand.Point.X,hand.Point.Y);
             var actual = known ? new TileFact(Main.tile[hand.Point.X,hand.Point.Y]) : default(TileFact);
             bool changed = known && !WorldTargetCurrent(hand.Before,actual,hand.Operation);
@@ -590,12 +628,27 @@ namespace JueMingR.TerrariaHost.Companions
             bool debit = hand.Slot >= 0 && (remaining?.type != hand.Type || remaining.stack < hand.Stack) ||
                 hand.Auxiliary != null && (hand.Auxiliary.stack < hand.AuxiliaryStack ||
                 !ReferenceEquals(actor.Body.inventory[hand.AuxiliarySlot],hand.Auxiliary));
-            bool authoritative = Main.netMode != 1 || hand.TileEcho;
+            bool localEffect = hand.Submitted && changed && WorldEffectMatches(hand,actual) && hand.ObjectPlaced?.Invoke() != false;
+            if(blueprint!=null)
+            {
+                // Latch the real local effect before a later server image
+                // can replace it. Its only authority is to return the hand
+                // and continue the Blueprint cursor, never to sign success.
+                if(blueprintNativeTail)hand.BlueprintLocalEffect=hand.SentToWorld && localEffect && (!hand.NeedsDebit || debit);
+                bool deferPlacement=!hand.Submitted && blueprint.Owner.TaskBuildPlacementPending(blueprint);
+                if((hand.BlueprintLocalEffect || deferPlacement) && !hand.Cancelled && hand.ContinueBlueprint!=null && FreeHand(actor.Body) && !actor.Body.dead)
+                {
+                    ReleaseWorldHand(actor,hand);
+                    hand.ContinueBlueprint();
+                    return;
+                }
+            }
             int obtained = hand.TracksMiningDrop ? hand.PickedUpProduct : hand.ProductType == 0 ? 0 :
                 Math.Max(0,CountTaskInventory(actor,hand.ProductType) - hand.ProductBefore);
             CompanionTaskOutcome outcome = null;
-            bool actualEffect = hand.Submitted && changed && WorldEffectMatches(hand,actual) &&
-                hand.ObjectPlaced?.Invoke() != false && authoritative;
+            // The decoded image and shared Match settle a guest Blueprint
+            // separately. Never combine a 17/79 echo with a later local read.
+            bool actualEffect = blueprint==null && localEffect && (Main.netMode!=1 || hand.TileEcho);
             hand.EffectConfirmed |= actualEffect;
             if (actualEffect && hand.ProductType > 0 && obtained == 0 && !hand.Cancelled &&
                 actor.TaskWork?.Paused != true && actor.TaskTravel?.Temporary != true)

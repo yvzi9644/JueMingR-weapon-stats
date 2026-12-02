@@ -30,8 +30,10 @@ namespace NativeWorldTextProbe
         private static UIColoredSlider observedSlider;
         private static object observedSession;
         private static object heldDeletionKeys;
+        private static object heldCreationPublication;
         private static int sliderTraces;
         private static bool DelayDeletionKeys(object __instance) => !ReferenceEquals(heldDeletionKeys, __instance);
+        private static bool DelayCreationPublication(object __instance) => !ReferenceEquals(heldCreationPublication, __instance);
         private static void TraceSlider(UIColoredSlider __instance)
         {
             if(!ReferenceEquals(__instance,observedSlider)||sliderTraces++>=12)return;
@@ -151,9 +153,25 @@ namespace NativeWorldTextProbe
                 Click(Snap(creator,"Create",0),graphics);Require(Main.InGameUI.CurrentState is UIVirtualKeyboard,"actual empty-name Create enters native keyboard");
                 Step(Vector2.Zero,false,graphics);const string name="输入样本";Main.keyCount=name.Length;for(int i=0;i<name.Length;i++){Main.keyInt[i]=name[i];Main.keyString[i]=name[i].ToString();}
                 graphics.Render(()=>Main.InGameUI.Draw(Main.spriteBatch,new GameTime(clock,TimeSpan.FromMilliseconds(16))),Main.UIScaleMatrix);Require(((UIVirtualKeyboard)Main.InGameUI.CurrentState).Text==name,"original keyboard consumes controlled native Chinese text queue");
-                Click((UIElement)Get(Main.InGameUI.CurrentState,"_submitButton"),graphics);Require(Session(host)==null&&(bool)Get(window,"Visible"),"actual keyboard submit creates once and exits to management");
-                var id=(Guid)Get(host,"LastCreatedId");NativeQuickItemChecks.Until(()=>{Call(host,"Update",(ulong)Main.GameUpdateCount);return (bool)Call(archive,"IsSaved",id);});
+                var manager = Get(archive, "manager");
+                guard.Patch(AccessTools.Method(manager.GetType(), "Pump"), prefix: new HarmonyMethod(typeof(NativeCompanionNativeCreationChecks), nameof(DelayCreationPublication)));
+                Guid id;
+                bool ShowsSaving() => ((IEnumerable)Get(window, "labels")).Cast<object>().Any(label => (string)Get(label, "Text") == "正在保存新人物");
+                heldCreationPublication = manager;
+                try
+                {
+                    Click((UIElement)Get(Main.InGameUI.CurrentState,"_submitButton"),graphics);
+                    Require(Session(host)==null&&(bool)Get(window,"Visible"),"actual keyboard submit creates once and exits to management");
+                    id = (Guid)Get(host, "LastCreatedId");
+                    Call(window,"Prepare",Main.UIScaleMatrix,new Vector2(1366,900));
+                    Require(ShowsSaving() && !(bool)Call(archive, "IsSaved", id) &&
+                        !Controls(window).Any(control => ((string)Get(control, "Key")).StartsWith("actor-state/", StringComparison.Ordinal)),
+                        "the returning manager displays the first save and cannot join until the archive publishes it");
+                }
+                finally { heldCreationPublication = null; }
+                NativeQuickItemChecks.Until(()=>{Call(host,"Update",(ulong)Main.GameUpdateCount);return (bool)Call(archive,"IsSaved",id);});
                 var body=(Player)Call(host,"GetBody",id);graphics.LoadItemTextures(body.inventory.Where(v=>v!=null&&!v.IsAir).Select(v=>v.type));Call(window,"Prepare",Main.UIScaleMatrix,new Vector2(1366,900));
+                Require(!ShowsSaving(), "successful publication retires the creation-only status in the same manager");
                 NativeFrame(context,Vector2.Zero,false,new Microsoft.Xna.Framework.Input.Keys[0]);managerClick("actor-state");Require((bool)Call(host,"IsJoined",id)&&(string)Get(host,"Feedback")!="正在加入人物。","backpack embedded state joins and actual ready activation retires joining progress");
                 NativeCompanionFeedbackChecks.Run(host,id);managerClick("team:4");Require(((Player)Call(host,"GetBody",id)).team==4,"backpack native team glyph updates AI's real team");
                 NativeFrame(context,Vector2.Zero,false,new Microsoft.Xna.Framework.Input.Keys[0]);
@@ -332,8 +350,12 @@ namespace NativeWorldTextProbe
             Neutral();
             graphics.Image(Path.Combine(output, "companion-deletion-recreated-config.png"), () => Call(shell, "DrawLayer"),
                 Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
-            Require(!(bool)Get(shell, "Failed") && Controls(window).Count(c => GetOptional(c, "HotkeyId") != null) == 10,
-                "healthy F5 still opens the rebuilt character's real configuration and shortcut controls");
+            string bindingPrefix = "companions.profile." + original.OwnerId.ToString("N") + "." + replacement.ToString("N") + ".";
+            var expectedBindings = new HashSet<string>(new[] { "follow", "attack", "life", "mana", "buff", "growth",
+                "respawn", "nurse", "furniture", "auto-warp", "wormhole" }.Select(action => bindingPrefix + action), StringComparer.Ordinal);
+            var actualBindings = Controls(window).Select(control => GetOptional(control, "HotkeyId")).OfType<string>().ToArray();
+            Require(!(bool)Get(shell, "Failed") && actualBindings.Length == expectedBindings.Count && expectedBindings.SetEquals(actualBindings),
+                "re-entered F5 exposes the ten current switches and manual recall only for the rebuilt character");
             string reports = Path.Combine((string)Get(context, "gameDirectory"), "JueMingRData", "diagnostics", "f5");
             Require(!File.Exists(Path.Combine(reports, "first-f5-shell.txt")) && !File.Exists(Path.Combine(reports, "first-companion-creation.txt")),
                 "the successful physical same-name flow does not emit a first failure report");

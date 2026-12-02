@@ -329,8 +329,10 @@ namespace NativeWorldTextProbe
                     NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return Current().State == "waiting"; });
                     Resize(960, 640, 1f);
                     Open("profile:" + id); Open("chat");
-                    Require((string)Get(window, "chatTaskReason") == Current().Detail && Current().Detail.Contains("主背包数量 0"),
-                        "default task view renders the authoritative waiting reason without opening details");
+                    var waitingReason = Current();
+                    Require(waitingReason.State == "waiting" && waitingReason.Detail == "当前背包中该物品数量 0。" &&
+                        (string)Get(window, "chatTaskReason") == waitingReason.Detail,
+                        "default task view renders the original backpack's authoritative zero count without opening details");
                     Image("chat-task-waiting");
                     Open("chat-stop-task:" + waiting.TaskId);
                     var task = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "在这里等我", new[] { new CompanionTaskStep("stand_by", null) }, anchor, Guid.NewGuid());
@@ -491,9 +493,25 @@ namespace NativeWorldTextProbe
             }
             Vector2 At(string key) => NativeToolsUiChecks.Point(Get(Control(key) ?? throw new InvalidOperationException("Task fixture control absent: " + key), "Rect"));
             void Click(string key) { var at = At(key); Sample(at); Sample(at, true); Sample(at); }
+            void SelectTaskProfile(CompanionProfile profile)
+            {
+                string key = "profile:" + profile.Id;
+                var roster = ((IEnumerable)Get(host, "Profiles")).Cast<CompanionProfile>().Select(row => row.Id).ToArray();
+                int target = Array.IndexOf(roster, profile.Id);
+                Require(target >= 0, "the current owner still exposes the task's actual companion profile");
+                // Other task cases keep real archived profiles, so the active slots need not start in the visible list.
+                for (int remaining = roster.Length; Control(key) == null && remaining > 0; remaining--)
+                {
+                    int offset = (int)Get(window, "listOffset");
+                    Sample(NativeToolsUiChecks.Point(Get(window, "listView")), wheel: target < offset ? 120 : -120);
+                    if ((int)Get(window, "listOffset") == offset) break;
+                }
+                Click(key);
+                Require((Guid)Get(window, "selected") == profile.Id, "scrolling and clicking selects the actual task's companion");
+            }
             void CheckStaged()
             {
-                Click("profile:" + first.Id); Click("chat");
+                SelectTaskProfile(first); Click("chat");
                 var staged = NativeCompanionChatChecks.Attach(host);
                 try
                 {
@@ -558,7 +576,7 @@ namespace NativeWorldTextProbe
                 if (stagedOnly) { CheckStaged(); return; }
                 var a = View(first); var b = View(second);
                 Require(a.State == "paused" && b.State == "succeeded", "task UI uses independently observed running and completed task states");
-                Click("profile:" + first.Id); Click("chat"); Click("chat-draft");
+                SelectTaskProfile(first); Click("chat"); Click("chat-draft");
                 Sample(At("chat-draft"), queue: "任务期间的草稿");
                 var editor = (JueMingR.Features.Text.TextEditBuffer)Get(ai, "Editor");
                 var editorRect = Get(window, "chatDraftRect");
@@ -579,7 +597,7 @@ namespace NativeWorldTextProbe
                 Require(View(first).State != "paused", "the task's Continue button releases its native pause");
                 Click("chat-pause-task:" + a.TaskId);
                 Require(View(first).State == "paused", "the same current task can be paused again");
-                Click("profile:" + second.Id);
+                SelectTaskProfile(second);
                 bool follow = (bool)Get(Get(Call(window, "CurrentProfile"), "Behavior"), "Follow");
                 Click("chat-stop-task:" + b.TaskId);
                 Require(View(second).State == "cancelled" && View(first).TaskId == a.TaskId && View(first).State == "paused" &&
@@ -601,7 +619,7 @@ namespace NativeWorldTextProbe
                 Click("chat-stop-follow");
                 Require(Control("chat-stop-follow") == null, "the manual Follow action takes the actual body out of following");
                 if (!follow) Call(host, "SetManualFollow", second.OwnerId, second.Id, false);
-                Click("profile:" + first.Id);
+                SelectTaskProfile(first);
                 Require(ReferenceEquals(editor, Get(Get(window, "currentChatDraft"), "Text")), "reselecting the first companion restores its own unsent draft");
 
                 Console.WriteLine("PASS real task toolbar: progress, details, draft and scroll, no steady rebuild, stable owner-selected stop after standby completion, preserved Follow.");

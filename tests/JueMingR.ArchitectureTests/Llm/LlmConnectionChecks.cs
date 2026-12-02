@@ -24,6 +24,7 @@ namespace JueMingR.ArchitectureTests
             Run(failures, "official list paths and credential separation", DiscoveryIsolation);
             Run(failures, "selected credential kind persists independently", CredentialKinds);
             Run(failures, "streaming and non-streaming tool round trips", ProtocolRoundTrips);
+            Run(failures, "Responses storage directive is limited to documented routes", ResponsesRetentionPolicy);
             Run(failures, "cross-turn wire fields, tool groups and fragmented UTF-8", AcrossUserTurns);
             Run(failures, "local tool eligibility, budgets and closed protocol recovery", LocalToolBoundaries);
             Run(failures, "bad completion, cancellation and redaction", FailuresAndRedaction);
@@ -38,6 +39,11 @@ namespace JueMingR.ArchitectureTests
             Run(failures, "evicted capability details can be recovered to executable length", DetailReacquisition);
             Run(failures, "atomic persistent usage and latest connection identity", UsageArchive);
             Run(failures, "DPAPI, prepared replacement, references and public history", PersistentConfiguration);
+            Run(failures, "retired credentials leave both owned generations without losing unrelated connections", RetiredCredentials);
+            Run(failures, "staging failure and interrupted cleanup recover across offline unbind", CredentialCommitFailureAndResume);
+            Run(failures, "ordinary Full settings preserve the only proof for an interrupted credential backup", FullSettingsPreserveInterruptedCredentialEvidence);
+            Run(failures, "offline unbind preserves future and unrelated public backup originals", OfflineUnbindPreservesPublicBackups);
+            Run(failures, "locked, changed and unrecognized backups are preserved with a separate cleanup status", CredentialCleanupConflicts);
             Run(failures, "save and use commits exactly the requested scope", SaveAndUse);
         }
 

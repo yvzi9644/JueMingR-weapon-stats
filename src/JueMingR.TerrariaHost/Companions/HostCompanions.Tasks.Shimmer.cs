@@ -347,7 +347,7 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome WaitForShimmerTerrain(Actor actor, TaskShimmerDrop work, Point cell)
         {
             RegisterSharedTerrainDependency(actor, cell);
-            return TerrainDependencyExhausted(cell) ?
+            return TerrainDependencyExhausted(actor, cell) ?
                 TaskOutcome("blocked", "微光池附近的原版地形经重试仍未收到。", work.Confirmed, reason: "site_coverage_incomplete") :
                 TaskOutcome("waiting", "正在等待微光池附近的原版地形。", work.Confirmed, reason: "waiting_for_world");
         }

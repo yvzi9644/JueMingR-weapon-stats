@@ -49,7 +49,13 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal sealed class Actor
         {
-            internal ulong TaskChestResolvedDepositSlots;
+            internal ulong ResolvedDepositSlots;
+            internal bool? CraftResultEvidenceUpdate;
+            internal CompanionConnection ExpiredCraftConnection;
+            internal bool RecallAfterItemReceipt;
+            // A draining body still owns receipts and released native tails,
+            // unlike Closing, but cannot originate another action.
+            internal bool DrainingActions => RecallAfterItemReceipt || Connection?.Finished == true;
             internal CompanionProfile Profile;internal Player Body,Previous;
             private CompanionProfile preferencesSource;
             private CompanionBehavior preferences;
@@ -156,7 +162,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool HasTaskSearchGrant(Actor actor) => planningSession == session && planningStep == Main.GameUpdateCount &&
             ReferenceEquals(planningActor, actor) && PlanningEligible(actor);
 
-        private static bool PlanningEligible(Actor actor) => actor != null && actor.Ready && !actor.Closing &&
+        private static bool PlanningEligible(Actor actor) => actor != null && actor.Ready && !actor.Closing && !actor.DrainingActions &&
             !actor.Faulted && actor.Body.active && !actor.Body.dead && !actor.Body.CCed;
 
         private void EnsureTaskSearchFrame()
@@ -211,7 +217,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal Player GetBody(Guid id)
         {
-            var profile=Find(id);if(profile==null || profile.FishingDepositUnconfirmedSlots!=0)return null;
+            var profile=Find(id);if(profile==null || HasUnconfirmedStorageProfile(profile))return null;
             Actor a;if(actors.TryGetValue(id,out a))return a.Body;
             Player p;long revision;if(previews.TryGetValue(id,out p) && previewRevisions.TryGetValue(id,out revision) && revision==profile.Revision)return p;
             try{p=profiles.LoadBody(profile);previews[id]=p;previewRevisions[id]=profile.Revision;return p;}catch(Exception e){Feedback=e.Message;return null;}
@@ -221,12 +227,24 @@ namespace JueMingR.TerrariaHost.Companions
             var profile=Find(id);if(profile==null)return "";
             actors.TryGetValue(id,out var actor);
             if(profiles.SaveFailed(id))return (actor?.TerminalFailure==null?"":actor.TerminalFailure+"；")+"保存失败，请重试";
-            if(profile.FishingDepositUnconfirmedSlots!=0)return FishingDepositUnconfirmedMessage;
+            if(actor?.RecallAfterItemReceipt==true && !actor.Closing)return RecallSettlementMessage;
+            if(HasUnconfirmedStorageProfile(profile))return FishingDepositUnconfirmedMessage;
+            if(profile.CraftResultUnconfirmed && !profile.PermanentlyDead && (actor==null || !taskCrafts.ContainsKey(actor)))
+                return CraftUnconfirmedMessage;
             return actor!=null?actor.Status:profile.PermanentlyDead?"已永久死亡":states.TryGetValue(id,out var state)?state:"已收回";
+        }
+        internal bool HasUnconfirmedStorage(Guid id) => Find(id) is CompanionProfile profile && HasUnconfirmedStorageProfile(profile);
+        private bool HasUnconfirmedStorageProfile(CompanionProfile profile)
+        {
+            // A durable pre-send revision is not yet an unresolved offline
+            // deposit. Its living owner still protects the exact slots.
+            ulong mask = profile.FishingDepositUnconfirmedSlots;
+            if (mask == 0) return false;
+            return !actors.TryGetValue(profile.Id, out var a) || a.Closing || (ArchivedStorageSlots(a) & ~LiveStorageSlots(a)) != 0;
         }
         internal bool IsJoined(Guid id){return Find(id)!=null && actors.ContainsKey(id);}
         internal long ActivationGeneration(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a)?a.Generation:0;}
-        internal bool CanTransfer(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a) && a.Ready && !a.Closing && a.Body.active && !a.Body.dead && !a.Profile.PermanentlyDead && a.Profile.FishingDepositUnconfirmedSlots==0;}
+        internal bool CanTransfer(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a) && a.Ready && !a.Closing && !a.DrainingActions && a.Body.active && !a.Body.dead && !a.Profile.PermanentlyDead && !HasUnconfirmedStorageProfile(a.Profile);}
         private CompanionProfile Find(Guid id){return ArchiveIdentityCurrent()?profiles.Find(id):null;}
         private bool Result(bool value,string text){joiningFeedback=null;Feedback=text;return value;}
         private void RetireJoinFeedback(Actor actor)
@@ -283,10 +301,26 @@ namespace JueMingR.TerrariaHost.Companions
             if(a.NetworkSlotIds==null)a.NetworkSlotIds=NetworkSlots(a.Body);
             bodies.Add(a.Body,a);slots.Add(slot,a);
         }
+        private const string RecallSettlementMessage = "正在等待联机物品操作结算，之后收回人物。";
         internal bool Recall(Guid id)
         {
             Actor a;if(Find(id)==null || !actors.TryGetValue(id,out a) || a.Closing)return Result(false,"人物已离线或正在收回。");
-            if (QueueRecallForFishStorage(a)) return Result(true, "存鱼正在结算，确认后收回人物。");
+            if (a.Connection != null && (a.RecallAfterItemReceipt || CraftAwaiting(a) || FishDepositSubmitted(a) ||
+                TaskChestCanStillReply(a) || a.Connection.Finished && !a.Connection.FinishedAndDrained))
+            {
+                // Closing now would retire the native receipt owner. Stop
+                // new work but let this exact connection drain approved or
+                // rejected replies, even if its transport has already ended.
+                if (!a.RecallAfterItemReceipt)
+                {
+                    a.RecallAfterItemReceipt = true;
+                    CancelItemGestureForActor(a);
+                    a.FishingLine.Storage?.CancelQueued();
+                    EndFishingActivity(a);
+                    DrainCompanionInput(a);
+                }
+                return Result(true, RecallSettlementMessage);
+            }
             return CloseActor(a,null);
         }
         internal void CloseFaultedBody(Actor actor,Exception failure)
@@ -298,17 +332,24 @@ namespace JueMingR.TerrariaHost.Companions
         }
         private bool CloseActor(Actor a,string failure)
         {
-            RetireTaskForActor(a, "队友已收回或连接结束。");
-            RetireWorldHand(a);
-            a.TaskLastFeet = null;
-            a.TaskTiles = null;
-            InvalidateChatAction(a.Profile.Id, "队友已收回或停止活动，已撤回待执行的模型指令。");
+            bool firstClose = !a.Closing;
             if(failure!=null)a.TerminalFailure=failure;
             a.Closing=true;a.Body.controlUseItem=false;a.Body.channel=false;
             try
             {
+                RetireTaskCraftConnection(a);
+                RetireTaskForActor(a, "队友已收回或连接结束。");
+                RetireWorldHand(a);
+                a.TaskLastFeet = null;
+                a.TaskTiles = null;
+                InvalidateChatAction(a.Profile.Id, "队友已收回或停止活动，已撤回待执行的模型指令。");
+                CancelUnsentFishStorage(a);
                 EndFishingActivity(a, retire: true);
                 ulong fishEvidence = FishingDepositEvidence(a);
+                if (firstClose && a.ExpiredCraftConnection != null && ReferenceEquals(a.Connection, a.ExpiredCraftConnection))
+                    a.TerminalFailure = (a.TerminalFailure == null ? "" : a.TerminalFailure + " ") + CraftUnconfirmedMessage;
+                if (firstClose && fishEvidence != 0)
+                    a.TerminalFailure = (a.TerminalFailure == null ? "" : a.TerminalFailure + " ") + "存鱼结果尚未确认，已保留涉及的背包格。";
                 if(a.PermanentDeathPending){a.Profile=profiles.MarkPermanentDeath(a.Profile.Id,a.Generation);a.PermanentDeathPending=false;}
                 RetireProjectiles(a);profiles.EndPlay(a.Body);
                 CaptureActorState(a,fishingDepositUnconfirmedSlots:fishEvidence==0?(ulong?)null:fishEvidence);
@@ -317,7 +358,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // Success here means the latest snapshot was accepted for
                 // closing/retry, not that the original connection succeeded.
                 // Its terminal cause remains independently visible after save.
-                return Result(true,failure??"正在保存并收回人物。");
+                return Result(true,a.TerminalFailure??"正在保存并收回人物。");
             }
             catch(Exception e){a.Status=(a.TerminalFailure==null?"":a.TerminalFailure+"；")+"保存失败："+e.Message;return Result(false,a.Status);}
             finally
@@ -559,13 +600,17 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     if(a.Closing)continue;
                     if(a.Faulted){CloseActor(a,a.Status);continue;}
-                    if(a.Connection!=null){PumpConnection(a);if(a.Connection?.Finished==true){CloseActor(a,a.Connection.Error??"连接已结束");continue;}}
+                    if(a.Connection!=null)PumpConnection(a);
+                    if(a.Closing || a.RecallAfterItemReceipt)continue;
+                    if(a.DrainingActions){FinishCompanionItemDrain(a);continue;}
                     PumpTask(a);
                     if(a.AutoTeleport?.HasCandidate==true)ConsumeAutoTeleport(a);
                     UpdatePasswordAttempt(a);
                     PublishTeam(a);
                     if(a.TeamSavePending && Main.GameUpdateCount>=a.NextSave)SaveTeam(a);
-                    if(a.Ready && a.Dirty && !a.TeamSavePending && !FishingStorageAwaiting(a) && !profiles.SaveFailed(a.Profile.Id) && Main.GameUpdateCount>=a.NextSave){CaptureActorState(a);ItemCaptureSucceeded(a.Profile.Id);a.Dirty=false;a.NextSave=Main.GameUpdateCount+300;}
+                    if(a.Ready && a.Dirty && !a.TeamSavePending && !FishingStorageAwaiting(a) && !taskCrafts.ContainsKey(a) &&
+                        !TaskChestPreparingArchive(a) && !profiles.SaveFailed(a.Profile.Id) && Main.GameUpdateCount>=a.NextSave)
+                    {CaptureActorState(a);ItemCaptureSucceeded(a.Profile.Id);a.Dirty=false;a.NextSave=Main.GameUpdateCount+300;}
                 }
                 catch(Exception e){CloseActor(a,e.Message);}
             }

@@ -34,7 +34,7 @@ namespace JueMingR.TerrariaHost.Companions
             Capability(ChatCapabilityKind.Observation, "choose_game_strategy", "Use live observations to choose a route for explore, gather, prepare_boss, fight, arena, " +
                 "supplies, angler, improve, services, craft, hardmode or lunar. This recommends a route and does not launch actions. " +
                 "Include quantity, destination, reference, return_destination, stay and allow_nearby only when resolved from the actual player goal. " +
-                "Action can explicitly turn in an Angler quest, build an observed projection, buy, sell or heal. Buy/heal require a maximum budget. " +
+                "Action can explicitly turn in an Angler quest, build an observed projection, buy, sell or heal. Buy requires a maximum budget; heal uses the current native quote, with any explicit whole-order limit still in force. " +
                 "Deliver crafted items to the owner only when requested. Boss keys include eye, brain, eater, skeletron, mechanical, destroyer, twins, prime, plantera, golem, moon_lord.",
                 "\"goal\":{\"type\":\"string\"},\"boss\":{\"type\":\"string\"}," + KnowledgeItemField +
                 ",\"budget_copper\":{\"type\":\"integer\",\"minimum\":0},\"need_window_seconds\":{\"type\":\"integer\",\"minimum\":1}," +
@@ -145,7 +145,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case "build": return goal == "arena";
                 case "buy": return goal == "services" && item > 0 && hasQuantity && budget >= 0;
                 case "sell": return goal == "services" && item > 0 && hasQuantity;
-                case "heal": return goal == "services" && budget >= 0;
+                case "heal": return goal == "services";
                 default: return false;
             }
         }

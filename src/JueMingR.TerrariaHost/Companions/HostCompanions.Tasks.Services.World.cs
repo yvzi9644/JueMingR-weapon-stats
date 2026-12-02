@@ -232,7 +232,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!TryServiceTile(execution, true, out var target))
                 return TaskOutcome("failed", "没有已观察或发送时锁定的室内位置。");
             if (WorldTileKnowledge.FirstUnknownSection(HousingFootprint(target.Point.X, target.Point.Y)) is Point housingGap)
-                return WaitForServiceTerrain(execution.Actor, housingGap, "正在等室内周围的原版地形。");
+                return WaitForServiceTerrain(execution.Actor, housingGap, "正在等室内周围的原版地形。", observation: true);
             if (!HousingFootprintLoaded(target.Point.X, target.Point.Y))
                 return TaskOutcome("waiting", "室内周围地形还没有完全加载。");
             return ReadHousing(() =>
@@ -274,10 +274,12 @@ namespace JueMingR.TerrariaHost.Companions
                 new Rectangle(0, 0, Main.maxTilesX - 1, Main.maxTilesY - 1));
         }
 
-        private CompanionTaskOutcome WaitForServiceTerrain(Actor actor, Point point, string detail)
+        private CompanionTaskOutcome WaitForServiceTerrain(Actor actor, Point point, string detail, bool observation = false)
         {
-            RegisterSharedTerrainDependency(actor, point);
-            return TerrainDependencyExhausted(point) ?
+            // An on-demand housing read cannot spend the in-flight action's retry budget.
+            var scope = observation ? terrainObservation : TerrainWorkOwner(actor);
+            RegisterTerrainClaim(actor, point, scope);
+            return TerrainClaimExhausted(actor, point, scope) ?
                 TaskOutcome("blocked", "操作所需的原版地形经重试仍未收到。", reason: "site_coverage_incomplete") :
                 TaskOutcome("waiting", detail, reason: "waiting_for_world");
         }

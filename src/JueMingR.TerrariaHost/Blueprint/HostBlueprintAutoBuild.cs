@@ -968,6 +968,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private bool BuildBlocksRetirement(BlueprintProjectionPlacement item)
         {
+            if (TaskBuildNativeBlocksRetirement(item)) return true;
             if (namingContainer?.Owner == item) return true;
             if (WiringBuildBlocksRetirement(item.Identity)) return true;
             if(buildMaterialPreparation?.Blocks(item.Identity)==true)return true;

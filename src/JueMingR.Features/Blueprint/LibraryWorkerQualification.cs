@@ -283,6 +283,9 @@ namespace JueMingR.Features.Blueprint
             {
             CheckProjectionQualification(owner, request);
             var catalog = request.Catalog; var summary = owner.Root.Summary;
+            // A foreign root still has raw display/Unknown bookkeeping, but
+            // never interprets its captured frames as native build geometry.
+            bool versionCompatible = catalog.CanReadVersion(summary.TargetVersion);
             ProjectionQualifiedGeometry geometry;
             bool mirrored = request.View?.MirroredHorizontally == true;
             bool buildGeometry = !owner.QualificationViews.TryGetValue(mirrored, out geometry) || !ReferenceEquals(geometry.Catalog, catalog) || !ReferenceEquals(geometry.Profile, request.View?.Profile);
@@ -309,14 +312,21 @@ namespace JueMingR.Features.Blueprint
                 long working = geometryBytes + (directoryBuilder?.Bytes??0) + lastGroupScratchBytes +
                     (buildGeometry ? (sources.Capacity + proofs.Capacity) * 64L + indexed.Count * 64L : 0L);
                 UpdateProjectionQualificationWorkingBytes(working);
-                foreach (bool ignored in PrepareProjectionObjectQualificationsSteps(owner, request, chunk, working))
-                { AdvanceQualificationDirectory(owner,request,directoryBuilder);yield return true; }
+                if (versionCompatible)
+                    foreach (bool ignored in PrepareProjectionObjectQualificationsSteps(owner, request, chunk, working))
+                    { AdvanceQualificationDirectory(owner,request,directoryBuilder);yield return true; }
                 var positions = buildGeometry ? new List<long>() : null; var bits = buildGeometry ? new List<ushort>() : null;
                 var ids = buildGeometry ? new List<int>() : null; var objectIds = buildGeometry ? new HashSet<int>() : null;
                 for (int i = 0; i < chunk.Count; i++)
                 {
-                    CaptureCell cell = chunk.Cells[i]; var selection = SelectProjectionConstruction(owner, cell, catalog, request.View);
-                    if (!catalog.CanReadVersion(summary.TargetVersion)) selection = new BlueprintConstructionSelection(BlueprintConstructionTargets.Layers(cell), BlueprintConstructionTargets.Layers(cell), catalog.Revision);
+                    CaptureCell cell = chunk.Cells[i];
+                    BlueprintConstructionSelection selection;
+                    if (versionCompatible) selection = SelectProjectionConstruction(owner, cell, catalog, request.View);
+                    else
+                    {
+                        ushort layers = BlueprintConstructionTargets.Layers(cell);
+                        selection = new BlueprintConstructionSelection(layers, layers, catalog.Revision);
+                    }
                     total += BlueprintProjectionMask.Count(selection.RequiredBits);
                     ushort remaining = request.Mask.RemainingLayers(cell.X - summary.Left, cell.Y - summary.Top, cell.ObjectId, selection.RequiredBits);
                     effective += BlueprintProjectionMask.Count(remaining); unknown += BlueprintProjectionMask.Count((ushort)(remaining & selection.UnknownBits));

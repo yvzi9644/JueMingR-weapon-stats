@@ -5,7 +5,10 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using HarmonyLib;
+using JueMingR.Infrastructure.Companions;
 using JueMingR.Platform.Companions;
 using Terraria;
 using Terraria.DataStructures;
@@ -105,16 +108,22 @@ namespace NativeWorldTextProbe
                         ["amount"] = 3, ["allow_nearby"] = true });
                     return (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "原版服务器制作确认", new[] { step }, anchor, Guid.NewGuid());
                 }
+                var profiles = Get(host, "profiles");
+                bool CraftFrame(byte[] packet) => packet[2] == MessageID.NetModules && BitConverter.ToUInt16(packet, 3) ==
+                    NetManager.Instance.GetId<CraftingRequests.NetCraftingRequestsModule>();
                 CompanionTaskSnapshot Snapshot(Guid id) => (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, id);
-                byte[] Issue(Guid id)
+                byte[] Issue(object issuer, List<byte[]> frames)
                 {
-                    sent.Clear();
+                    frames.Clear();
                     NativeQuickItemChecks.BeginWorldStep();
-                    Call(host, "PumpTask", actor);
-                    Require(Snapshot(id).State == "waiting", "original multiplayer craft is outstanding without a grant: " + Snapshot(id).Detail);
-                    var frame = sent.Single(packet => packet[2] == MessageID.NetModules && BitConverter.ToUInt16(packet, 3) ==
-                        NetManager.Instance.GetId<CraftingRequests.NetCraftingRequestsModule>());
-                    return frame;
+                    Call(host, "PumpTask", issuer);
+                    var protectedRevision = (CompanionProfile)Get(issuer, "Profile");
+                    Require(protectedRevision.CraftResultUnconfirmed && !frames.Any(CraftFrame),
+                        "no world craft request leaves before its same-avatar post-debit revision is confirmed");
+                    WaitForArchive(profiles, protectedRevision);
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpTask", issuer);
+                    return frames.Single(CraftFrame);
                 }
                 void Receive(byte[] frame)
                 {
@@ -132,8 +141,8 @@ namespace NativeWorldTextProbe
                 chest.item[0] = new Item(ItemID.Gel) { stack = 3 };
                 VerifiedChest();
                 var accepted = Start();
-                byte[] request = Issue(accepted.TaskId);
-                Require(Count(ItemID.Wood) == 1 && Count(ItemID.Torch) == 0 && chest.item[0].stack == 3,
+                byte[] request = Issue(actor, sent);
+                Require(Snapshot(accepted.TaskId).State == "waiting" && Count(ItemID.Wood) == 1 && Count(ItemID.Torch) == 0 && chest.item[0].stack == 3,
                     "native client debits local ingredient once and grants no product before remote approval");
                 Receive(request);
                 Require(Snapshot(accepted.TaskId).State == "succeeded" && Count(ItemID.Torch) == 3 && chest.item[0].stack == 2 &&
@@ -141,7 +150,7 @@ namespace NativeWorldTextProbe
 
                 VerifiedChest();
                 var rejected = Start();
-                request = Issue(rejected.TaskId);
+                request = Issue(actor, sent);
                 Require(Count(ItemID.Wood) == 0 && Count(ItemID.Torch) == 3, "second client request has its own outstanding resource debit");
                 chest.item[0] = new Item(); // Another legal server action exhausted this source before request consumption.
                 Receive(request);
@@ -156,11 +165,10 @@ namespace NativeWorldTextProbe
                     "authoritatively received current chest supplies the requested source: " + sourceReport.Detail);
                 void PumpBox()
                 { NativeQuickItemChecks.BeginWorldStep(); Call(host, "PumpTask", actor); }
-                var profiles = Get(host, "profiles");
-                (Guid id, byte[] frame) WriteBox(bool deposit)
+                (Guid id, byte[] frame) WriteBox(bool deposit, int type = ItemID.StoneBlock)
                 {
                     var step = new CompanionTaskStep("transfer_item", new Dictionary<string, object> {
-                        ["item_type"] = (int)ItemID.StoneBlock, ["amount"] = 1,
+                        ["item_type"] = type, ["amount"] = 1,
                         ["source"] = deposit ? "self_inventory" : sourceReport.Value,
                         ["destination"] = deposit ? sourceReport.Value : "self_inventory" });
                     var box = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "真正服务器箱子转移",
@@ -221,6 +229,30 @@ namespace NativeWorldTextProbe
                 Require(Count(ItemID.StoneBlock) == 0 && chest.item[1].stack == 6 && body.inventoryChestStack.Any(held => held),
                     "real sender reserves the exact bag destination without crediting it before server consumption");
                 int heldSlot = Array.FindIndex(body.inventoryChestStack, held => held);
+                int humanEmpty = Array.FindIndex(human.inventory, item => item.IsAir);
+                bool oldHumanBit = human.inventoryChestStack[humanEmpty];
+                try
+                {
+                    human.inventoryChestStack[humanEmpty] = true;
+                    human.IsStackingItems();
+                    Require(!human.inventoryChestStack[humanEmpty], "the human's original empty lock cleanup is untouched");
+                }
+                finally { human.inventoryChestStack[humanEmpty] = oldHumanBit; }
+                Require(body.inventory[heldSlot].IsAir && body.IsStackingItems() && body.HasLockedInventory() &&
+                    body.inventoryChestStack[heldSlot], "the original lock queries must not clear an in-flight empty AI destination");
+                int priorLoadout = body.CurrentLoadoutIndex;
+                var gear = Get(Get(actor, "FishingLine"), "Gear");
+                int priorManual = (int)Get(gear, "ManualLoadout");
+                try
+                {
+                    Require((bool)Call(host, "TrySwitchCompanionLoadout", profile.Id, (priorLoadout + 1) % body.Loadouts.Length) &&
+                        body.CurrentLoadoutIndex == priorLoadout && body.inventoryChestStack[heldSlot],
+                        "the actual F5 loadout command waits instead of cancelling the empty reservation");
+                }
+                finally { Set(gear, "ManualLoadout", priorManual); }
+                // A transient mirror loss cannot remove ownership from the
+                // actual pickup consumer or invalidate a valid server receipt.
+                body.inventoryChestStack[heldSlot] = false;
                 var pickup = typeof(Player).GetMethod("GetItem_FillEmptyInventorySlot", BindingFlags.Instance | BindingFlags.NonPublic);
                 Require(!(bool)pickup.Invoke(body, new object[] { new Item(ItemID.StoneBlock), GetItemSettings.PickupItemFromWorld,
                     new Item(ItemID.StoneBlock), heldSlot }) && body.inventory[heldSlot].IsAir,
@@ -266,6 +298,36 @@ namespace NativeWorldTextProbe
                     sent.Count(packet => packet[2] == 32) == 1,
                     "original rejection preserves both item counts without replay");
                 CloseBox();
+
+                if (!chestRevival)
+                {
+                    var reservedGold = new Item(ItemID.GoldCoin) { stack = 4 };
+                    body.inventory[6] = reservedGold;
+                    body.inventory[7] = new Item(ItemID.SilverCoin) { stack = 99 };
+                    chest.item[2] = new Item(ItemID.GoldCoin) { stack = 2 };
+                    var goldPull = WriteBox(deposit: false, type: ItemID.GoldCoin);
+                    Require(body.inventoryChestStack[6] && ConsumeBox(goldPull.frame) == 1 && contents.Count == 1,
+                        "the original server has debited one gold while the earlier occupied gold slot is still reserved");
+                    byte[] pendingGold = contents[0];
+                    body.inventory[9] = new Item(ItemID.GoldCoin) { stack = 8 };
+                    int dropSlot = Main.maxItems - 1;
+                    var oldDrop = Main.item[dropSlot];
+                    try
+                    {
+                        var coin = new WorldItem(new Item(ItemID.SilverCoin)) { whoAmI = dropSlot, position = body.position };
+                        Main.item[dropSlot] = coin;
+                        Call(body, "PickupItem", coin);
+                        Require(coin.IsAir && body.inventory[7].IsAir && body.inventory[9].stack == 9 &&
+                            ReferenceEquals(body.inventory[6], reservedGold) && reservedGold.stack == 4,
+                            "real 99+1 silver promotion skips only the reserved adjacent gold stack and merges into the legal one");
+                    }
+                    finally { Main.item[dropSlot] = oldDrop; }
+                    Decode(NetMessage.buffer[256], pendingGold);
+                    Require(Snapshot(goldPull.id).State == "succeeded" && chest.item[2].stack == 1 && body.inventory[6].stack == 5 &&
+                        Count(ItemID.GoldCoin) == 14 && Count(ItemID.SilverCoin) == 0,
+                        "the original 32 settles the actual gold debit exactly once; the total remains fifteen gold including the chest");
+                    CloseBox();
+                }
 
                 if (chestRevival)
                 {
@@ -380,9 +442,187 @@ namespace NativeWorldTextProbe
                     body.inventory.First(item => item.type == ItemID.StoneBlock).TurnToAir();
                     chest.item[1].stack = 6;
                     Console.WriteLine($"PASS native server chest debit=1, original revival={waited}/{nativeDuration}, " +
-                        "primary 32 then original 80, receipt=1, foreign socket=0, duplicate=0, new task unchanged.");
+                        $"primary 32 then original 80, receipt=1, foreign socket=0, duplicate=0, new task unchanged.");
+
+                    VerifiedChest();
+                    sourceReport = (CompanionTaskOutcome)Call(host, "TryGetTaskObservation", identity, "resource_sources",
+                        new Dictionary<string, object> { ["item_type"] = (int)ItemID.StoneBlock }, anchor);
+                    Require(sourceReport.Value?.StartsWith("chest:", StringComparison.Ordinal) == true && sourceReport.Completed == 6,
+                        "the new activation observes the same real chest afresh; it cannot reuse the retired activation's source token");
+                    var eofPull = WriteBox(deposit: false);
+                    Require(ConsumeBox(eofPull.frame) == 5 && contents.Count == 1 && Count(ItemID.StoneBlock) == 0,
+                        "the server really debited the second chest slot before its primary result is delivered");
+                    byte[] primaryReceipt = contents[0];
+                    Call(connection, "Disconnect", "测试队友流结束而真人主流仍连接");
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "Update", 0UL);
+                    Require(!(bool)Get(actor, "Closing") && !(bool)Get(actor, "RecallAfterItemReceipt") &&
+                        (bool)Call(host, "TaskChestCanStillReply", actor) && Count(ItemID.StoneBlock) == 0 && sent.Count(p => p[2] == 32) == 1,
+                        "normal Update after actor-only EOF retains the exact primary receipt lease without a Recall command, credit or reissue");
+                    long beforeCredit = ((CompanionProfile)Get(actor, "Profile")).Revision;
+                    Decode(NetMessage.buffer[256], primaryReceipt);
+                    Decode(NetMessage.buffer[256], primaryReceipt);
+                    Require(((CompanionProfile)Get(actor, "Profile")).Revision == beforeCredit + 1 &&
+                        Snapshot(eofPull.id).State == "succeeded" && chest.item[1].stack == 5 && Count(ItemID.StoneBlock) == 1,
+                        "the original primary receipt commits and captures one credit even if its bytes are presented again");
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "Update", 0UL);
+                    Require((bool)Get(actor, "CloseCaptured"), "ordinary EOF retirement captures the final body after its primary-stream settlement");
+                    var savedEof = (CompanionProfile)Get(actor, "Profile");
+                    WaitForArchive(profiles, savedEof);
+                    VerifyArchiveReopen(profiles, savedEof, reopened => Require(
+                        reopened.inventory.Where(item => item.type == ItemID.StoneBlock).Sum(item => item.stack) == 1,
+                        "the same actor reopens with the single confirmed chest credit"));
                     return;
                 }
+
+                void VerifyRecallCraft(string name, bool? approval, bool endWithBufferedDenial = false, bool primaryOffBeforeEof = false)
+                {
+                    // A real close retires its body. Use an isolated roster member
+                    // so the existing resource and softcore-death fixtures stay intact.
+                    Main.netMode = 0;
+                    Require((bool)Call(host, "Create", name), "create an isolated crafting recall body");
+                    CompanionProfile entry = null;
+                    NativeQuickItemChecks.Until(() =>
+                    {
+                        Call(profiles, "Pump");
+                        entry = ((IEnumerable<CompanionProfile>)Get(profiles, "Profiles")).SingleOrDefault(candidate => candidate.Name == name);
+                        return entry != null && (bool)Call(profiles, "IsSaved", entry.Id);
+                    });
+                    Require((bool)Call(host, "Join", entry.Id), "join the isolated crafting recall body");
+                    var actorBody = (Player)Call(host, "GetBody", entry.Id);
+                    var recalling = Call(host, "Owned", actorBody);
+                    actorBody.Bottom = body.Bottom;
+                    actorBody.releaseUseItem = true;
+                    actorBody.inventory[5] = new Item(ItemID.Wood) { stack = 2 };
+                    int role = actorBody.whoAmI;
+                    var previousRole = Netplay.Clients[role];
+                    var outgoing = new List<byte[]>();
+                    using (var actorWire = (IDisposable)Activator.CreateInstance(connectionType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                        new object[] { new Action<byte[]>(outgoing.Add), new Action(() => { }) }, null))
+                    {
+                        try
+                        {
+                            Set(recalling, "Connection", actorWire);
+                            Netplay.Clients[role] = Program.CreateRemoteClient(role, 10, new TcpSocket(serverAssistant));
+                            chest.item[0] = new Item(ItemID.Gel) { stack = 3 };
+                            VerifiedChest();
+                            var who = new CompanionTaskIdentity(entry.OwnerId, entry.Id, (long)Get(host, "session"),
+                                (long)Get(recalling, "Generation"), entry.DataEpoch);
+                            var step = new CompanionTaskStep("craft_item", new Dictionary<string, object> { ["item_type"] = (int)ItemID.Torch,
+                                ["amount"] = 6, ["allow_nearby"] = true });
+                            var task = (CompanionTaskSnapshot)Call(host, "SubmitTask", who, "制作中收回", new[] { step }, anchor, Guid.NewGuid());
+                            var frame = Issue(recalling, outgoing);
+                            if (approval.HasValue)
+                            {
+                                if (!approval.Value) chest.item[0] = new Item();
+                                Server();
+                                Main.player[role] = new Player { whoAmI = role, active = true };
+                                byte[] reply;
+                                try
+                                {
+                                    Decode(NetMessage.buffer[role], frame);
+                                    reply = ReadFrame(assistant.GetStream());
+                                    Require(CraftFrame(reply) && (reply[5] == 1) == approval.Value, "original server chose the expected bool");
+                                }
+                                finally { Main.player[role] = actorBody; Client(); }
+                                if (endWithBufferedDenial) QueueOrdinaryFrames(actorWire, 96);
+                                Call(actorWire, "ReceiveRelay", reply);
+                            }
+                            if (endWithBufferedDenial)
+                            {
+                                // The fixture attaches the actual body locally.
+                                // Model its completed slot fence and deliver
+                                // the original primary on before either end.
+                                Set(recalling, "PrimarySlotConfirmed", true);
+                                Set(recalling, "BirthSubmitted", true);
+                                Decode(NetMessage.buffer[256], new byte[] { 5, 0, 14, (byte)role, 1 });
+                                Require((bool)Get(recalling, "PrimarySlotSawJoin"), "the primary observed this exact installed role's original on");
+                                if (!primaryOffBeforeEof) Call(actorWire, "Disconnect", "测试已接收回执后的断线");
+                                Require((bool)Get(actorWire, "Finished") == !primaryOffBeforeEof, "fix the two stream-end orders independently");
+                                Decode(NetMessage.buffer[256], new byte[] { 5, 0, 14, (byte)role, 0 });
+                                Require(actorBody.active && !(bool)Get(recalling, "Closing"),
+                                    "primary off for this exact slot (no replacement join) must not discard the old relay's received denial");
+                                if (primaryOffBeforeEof)
+                                {
+                                    Require((bool)Get(actorWire, "Finished") && !(bool)Get(actorWire, "FinishedAndDrained") &&
+                                        !(bool)Call(actorWire, "TrySend", new byte[] { 3, 0, 154 }),
+                                        "primary off seals new work without waiting for the actor relay's own EOF");
+                                    // If admitted, these valid later frames
+                                    // would keep the role past the second pump.
+                                    QueueOrdinaryFrames(actorWire, 96);
+                                }
+                            }
+                            bool testHands = approval == true;
+                            if (testHands)
+                            {
+                                actorBody.statLife = 15;
+                                actorBody.statLifeMax = actorBody.statLifeMax2 = 100;
+                                actorBody.inventory[18] = new Item(ItemID.LesserHealingPotion) { stack = 2 };
+                                actorBody.inventory[19] = new Item(ItemID.LifeCrystal);
+                                Require((bool)Call(host, "SupplyActorReady", recalling) && actorBody.potionDelay == 0,
+                                    "this live, wounded actor had a usable recovery opportunity before recall");
+                            }
+                            if (primaryOffBeforeEof)
+                                Require(!(bool)Get(recalling, "RecallAfterItemReceipt") && actorBody.inventory[5].stack == 1,
+                                    "the primary off alone leaves the original debit for the old receipt consumer");
+                            else Require((bool)Call(host, "Recall", entry.Id) && !(bool)Get(recalling, "Closing") &&
+                                (bool)Call(host, "RecallPending", entry.Id) && actorBody.inventory[5].stack == 1,
+                                "the public recall leaves the original body and its debit available to the receipt consumer");
+                            NativeQuickItemChecks.BeginWorldStep();
+                            if (testHands)
+                            {
+                                int before = outgoing.Count;
+                                actorBody.Update(role);
+                                Require(Equals(Get(recalling, "LastUpdate"), Main.GameUpdateCount) &&
+                                    actorBody.inventory[18].stack == 2 && actorBody.potionDelay == 0,
+                                    "the actual wounded body update admits no additional automatic potion while awaiting the craft");
+                                actorBody.selectedItemState.Select(19);
+                                actorBody.releaseUseItem = actorBody.controlUseItem = true;
+                                actorBody.ItemCheck();
+                                Require(actorBody.inventory[19].type == ItemID.LifeCrystal && actorBody.statLifeMax == 100 &&
+                                    !outgoing.Skip(before).Any(packet => packet[2] == 5 || packet[2] == 13 || packet[2] == 16 || packet[2] == 17 || packet[2] == 79),
+                                    "an unsubmitted direct native ItemCheck cannot start or publish a new inventory or world action during the drain");
+                            }
+                            if (!approval.HasValue)
+                            {
+                                Call(host, "PumpConnection", recalling);
+                                Require(!(bool)Get(recalling, "Closing"), "recall waits while the live connection may still confirm");
+                                for (int i = 0; i < 601; i++) NativeQuickItemChecks.BeginWorldStep();
+                            }
+                            if (endWithBufferedDenial)
+                            {
+                                Call(host, "Update", 0UL);
+                                Require(!(bool)Get(recalling, "Closing") && !(bool)Get(actorWire, "FinishedAndDrained") && actorBody.inventory[5].stack == 1,
+                                    "one normal host update at EOF handles only 96 preceding frames and keeps the original denial owner");
+                                NativeQuickItemChecks.BeginWorldStep();
+                                Call(host, "Update", 0UL);
+                            }
+                            else Call(host, "PumpConnection", recalling);
+                            var result = (CompanionTaskSnapshot)Call(host, "GetTask", entry.OwnerId, entry.Id, task.TaskId);
+                            var final = (CompanionProfile)Get(recalling, "Profile");
+                            int expectedWood = approval == false ? 2 : 1, expectedTorch = approval == true ? 3 : 0;
+                            Require((bool)Get(recalling, "CloseCaptured") && outgoing.Count(CraftFrame) == 1 &&
+                                result.State == (approval == true ? "partial" : approval == false ? "failed" : "unconfirmed") &&
+                                final.CraftResultUnconfirmed == !approval.HasValue && ReferenceEquals(oldCursor, Main.mouseItem),
+                                "recall settles the submitted batch once, with no fresh craft and no false success: " + result.Detail);
+                            WaitForArchive(profiles, final);
+                            VerifyArchiveReopen(profiles, final, reopened => Require(
+                                reopened.inventory.Where(item => item.type == ItemID.Wood).Sum(item => item.stack) == expectedWood &&
+                                reopened.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack) == expectedTorch,
+                                "the reopened body has only the real grant, explicit native refund, or unconfirmed debit"),
+                                checkBackup: !approval.HasValue);
+                            Call(host, "Release", recalling, true);
+                        }
+                        finally { Netplay.Clients[role] = previousRole; Client(); }
+                    }
+                }
+                VerifyRecallCraft("制作收回批准", true);
+                VerifyRecallCraft("制作收回拒绝", false, endWithBufferedDenial: true);
+                VerifyRecallCraft("制作收回超时", null);
+                Console.WriteLine("PASS crafting recall: native approval, denial buffered at EOF, and expired debit retained after archive reopen.");
+                VerifyRecallCraft("制作主流先离开", false, endWithBufferedDenial: true, primaryOffBeforeEof: true);
+                Console.WriteLine("PASS primary off before actor EOF: frame 97 settles the original craft exactly once without admitting later bytes.");
 
                 var lostPull = WriteBox(deposit: false);
                 // The actor transport retires before the queued frame reaches
@@ -420,6 +660,71 @@ namespace NativeWorldTextProbe
                 primary?.Dispose(); serverPrimary?.Dispose(); assistant?.Dispose(); serverAssistant?.Dispose();
                 listener.Stop();
             }
+        }
+
+        internal static void QueueOrdinaryFrames(object connection, int count)
+        {
+            // A regular original Angler-quest notification has a three-byte
+            // body. Only the transport fixture repeats it to fill one drain.
+            var frame = new byte[] { 5, 0, MessageID.AnglerQuest, (byte)Main.anglerQuest, 0 };
+            for (int i = 0; i < count; i++) Call(connection, "ReceiveRelay", frame);
+        }
+
+        internal static void WaitForArchive(object profiles, CompanionProfile expected) => NativeQuickItemChecks.Until(() =>
+        {
+            Call(profiles, "Pump");
+            return (bool)Call(profiles, "IsRevisionSaved", expected);
+        });
+
+        internal static void VerifyArchiveReopen(object profiles, CompanionProfile expected, Action<Player> verifyBody, bool checkBackup = false)
+        {
+            var manager = Get(profiles, "manager");
+            string ownerKey = (string)Get(manager, "ownerKey");
+            string sourceRoot = (string)Get(Get(manager, "archive"), "root");
+            string sandbox = Terraria.Program.SavePath;
+            Require(String.Equals(Path.GetFullPath(sourceRoot), Path.Combine(sandbox, "composition", "JueMingRData", "companions"),
+                StringComparison.OrdinalIgnoreCase), "the wire fixture inspects only its exact temporary composition archive");
+            string ownerFile;
+            using (var sha = SHA256.Create()) ownerFile = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(ownerKey)))
+                .Replace("-", "").ToLowerInvariant() + ".bin";
+            string temp = Path.Combine(sandbox, "companion-reopen-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string root = Path.Combine(temp, "JueMingRData", "companions");
+                string character = Path.Combine("characters", expected.OwnerId.ToString("N"), expected.Id.ToString("N") + ".bin");
+                string copy = Path.Combine(root, character);
+                Directory.CreateDirectory(Path.Combine(root, "owners"));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy));
+                File.Copy(Path.Combine(sourceRoot, "owners", ownerFile), Path.Combine(root, "owners", ownerFile));
+                File.Copy(Path.Combine(sourceRoot, character), copy);
+                byte[] oldBackup = null;
+                if (checkBackup)
+                {
+                    File.Copy(Path.Combine(sourceRoot, character + ".bak"), copy + ".bak");
+                    oldBackup = File.ReadAllBytes(copy + ".bak");
+                }
+                using (var reopened = new FileCompanionArchive(temp))
+                {
+                    var roster = reopened.LoadOwner(ownerKey);
+                    var profile = roster.Profiles.Single();
+                    Require(roster.Error == null && profile.Id == expected.Id && profile.OwnerId == expected.OwnerId &&
+                        profile.Revision == expected.Revision && profile.DataEpoch == expected.DataEpoch &&
+                        profile.FishingDepositUnconfirmedSlots == expected.FishingDepositUnconfirmedSlots &&
+                        profile.CraftResultUnconfirmed == expected.CraftResultUnconfirmed,
+                        "a fresh archive opens the exact saved identity and operation evidence, not another revision");
+                    verifyBody((Player)Call(profiles, "LoadBody", profile));
+                }
+                if (!checkBackup) return;
+                File.Delete(copy);
+                using (var reopened = new FileCompanionArchive(temp))
+                {
+                    var protectedRoster = reopened.LoadOwner(ownerKey);
+                    Require(protectedRoster.Profiles.Count == 0 && protectedRoster.Error != null && !File.Exists(copy) &&
+                        File.ReadAllBytes(copy + ".bak").SequenceEqual(oldBackup),
+                        "a missing current body preserves but does not automatically activate or rewrite its older backup");
+                }
+            }
+            finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
         }
 
         private static bool CaptureChest(byte[] data, int remoteClient)

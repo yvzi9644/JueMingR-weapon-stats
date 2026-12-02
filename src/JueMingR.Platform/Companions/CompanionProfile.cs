@@ -146,7 +146,7 @@ namespace JueMingR.Platform.Companions
         private readonly byte[] nativeData;
         private readonly CompanionBehavior behavior;
         public CompanionProfile(Guid id, Guid ownerId, string name, long revision, long dataEpoch,
-            CompanionBehavior behavior, byte[] nativeData, bool permanentlyDead = false)
+            CompanionBehavior behavior, byte[] nativeData, bool permanentlyDead = false, bool craftResultUnconfirmed = false)
         {
             if (id == Guid.Empty || ownerId == Guid.Empty) throw new ArgumentException("Character identity is required.");
             if (String.IsNullOrWhiteSpace(name) || name.Length > 20) throw new ArgumentException("Invalid character name.");
@@ -156,6 +156,7 @@ namespace JueMingR.Platform.Companions
             if (!behavior.Valid())
                 throw new ArgumentException("Invalid companion preferences.", nameof(behavior));
             Id = id; OwnerId = ownerId; Name = name; Revision = revision; DataEpoch = dataEpoch; PermanentlyDead = permanentlyDead;
+            CraftResultUnconfirmed = craftResultUnconfirmed;
             this.behavior = behavior.Clone();
             this.nativeData = (byte[])nativeData.Clone();
         }
@@ -171,9 +172,12 @@ namespace JueMingR.Platform.Companions
         public int SettingValue(CompanionSetting setting) => behavior.SettingValue(setting);
         public FishingOptions Fishing => behavior.Fishing;
         public ulong FishingDepositUnconfirmedSlots => behavior.FishingDepositUnconfirmedSlots;
+        // Evidence only. Nothing in this archive can replay the old connection's
+        // craft or reconstruct an original refund.
+        public bool CraftResultUnconfirmed { get; }
         public byte[] NativeData { get { return (byte[])nativeData.Clone(); } }
         public CompanionProfile Revise(byte[] data, CompanionBehavior preferences = null, bool reset = false, bool? permanentlyDead = null,
-            ulong resolvedStorageSlots = 0)
+            ulong resolvedStorageSlots = 0, bool? craftResultUnconfirmed = null)
         {
             var next = preferences ?? behavior;
             // Keep the archive format. Routine captures retain the quarantine.
@@ -184,7 +188,8 @@ namespace JueMingR.Platform.Companions
                 next = next.Clone();
                 next.FishingDepositUnconfirmedSlots = pending;
             }
-            return new CompanionProfile(Id, OwnerId, Name, checked(Revision + 1), reset ? checked(DataEpoch + 1) : DataEpoch, next, data, reset ? false : permanentlyDead ?? PermanentlyDead);
+            return new CompanionProfile(Id, OwnerId, Name, checked(Revision + 1), reset ? checked(DataEpoch + 1) : DataEpoch,
+                next, data, !reset && (permanentlyDead ?? PermanentlyDead), !reset && (craftResultUnconfirmed ?? CraftResultUnconfirmed));
         }
     }
 

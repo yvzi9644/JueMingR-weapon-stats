@@ -101,7 +101,9 @@ namespace JueMingR.TerrariaHost.Companions
                     if(f.Server)
                     {
                         for(int n=0;n<96;n++){var payload=f.Connection.Receive();if(payload==null)break;var framed=new byte[payload.Length+2];framed[0]=(byte)framed.Length;framed[1]=(byte)(framed.Length>>8);Buffer.BlockCopy(payload,0,framed,2,payload.Length);Send(f.Peer,f.Id,3,framed);}
-                        if(f.Connection.Finished){Send(f.Peer,f.Id,5,System.Text.Encoding.UTF8.GetBytes(f.Connection.Error??"房主TCP连接已关闭。"));f.Connection.Dispose();flows.Remove(pair.Key);}
+                        // Forward every complete TCP frame before the relay's
+                        // close envelope, without exceeding this pump's budget.
+                        if(f.Connection.FinishedAndDrained){Send(f.Peer,f.Id,5,System.Text.Encoding.UTF8.GetBytes(f.Connection.Error??"房主TCP连接已关闭。"));f.Connection.Dispose();flows.Remove(pair.Key);}
                     }
                     else if((DateTime.UtcNow-f.Opened).TotalSeconds>15 && !f.Acknowledged)FailFlow(f.Peer,f.Id,f,"Steam桥接握手超时；请确认房主已启用对应决明能力。");
                     }catch(Exception failure){FailFlow(f.Peer,f.Id,f,failure.GetBaseException().Message);}

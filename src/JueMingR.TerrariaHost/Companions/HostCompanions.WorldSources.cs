@@ -31,15 +31,45 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool issuingPrimaryBarrier;
         private readonly Dictionary<int,WorldLease> npcSources=new Dictionary<int,WorldLease>();
+        private const int TerrainAttemptLimit = 3;
+        private const uint TerrainInterestTicks = 180, TerrainBackoffTicks = 120;
+        private static readonly object terrainEnvironment = new object(), terrainNavigation = new object(), terrainObservation = new object();
+
+        private sealed class TerrainClaim
+        {
+            internal readonly Actor Actor;
+            internal readonly long Generation;
+            internal readonly CompanionConnection Connection;
+            internal readonly object Owner;
+            internal uint LastSeen, LastReceiptDue;
+            internal int Attempts;
+
+            internal TerrainClaim(Actor actor, object owner, uint now)
+            {
+                Actor = actor;
+                Generation = actor.Generation;
+                Connection = actor.Connection;
+                Owner = owner;
+                LastSeen = now;
+            }
+
+            internal bool Matches(Actor actor, object owner) => ReferenceEquals(Actor, actor) && ReferenceEquals(Owner, owner) &&
+                Generation == actor.Generation && ReferenceEquals(Connection, actor.Connection);
+
+            internal bool Fresh(uint now) => now - LastSeen <= TerrainInterestTicks;
+
+            internal bool Current(uint now) => Matches(Actor, Owner) && TerrainActorCurrent(Actor) && TerrainOwnerCurrent(Actor, Owner) &&
+                (Fresh(now) || Attempts != 0 && (Owner is TaskExecution || Owner is TaskTravel || Owner is FishingActivity));
+        }
+
+        // One physical lane per native section, regardless of how many real
+        // operations need it. A claim only counts requests made during its own
+        // demand; a later claim cannot inherit or extend another claim's wait.
         private sealed class TerrainDemand
         {
             internal Point Cell;
-            internal Actor Actor;
-            internal TaskExecution Attempt;
-            internal Guid Control;
-            internal long Generation;
-            internal uint LastSeen, NextAttempt;
-            internal int Attempts;
+            internal uint? NextAttempt;
+            internal readonly List<TerrainClaim> Claims = new List<TerrainClaim>();
         }
 
         private readonly Dictionary<int, TerrainDemand> terrainRequested = new Dictionary<int, TerrainDemand>();
@@ -49,6 +79,8 @@ namespace JueMingR.TerrariaHost.Companions
         private void RetireObserver(Actor actor)
         {
             RetireSiteQueries(actor);
+            foreach (var demand in terrainRequested.Values)
+                demand.Claims.RemoveAll(claim => ReferenceEquals(claim.Actor, actor));
             if(!HasActors)
             {
                 ClearNpcHitState();
@@ -83,49 +115,114 @@ namespace JueMingR.TerrariaHost.Companions
                 RegisterSharedTerrainDependency(actor, center, false);
                 RegisterEnvironmentTerrain(actor, center);
             }
-            // Primary-world ACK is authoritative. A sent request is not a
-            // terrain witness and cannot keep other sections behind it.
+            // Only the primary decoder resolves a section. Rotate past
+            // cooling/idle lanes, and still send at most one per outer update.
             uint now = Main.GameUpdateCount;
-            bool sent = false;
             for (int remaining = terrainTurn.Count; remaining > 0; remaining--)
             {
                 int key = terrainTurn.Dequeue();
                 var demand = terrainRequested[key];
-                var actor = demand.Actor;
-                if (WorldTileKnowledge.CellKnown(demand.Cell.X, demand.Cell.Y) || now - demand.LastSeen > 180 ||
-                    actor.Closing || actor.Faulted || actor.Connection == null || actor.Generation != demand.Generation ||
-                    demand.Attempt != null && (!ReferenceEquals(demand.Attempt, actor.TaskWork?.Current) || actor.TaskWork.Paused) ||
-                    demand.Control != Guid.Empty && actor.TaskControlId != demand.Control)
+                if (Main.sectionManager.SectionLoaded(key / 65536, key % 65536))
                 {
                     terrainRequested.Remove(key);
                     continue;
                 }
-                if (!sent && demand.Attempts < 3 && (demand.Attempts == 0 || unchecked((int)(now - demand.NextAttempt)) >= 0))
+                bool slotOpen = !demand.NextAttempt.HasValue || TerrainTimeReached(now, demand.NextAttempt.Value);
+                Actor requester = null;
+                int backoff = 0;
+                for (int i = demand.Claims.Count - 1; i >= 0; i--)
                 {
-                    TryRequestTerrain(demand.Cell, actor.Body.team);
-                    demand.NextAttempt = now + 120u * (uint)++demand.Attempts;
-                    sent = true;
+                    var claim = demand.Claims[i];
+                    if (!claim.Current(now)) { demand.Claims.RemoveAt(i); continue; }
+                    // Suspended work retains its own history but does not
+                    // spend attempts while nobody is reading this dependency.
+                    if (!slotOpen || !claim.Fresh(now) || claim.Attempts >= TerrainAttemptLimit) continue;
+                    requester = claim.Actor;
+                    backoff = Math.Max(backoff, claim.Attempts + 1);
+                }
+                if (demand.Claims.Count == 0 && slotOpen)
+                {
+                    terrainRequested.Remove(key);
+                    continue;
                 }
                 terrainTurn.Enqueue(key);
-                if (sent) break;
+                if (requester == null) continue;
+
+                TryRequestTerrain(demand.Cell, requester.Body.team);
+                // A replacement may join an exhausted lane, but it cannot
+                // shorten the delay already owed by the last physical send.
+                demand.NextAttempt = now + TerrainBackoffTicks * (uint)backoff;
+                foreach (var claim in demand.Claims)
+                {
+                    if (!claim.Fresh(now) || claim.Attempts >= TerrainAttemptLimit) continue;
+                    if (++claim.Attempts == TerrainAttemptLimit) claim.LastReceiptDue = demand.NextAttempt.Value;
+                }
+                break;
             }
         }
-        private static int TerrainKey(int sectionX,int sectionY)
+
+        private static int TerrainKey(int sectionX, int sectionY) => sectionX * 65536 + sectionY;
+        private static bool TerrainTimeReached(uint now, uint due) => unchecked((int)(now - due)) >= 0;
+        private static bool TerrainActorCurrent(Actor actor) => !actor.Closing && !actor.Faulted && !actor.Body.dead && actor.Connection != null;
+
+        private static object TerrainWorkOwner(Actor actor)
         {
-            return sectionX*65536+sectionY;
+            if (actor.TaskWork is TaskJob job) return job.Paused ? null : (object)job.Current ?? terrainObservation;
+            if (actor.ContinuousSiteFishing is TaskExecution fishing && actor.TaskControlId == fishing.Job.Id)
+                return fishing.Job.Paused ? null : fishing;
+            return terrainObservation;
         }
 
-        private bool TerrainDependencyExhausted(Point point) =>
-            terrainRequested.TryGetValue(TerrainKey(Netplay.GetSectionX(point.X), Netplay.GetSectionY(point.Y)), out var demand) &&
-            demand.Attempts >= 3 && unchecked((int)(Main.GameUpdateCount - demand.NextAttempt)) >= 0;
+        private static object TerrainFishingOwner(Actor actor, FishingActivity activity) =>
+            activity.OwnerTaskId is Guid task
+                ? actor.TaskControlId == task ? (object)CurrentFishingExecution(actor) ?? activity : null
+                : activity;
+
+        private static bool TerrainOwnerCurrent(Actor actor, object owner)
+        {
+            if (owner is TaskExecution) return ReferenceEquals(TerrainWorkOwner(actor), owner);
+            if (owner is TaskTravel travel) return ReferenceEquals(actor.TaskTravel, travel) && actor.TaskControlId == travel.Control &&
+                (actor.TaskWork ?? actor.ContinuousSiteFishing?.Job)?.Paused != true;
+            if (owner is FishingActivity activity) return ReferenceEquals(actor.Fishing, activity) &&
+                (!activity.OwnerTaskId.HasValue || activity.OwnerTaskId == actor.TaskControlId &&
+                    (actor.TaskWork ?? actor.ContinuousSiteFishing?.Job)?.Paused != true);
+            return owner != null;
+        }
+
+        private bool TerrainDependencyExhausted(Actor actor, Point point) =>
+            TerrainClaimExhausted(actor, point, TerrainWorkOwner(actor));
+
+        private bool TerrainClaimExhausted(Actor actor, Point point, object owner)
+        {
+            if (Main.netMode != 1 || Main.sectionManager == null || !TerrainActorCurrent(actor) || !TerrainOwnerCurrent(actor, owner) ||
+                !terrainRequested.TryGetValue(TerrainKey(Netplay.GetSectionX(point.X), Netplay.GetSectionY(point.Y)), out var demand) ||
+                WorldTileKnowledge.CellKnown(point.X, point.Y)) return false;
+            uint now = Main.GameUpdateCount;
+            foreach (var claim in demand.Claims)
+                if (claim.Matches(actor, owner)) return claim.Attempts >= TerrainAttemptLimit && claim.Current(now) &&
+                    TerrainTimeReached(now, claim.LastReceiptDue);
+            return false;
+        }
+
         private void RegisterSharedTerrainDependency(Actor actor, Point point) =>
             RegisterSharedTerrainDependency(actor, point, true);
 
-        private void RegisterSharedTerrainDependency(Actor actor, Point point, bool owned)
+        private void RegisterSharedTerrainDependency(Actor actor, Point point, bool owned) =>
+            RegisterTerrainClaim(actor, point, owned ? TerrainWorkOwner(actor) : terrainEnvironment);
+
+        private void RegisterNavigationTerrain(Actor actor, Point point, TaskTravel travel = null) =>
+            RegisterTerrainClaim(actor, point, (object)travel ?? terrainNavigation);
+
+        private void RegisterFishingTerrain(Actor actor, Point point, FishingActivity activity) =>
+            RegisterTerrainClaim(actor, point, TerrainFishingOwner(actor, activity));
+
+        private bool FishingTerrainExhausted(Actor actor, Point point, FishingActivity activity) =>
+            TerrainClaimExhausted(actor, point, TerrainFishingOwner(actor, activity));
+
+        private void RegisterTerrainClaim(Actor actor, Point point, object owner)
         {
-            if (Main.netMode != 1 || Main.sectionManager == null || actor.Connection == null ||
-                !WorldGen.InWorld(point.X, point.Y, 0) || WorldTileKnowledge.CellKnown(point.X, point.Y) ||
-                owned && actor.TaskWork?.Paused == true) return;
+            if (Main.netMode != 1 || Main.sectionManager == null || !TerrainActorCurrent(actor) || !TerrainOwnerCurrent(actor, owner) ||
+                !WorldGen.InWorld(point.X, point.Y, 0) || WorldTileKnowledge.CellKnown(point.X, point.Y)) return;
             int x = Netplay.GetSectionX(point.X), y = Netplay.GetSectionY(point.Y);
             int key = TerrainKey(x, y);
             if (!terrainRequested.TryGetValue(key, out var demand))
@@ -138,13 +235,14 @@ namespace JueMingR.TerrariaHost.Companions
                 terrainRequested.Add(key, demand);
                 terrainTurn.Enqueue(key);
             }
-            // Several actors share a single underlying section request. The
-            // active claimant refreshes it without restoring the retry count.
-            demand.Actor = actor;
-            demand.Generation = actor.Generation;
-            demand.Attempt = owned ? actor.TaskWork?.Current : null;
-            demand.Control = owned ? actor.TaskControlId : Guid.Empty;
-            demand.LastSeen = Main.GameUpdateCount;
+            uint now = Main.GameUpdateCount;
+            foreach (var claim in demand.Claims)
+            {
+                if (!claim.Matches(actor, owner)) continue;
+                claim.LastSeen = now;
+                return;
+            }
+            demand.Claims.Add(new TerrainClaim(actor, owner, now));
         }
 
         private static void TryRequestTerrain(Point point, int team) => NetMessage.SendData(8, -1, -1, null, point.X, point.Y, team);

@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using HarmonyLib;
+using JueMingR.Features.Blueprint;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.GameInput;
@@ -29,6 +30,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             Patch(typeof(Main), "TryDespawningProjectile", new[] { typeof(Projectile), typeof(int) }, nameof(HoverBefore), nameof(ScopeAfter), nameof(ScopeFinal));
             Patch(typeof(Chest), "AfterPlacement_Hook", new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(int) }, nameof(ContainerBefore), nameof(ContainerAfter), nameof(ContainerFinal));
             Patch(typeof(MessageBuffer), "GetData", new[] { typeof(int), typeof(int), typeof(int).MakeByRefType() }, nameof(ReceiveBefore), nameof(ReceiveAfter), nameof(ReceiveFinal));
+            Patch(typeof(NetMessage),"DecompressTileBlock_Inner",new[] { typeof(System.IO.BinaryReader),typeof(int),typeof(int),typeof(int),typeof(int) },after:nameof(TaskSectionDecoded));
         }
         private static void Patch(Type type, string name, Type[] args, string before = null, string after = null, string final = null)
         {
@@ -103,24 +105,96 @@ namespace JueMingR.TerrariaHost.Blueprint
         { host?.EndBuildContainer(__state, __result, null); }
         private static Exception ContainerFinal(HostBlueprint.BuildContainerReceipt __state, Exception __exception)
         { if (__exception != null) host?.EndBuildContainer(__state, -1, __exception); return __exception; }
-        private struct ReceivedContainer
+        private struct ReceivedWorld
         {
             internal HostBlueprint Owner;
             internal HostBlueprint.BuildContainerReceipt Receipt;
             internal bool Accepted;
+            internal TerrainImage Terrain, PreviousSection;
         }
-        private static void ReceiveBefore(MessageBuffer __instance, int __0, int __1, out ReceivedContainer __state)
+        private sealed class TerrainImage
         {
-            __state = default(ReceivedContainer);
-            if (Main.netMode != 1 || __instance.whoAmI != 256 || host == null) return;
-            var receipt = host.MatchBuildContainer(__instance.readBuffer, __0, __1);
-            if (receipt != null) __state = new ReceivedContainer { Owner = host, Receipt = receipt,
-                Accepted = unchecked((short)(__instance.readBuffer[__0 + 8] | __instance.readBuffer[__0 + 9] << 8)) >= 0 };
+            internal int Kind,Start,Length;
+            internal byte[] Bytes;
+            internal BlueprintProjectionBounds Bounds;
+            internal object Socket;
         }
-        private static void ReceiveAfter(ReceivedContainer __state)
-        { __state.Owner?.ReceiveBuildContainer(__state.Receipt, __state.Accepted, null); }
-        private static Exception ReceiveFinal(ReceivedContainer __state, Exception __exception)
-        { if (__exception != null) __state.Owner?.ReceiveBuildContainer(__state.Receipt, false, __exception); return __exception; }
+        [ThreadStatic] private static TerrainImage receivingTaskSection;
+        private static void ReceiveBefore(MessageBuffer __instance, int __0, int __1, out ReceivedWorld __state)
+        {
+            __state = default(ReceivedWorld);
+            if (Main.netMode != 1 || __instance.whoAmI != 256 || host == null) return;
+            var bytes=__instance.readBuffer;
+            var receipt = host.MatchBuildContainer(bytes, __0, __1);
+            if (receipt != null) __state = new ReceivedWorld { Owner = host, Receipt = receipt,
+                Accepted = unchecked((short)(bytes[__0 + 8] | bytes[__0 + 9] << 8)) >= 0 };
+            if (!host.HasTaskBuildPredictions || __1<1 || __0<0 || __0>bytes.Length-__1 ||
+                !ReferenceEquals(__instance,NetMessage.buffer[256])) return;
+            int kind=bytes[__0];
+            if (kind==20 && __1>=8)
+            {
+                int x=BitConverter.ToInt16(bytes,__0+1),y=BitConverter.ToInt16(bytes,__0+3),width=bytes[__0+5],height=bytes[__0+6];
+                if (!WorldGen.InWorld(x,y,3) || width==0 || height==0 || x+width>Main.maxTilesX || y+height>Main.maxTilesY)return;
+                var bounds=new BlueprintProjectionBounds(x,y,width,height);
+                if(!host.TaskBuildImageRelevant(bounds))return;
+                __state.Terrain=new TerrainImage{Kind=kind,Bounds=bounds,Socket=Netplay.Connection?.Socket,Bytes=bytes,Start=__0,Length=__1};
+            }
+            else if (kind==10)
+            {
+                // Do not parse the compressed image or infer its extent from
+                // the requested section. The actual native decoder supplies it.
+                __state.PreviousSection=receivingTaskSection;
+                __state.Terrain=receivingTaskSection=new TerrainImage{Kind=kind,Socket=Netplay.Connection?.Socket};
+            }
+            if(__state.Terrain!=null)__state.Owner=host;
+        }
+        private static void TaskSectionDecoded(int __1,int __2,int __3,int __4,bool __runOriginal)
+        {
+            if(__runOriginal && receivingTaskSection!=null && __1>=0 && __2>=0 && __3>0 && __4>0 &&
+                (long)__1+__3<=Main.maxTilesX && (long)__2+__4<=Main.maxTilesY)
+                receivingTaskSection.Bounds=new BlueprintProjectionBounds(__1,__2,__3,__4);
+        }
+        private static void ReceiveAfter(ReceivedWorld __state)
+        { if(__state.Receipt!=null)__state.Owner.ReceiveBuildContainer(__state.Receipt, __state.Accepted, null); }
+        private static Exception ReceiveFinal(ReceivedWorld __state, Exception __exception, bool __runOriginal,int __2)
+        {
+            var terrain=__state.Terrain;
+            if(terrain?.Kind==10)receivingTaskSection=__state.PreviousSection;
+            if (__exception != null && __state.Receipt!=null)__state.Owner.ReceiveBuildContainer(__state.Receipt, false, __exception);
+            if (__exception==null && __runOriginal && terrain!=null && terrain.Kind==__2 && terrain.Bounds.Width!=0)
+            {
+                if(terrain.Kind==10)__state.Owner.ReceiveTaskBuildImage(terrain.Bounds,null,terrain.Socket);
+                else if(TryReadTaskPaintFields(terrain,out var paint))__state.Owner.ReceiveTaskBuildImage(terrain.Bounds,paint,terrain.Socket);
+            }
+            return __exception;
+        }
+        private static bool TryReadTaskPaintFields(TerrainImage image,out byte[] paint)
+        {
+            // Original AreaTileChange writes three flag bytes per cell and
+            // only writes paint when flags2 contains it. Read presence only;
+            // the original decoder, not this helper, owns every tile value.
+            paint=new byte[image.Bounds.Width*image.Bounds.Height];
+            int at=image.Start+8,end=image.Start+image.Length;
+            for(int i=0;i<paint.Length;i++)
+            {
+                if(at>end-3)return false;
+                byte flags=image.Bytes[at],paintFlags=image.Bytes[at+1];at+=3;
+                paint[i]=(byte)(paintFlags&12);
+                if((paintFlags&4)!=0)at++;
+                if((paintFlags&8)!=0)at++;
+                if((flags&1)!=0)
+                {
+                    if(at>end-2)return false;
+                    int type=BitConverter.ToUInt16(image.Bytes,at);at+=2;
+                    if(type>=Main.tileFrameImportant.Length)return false;
+                    if(Main.tileFrameImportant[type])at+=4;
+                }
+                if((flags&4)!=0)at+=2; // wall type
+                if((flags&8)!=0)at+=2; // liquid amount and kind
+                if(at>end)return false;
+            }
+            return at==end;
+        }
         internal static void Uninstall() { harmony.UnpatchAll(harmony.Id); host = null; heldDepth = 0; }
     }
 }

@@ -236,7 +236,7 @@ namespace JueMingR.TerrariaHost.World
             if (place.Reported) return "转述地点，未现场核实";
             if (!Ready) return "仅有历史记录";
             if (!WorldTileKnowledge.CellKnown(place.Point.X, place.Point.Y)) return "当前未同步，上次见过";
-            if (PlaceWitnessCurrent(place)) return "本次世界已实测";
+            if (PlaceWitnessCurrent(place)) return hooksUnavailable ? "本次世界曾实测，使用前需重新核实" : "本次世界已实测";
             return "仅有上次观察，使用前重新核实";
         }
 
@@ -269,6 +269,13 @@ namespace JueMingR.TerrariaHost.World
             bool hasReference = !String.IsNullOrEmpty(reference);
             Place old = null;
             if (hasReference && !TryGetPlace(reference, out old)) return WorldResult("failed", "这个地点不属于当前世界或已不可用。");
+            // Reject invalid commands before they reach the writer. A bad draft is not a damaged archive.
+            Point? point = evidence?.Point ?? reported;
+            if (old == null && !point.HasValue)
+                return WorldResult("failed", "需要实际观察引用，或位于当前世界内且注明为转述的坐标。");
+            if (point.HasValue && !Inside(point.Value, session.Width, session.Height) ||
+                evidence?.Footing is Point feet && !Inside(feet, session.Width, session.Height))
+                return WorldResult("failed", "地点坐标不在当前世界内，未保存这次修改。");
             if (old != null && VisiblePlaces(session).Entries.ContainsKey(old.Id) &&
                 SameRequestedValues(old, title, note, reported, evidence) &&
                 additions.All(alias => old.Aliases.Contains(alias, StringComparer.OrdinalIgnoreCase)))
@@ -277,8 +284,6 @@ namespace JueMingR.TerrariaHost.World
                 return WorldResult(saved ? "succeeded" : "waiting", saved ? Receipt(old) : "已受理，等待世界文档保存。", old.Revision, old.Reference);
             }
             if (session.Queued != null) return WorldResult("waiting", "正在保存两条世界文档修订，请稍后再提交。");
-            if (old == null && evidence == null && (reported == null || !Inside(reported.Value, session.Width, session.Height)))
-                return WorldResult("failed", "需要实际观察引用，或位于当前世界内且注明为转述的坐标。");
             if (old == null && VisiblePlaces(session).Entries.Count >= MaxNotes) return WorldResult("failed", "这个世界的手工地点文档已满。");
             if (old != null && (revision > old.Revision || revision < old.TitleRevision && title != null && title != old.Title ||
                 revision < old.NoteRevision && note != null && note != old.Note ||

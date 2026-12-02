@@ -22,10 +22,12 @@ namespace NativeWorldTextProbe
 
         internal static void RequireOriginalGame(Assembly assembly, bool historical = false)
         {
-            // Historical precise worker tests keep their original input lock.
-            var mvid = historical ? new Guid("2c29f6c3-4bd9-4add-9c58-da159804e083") : new Guid("316ae3ed-ed52-4207-a7cf-8c70fc902a47");
+            // Current probes pin the approved compiler baseline independently
+            // of the caller's root. Historical precise worker tests still use
+            // their separately locked original input.
+            var mvid = historical ? new Guid("2c29f6c3-4bd9-4add-9c58-da159804e083") : new Guid("3d2a3ada-2fcf-4148-8465-7f069019472b");
             string expected = historical ? "960A03BFF6050CF7BE16DFC1A7B19E10FC2C4F8F835A6A3B135A50DD9E6BA2F3" :
-                "BE4BACE6726A31750AB9CD56A6BDB60C7DE80306D53EC4107E69C6ECCFC9CE05";
+                "B328576BADF48C4247D2C841DBCE2C69F768D5E85491D21F72FC36C2D2D3BB01";
             using (var file = File.OpenRead(assembly.Location))
             using (var sha = System.Security.Cryptography.SHA256.Create())
                 if (assembly.ManifestModule.ModuleVersionId != mvid || BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "") != expected)

@@ -62,7 +62,6 @@ namespace JueMingR.TerrariaHost.Companions
             var connection = a.Connection;
             if (connection == null) return;
             RetireTaskChestConnection(a);
-            RetireTaskCraftConnection(a);
             RetireWormholes(a);
             string deathFailure = null;
             bool unconfirmedDeath = connection.HasUnconfirmedDeath;
@@ -257,7 +256,22 @@ namespace JueMingR.TerrariaHost.Companions
                     finally { Decoding = null; decodingWormhole = null; }
                 }
             }
-            if(!CompleteUnconfirmedFishingRecall(a))PumpWormholes(a);
+            // Drain already received frames before closing or expiring their
+            // owner. In particular a TCP EOF need not discard its final bool.
+            PumpTaskCraftReceipts(a);
+            if (a.RecallAfterItemReceipt) FinishCompanionItemDrain(a);
+            if (!a.Closing) CaptureSettledDepositSlots(a);
+            if (!a.Closing && !a.DrainingActions) PumpWormholes(a);
+        }
+        private void FinishCompanionItemDrain(Actor actor)
+        {
+            var connection = actor.Connection;
+            bool ended = connection?.Finished == true;
+            // EOF on one relay cannot revoke the human stream's still-valid
+            // chest receipt. Ordinary recall/EOF share this close gate.
+            if ((ended && !connection.FinishedAndDrained) || CraftAwaiting(actor) ||
+                FishDepositCanStillReply(actor) || TaskChestCanStillReply(actor)) return;
+            CloseActor(actor, ended ? connection.Error ?? "队友连接已断开。" : null);
         }
         private Actor Observer(Vector2 position)
         {
@@ -325,6 +339,15 @@ namespace JueMingR.TerrariaHost.Companions
             if (!a.Connection.Finished && (!a.BirthSubmitted || !active && !a.PrimarySlotSawJoin))
                 return installed == null;
 
+            if (!active && installed != null && a.BirthSubmitted && a.PrimarySlotSawJoin &&
+                a.Connection.TrySealReceivedOnPrimaryOff("队友连接已断开。"))
+            {
+                // The confirmed primary off ends the chest lease in stream
+                // order. The actor's EOF may arrive later, so seal its old
+                // received queue now. A subsequent on still forces detach.
+                ObserveTaskChestLease(slot, -1);
+                return false;
+            }
             // This stream has at most one join for the submitted 12. Either
             // its following off or a second on marks a real loss; vanilla can
             // reuse a lost socket before broadcasting a separate off.
@@ -471,15 +494,16 @@ namespace JueMingR.TerrariaHost.Companions
             // Capture pre-DropItems state here, before native 118 on this FIFO.
             PublishSlots(a, false);
         }
-        private static void PublishSlots(Actor a, bool full)
+        private void PublishSlots(Actor a, bool full)
         {
             full |= a.SyncType == null;
+            ulong held = ArchivedStorageSlots(a) | LiveStorageSlots(a);
             for (int i = 0; i < a.NetworkSlotIds.Length; i++)
             {
                 int slot = a.NetworkSlotIds[i];
-                // Source-slot authority belongs to the native quick-stack
-                // server from request through its own ordered item reply.
-                if (!full && slot < a.Body.inventoryChestStack.Length && a.Body.inventoryChestStack[slot]) continue;
+                // Neither periodic sync nor the pre-death writer may send
+                // an older value over the actual storage receipt owner.
+                if (slot < a.Body.inventoryChestStack.Length && ((held & (1UL << slot)) != 0 || !full && a.Body.inventoryChestStack[slot])) continue;
                 var item = new PlayerItemSlotID.SlotReference(a.Body, slot).Item;
                 if (!full && (item.IsAir
                     ? a.SyncType[i] == 0

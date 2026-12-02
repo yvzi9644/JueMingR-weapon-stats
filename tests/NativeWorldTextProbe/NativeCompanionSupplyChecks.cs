@@ -9,6 +9,7 @@ using JueMingR.Platform.Items;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.Achievements;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.GameContent.Achievements;
 using Terraria.GameContent.Bestiary;
@@ -24,6 +25,7 @@ namespace NativeWorldTextProbe
         private static bool tailFailure;
         private static int captureFailures;
         private static Vector2? stalePosition;
+        private static bool staleDiscount;
 
         internal static void Run(object context)
         {
@@ -73,6 +75,7 @@ namespace NativeWorldTextProbe
             {
                 faultPatient = null;
                 stalePosition = null;
+                staleDiscount = false;
                 tailFailure = false;
                 captureFailures = 0;
                 harness.UnpatchAll(harness.Id);
@@ -462,6 +465,13 @@ namespace NativeWorldTextProbe
             PutCoin(human.bank4.item, 7, ItemID.GoldCoin, 1);
             int quote = Quote(host, first, nurse);
             long original = NativeRecoveryServiceChecks.Total(human);
+            AdvanceClock();
+            Require(quote > 12 && Call(host, "TryCompanionNurse", first).ToString() == "Unpaid" &&
+                NativeRecoveryServiceChecks.Total(body) == 12 && NativeRecoveryServiceChecks.Total(human) == original &&
+                body.statLife == bodyLife - 120, "the default nurse switch never authorizes a player-funded shortfall");
+            SetNursePlayerCoins(host, first, true);
+            Require(body.statLife == bodyLife - 120 && NativeRecoveryServiceChecks.Total(human) == original,
+                "manual permission is not an immediate purchase");
             var ownerOperations = (ItemOperationOwnership)Get(host, "OwnerOperations");
             var locked = new ulong[5];
             locked[4] = 1UL << 7;
@@ -492,12 +502,18 @@ namespace NativeWorldTextProbe
 
             other.statLife = other.statLifeMax2;
             other.AddBuff(BuffID.Poisoned, 600);
+            ClearCoins(other);
             Configure(host, second, new CompanionBehavior { HealthRecoveryEnabled = false, AllowNurse = true });
             original = NativeRecoveryServiceChecks.Total(human);
             quote = Quote(host, second, nurse);
             Call(host, "TryCompanionLife", second);
+            Require(NativeRecoveryServiceChecks.Total(human) == original && other.FindBuffIndex(BuffID.Poisoned) >= 0,
+                "the first companion's explicit shortfall permission does not authorize a second companion");
+            SetNursePlayerCoins(host, second, true);
+            AdvanceClock();
+            Call(host, "TryCompanionLife", second);
             Require(NativeRecoveryServiceChecks.Total(human) == original - quote && other.FindBuffIndex(BuffID.Poisoned) < 0,
-                "full-life debuff treatment uses the separate nurse switch with automatic potions off");
+                "after explicit payment permission, original full-life debuff treatment works with automatic potions off");
 
             // With a nearby affordable nurse, only the enabled potion policy
             // may act. The complementary full-life debuff case above exercises
@@ -521,19 +537,22 @@ namespace NativeWorldTextProbe
             body.statLife = bodyLife - 120;
             body.potionDelay = 0;
             PutCoin(body.inventory, 50, ItemID.CopperCoin, 3);
+            PutCoin(human.inventory, 50, ItemID.CopperCoin, 2);
             AdvanceClock();
             Call(host, "TryCompanionLife", first);
-            Require(source.stack == 1 && NativeRecoveryServiceChecks.Total(body) == 3 && NativeRecoveryServiceChecks.Total(human) == 0,
-                "combined insufficient zero debit, fallback potion used exactly once");
+            Require(source.stack == 1 && NativeRecoveryServiceChecks.Total(body) == 3 && NativeRecoveryServiceChecks.Total(human) == 2,
+                "combined insufficient leaves both nonempty wallets unchanged, fallback potion used exactly once");
 
+            SetNursePlayerCoins(host, first, false);
             PutCoin(body.bank.item, 8, ItemID.GoldCoin, 1);
             body.statLife = bodyLife - 120;
             original = NativeRecoveryServiceChecks.Total(body);
             quote = Quote(host, first, nurse);
             AdvanceClock();
             Require(Call(host, "TryCompanionNurse", first).ToString() == "Treated" &&
-                NativeRecoveryServiceChecks.Total(body) == original - quote && NativeRecoveryServiceChecks.Total(human) == 0,
-                "AI with sufficient gold funds owns every coin of its own original native treatment");
+                NativeRecoveryServiceChecks.Total(body) == original - quote && NativeRecoveryServiceChecks.Total(human) == 2,
+                "AI with sufficient gold pays all of its original treatment without player permission or debit");
+            SetNursePlayerCoins(host, first, true);
 
             // Real native invocation with an induced move immediately at the
             // boundary. Planning, quote and payment consumers stay unchanged.
@@ -543,13 +562,22 @@ namespace NativeWorldTextProbe
             stalePosition = near + new Vector2(400, 0);
             faultPatient = body;
             harness.Patch(AccessTools.Method(typeof(Main), nameof(Main.NPCChatText_DoNurseHeal)),
-                prefix: new HarmonyMethod(typeof(NativeCompanionSupplyChecks), nameof(StaleRange)));
+                prefix: new HarmonyMethod(typeof(NativeCompanionSupplyChecks), nameof(ChangeNurseInputs)));
             AdvanceClock();
             Require(Call(host, "TryCompanionNurse", first).ToString() == "Unpaid" &&
                 NativeRecoveryServiceChecks.Total(body) == original && body.statLife == bodyLife - 120,
                 "out-of-range patient at real payment boundary changes neither purse nor health");
             body.position = near;
             stalePosition = null;
+            bool discount = body.discountAvailable;
+            quote = Quote(host, first, nurse);
+            staleDiscount = true;
+            AdvanceClock();
+            Require(Call(host, "TryCompanionNurse", first).ToString() == "Unpaid" && Quote(host, first, nurse) != quote &&
+                NativeRecoveryServiceChecks.Total(body) == original && body.statLife == bodyLife - 120,
+                "the native purchase boundary rejects changed pricing before touching the wallet or treating");
+            body.discountAvailable = discount;
+            staleDiscount = false;
 
             tailFailure = true;
             harness.Patch(AccessTools.Method(typeof(Player), nameof(Player.HealEffect), new[] { typeof(int), typeof(bool) }),
@@ -572,6 +600,7 @@ namespace NativeWorldTextProbe
                 "existing human BuyItem, treatment, portrait and achievement survive scoped nurse hooks");
             CheckNurseCaptureRetry(host, first, harness);
             CheckNurseHallow(host, second, human, nurse);
+            CheckNurseDeathPermission(host, second, human, nurse);
             Console.WriteLine("PASS original nurse quote + treatment + native TryPurchasing, both wallets and change, no funds, stale range, post-payment uncertainty, capture/rejoin without debit replay and human dialogue/achievement.");
             NativeCompanionSupplyWireChecks.Run(host, second, human, nurse);
         }
@@ -652,6 +681,45 @@ namespace NativeWorldTextProbe
             }
         }
 
+        private static void CheckNurseDeathPermission(object host, object actor, Player human, NPC nurse)
+        {
+            var body = (Player)Get(actor, "Body");
+            var profile = (CompanionProfile)Get(actor, "Profile");
+            var profiles = Get(host, "profiles");
+            long before = (long)Get(actor, "Generation");
+            var position = body.position;
+            SetNursePlayerCoins(host, actor, true);
+            Require(Equals(Call(host, "NursePlayerCoins", profile.Id), true), "F5 projects the current activation's explicit permission");
+            body.KillMe(PlayerDeathReason.ByCustomReason("isolated nurse wallet activation fixture"), 999, 0);
+            long after = (long)Get(actor, "Generation");
+            Require(body.dead && after != before && ReferenceEquals(Call(host, "Owned", body), actor) &&
+                !(bool)Call(profiles, "OwnsActivation", profile.Id, before) && (bool)Call(profiles, "OwnsActivation", profile.Id, after) &&
+                Call(host, "NursePlayerCoins", profile.Id) == null, "native death retires the old activation on the same body and F5 disables the control");
+
+            // Let vanilla consume the last tick of the real respawn timer.
+            body.respawnTimer = 1;
+            for (int i = 0; i < 3 && body.dead; i++)
+            {
+                NativeQuickItemChecks.BeginWorldStep();
+                body.Update(body.whoAmI);
+            }
+            Require(!body.dead && Equals(Call(host, "NursePlayerCoins", profile.Id), false), "F5 returns enabled but off on the revived activation");
+            body.position = position;
+            body.statLife = Math.Max(1, body.statLifeMax2 - 60);
+            int hurt = body.statLife;
+            PutCoin(body.inventory, 50, ItemID.CopperCoin, 3);
+            long patientWallet = NativeRecoveryServiceChecks.Total(body), ownerWallet = NativeRecoveryServiceChecks.Total(human);
+            int quote = Quote(host, actor, nurse);
+            AdvanceClock();
+            Require(quote > patientWallet && patientWallet + ownerWallet >= quote && Call(host, "TryCompanionNurse", actor).ToString() == "Unpaid" &&
+                body.statLife == hurt && NativeRecoveryServiceChecks.Total(body) == patientWallet && NativeRecoveryServiceChecks.Total(human) == ownerWallet,
+                "the revived patient has a real shortfall but neither wallet can use the retired consent");
+            SetNursePlayerCoins(host, actor, true);
+            AdvanceClock();
+            Require(Call(host, "TryCompanionNurse", actor).ToString() == "Treated" && NativeRecoveryServiceChecks.Total(human) < ownerWallet,
+                "a fresh manual permission makes the same live treatment payable again");
+        }
+
         private static void CheckNurseCaptureRetry(object host, object actor, Harmony harness)
         {
             const int expectedCaptureFailures = 2;
@@ -660,6 +728,16 @@ namespace NativeWorldTextProbe
             var patient = (CompanionProfile)Get(actor, "Profile");
             var id = patient.Id;
             var committed = NativeRecoveryServiceChecks.Total(body);
+            // Settle the preceding revision, not the dirty post-payment body.
+            // Host.Update here could capture that body before the injected fault.
+            NativeQuickItemChecks.Until(() =>
+            {
+                Call(profiles, "Pump");
+                if ((bool)Call(profiles, "SaveFailed", id))
+                    throw new InvalidOperationException("Nurse capture fixture blocked by an earlier real character save: " +
+                        Call(profiles, "SaveError", id));
+                return (bool)Call(profiles, "IsRevisionSaved", patient);
+            });
             harness.Patch(AccessTools.DeclaredMethod(profiles.GetType(), "Capture"),
                 prefix: new HarmonyMethod(typeof(NativeCompanionSupplyChecks), nameof(FailCapture)));
             faultPatient = body;
@@ -678,6 +756,7 @@ namespace NativeWorldTextProbe
             }
             Require(closing, "failed periodic persistence starts closing the original patient");
             Require(!closeCaptured, "failed closing capture keeps the original patient available for retry");
+            Require(captureFailures == 0, "both periodic and closing captures reached the isolated native capture fault");
             Require(coins == committed, "failed persistence preserves the original patient's already-debited wallet");
             Require((bool)Call(host, "RetrySave", id), "retry captures current real post-payment body");
             NativeQuickItemChecks.Until(() => { Call(host, "Update", 0UL); return !(bool)Call(host, "IsJoined", id); });
@@ -685,9 +764,20 @@ namespace NativeWorldTextProbe
             var reopened = (Player)Call(host, "GetBody", id);
             var reopenedActor = Call(host, "Owned", reopened);
             reopened.statLife = Math.Max(1, reopened.statLifeMax2 - 50);
+            Require(Equals(Call(host, "NursePlayerCoins", id), false) &&
+                !(bool)Call(host, "SetNursePlayerCoins", patient.OwnerId, id, Get(host, "CreationSessionToken"),
+                    Get(actor, "Generation"), patient.DataEpoch, true),
+                "rejoined activation starts with player funding off and rejects the old activation's click");
             Require(NativeRecoveryServiceChecks.Total(reopened) == committed &&
                 Call(host, "TryCompanionNurse", reopenedActor).ToString() == "NotRun",
                 "uncertain nurse receipt survives ordinary restore and retry without repeating payment");
+        }
+
+        internal static void SetNursePlayerCoins(object host, object actor, bool allowed)
+        {
+            var profile = (CompanionProfile)Get(actor, "Profile");
+            Require((bool)Call(host, "SetNursePlayerCoins", profile.OwnerId, profile.Id, Get(host, "CreationSessionToken"),
+                Get(actor, "Generation"), profile.DataEpoch, allowed), "the ready current actor admits the owner's manual nurse funding choice");
         }
 
         private static IDisposable ActorScope(object host, object actor)
@@ -750,9 +840,11 @@ namespace NativeWorldTextProbe
                 Main.instance = (Main)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(Main));
             typeof(Main).GetField("_achievements", Flags).SetValue(Main.instance, manager);
         }
-        private static void StaleRange()
+        private static void ChangeNurseInputs()
         {
-            if (stalePosition.HasValue && ReferenceEquals(Main.LocalPlayer, faultPatient)) faultPatient.position = stalePosition.Value;
+            if (!ReferenceEquals(Main.LocalPlayer, faultPatient)) return;
+            if (stalePosition.HasValue) faultPatient.position = stalePosition.Value;
+            if (staleDiscount) faultPatient.discountAvailable = !faultPatient.discountAvailable;
         }
         private static void FailNurseTail(Player __instance)
         {

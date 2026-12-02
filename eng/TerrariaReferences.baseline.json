@@ -1,22 +1,22 @@
 {
   "schemaVersion": 1,
-  "profileId": "terraria-steam-1.4.6.1-xna-4.0.20823.0-compile-refs",
+  "profileId": "terraria-steam-1.4.6.2-xna-4.0.20823.0-compile-refs",
   "purpose": "Fixed local compile-time references for the Windows Steam client; package target metadata records these inputs independently of runtime admission and support claims.",
   "terrariaChannelEvidence": {
     "channel": "Steam",
     "appId": "105600",
     "stateFlags": "4",
-    "buildId": "26902183",
-    "terrariaVersion": "1.4.6.1",
-    "evidenceScope": "A legally installed local Steam copy inspected on 2026-11-25; no private installation path is recorded."
+    "buildId": "27049944",
+    "terrariaVersion": "1.4.6.2",
+    "evidenceScope": "A legally installed local Steam copy inspected on 2026-12-02; no private installation path is recorded."
   },
   "files": [
     {
       "logicalName": "Terraria.exe",
       "assemblySimpleName": "Terraria",
-      "assemblyVersion": "1.4.6.1",
-      "fileVersion": "1.4.6.1",
-      "mvid": "316ae3ed-ed52-4207-a7cf-8c70fc902a47",
+      "assemblyVersion": "1.4.6.2",
+      "fileVersion": "1.4.6.2",
+      "mvid": "3d2a3ada-2fcf-4148-8465-7f069019472b",
       "mainUpdateMetadataToken": "0x06000D68",
       "publicKeyToken": "",
       "peMachine": "I386",
@@ -26,7 +26,7 @@
         "Requires32Bit"
       ],
       "requires32Bit": true,
-      "sha256": "BE4BACE6726A31750AB9CD56A6BDB60C7DE80306D53EC4107E69C6ECCFC9CE05",
+      "sha256": "B328576BADF48C4247D2C841DBCE2C69F768D5E85491D21F72FC36C2D2D3BB01",
       "sourceCategory": "Terraria installation",
       "redistributableByJueMingR": false,
       "copyLocal": false
@@ -79,11 +79,10 @@
       "peMachine": "I386",
       "peFormat": "PE32",
       "clrFlags": [
-        "ILOnly",
-        "Requires32Bit",
-        "StrongNameSigned"
+        "StrongNameSigned",
+        "NativeEntryPoint"
       ],
-      "requires32Bit": true,
+      "requires32Bit": false,
       "sha256": "8B7AA4C4939F243B21432747281CC8AACDCDA56191A16D9EAA036B4136CF0DA4",
       "sourceCategory": "Microsoft XNA installation/GAC_32",
       "redistributableByJueMingR": false,
@@ -98,11 +97,10 @@
       "peMachine": "I386",
       "peFormat": "PE32",
       "clrFlags": [
-        "ILOnly",
-        "Requires32Bit",
-        "StrongNameSigned"
+        "StrongNameSigned",
+        "NativeEntryPoint"
       ],
-      "requires32Bit": true,
+      "requires32Bit": false,
       "sha256": "39AED7FD8E308CCACE5CE9390256F1C829CA72C2ECCD97D4A0F629F24015D3A5",
       "sourceCategory": "Microsoft XNA installation/GAC_32",
       "redistributableByJueMingR": false,

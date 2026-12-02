@@ -95,16 +95,66 @@ namespace JueMingR.TerrariaHost.Companions
             finally { Main.npc = observed; }
         }
 
-        private CompanionNurseOutcome TryCompanionNurse(Actor actor) => RunCompanionNurse(actor, Int32.MaxValue, null);
+        private static bool UsesPlayerCoins(Actor actor) => actor.Supplies.NurseCoinPermissionActivation == actor.Generation;
 
-        private CompanionNurseOutcome RunCompanionNurse(Actor actor, int maximum, Action<long> recordPaid)
+        internal bool? NursePlayerCoins(Guid id) => actors.TryGetValue(id, out var actor) && SupplyActorReady(actor)
+            ? UsesPlayerCoins(actor) : (bool?)null;
+
+        internal bool SetNursePlayerCoins(Guid ownerId, Guid id, long ownerSession, long activation, long dataEpoch, bool enabled)
+        {
+            if (session != ownerSession || !actors.TryGetValue(id, out var actor) || actor.Profile.OwnerId != ownerId ||
+                actor.Generation != activation || actor.Profile.DataEpoch != dataEpoch || !SupplyActorReady(actor))
+            {
+                Feedback = "队友已不在当前世界，未更改护士补差设置。";
+                return false;
+            }
+            actor.Supplies.NurseCoinPermissionActivation = enabled ? activation : (long?)null;
+            return true;
+        }
+
+        private static void RememberNurseOrderRefusal(Actor actor, NPC nurse) =>
+            actor.Supplies.NurseOrderRefusal = (nurse, nurse.whoAmI, nurse.generation, actor.Body.statLife);
+
+        private CompanionNurseOutcome TryCompanionNurse(Actor actor) => RunCompanionNurse(actor, null, null, null);
+
+        private bool AutomaticNurseReserved(Actor actor)
+        {
+            var body = actor.Body;
+            var state = actor.Supplies;
+            var refusal = state.NurseOrderRefusal;
+            if (refusal.Npc != null)
+            {
+                // Don't immediately buy the denied treatment through the
+                // automatic route after its task ends. A new injury, recovery
+                // or departure ends that particular nurse encounter.
+                if (body.statLife >= refusal.Life && NurseCurrent(body, refusal.Npc, refusal.Slot, refusal.Generation))
+                {
+                    state.NurseOrderRefusal.Life = body.statLife;
+                    return true;
+                }
+                state.NurseOrderRefusal = default;
+            }
+            var job = actor.TaskWork;
+            if (job?.Active != true) return false;
+            for (int step = job.Cursor; step < job.Steps.Count; step++)
+                if (job.Steps[step].Operation == "nurse_heal") return TryNurseOrderBudget(job, out _);
+            return false;
+        }
+
+        private CompanionNurseOutcome RunCompanionNurse(Actor actor, NPC requestedNurse, Func<int, bool> authorizeQuote,
+            Action<long, long> recordPaid)
         {
             var body = actor.Body;
             var payer = owner;
             if (!actor.Preferences.AllowNurse || !SupplyActorReady(actor) || payer == null || !payer.active || ReferenceEquals(payer, body) ||
                 Main.netMode == 1 && (actor.Connection == null || actor.Connection.Finished ||
-                    Netplay.Connection == null || !Netplay.Connection.IsConnected()) || !NurseNeedsService(body))
+                    Netplay.Connection == null || !Netplay.Connection.IsConnected())) return CompanionNurseOutcome.NotRun;
+            if (!NurseNeedsService(body))
+            {
+                if (actor.Supplies.NurseOrderRefusal.Npc != null) actor.Supplies.NurseOrderRefusal = default;
                 return CompanionNurseOutcome.NotRun;
+            }
+            if (requestedNurse == null && AutomaticNurseReserved(actor)) return CompanionNurseOutcome.NotRun;
             if (nurseSession != session)
             {
                 nurseSession = session;
@@ -113,8 +163,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (pendingNurse.TryGetValue(actor.Profile.Id, out long epoch) && epoch == actor.Profile.DataEpoch)
                 return CompanionNurseOutcome.NotRun;
 
-            NPC nurse = FindNurse(actor);
+            NPC nurse = requestedNurse ?? FindNurse(actor);
             if (nurse == null || Main.GameUpdateCount < actor.Supplies.NextNurseAttempt ||
+                !NurseCurrent(body, nurse, nurse.whoAmI, nurse.generation) ||
                 !NurseHousingKnown(nurse) || !RefreshActorEnvironment(actor))
                 return CompanionNurseOutcome.NotRun;
             actor.Supplies.NextNurseAttempt = Main.GameUpdateCount + 30;
@@ -133,21 +184,27 @@ namespace JueMingR.TerrariaHost.Companions
                     // shopping quote needs no talkNPC, so neither player opens or
                     // closes a chat and there is no talk packet to publish.
                     if (!CompanionNurseWallet.TryBalance(body, out long patientBalance) ||
-                        !CompanionNurseWallet.TryBalance(payer, out long ownerBalance) ||
-                        patientBalance + ownerBalance == 0) return CompanionNurseOutcome.Unpaid;
+                        authorizeQuote == null && patientBalance == 0 && !UsesPlayerCoins(actor))
+                        return CompanionNurseOutcome.Unpaid;
                     terms = NurseShoppingSettings(actor, nurse);
                     body.currentShoppingSettings = terms;
                     shoppingApplied = true;
                     quote = Main.GetNurseHealCost();
-                    if (quote <= 0 || quote > maximum) return CompanionNurseOutcome.Unpaid;
-                    if (patientBalance + ownerBalance < quote) return CompanionNurseOutcome.Unpaid;
+                    if (quote <= 0 || authorizeQuote != null && !authorizeQuote(quote)) return CompanionNurseOutcome.Unpaid;
                     long firstShare = Math.Min(patientBalance, quote);
+                    long shortfall = quote - firstShare;
+                    long ownerBalance = 0;
+                    // Do not even read the owner's wallet unless they opted
+                    // in and the patient actually needs the difference.
+                    if (shortfall > 0 && (!UsesPlayerCoins(actor) ||
+                        !CompanionNurseWallet.TryBalance(payer, out ownerBalance) || ownerBalance < shortfall))
+                        return CompanionNurseOutcome.Unpaid;
 #if DEBUG
                     actor.Supplies.WalletPlans++;
 #endif
                     var first = CompanionNurseWallet.Prepare(body, patientBalance, firstShare);
-                    var second = CompanionNurseWallet.Prepare(payer, ownerBalance, quote - firstShare);
-                    if (first == null || second == null) return CompanionNurseOutcome.Unpaid;
+                    var second = shortfall > 0 ? CompanionNurseWallet.Prepare(payer, ownerBalance, shortfall) : null;
+                    if (first == null || shortfall > 0 && second == null) return CompanionNurseOutcome.Unpaid;
                     attempt = new NursePaymentAttempt(this, actor, payer, nurse, quote, first, second, preferences, terms);
                     CompanionSupplyHooks.RunNurse(attempt);
                 }
@@ -158,6 +215,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (body.buffTime[i] > 0 && NurseRemovable(body.buffType[i])) treated = false;
                 if (!treated) return CompanionNurseOutcome.Unconfirmed;
                 pendingNurse.Remove(actor.Profile.Id);
+                actor.Supplies.NurseOrderRefusal = default;
                 actor.Supplies.LifeFrame = Main.GameUpdateCount;
                 return CompanionNurseOutcome.Treated;
             }
@@ -170,7 +228,13 @@ namespace JueMingR.TerrariaHost.Companions
                 if (shoppingApplied && body.currentShoppingSettings.Equals(terms)) body.currentShoppingSettings = before;
                 if (attempt?.Committed == true)
                 {
-                    recordPaid?.Invoke(attempt.Paid ? attempt.Quote : ActualServiceDebit(body, attempt.PatientWallet) + ActualServiceDebit(payer, attempt.PayerWallet));
+                    if (recordPaid != null)
+                    {
+                        long patientPaid = attempt.Paid ? attempt.PatientWallet.Share : ActualServiceDebit(body, attempt.PatientWallet);
+                        long ownerPaid = attempt.PayerWallet == null ? 0 :
+                            attempt.Paid ? attempt.PayerWallet.Share : ActualServiceDebit(payer, attempt.PayerWallet);
+                        recordPaid(patientPaid, ownerPaid);
+                    }
                     RecordNursePayment(attempt);
                 }
             }
@@ -186,14 +250,16 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 foreach (var write in attempt.PatientWallet.Writes)
                     QueueItemSync(attempt.Actor.Body, attempt.Actor, SupplyNetworkBases[write.Account] + write.Slot);
+                if (attempt.PayerWallet != null)
+                    foreach (var write in attempt.PayerWallet.Writes)
+                        QueueItemSync(attempt.Payer, null, SupplyNetworkBases[write.Account] + write.Slot);
+            }
+            if (attempt.PayerWallet != null)
                 foreach (var write in attempt.PayerWallet.Writes)
-                    QueueItemSync(attempt.Payer, null, SupplyNetworkBases[write.Account] + write.Slot);
-            }
-            foreach (var write in attempt.PayerWallet.Writes)
-            {
-                try { OwnerItems?.NotifyManualItemReplacement(attempt.Payer, write.Items, write.Slot, write.Before, write.After); }
-                catch (Exception) { Feedback = "护士已扣款，物品状态通知失败。"; }
-            }
+                {
+                    try { OwnerItems?.NotifyManualItemReplacement(attempt.Payer, write.Items, write.Slot, write.Before, write.After); }
+                    catch (Exception) { Feedback = "护士已扣款，物品状态通知失败。"; }
+                }
             if (pendingNurse.ContainsKey(attempt.ProfileId))
                 Feedback = "护士扣款已提交，治疗结果未确认。";
         }
@@ -233,8 +299,8 @@ namespace JueMingR.TerrariaHost.Companions
                 Actor = actor;
                 Payer = payer;
                 patient = actor.Body;
-                slot = actor.Supplies.NurseSlot;
-                generation = actor.Supplies.NurseGeneration;
+                slot = nurse.whoAmI;
+                generation = nurse.generation;
                 activation = actor.Generation;
                 ProfileId = actor.Profile.Id;
                 dataEpoch = actor.Profile.DataEpoch;
@@ -272,14 +338,15 @@ namespace JueMingR.TerrariaHost.Companions
                     !host.RefreshActorEnvironment(Actor) || !NurseNeedsService(patient) ||
                     !patient.currentShoppingSettings.Equals(terms) ||
                     host.NurseShoppingSettings(Actor, nurse).PriceAdjustment != terms.PriceAdjustment ||
-                    Main.GetNurseHealCost() != Quote || !PatientWallet.Current() || !PayerWallet.Current())
+                    Main.GetNurseHealCost() != Quote || !PatientWallet.Current() ||
+                    PayerWallet != null && (!UsesPlayerCoins(Actor) || !PayerWallet.Current()))
                     return false;
 
                 foreach (var write in PatientWallet.Writes)
                     if (!host.SupplyAdmitted(Actor, write.Items, write.Account, write.Slot)) return false;
                 ItemOperationOwnership lease = ownerOperations;
                 long token = 0;
-                if (PayerWallet.Share > 0)
+                if (PayerWallet != null)
                 {
                     if (lease == null || !ReferenceEquals(host.OwnerOperations, lease) || lease.Session != ownerSession) return false;
                     foreach (var write in PayerWallet.Writes)
@@ -301,8 +368,8 @@ namespace JueMingR.TerrariaHost.Companions
                     host.pendingNurse[ProfileId] = dataEpoch;
                     Committed = true;
                     PatientWallet.Apply();
-                    PayerWallet.Apply();
-                    Paid = PatientWallet.Debited() && PayerWallet.Debited();
+                    PayerWallet?.Apply();
+                    Paid = PatientWallet.Debited() && (PayerWallet == null || PayerWallet.Debited());
                     return Paid;
                 }
                 finally

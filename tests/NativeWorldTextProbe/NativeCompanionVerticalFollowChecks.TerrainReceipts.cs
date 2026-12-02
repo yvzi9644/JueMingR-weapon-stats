@@ -96,6 +96,13 @@ namespace NativeWorldTextProbe
                             new Vector2(187 * 16 + 8, 95 * 16), new Vector2(200 * 16 - 2, 95 * 16),
                             () => Fill(181, 218, 95, TileID.Stone), worldWidth: 420))
                             Guest(run, 3, packets => R6FixedStandSection(host, human, run));
+                        using (var run = new NativeFollowWorld(context, host, profiles, human, "terrain-first-demand",
+                            new Vector2(187 * 16 + 8, 95 * 16), new Vector2(200 * 16 - 2, 95 * 16),
+                            () => Fill(174, 219, 95, TileID.Stone), worldWidth: 420))
+                        {
+                            run.JoinPeer("terrain-later-demand", new Vector2(184 * 16 + 8, 95 * 16));
+                            Guest(run, 3, packets => IndependentTerrainBudgets(host, human, run));
+                        }
                     }
                 }
             }
@@ -116,8 +123,8 @@ namespace NativeWorldTextProbe
             void Guest(NativeFollowWorld run, int sectionWidth, Action<List<byte[]>> scenario)
             {
                 var packets = new List<byte[]>();
-                using (var connection = (IDisposable)Activator.CreateInstance(relay, BindingFlags.Instance | BindingFlags.NonPublic,
-                    null, new object[] { (Action<byte[]>)(bytes => packets.Add(bytes)), (Action)(() => { }) }, null))
+                using (var connection = Connect())
+                using (var peer = run.PeerActor != null ? Connect() : null)
                 {
                     try
                     {
@@ -126,6 +133,7 @@ namespace NativeWorldTextProbe
                         Main.sectionManager = new WorldSections(sectionWidth, 2);
                         Main.sectionManager.SetSectionLoaded(0, 0);
                         Set(run.Actor, "Connection", connection);
+                        if (peer != null) Set(run.PeerActor, "Connection", peer);
                         scenario(packets);
                     }
                     catch (BusinessAssertionException failure)
@@ -135,12 +143,20 @@ namespace NativeWorldTextProbe
                     }
                     finally
                     {
+                        if (peer != null)
+                        {
+                            Call(host, "RetireWormholes", run.PeerActor);
+                            Set(run.PeerActor, "Connection", null);
+                        }
                         Call(host, "RetireWormholes", run.Actor);
                         Set(run.Actor, "Connection", null);
                         Main.netMode = formerMode;
                         Main.sectionManager = formerSections;
                     }
                 }
+
+                IDisposable Connect() => (IDisposable)Activator.CreateInstance(relay, BindingFlags.Instance | BindingFlags.NonPublic,
+                    null, new object[] { (Action<byte[]>)(bytes => packets.Add(bytes)), (Action)(() => { }) }, null);
             }
         }
 
@@ -185,6 +201,70 @@ namespace NativeWorldTextProbe
             Require(requested && missing == ack && firstFoot >= ack && chosen == anchor && arrived > firstFoot && stable == 12 &&
                 human.Bottom.X <= anchor.X - 35f && !premature && !wrong && run.NativeRelocations == 0,
                 "the genuine section decoder reopens exactly the frozen sub-tile stand after its shoulder data arrives");
+        }
+
+        private static void IndependentTerrainBudgets(object host, Player human, NativeFollowWorld run)
+        {
+            // Both bodies passively read this edge. Only A is initially
+            // assigned the actual stand that needs the neighboring section.
+            var anchor = Call(host, "CaptureTaskSendAnchor", human);
+            Vector2 frozen = human.Bottom;
+            var first = R5SubmitMove(host, run.Actor, human);
+            // Stage the real waiting task before starting the link pump;
+            // the first captured send is then an opportunity for A as well.
+            for (int step = 0; step < 2 && R5MoveState(host, run.Actor, first) != "waiting"; step++)
+            {
+                NativeQuickItemChecks.BeginWorldStep();
+                Call(host, "EnsureTaskSearchFrame");
+                Call(host, "PumpTask", run.Actor);
+            }
+            Require(R5MoveState(host, run.Actor, first) == "waiting", "A actually read the missing section before the first packet");
+            var firstProfile = (CompanionProfile)Get(run.Actor, "Profile");
+            var secondProfile = (CompanionProfile)Get(run.PeerActor, "Profile");
+            var secondIdentity = new CompanionTaskIdentity(secondProfile.OwnerId, secondProfile.Id,
+                (long)Get(host, "session"), (long)Get(run.PeerActor, "Generation"), secondProfile.DataEpoch);
+            var move = new CompanionTaskStep("move_to", new Dictionary<string, object> { ["destination"] = "here" });
+            CompanionTaskSnapshot second = null;
+            int third = -1, fourth = -1, frame = 0;
+            bool premature = false, secondBlocked = false;
+            for (; frame < 1100 && (fourth < 0 || frame < fourth + 6); frame++)
+            {
+                run.Step(NativeAxisTo(human, frozen.X - 68f));
+                int requests = Requests();
+                if (third < 0 && requests == 3)
+                {
+                    third = frame;
+                    second = (CompanionTaskSnapshot)Call(host, "SubmitTask", secondIdentity, "同一位置第二次独立委托",
+                        new[] { move }, anchor, Guid.NewGuid());
+                    Require(second.State == "accepted", "a second real task can ask for the same still-unreceived terrain");
+                }
+                if (fourth < 0 && requests == 4) fourth = frame;
+                string a = R5MoveState(host, run.Actor, first), b = R5MoveState(host, run.PeerActor, second);
+                premature |= a == "succeeded" || b == "succeeded" || Main.sectionManager.TileLoaded(200, 95);
+                secondBlocked |= b == "blocked";
+            }
+            var firstState = R5MoveState(host, run.Actor, first);
+            var secondState = R5MoveState(host, run.PeerActor, second);
+            Console.WriteLine($"TERRAIN separate work send3={third} send4={fourth} A={firstState} B={secondState} earlyB={secondBlocked}");
+            Require(third >= 0 && fourth >= third + 360 && Requests() == 4 && firstState == "blocked" && secondState == "waiting" &&
+                !secondBlocked && !premature,
+                "A exhausts only its own three sends, B does not inherit that result, and B's new native send respects A's outstanding backoff");
+
+            Call(host, "StopTask", firstProfile.OwnerId, firstProfile.Id, first.TaskId);
+            R5ReceiveTerrain(1);
+            for (int step = 0; step < 380 && R5MoveState(host, run.PeerActor, second) != "succeeded"; step++)
+                run.Step(NativeAxisTo(human, frozen.X - 68f));
+            Require(R5MoveState(host, run.Actor, first) == "cancelled" && R5MoveState(host, run.PeerActor, second) == "succeeded" &&
+                Requests() == 4 && Vector2.Distance(run.Peer.Bottom, frozen) <= run.Peer.width && OnFloor(run.Peer, 95) && run.NativeRelocations == 0,
+                "retiring A does not retire B; only decoded terrain permits B's actual fixed stand without further requests");
+
+            int Requests()
+            {
+                int count = 0;
+                foreach (var point in r5TerrainRequests)
+                    if (Netplay.GetSectionX(point.X) == 1 && Netplay.GetSectionY(point.Y) == 0) count++;
+                return count;
+            }
         }
 
         private static void R5ContactWormhole(object host, Player human, NativeFollowWorld run, List<byte[]> packets, string kind)
@@ -258,8 +338,13 @@ namespace NativeWorldTextProbe
                 int ownerClaims = 0, escapeClaims = 0;
                 Vector2 start = body.Bottom;
                 var demands = (IDictionary)Get(host, "terrainRequested");
-                bool ClaimedThisUpdate(int section) => demands[section * 65536] is object demand &&
-                    (uint)Get(demand, "LastSeen") == Main.GameUpdateCount;
+                bool ClaimedThisUpdate(int section)
+                {
+                    if (!(demands[section * 65536] is object demand)) return false;
+                    foreach (var claim in (IEnumerable)Get(demand, "Claims"))
+                        if (ReferenceEquals(Get(claim, "Actor"), run.Actor) && (uint)Get(claim, "LastSeen") == Main.GameUpdateCount) return true;
+                    return false;
+                }
                 for (int frame = 0; frame < 230; frame++)
                 {
                     if (frame == 35) R5ReceiveTerrain(3);

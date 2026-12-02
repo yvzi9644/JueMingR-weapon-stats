@@ -32,7 +32,6 @@ namespace JueMingR.TerrariaHost.Companions
                     postfix: nameof(FishingProductAfter), arguments: new[] { typeof(Item), typeof(GetItemSettings) });
                 PatchFishing(typeof(Player), nameof(Player.ItemCheck), finalizer: nameof(FishingItemCheckFinal));
                 FishingHooks.InstallForCompanions();
-                ItemPendingGuards.FishingStorageHold = CompanionFishingStorageHold;
                 FishingUnavailable = null;
             }
             catch (Exception error)
@@ -46,7 +45,6 @@ namespace JueMingR.TerrariaHost.Companions
         {
             fishingHarmony.UnpatchAll(fishingHarmony.Id);
             FishingHooks.UninstallForCompanions();
-            ItemPendingGuards.FishingStorageHold = null;
             FishingChestStack = null;
         }
 
@@ -79,13 +77,6 @@ namespace JueMingR.TerrariaHost.Companions
         // Native SonarAlert popups still show at the AI bobber and expire.
         // Vanilla has just one immediate-clear cursor shared by local casts.
         private static bool HumanSonarCursor() => CurrentActor == null;
-
-        private static bool CompanionFishingStorageHold(Player p, int slot)
-        {
-            if (slot < 0 || slot >= p.inventoryChestStack.Length || !p.inventoryChestStack[slot]) return false;
-            var a = host?.Owned(p);
-            return a != null && (host.TaskChestSourceHeld(a, slot) || slot < 50 && HostCompanions.FishingSourceHeld(a, slot));
-        }
 
         internal static HostCompanions FishingHost => host;
 

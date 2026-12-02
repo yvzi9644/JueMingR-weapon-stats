@@ -10,8 +10,26 @@ namespace JueMingR.ArchitectureTests
         internal static void Check(IList<string> failures)
         {
             BlueprintPayloadChecks.Check(failures);
-            try { Sparse(); Objects(); BudgetAndScale(); Lifetimes(); }
+            try { Versions(); Sparse(); Objects(); BudgetAndScale(); Lifetimes(); }
             catch (Exception error) { failures.Add("BlueprintContent: " + error.Message); }
+        }
+        private static void Versions()
+        {
+            // These exact capture layouts have original evidence. No general
+            // numeric-version comparison can authorize an unexamined patch.
+            string[] supported = { "1.4.5.8", "1.4.6.0", "1.4.6.1", "1.4.6.2" };
+            for (int source = 0; source < supported.Length; source++)
+            {
+                Require(BlueprintPlacementCatalog.SupportsVersion(supported[source]), "native placement is supported for " + supported[source]);
+                for (int current = 0; current < supported.Length; current++)
+                    Require(BlueprintPlacementCatalog.CanReadVersion(supported[source], supported[current]) == (source <= current),
+                        "checked capture layout compatibility is forward-only: " + supported[source] + " -> " + supported[current]);
+            }
+            foreach (string other in new[] { null, "", "1.4.5.7", "1.4.6", "1.4.6.3" })
+                Require(!BlueprintPlacementCatalog.SupportsVersion(other) &&
+                    !BlueprintPlacementCatalog.CanReadVersion(other, "1.4.6.2") &&
+                    !BlueprintPlacementCatalog.CanReadVersion("1.4.6.2", other) &&
+                    !BlueprintPlacementCatalog.CanReadVersion(other, other), "unknown capture or host is not admitted: " + other);
         }
         private static void Sparse()
         {

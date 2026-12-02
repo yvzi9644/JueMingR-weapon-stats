@@ -63,8 +63,10 @@ namespace JueMingR.TerrariaHost.Companions
                 prefix: new HarmonyMethod(typeof(WorldProductPickup), nameof(WorldProductPickup.Before)),
                 postfix: new HarmonyMethod(typeof(WorldProductPickup), nameof(WorldProductPickup.After)));
             Patch(typeof(Player),"GrabItems",nameof(UseBefore),finalizer:nameof(ScopeFinal));
-            Patch(typeof(Player),"GetItem_FillIntoOccupiedSlot",nameof(TaskChestPickupSlot));
-            Patch(typeof(Player),"GetItem_FillEmptyInventorySlot",nameof(TaskChestPickupSlot));
+            Patch(typeof(Player), nameof(Player.IsStackingItems), nameof(CompanionIsStackingItems));
+            Patch(typeof(Player),"GetItem_FillIntoOccupiedSlot",nameof(CompanionStoragePickupSlot));
+            Patch(typeof(Player),"GetItem_FillEmptyInventorySlot",nameof(CompanionStoragePickupSlot));
+            Patch(typeof(Player), nameof(Player.DoCoins), nameof(CompanionCoinSource), transpiler: nameof(CompanionCoinDestinations));
             Patch(typeof(Player),"PurgeDD2EnergyCrystals",transpiler:nameof(TrackEnergyPurge));
             Patch(typeof(WorldItem),"UpdateItem",postfix:nameof(ItemOwner));
             Patch(typeof(WorldItem), nameof(WorldItem.TryCombiningIntoNearbyItems), nameof(BeforeExtractionMerge), nameof(AfterExtractionMerge));
@@ -166,9 +168,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal static void Before(Player __instance, WorldItem __0, out int __state) =>
                 __state = host?.WorldProductPickupBefore(__instance, __0) ?? -1;
 
-            internal static void After(Player __instance, WorldItem __0, int __state)
+            internal static void After(Player __instance, WorldItem __0, int __state, bool __runOriginal)
             {
-                if (__state >= 0) host?.ObserveWorldProductPickup(__instance, __0, __state);
+                if (__runOriginal && __state >= 0) host?.ObserveWorldProductPickup(__instance, __0, __state);
             }
         }
 
@@ -229,6 +231,9 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal readonly HostCompanions.Actor Actor;private readonly Scope previous;
             internal bool PacketAccepted;
+            internal CompanionConnection FishStorageConnection;
+            internal int FishStorageSourceCount, FishStorageSourcesAccepted;
+            internal bool FishStorageMayHaveSent;
             internal readonly bool TileInteractionReady;
             private readonly int oldPlayer,x,y,tileX,tileY;private readonly bool map;private readonly Item mouse;private bool ended;
             private readonly int life,mana;private readonly bool inventory;private readonly ulong resources;
@@ -315,7 +320,7 @@ namespace JueMingR.TerrariaHost.Companions
             a.LastUpdate=Main.GameUpdateCount;
             a.Mobility.WingRunSampled=false;
             host.RefreshActorEnvironment(a);
-            PurgeCompanionEnergy(__instance);
+            if (!a.DrainingActions) PurgeCompanionEnergy(__instance);
             host.Control(a);
             return true;
         }
@@ -339,20 +344,34 @@ namespace JueMingR.TerrariaHost.Companions
             if(__exception!=null){var a=host?.Owned(__instance);if(a!=null){
                 HostCompanions.RetireMobilityHand(a);host.CloseFaultedBody(a,__exception);return null;}}return __exception;
         }
-        private static void UseBefore(Player __instance,MethodBase __originalMethod,ref Scope __state)
+        private static bool UseBefore(Player __instance,MethodBase __originalMethod,ref Scope __state)
         {
             var a=host?.Owned(__instance);
-            if(a==null || !a.Ready || a.Closing || __originalMethod.Name=="UpdateBuffs" && ReferenceEquals(a,CurrentActor))return;
+            if(a==null || !a.Ready || a.Closing || __originalMethod.Name=="UpdateBuffs" && ReferenceEquals(a,CurrentActor))return true;
             bool use=__originalMethod.Name=="ItemCheck";
+            if (a.DrainingActions)
+            {
+                if (__originalMethod.Name == "PickupItem" || __originalMethod.Name == "GrabItems") return false;
+                if (__originalMethod.Name == "UpdateBuffs") return true;
+                if (use)
+                {
+                    // ItemCheck is callable independently of Control. Never
+                    // deliver a staged press here; native timers and release
+                    // for an already-started hand still use this body.
+                    host.DrainCompanionInput(a);
+                    __state = new Scope(a, a.Aim, __instance.itemAnimation > 0 || __instance.channel, false);
+                    return true;
+                }
+            }
             if(use && host.PrepareMobilityItem(a,out Vector2 mobilityAim))
             {
                 __state=new Scope(a,mobilityAim,__instance.controlUseItem,false);
-                return;
+                return true;
             }
             if(use && host.PrepareWorldTaskItem(a,out Vector2 taskAim))
             {
                 __state=new Scope(a,taskAim,true,false,exactWorldUse:true);
-                return;
+                return true;
             }
             if(use)
             {
@@ -366,6 +385,7 @@ namespace JueMingR.TerrariaHost.Companions
             __state=new Scope(a,a.Aim,__originalMethod.Name=="PickupItem" || use &&
                 (__instance.controlUseItem || __instance.itemAnimation>0 || __instance.channel),
                 __originalMethod.Name=="GrabItems",rawCursor);
+            return true;
         }
         private static void FastUse(ref bool __result){if(current!=null)__result=false;}
         private static bool EndFastUse(){return current==null;}
@@ -379,7 +399,7 @@ namespace JueMingR.TerrariaHost.Companions
             // wire. The independent shoot, self-use and timer paths stay native.
             if(current==null || !ReferenceEquals(current.Actor.Body,__instance))return true;
             var hand=current.Actor.Supplies;
-            return current.TileInteractionReady && hand.HeldOnce==null && hand.RestoreSelection<0 && current.Actor.Mobility.PreviousSelection<0;
+            return !current.Actor.DrainingActions && current.TileInteractionReady && hand.HeldOnce==null && hand.RestoreSelection<0 && current.Actor.Mobility.PreviousSelection<0;
         }
         private static bool PreviewBefore(Player __instance)
         {
@@ -391,8 +411,9 @@ namespace JueMingR.TerrariaHost.Companions
         }
         private static bool DrillTileWork(Projectile projectile)
         {
-            return current==null || projectile.type!=Terraria.ID.ProjectileID.LaserDrill || current.TileInteractionReady ||
-                !ReferenceEquals(host?.ProjectileActor(projectile),current.Actor);
+            return current==null || projectile.type!=Terraria.ID.ProjectileID.LaserDrill ||
+                !ReferenceEquals(host?.ProjectileActor(projectile),current.Actor) ||
+                !current.Actor.DrainingActions && current.TileInteractionReady;
         }
         private static IEnumerable<CodeInstruction> DrillTileGate(IEnumerable<CodeInstruction> instructions)
         {
@@ -427,6 +448,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var a=host?.Owned(__instance);
             if(a==null || !a.Ready || a.Closing || __instance.creativeGodMode || __instance.dead)return;
+            host.BeforeCompanionCraftDeath(a);
+            host.CancelUnsentFishStorage(a);
             host.BeforeFishingDeath(a);
             __state=Enter(a,a.Aim);
             host.PublishSlotsBeforeDeath(a);
@@ -493,19 +516,32 @@ namespace JueMingR.TerrariaHost.Companions
             if(Main.netMode==1 && current==null && data!=null && data.Length>=3 && data[2]==38)host?.HumanPassword(data);
             if(Main.netMode==1 && current==null && data!=null && data.Length>=3 && data[2]==154)host?.PrimaryPingSent();
 
+            if (current?.FishStorageConnection != null && !ReferenceEquals(current.FishStorageConnection, current.Actor.Connection)) return false;
             if(Main.netMode!=1 || current==null || current.Actor.Connection==null)return true;
             int length=data[0]|data[1]<<8;var copy=new byte[length];Buffer.BlockCopy(data,0,copy,0,length);
             var connection = current.Actor.Connection;
             bool teleport = copy[2] == 65;
+            bool fishDeposit = current.FishStorageSourceCount != 0 && copy[2] == 85;
+            if (fishDeposit)
+            {
+                // Native 5s only mirror these sources. Exactly this 85 can
+                // credit the world, and only after every source frame made it
+                // into the same ordered connection. Relay throws are ambiguous.
+                if (current.FishStorageSourcesAccepted != current.FishStorageSourceCount) return false;
+                current.FishStorageMayHaveSent = true;
+            }
             if (teleport) host.ObserveWormholeSend(current.Actor, copy, null);
             if (copy.Length == 4 && copy[2] == 73) host.PrepareChatItemTeleportRequest(current.Actor, copy[3]);
             if (copy[2] == 21) host.PrepareTaskShimmerDrop(current.Actor);
             try { current.PacketAccepted = connection.TrySend(copy); }
-            catch (CompanionConnection.SendQueueFullException) when (teleport && !connection.IsRelay)
+            catch (CompanionConnection.SendQueueFullException) when ((teleport || fishDeposit) && !connection.IsRelay)
             {
-                host.ObserveWormholeSend(current.Actor, copy, false);
+                if (teleport) host.ObserveWormholeSend(current.Actor, copy, false);
+                if (fishDeposit) current.FishStorageMayHaveSent = false;
                 throw;
             }
+            if (fishDeposit) current.FishStorageMayHaveSent = current.PacketAccepted;
+            if (current.FishStorageSourceCount != 0 && copy[2] == 5 && current.PacketAccepted) current.FishStorageSourcesAccepted++;
             if (teleport) host.ObserveWormholeSend(current.Actor, copy, current.PacketAccepted);
             if(current.PacketAccepted)
             {
@@ -601,14 +637,55 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool ObservationPending(ref int damage,ref bool phaseChange)
         {if(host==null || !host.ReadingObservation)return true;damage=0;phaseChange=false;return false;}
         private static bool ObservationVisual(){return host==null || !host.ReadingObservation;}
-        private static bool TaskChestPickupSlot(Player __instance, int i)
+        private static bool CompanionIsStackingItems(Player __instance, ref bool __result)
         {
-            // Native pickup scans do not check inventoryChestStack. Skip just
-            // the reserved AI slot and let the original scan try the others.
-            if (!__instance.inventoryChestStack[i]) return true;
             var actor = host?.Owned(__instance);
-            return actor == null || !host.TaskChestSourceHeld(actor, i);
+            if (actor == null || host.LiveStorageSlots(actor) == 0) return true;
+            // Vanilla clears empty lock flags while querying. A real AI chest
+            // withdrawal holds just such an empty destination until its reply;
+            // only its owner may release it. All other bodies keep vanilla.
+            __result = true;
+            return false;
         }
+
+        private static bool CompanionStoragePickupSlot(Player __instance, int i, ref bool __result)
+        {
+            // Both original GetItem fills can bypass the native chest lock.
+            // Check the actual AI lease and let vanilla try the other slots.
+            var actor = host?.Owned(__instance);
+            if (actor == null || !host.TaskChestSourceHeld(actor, i)) return true;
+            __result = false;
+            return false;
+        }
+        private static bool CompanionCoinSource(Player __instance, int __0)
+        {
+            var actor = host?.Owned(__instance);
+            return actor == null || !host.TaskChestSourceHeld(actor, __0);
+        }
+
+        private static int CompanionCoinMergeLimit(Item target, Player body, int slot) =>
+            CompanionCoinSource(body, slot) ? target.maxStack : Int32.MinValue;
+
+        private static IEnumerable<CodeInstruction> CompanionCoinDestinations(IEnumerable<CodeInstruction> input)
+        {
+            var code = input.ToList();
+            var limit = AccessTools.Field(typeof(Item), nameof(Item.maxStack));
+            int at = code.FindIndex(instruction => instruction.LoadsField(limit));
+            if (at < 3 || code.FindIndex(at + 1, instruction => instruction.LoadsField(limit)) >= 0 ||
+                code[at - 1].opcode != OpCodes.Ldelem_Ref || code[at - 2].opcode != OpCodes.Ldloc_0 ||
+                !code[at - 3].LoadsField(AccessTools.Field(typeof(Player), nameof(Player.inventory))))
+                throw new InvalidOperationException("Companion coin merge destination layout changed.");
+            // Native upgrades an admitted stack in place, then scans other
+            // slots and may recurse. A reserved destination is full only for
+            // this merge; keep the original conversion and any legal merge.
+            var body = new CodeInstruction(OpCodes.Ldarg_0);
+            body.labels.AddRange(code[at].labels); body.blocks.AddRange(code[at].blocks);
+            code[at] = body;
+            code.InsertRange(at + 1, new[] { new CodeInstruction(OpCodes.Ldloc_0),
+                CodeInstruction.Call(typeof(CompanionHooks), nameof(CompanionCoinMergeLimit)) });
+            return code;
+        }
+
         private static bool Save()
         {
             if(current==null)return true;

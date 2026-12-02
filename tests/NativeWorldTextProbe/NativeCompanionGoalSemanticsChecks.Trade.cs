@@ -283,55 +283,104 @@ namespace NativeWorldTextProbe
 
                 var nurseBehavior = ((CompanionProfile)Get(scene.Actor, "Profile")).Behavior.Clone();
                 nurseBehavior.AllowNurse = true;
+                nurseBehavior.HealthRecoveryEnabled = false;
                 Require((bool)Call(host, "SetBehavior", profile.Id, nurseBehavior), "the native companion permits nurse service");
                 const string petition = "另请护士治疗";
                 string paidWork = potionAction + "，这笔最多10银币，" + petition;
-                void BuyAndTreat(string raw, int nurseCap, bool accepted)
+                void BuyAndTreat(string raw)
                 {
                     var purchase = Buy(ItemID.LesserHealingPotion, 1, 800);
-                    var heal = Fields(("budget_copper", nurseCap));
+                    var heal = Fields();
                     send(raw, null, new Func<string, string>[]
                     {
-                        _ => Seal(raw, Grant("buy_item", potionAction, purchase), Grant("nurse_heal", raw, heal)),
+                        _ => Seal(raw, Grant("buy_item", potionAction, purchase), Grant("nurse_heal", petition, heal)),
                         _ => Turn(Observe("purchase-witness", merchant), Observe("nurse-witness", nurse)),
                         wire => Turn(Submit("combine-wallet", Step("buy_item", purchase, Reference(wire, "purchase-witness")),
                             Step("nurse_heal", heal, Reference(wire, "nurse-witness")))),
-                        wire => { CheckReceipt(wire, "combine-wallet", accepted); return Text("按原版回执结算。"); }
+                        wire => { CheckReceipt(wire, "combine-wallet", true); return Text("按原版回执结算。"); }
                     });
                 }
-                int priorWallet = Cash(), priorPotions = Stock(ItemID.LesserHealingPotion), priorJobs = ledger.Count;
-                BuyAndTreat(paidWork + "。", nurseCap: 60, accepted: false);
-                Require(Cash() == priorWallet && Stock(ItemID.LesserHealingPotion) == priorPotions && ledger.Count == priorJobs,
-                    "whole-message nurse evidence may not borrow the actual purchasing budget");
-                BuyAndTreat(paidWork + "，这笔最多1金币。", nurseCap: 10000, accepted: true);
-                var treatmentJob = ledger[taskView().TaskId];
-                for (int tick = 0; tick < 230 && (int)Get(treatmentJob, "Cursor") == 0 && taskView().IsActive; tick++)
-                    scene.StepOwner(Vector2.Zero);
-                Require(taskView().IsActive && (int)Get(treatmentJob, "Cursor") == 1 &&
-                    Stock(ItemID.LesserHealingPotion) == priorPotions + 1, "the real purchase settles before the referral");
-                // Give the explicit task the next hand turn so automatic
-                // health recovery cannot pay before the commission runs.
-                body.statLife = Math.Max(1, body.statLifeMax2 - 36);
-                for (int tick = 0; tick < 30 && taskView().IsActive; tick++)
+                void FinishPurchase(int oldStock)
                 {
-                    NativeQuickItemChecks.BeginWorldStep();
-                    Call(host, "PumpTask", scene.Actor);
+                    var treatmentJob = ledger[taskView().TaskId];
+                    for (int tick = 0; tick < 230 && (int)Get(treatmentJob, "Cursor") == 0 && taskView().IsActive; tick++)
+                        scene.StepOwner(Vector2.Zero);
+                    Require(taskView().IsActive && (int)Get(treatmentJob, "Cursor") == 1 &&
+                        Stock(ItemID.LesserHealingPotion) == oldStock + 1, "the real purchase settles before the referral");
                 }
+                void FinishNurse()
+                {
+                    for (int tick = 0; tick < 30 && taskView().IsActive; tick++)
+                    {
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(host, "PumpTask", scene.Actor);
+                    }
+                }
+
+                int priorWallet = Cash(), priorPotions = Stock(ItemID.LesserHealingPotion);
+                long priorOwnerWallet = NativeRecoveryServiceChecks.Total(Main.LocalPlayer);
+                int fullLife = body.statLifeMax2, injuredLife = Math.Max(1, fullLife - 36);
+                body.statLife = injuredLife;
+                nurse.Center = body.Center + new Vector2(-24, 0);
+                int priorJobs = ledger.Count;
+                const string knownCap = "去找护士治疗，整单最多1铜币。";
+                send(knownCap, null, new Func<string, string>[]
+                {
+                    _ => Seal(knownCap, Grant("nurse_heal", "去找护士治疗", Fields())),
+                    _ => Turn(Observe("capped-nurse", nurse)),
+                    wire => Turn(Submit("capped-quote", Step("nurse_heal", Fields(), Reference(wire, "capped-nurse")))),
+                    wire =>
+                    {
+                        CheckReceipt(wire, "capped-quote", false);
+                        Require(ToolReceipt(wire, "capped-quote").Contains("按当前原版报价"), "the rejected visit had a live native quote");
+                        return Text("当前报价超过整单预算。");
+                    }
+                });
+                Require(ledger.Count == priorJobs && Call(host, "TryCompanionNurse", scene.Actor).ToString() == "NotRun" &&
+                    Cash() == priorWallet && body.statLife == injuredLife && Equals(Call(host, "NursePlayerCoins", profile.Id), false),
+                    "a known full quote respects the order cap without an automatic debit or a new owner permission");
+                body.statLife--;
+                Require(Call(host, "TryCompanionNurse", scene.Actor).ToString() == "Treated" && body.statLife == fullLife && Cash() < priorWallet,
+                    "new damage is not frozen by a refused encounter's authorization");
+                priorWallet = Cash();
+
+                body.statLife = fullLife; // No payable nurse quote at admission.
+                NativeCompanionSupplyChecks.SetNursePlayerCoins(host, scene.Actor, true);
+                BuyAndTreat(paidWork + "，整单最多" + potionPrice + "铜币。");
+                FinishPurchase(priorPotions);
+                Require(priorWallet - Cash() == potionPrice, "the first real purchase uses the whole explicit allowance");
+                body.statLife = injuredLife;
+                Require(Call(host, "TryCompanionNurse", scene.Actor).ToString() == "NotRun" && body.statLife == injuredLife,
+                    "automatic care cannot pay on behalf of the active capped nurse step");
+                FinishNurse();
+                var overOrder = taskView();
+                Require(overOrder.State == "failed" && overOrder.Attempts.Count == 2 &&
+                    !overOrder.Attempts[1].Issued && overOrder.Attempts[1].CopperSpent == 0 &&
+                    overOrder.Attempts[1].Detail.Contains("超过整单剩余预算") && body.statLife == injuredLife,
+                    "late native quote checks the balance after the earlier purchase even with a writable owner wallet");
+                for (int tick = 0; tick < 31; tick++) NativeQuickItemChecks.BeginWorldStep();
+                Require(Call(host, "TryCompanionNurse", scene.Actor).ToString() == "NotRun" &&
+                    Cash() == priorWallet - potionPrice && NativeRecoveryServiceChecks.Total(Main.LocalPlayer) == priorOwnerWallet,
+                    "retiring the over-budget task does not reissue the same debit through automatic care");
+                NativeCompanionSupplyChecks.SetNursePlayerCoins(host, scene.Actor, false);
+
+                body.statLife = fullLife;
+                Call(host, "TryCompanionNurse", scene.Actor); // Recovery retires this visit's denial.
+                priorWallet = Cash(); priorPotions = Stock(ItemID.LesserHealingPotion);
+                BuyAndTreat(paidWork + "。");
+                FinishPurchase(priorPotions);
+                body.statLife = injuredLife;
+                FinishNurse();
                 var treated = taskView();
-                int ActualExpense(CompanionTaskAttempt attempt)
-                {
-                    var amount = Regex.Match(attempt.Detail, @"(?:实际支出|本次报价)\s*([0-9]+)\s*铜币");
-                    return amount.Success ? Int32.Parse(amount.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : -1;
-                }
                 Require(treated.State == "succeeded" && treated.Attempts.Count == 2 && treated.Attempts[1].Operation == "nurse_heal" &&
-                    treated.Attempts[1].Completed == 1 && ActualExpense(treated.Attempts[1]) > 0 &&
+                    treated.Attempts[1].Completed == 1 && treated.Attempts[1].CopperSpent > 1 &&
                     Stock(ItemID.LesserHealingPotion) == priorPotions + 1 &&
-                    priorWallet - Cash() == ActualExpense(treated.Attempts[0]) + ActualExpense(treated.Attempts[1]) &&
-                    body.statLife == body.statLifeMax2,
-                    $"the actual original Nurse is paid from its own authored budget and heals the patient: {treated.Detail}; " +
-                    $"wallet={priorWallet - Cash()}, life={body.statLife}/{body.statLifeMax2}, stock={Stock(ItemID.LesserHealingPotion) - priorPotions}; " +
+                    priorWallet - Cash() == treated.Attempts.Sum(attempt => attempt.CopperSpent) &&
+                    NativeRecoveryServiceChecks.Total(Main.LocalPlayer) == priorOwnerWallet && body.statLife == fullLife,
+                    $"the actual Nurse heals for its full native quote without a separate budget: {treated.Detail}; " +
+                    $"wallet={priorWallet - Cash()}, life={body.statLife}/{body.statLifeMax2}; " +
                     String.Join(" | ", treated.Attempts.Select(attempt => attempt.Detail)));
-                Console.WriteLine("PASS nurse cannot borrow purchase funds from whole-message evidence; explicit separate budget pays original nurse and heals.");
+                Console.WriteLine("PASS original shop limit and order cap remain; one real nurse payment without a per-visit cap heals in full.");
             }
             finally
             {

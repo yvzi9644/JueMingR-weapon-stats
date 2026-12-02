@@ -668,11 +668,14 @@ namespace JueMingR.TerrariaHost.Blueprint
             ObserveProjectionMatchRetained();
         }
         private BlueprintWorldMatchSample ReadProjectionWorld(int x, int y)
-        { bool ignored; return ReadProjectionWorld(x, y, out ignored); }
-        private BlueprintWorldMatchSample ReadProjectionWorld(int x, int y, out bool payloadPending)
+        { bool ignored; return ReadProjectionWorld(x, y, out ignored,objectTile:true); }
+        private BlueprintWorldMatchSample ReadProjectionWorld(int x, int y, out bool payloadPending,bool objectTile=false)
         {
-            BlueprintWorldMatchSample sample; projectionMatchSource.TryRead(x, y, out sample);
-            payloadPending = projectionMatchSource.PayloadPending;
+            BlueprintWorldMatchSample sample;
+            if(objectTile && (PendingTaskBuildLayers(x,y)&1)!=0)
+            { sample=new BlueprintWorldMatchSample(false,new CaptureCell { X=x,Y=y });payloadPending=false; }
+            else
+            { projectionMatchSource.TryRead(x, y, out sample);payloadPending=projectionMatchSource.PayloadPending; }
 #if DEBUG
             ProjectionMatchCellReads++;
             if (projectionMatchRead?.Owner.Match != null) projectionMatchRead.Owner.Match.WorldReads++;
@@ -761,10 +764,21 @@ namespace JueMingR.TerrariaHost.Blueprint
                 {
                     if (reads == 0) return;
                     bool payloadPending;
-                    var sample = ReadProjectionWorld(read.Owner.OriginX + cell.X, read.Owner.OriginY + cell.Y, out payloadPending); reads--;
+                    int x=read.Owner.OriginX+cell.X,y=read.Owner.OriginY+cell.Y;
+                    var sample = ReadProjectionWorld(x,y,out payloadPending); reads--;
                     materialSample = sample;
                     proof = BlueprintWorldMatchComparer.CompareCell(cell,sample,objectState,MaterialCatalog,substitutionPolicy);
                     waiting = !sample.Available || CanAwaitProjectionPayload(cell, sample.Cell, payloadPending);
+                    // A received section can still contain our companion's
+                    // local prediction. Keep the affected layer visible and
+                    // Unknown; independent co-located layers keep their proof.
+                    ushort pending=(ushort)(proof.TargetBits&PendingTaskBuildLayers(x,y));
+                    if(pending!=0)
+                    {
+                        proof=new BlueprintWorldMatchResult(proof.TargetBits,(ushort)(proof.MatchBits&~pending),
+                            (ushort)(proof.ConflictBits&~pending),(ushort)(proof.UnknownBits|pending));
+                        materialSample=default(BlueprintWorldMatchSample);waiting=true;
+                    }
                 }
                 // Use the same world sample for both consumers. Unresolved
                 // producers stay Unknown for construction and retirement,
@@ -860,7 +874,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 int x = read.ObjectBounds.Left + read.ObjectIndex % read.ObjectBounds.Width, y = read.ObjectBounds.Top + read.ObjectIndex / read.ObjectBounds.Width;
                 bool payloadPending;
-                var sample = ReadProjectionWorld(x, y, out payloadPending);
+                var sample = ReadProjectionWorld(x, y, out payloadPending,objectTile:true);
                 // Only a matching canonical anchor may have a pending payload.
                 // The real chest-name reply/FullSync already invalidates the
                 // watch. Unknown captured payload cannot acquire that promise.

@@ -171,6 +171,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             State.Exit(); Pointer.Cancel(); Toolbar.Cancel(); player = null; world = connection = null; }
         public void Update(ulong updateTick)
         {
+            RecheckTaskBuildWorld();
             PumpExchange();
             // The worker may finish its first read between callbacks. Publish
             // once through the same owner before any strategy-dependent work.

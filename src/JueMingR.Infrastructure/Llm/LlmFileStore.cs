@@ -21,14 +21,18 @@ namespace JueMingR.Infrastructure.Llm
         private const int SettingsBytes = 2 * 1024 * 1024;
         private const int SecretsBytes = 2 * 1024 * 1024;
         private const int HistoryBytes = 2 * 1024 * 1024;
+        private const int SecretEntryLimit = 144;
         private const string SettingsFormat = "JueMingR.Llm.Connections";
         private const string SecretsFormat = "JueMingR.Llm.Credentials";
         private const string HistoryFormat = "JueMingR.Llm.PublicHistory";
+        private const string BackupUnrecognized = "无法确认凭据备份的来源，原文件已保留。";
+        private const string CleanupUnconfirmed = "连接配置已保存，但无法确认旧凭据已清理。";
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly PropertyInfo[] PersistedOptions = typeof(LlmConnectionSettings).GetProperties();
         private static readonly Lazy<Dictionary<string, LlmPreset>> RoutingPresets = new Lazy<Dictionary<string, LlmPreset>>(
             () => LlmPresetCatalog.Load().ToDictionary(preset => preset.Id, StringComparer.Ordinal));
         private readonly string directory;
+        private readonly string settingsPath;
         private readonly AtomicFileDocument settingsFile;
         private readonly AtomicFileDocument secretsFile;
         private readonly SemaphoreSlim connectionWork = new SemaphoreSlim(1);
@@ -36,11 +40,15 @@ namespace JueMingR.Infrastructure.Llm
         private readonly HashSet<string> protectedHistories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> historyIdentities = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private string settingsIdentity;
+        private string settingsBackupIdentity;
         private string secretsIdentity;
+        private string secretsBackupIdentity;
         private bool settingsProtected;
         private bool secretsProtected;
         private Dictionary<Guid, string> encrypted = new Dictionary<Guid, string>();
         private HashSet<Guid> liveReferences = new HashSet<Guid>();
+        private HashSet<Guid> settingsBackupReferences = new HashSet<Guid>();
+        private HashSet<Guid> backupReferences = new HashSet<Guid>();
 
         public LlmFileStore(string fullGameDirectory)
         {
@@ -49,7 +57,8 @@ namespace JueMingR.Infrastructure.Llm
                     StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("An absolute, host-resolved game directory is required.", nameof(fullGameDirectory));
             directory = Path.Combine(Path.GetFullPath(fullGameDirectory), "JueMingRData", "Llm");
-            settingsFile = new AtomicFileDocument(Path.Combine(directory, "connections.json"), SettingsBytes, true);
+            settingsPath = Path.Combine(directory, "connections.json");
+            settingsFile = new AtomicFileDocument(settingsPath, SettingsBytes, true);
             secretsFile = new AtomicFileDocument(Path.Combine(directory, "credentials.json"), SecretsBytes, true);
         }
 
@@ -62,7 +71,7 @@ namespace JueMingR.Infrastructure.Llm
             const string label = "模型连接配置";
             // One short lease per deletion. AtomicFileDocument deliberately
             // caches its initial read for a live configuration editor.
-            using (var bindingFile = new AtomicFileDocument(Path.Combine(directory, "connections.json"), SettingsBytes, true))
+            using (var bindingFile = new AtomicFileDocument(settingsPath, SettingsBytes, true))
             try
             {
                 object document = Read(bindingFile, SettingsFormat, label, out string identity, maximumVersion: 2);
@@ -79,7 +88,10 @@ namespace JueMingR.Infrastructure.Llm
                 }
                 var remaining = bindings.Where(IsOtherBinding).ToArray();
                 RequireMap(document)["bindings"] = remaining;
-                Commit(bindingFile, identity, Bytes(document, SettingsBytes), label);
+                // This edition cannot decide whether the preceding settings generation
+                // is still needed to recognize an interrupted Full credential cleanup.
+                byte[] bytes = Bytes(document, SettingsBytes);
+                ConfirmCommit(bindingFile.WriteKeepingBackup(identity, bytes), label);
                 return true;
             }
             catch (Exception exception) when (IsDocumentError(exception))
@@ -108,21 +120,13 @@ namespace JueMingR.Infrastructure.Llm
             try
             {
                 object document = Read(secretsFile, SecretsFormat, "受保护凭据", out secretsIdentity);
-                if (document == null)
+                if (document == null && liveReferences.Count != 0)
+                    result.SecretStatus = "受保护凭据文件缺失，请重新填写 API Key。";
+                if (document != null) encrypted = DecodeCredentials(document);
+                foreach (var row in encrypted)
                 {
-                    if (liveReferences.Count != 0) result.SecretStatus = "受保护凭据文件缺失，请重新填写 API Key。";
-                    return result;
-                }
-                Shape(document, "format", "version", "entries");
-                var rows = RequireMap(Get(document, "entries"));
-                if (rows.Count > 144) throw Protocol();
-                foreach (var row in rows)
-                {
-                    Guid id = Id(row.Key);
-                    if (!(row.Value is string ciphertext) || ciphertext.Length > 32768) throw Protocol();
-                    encrypted.Add(id, ciphertext);
-                    if (!liveReferences.Contains(id)) continue;
-                    try { result.Secrets.Add(id, Unprotect(scopes[id], ciphertext)); }
+                    if (!scopes.TryGetValue(row.Key, out var scope)) continue;
+                    try { result.Secrets.Add(row.Key, Unprotect(scope, row.Value)); }
                     catch (Exception exception) when (IsDocumentError(exception))
                     {
                         result.SecretStatus = "有些连接的受保护凭据无法解密，请重新填写。";
@@ -137,41 +141,184 @@ namespace JueMingR.Infrastructure.Llm
             }
             if (liveReferences.Any(id => !result.Secrets.ContainsKey(id)) && result.SecretStatus == null)
                 result.SecretStatus = "有些连接缺少受保护凭据，请重新填写。";
+            settingsBackupReferences = ReadSettingsBackupReferences();
+            if (settingsBackupIdentity == null && result.SecretStatus == null)
+                result.SecretStatus = "无法确认连接配置备份，原文件已保留。";
+            if (!secretsProtected)
+            {
+                RecognizeCredentialsBackup();
+                if (secretsBackupIdentity == null && result.SecretStatus == null) result.SecretStatus = BackupUnrecognized;
+            }
             return result;
+        }
+
+        private HashSet<Guid> ReadSettingsBackupReferences()
+        {
+            try
+            {
+                object document = Read(settingsFile.ReadBackup(), SettingsFormat, "模型连接备份", out string identity, maximumVersion: 2);
+                var previous = new LlmStoredConfiguration();
+                if (document != null) DecodeSettings(document, previous);
+                settingsBackupIdentity = identity;
+                return References(previous);
+            }
+            catch (Exception exception) when (IsDocumentError(exception)) { return new HashSet<Guid>(); }
+        }
+
+        private void RecognizeCredentialsBackup()
+        {
+            try
+            {
+                object document = Read(secretsFile.ReadBackup(), SecretsFormat, "凭据备份", out string identity);
+                if (document != null)
+                {
+                    var backup = DecodeCredentials(document);
+                    // An immutable version always has the same ciphertext. For a backup
+                    // with no matching current row (e.g. interrupted deletion of the last
+                    // key), require a reference from this store's current or previous settings.
+                    if (backup.Any(row => encrypted.TryGetValue(row.Key, out string value) && value != row.Value)) return;
+                    if (backup.Count != 0 && !backup.Keys.Any(id => encrypted.ContainsKey(id) ||
+                        liveReferences.Contains(id) || settingsBackupReferences.Contains(id))) return;
+                    backupReferences = new HashSet<Guid>(backup.Keys);
+                }
+                secretsBackupIdentity = identity;
+            }
+            catch (Exception exception) when (IsDocumentError(exception))
+            {
+                // A valid primary can still be used; an unrecognized backup is never a rotation target.
+            }
         }
 
         public Task SaveAsync(LlmStoredConfiguration configuration) => RunAsync(connectionWork, () =>
         {
-            if (settingsProtected || settingsIdentity == null)
-                throw Storage("模型连接配置受保护，未覆盖原文件。");
-            // These immutable reference IDs allow revising the credentials file first without breaking
-            // either the currently published settings or the preceding settings backup.
+            if (settingsProtected || settingsIdentity == null || settingsBackupIdentity == null)
+                throw Storage("模型连接配置或备份受保护，未覆盖原文件。");
             HashSet<Guid> next = References(configuration);
-            bool hasNew = configuration.Secrets.Keys.Any(id => !encrypted.ContainsKey(id));
-            if (hasNew && (secretsProtected || secretsIdentity == null))
-                throw Storage("受保护凭据无法保存，未更改连接配置。");
             byte[] publicBytes = EncodeSettings(configuration);
-            if (!secretsProtected && secretsIdentity != null && (hasNew || encrypted.Keys.Any(id => !liveReferences.Contains(id) && !next.Contains(id))))
+            if (next.Any(id => configuration.Secrets.ContainsKey(id) && !encrypted.ContainsKey(id)))
             {
-                var retained = encrypted.Where(row => liveReferences.Contains(row.Key) || next.Contains(row.Key))
-                    .ToDictionary(row => row.Key, row => row.Value);
+                if (secretsProtected || secretsIdentity == null || secretsBackupIdentity == null)
+                    throw Storage("无法安全保存凭据，未更改连接配置。原文件已保留。");
+                // Stage new immutable versions without removing old ones. An unsuccessful
+                // or interrupted settings commit must still be able to open its old references.
+                var staged = new Dictionary<Guid, string>(encrypted);
                 foreach (LlmStoredConnection row in configuration.Connections.Values)
-                    if (configuration.Secrets.TryGetValue(row.SecretVersion, out LlmConnectionSecrets secret) &&
-                        !retained.ContainsKey(row.SecretVersion))
-                        retained.Add(row.SecretVersion, Protect(row, secret));
-                byte[] privateBytes = Bytes(Document(SecretsFormat, "entries", retained.ToDictionary(row => row.Key.ToString("D"), row => row.Value)), SecretsBytes);
-                try { secretsIdentity = Commit(secretsFile, secretsIdentity, privateBytes, "受保护凭据"); }
-                catch (LlmException) { secretsProtected = true; throw; }
-                encrypted = retained;
+                    if (row.SecretVersion != Guid.Empty && !staged.ContainsKey(row.SecretVersion) &&
+                        configuration.Secrets.TryGetValue(row.SecretVersion, out var secret))
+                        staged.Add(row.SecretVersion, Protect(row, secret));
+                WriteCredentials(staged);
             }
-            try { settingsIdentity = Commit(settingsFile, settingsIdentity, publicBytes, "模型连接配置"); }
+            string previousSettings = settingsIdentity;
+            bool keepSettingsBackup = previousSettings != "missing" && MustKeepSettingsBackup();
+            try
+            {
+                settingsIdentity = keepSettingsBackup
+                    ? ConfirmCommit(settingsFile.WriteKeepingBackup(previousSettings, publicBytes, settingsBackupIdentity), "模型连接配置")
+                    : Commit(settingsFile, previousSettings, publicBytes, "模型连接配置", settingsBackupIdentity);
+            }
             catch (LlmException) { settingsProtected = true; throw; }
+            if (!keepSettingsBackup && previousSettings != "missing")
+            {
+                settingsBackupIdentity = previousSettings;
+                settingsBackupReferences = liveReferences;
+            }
+
+            bool retired = liveReferences.Any(id => !next.Contains(id));
             liveReferences = next;
+            try
+            {
+                if (retired || encrypted.Keys.Any(id => !next.Contains(id)) || backupReferences.Any(id => !next.Contains(id)))
+                    CleanCredentials(keepSettingsBackup);
+            }
+            catch (Exception exception) when (IsDocumentError(exception) || exception is IOException || exception is UnauthorizedAccessException)
+            {
+                // Settings are already published. Throwing would leave the caller using
+                // old snapshots instead of reporting the separate local cleanup result.
+                configuration.SecretStatus = CleanupUnconfirmed;
+                return true;
+            }
             if (!secretsProtected)
                 configuration.SecretStatus = next.Any(id => !configuration.Secrets.ContainsKey(id))
-                    ? "有些连接缺少可用的受保护凭据，请重新填写。" : null;
+                    ? "有些连接缺少可用的受保护凭据，请重新填写。" : secretsBackupIdentity == null ? BackupUnrecognized : null;
+            else if (keepSettingsBackup && configuration.SecretStatus == null)
+                configuration.SecretStatus = CleanupUnconfirmed;
             return true;
         });
+
+        private bool MustKeepSettingsBackup()
+        {
+            if (settingsBackupIdentity == "missing") return false;
+            if (secretsProtected || secretsBackupIdentity == null) return true;
+            if (settingsBackupReferences.Count == 0) return false;
+            if (secretsFile.ReadBackup().Identity != secretsBackupIdentity)
+            {
+                secretsProtected = true;
+                return true;
+            }
+
+            // Only the displaced, already-published settings are guaranteed to
+            // become .bak on Replace. Keep the older references when they still
+            // establish ownership of a credential backup, including the one a
+            // prune of the current encrypted generation would leave on interruption.
+            bool NeedsOlderReferences(IEnumerable<Guid> versions) =>
+                versions.Any(settingsBackupReferences.Contains) && !versions.Any(liveReferences.Contains);
+            return NeedsOlderReferences(backupReferences) || NeedsOlderReferences(encrypted.Keys);
+        }
+
+        private void CleanCredentials(bool keptSettingsBackup)
+        {
+            if (secretsProtected || secretsIdentity == null || secretsBackupIdentity == null)
+                throw Storage(BackupUnrecognized);
+            bool prune = encrypted.Keys.Any(id => !liveReferences.Contains(id));
+            if (!prune && !backupReferences.Any(id => !liveReferences.Contains(id))) return;
+            // If the older proof had to stay, don't create another backup that
+            // would have no persisted reference after an interrupted prune.
+            if (prune && keptSettingsBackup && !encrypted.Keys.Any(id => liveReferences.Contains(id) || settingsBackupReferences.Contains(id)))
+                throw Storage(CleanupUnconfirmed);
+
+            // Keep the committed reference set stable through both credential rotations.
+            // The read-only handle excludes ordinary in-place edits and renames on Windows.
+            using (var settings = new FileStream(settingsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                using (var hash = SHA256.Create())
+                    if (settings.Length > SettingsBytes || System.Convert.ToBase64String(hash.ComputeHash(settings)) != settingsIdentity)
+                        throw Storage("模型连接配置已变化，保留当前凭据。");
+                if (prune)
+                    WriteCredentials(encrypted.Where(row => liveReferences.Contains(row.Key)).ToDictionary(row => row.Key, row => row.Value));
+                // A successful prune itself rotates the old primary into .bak. Rotate
+                // it out with the clean generation, verifying that this is still our backup.
+                if (backupReferences.Any(id => !liveReferences.Contains(id))) WriteCredentials(encrypted);
+            }
+        }
+
+        private void WriteCredentials(Dictionary<Guid, string> next)
+        {
+            if (next.Count > SecretEntryLimit) throw Storage("受保护凭据超出保存容量，原文件已保留。");
+            byte[] bytes = Bytes(Document(SecretsFormat, "entries", next.ToDictionary(row => row.Key.ToString("D"), row => row.Value)), SecretsBytes);
+            string previous = secretsIdentity;
+            try { secretsIdentity = Commit(secretsFile, previous, bytes, "受保护凭据", secretsBackupIdentity); }
+            catch (LlmException) { secretsProtected = true; throw; }
+            if (previous != "missing")
+            {
+                secretsBackupIdentity = previous;
+                backupReferences = new HashSet<Guid>(encrypted.Keys);
+            }
+            encrypted = next;
+        }
+
+        private static Dictionary<Guid, string> DecodeCredentials(object document)
+        {
+            Shape(document, "format", "version", "entries");
+            var rows = RequireMap(Get(document, "entries"));
+            if (rows.Count > SecretEntryLimit) throw Protocol();
+            var decoded = new Dictionary<Guid, string>(rows.Count);
+            foreach (var row in rows)
+            {
+                if (!(row.Value is string ciphertext) || ciphertext.Length > 32768) throw Protocol();
+                decoded.Add(Id(row.Key), ciphertext);
+            }
+            return decoded;
+        }
 
         public async Task<IReadOnlyList<LlmHistoryEntry>> LoadHistoryAsync(Guid owner, Guid profile) =>
             (await LoadChatArchiveAsync(owner, profile).ConfigureAwait(false)).Entries;
@@ -536,9 +683,11 @@ namespace JueMingR.Infrastructure.Llm
         private static Dictionary<string, object> Document(string format, string section, object value) =>
             new Dictionary<string, object> { ["format"] = format, ["version"] = 1, [section] = value };
 
-        private static object Read(AtomicFileDocument file, string format, string label, out string identity, int maximumVersion = 1)
+        private static object Read(AtomicFileDocument file, string format, string label, out string identity, int maximumVersion = 1) =>
+            Read(file.Read(), format, label, out identity, maximumVersion);
+
+        private static object Read(PreferenceReadResult read, string format, string label, out string identity, int maximumVersion = 1)
         {
-            PreferenceReadResult read = file.Read();
             identity = read.Identity;
             switch (read.Status)
             {
@@ -559,9 +708,11 @@ namespace JueMingR.Infrastructure.Llm
             }
         }
 
-        private static string Commit(AtomicFileDocument file, string identity, byte[] bytes, string label)
+        private static string Commit(AtomicFileDocument file, string identity, byte[] bytes, string label, string backupIdentity = null) =>
+            ConfirmCommit(backupIdentity == null ? file.Write(identity, bytes) : file.WriteWithVerifiedBackup(identity, bytes, backupIdentity), label);
+
+        private static string ConfirmCommit(PreferenceWriteResult written, string label)
         {
-            PreferenceWriteResult written = file.Write(identity, bytes);
             if (written.Status == PreferenceWriteStatus.Saved) return written.Identity;
             if (written.CommitUnconfirmed) throw Storage(label + "的保存结果未确认，已暂停写入并保留恢复文件。");
             if (written.Status == PreferenceWriteStatus.Conflict || written.Status == PreferenceWriteStatus.Busy)

@@ -87,6 +87,8 @@ namespace NativeWorldTextProbe
             try
             {
                 Main.tile = (Tile[,])originalTiles.Clone();
+                for (int y = 0; y < 50; y++)
+                    for (int x = 0; x < 50; x++) Main.tile[x, y] = new Tile();
                 for (int x = 51; x <= 86; x++)
                     for (int y = 46; y <= 56; y++) Main.tile[x, y] = y == 55 ? Solid(TileID.Stone) : new Tile();
                 SetPool(255);
@@ -147,6 +149,44 @@ namespace NativeWorldTextProbe
                     .Single(path => File.ReadAllText(path).Contains("西侧矿道微光池"));
                 Require(File.ReadAllText(doc).Contains("从东边下去方便"), "fact and human-readable note appear in the real archive");
                 int savedRevision = Read(write.Value).Completed;
+                var barren = new Rectangle(20, 20, 8, 8);
+                Require(Read(write.Value).Detail.Contains("本次世界已实测") && (bool)Call(memory, "SiteSceneCannotBeDesert", barren),
+                    "tracked source can establish a current witness and a real verified upper bound");
+                bool unavailable = (bool)Get(memory, "hooksUnavailable");
+                try
+                {
+                    Call(memory, "MarkHooksUnavailable");
+                    var query = (CompanionTaskOutcome)Call(host, "TryGetTaskObservation", Identity(firstActor, firstProfile),
+                        "query_sites", new Dictionary<string, object> { ["liquid"] = "shimmer", ["radius"] = 16 },
+                        Call(host, "CaptureTaskSendAnchor", human));
+                    var summary = host.GetType().GetMethod("SiteChatSummary", BindingFlags.Static | BindingFlags.NonPublic);
+                    Require(query.State == "succeeded" && query.Completed > 0 &&
+                        ((string)summary.Invoke(null, new object[] { query, true })).Contains("索引只代表上次扫描") &&
+                        Read(write.Value).Detail.Contains("本次世界曾实测") && !(bool)Call(memory, "SiteSceneCannotBeDesert", barren),
+                        "without tracking, live clues still work, the final summary warns, and scanned pages no longer prove absence");
+
+                    var anchor = Call(host, "CaptureTaskSendAnchor", human);
+                    var biome = new Dictionary<string, object> { ["biome"] = "snow", ["relative_to"] = "here" };
+                    CompanionTaskOutcome QueryBiome() => (CompanionTaskOutcome)Call(host, "TryGetTaskObservation",
+                        Identity(firstActor, firstProfile), "query_sites", biome, anchor);
+                    bool previousSnow = first.ZoneSnow;
+                    try
+                    {
+                        first.ZoneSnow = true;
+                        Require(QueryBiome().Detail.Contains("队友刚站在这里"), "the location query includes the actual reported body biome");
+                        first.ZoneSnow = false;
+                        Require(!QueryBiome().Detail.Contains("队友刚站在这里"),
+                            "the same query does not retain the old biome-only stance as a current observation");
+                    }
+                    finally { first.ZoneSnow = previousSnow; }
+                }
+                finally { Set(memory, "hooksUnavailable", unavailable); }
+                byte[] savedBytes = File.ReadAllBytes(doc);
+                var outside = (CompanionTaskOutcome)Call(host, "WriteWorldMemory", firstProfile.Id, write.Value, savedRevision,
+                    null, null, null, "shimmer", new Point(Main.maxTilesX, 54));
+                Require(outside.State == "failed" && outside.Detail.Contains("坐标") &&
+                    Read(write.Value).Completed == savedRevision && savedBytes.SequenceEqual(File.ReadAllBytes(doc)),
+                    "an out-of-world edit is rejected before writing any revision of the shared document");
                 var renamed = (CompanionTaskOutcome)Call(host, "WriteWorldMemoryWithAliases", secondProfile.Id, write.Value, savedRevision,
                     "矿道东口的微光池", null, null, null, null, "西池、东侧小路");
                 Require(renamed.State == "waiting", "second actor can rename and attach aliases to an existing shared fact");

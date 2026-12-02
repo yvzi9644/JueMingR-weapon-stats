@@ -34,7 +34,7 @@ namespace JueMingR.TerrariaHost.F5
                 if(c.TeamIcon>=0)c.Selected=body!=null&&body.team==c.TeamIcon;
             }
             UpdateLabel(selectedStatusLabel,host.Status(selected));
-            UpdateLabel(respawnLabel,host.RespawnStatus(selected));
+            UpdateLabel(respawnLabel,CompanionHeaderStatus());
         }
         private void DrawActorControl(Control c)
         {

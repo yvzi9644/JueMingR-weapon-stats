@@ -79,7 +79,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static void UpdateBodyBuffsAndPets(Player body, int slot)
         {
             var actor = host?.Owned(body);
-            if (actor == null || !actor.Ready || actor.Closing || slot == Main.myPlayer)
+            if (actor == null || !actor.Ready || actor.Closing || actor.DrainingActions || slot == Main.myPlayer)
             {
                 body.UpdateBuffs(slot);
                 return;

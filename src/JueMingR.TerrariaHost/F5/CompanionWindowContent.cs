@@ -50,7 +50,9 @@ namespace JueMingR.TerrariaHost.F5
                 float x = bodyView.X + 8;
                 configurationViewport = new F5Rect(x, bodyView.Y, bodyView.Width - 16, bodyView.Height);
                 BuildDeletionReceipts(row);
-                ConfigurationText(pendingCreatedName ?? host.ArchiveNotice ?? (host.CanCreate ? "点击左下角＋创建队友" : ""), row);
+                var pending = PendingCreationStatus();
+                ConfigurationText(pending == null ? pendingCreatedName ?? host.ArchiveNotice ?? (host.CanCreate ? "点击左下角＋创建队友" : "") :
+                    pendingCreatedName + " · " + pending, row);
                 FinishConfiguration(); return;
             }
             BuildConfiguration(profile,row);
@@ -91,7 +93,7 @@ namespace JueMingR.TerrariaHost.F5
             var nameRect=new F5Rect(x,y,Math.Max(40,width-(wrapStatus?0:statusWidth+4)),row);
             if(ActorVisible(nameRect,view)) Text(name,nameRect,.85f);
             y += row + 6;
-            if(!owner) {respawnLabel=labels.Count;labels.Add(new F5Element(F5ElementKind.Text,wrapStatus?new F5Rect(x,y,width,24):new F5Rect(x+width-statusWidth,y-row-6,statusWidth,row),host.RespawnStatus(selected),default(F5Size),.6f,F5Command.None));}if(wrapStatus)y+=24;
+            if(!owner) {respawnLabel=labels.Count;labels.Add(new F5Element(F5ElementKind.Text,wrapStatus?new F5Rect(x,y,width,24):new F5Rect(x+width-statusWidth,y-row-6,statusWidth,row),CompanionHeaderStatus(),default(F5Size),.6f,F5Command.None));}if(wrapStatus)y+=24;
             float heroHeight = sharedHeroHeight;
             float headerHeight=8+row+6+(wrapStatus?24:0)+heroHeight+4;
             var hero = new F5Rect(x,y,ResourceWidth(view.Width),heroHeight);

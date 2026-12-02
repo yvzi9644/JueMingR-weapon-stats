@@ -407,7 +407,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (tile == null)
                 {
                     activity.AwaitingTile = seat;
-                    RegisterSharedTerrainDependency(actor, seat);
+                    RegisterFishingTerrain(actor, seat, activity);
                     activity.Status = "等待钓位地形";
                 }
                 else if (!tile.active() || tile.type != activity.SeatType || tile.frameX != activity.SeatFrameX || tile.frameY != activity.SeatFrameY ||
@@ -568,11 +568,11 @@ namespace JueMingR.TerrariaHost.Companions
             if (activity.RequestTerrain == null)
                 activity.RequestTerrain = point =>
                 {
-                    RegisterSharedTerrainDependency(actor, point);
+                    RegisterFishingTerrain(actor, point, activity);
                     if (activity.RequestedSections == null) activity.RequestedSections = new HashSet<Point>();
                     activity.RequestedSections.Add(new Point(Netplay.GetSectionX(point.X) * Main.sectionWidth,
                         Netplay.GetSectionY(point.Y) * Main.sectionHeight));
-                    if (!activity.SurveyDependency.HasValue || TerrainDependencyExhausted(activity.SurveyDependency.Value))
+                    if (!activity.SurveyDependency.HasValue || FishingTerrainExhausted(actor, activity.SurveyDependency.Value, activity))
                         activity.SurveyDependency = point;
                 };
             activity.SurveyDependency = null;
@@ -583,7 +583,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     if (MissingEnvironmentSection(actor.Body.Center.ToTileCoordinates()) is Point missing)
                     {
-                        RegisterSharedTerrainDependency(actor, missing);
+                        RegisterFishingTerrain(actor, missing, activity);
                         activity.SurveyDependency = missing;
                     }
                     activity.WaterTerrainPending = true;
@@ -631,7 +631,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (ReadFishingTile(pending.X, pending.Y) == null)
                 {
-                    RegisterSharedTerrainDependency(actor, pending);
+                    RegisterFishingTerrain(actor, pending, activity);
                     activity.Status = "等待水域地形";
                     return;
                 }
@@ -681,8 +681,8 @@ namespace JueMingR.TerrariaHost.Companions
                 activity.RequestedSections.RemoveWhere(cell => WorldTileKnowledge.CellKnown(cell.X, cell.Y));
                 foreach (var section in activity.RequestedSections)
                 {
-                    RegisterSharedTerrainDependency(actor, section);
-                    if (!activity.SurveyDependency.HasValue || TerrainDependencyExhausted(activity.SurveyDependency.Value))
+                    RegisterFishingTerrain(actor, section, activity);
+                    if (!activity.SurveyDependency.HasValue || FishingTerrainExhausted(actor, activity.SurveyDependency.Value, activity))
                         activity.SurveyDependency = section;
                 }
             }

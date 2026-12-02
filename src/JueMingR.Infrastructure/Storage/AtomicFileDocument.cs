@@ -136,11 +136,66 @@ namespace JueMingR.Infrastructure.Storage
             return false;
         }
 
-        public PreferenceWriteResult Write(string expectedIdentity, byte[] contents)
+        // Opt-in for owners that must recognize a backup before rotating it. This
+        // is not a recovery read and does not replace the cached primary identity.
+        internal PreferenceReadResult ReadBackup()
+        {
+            if (!HasWriteLease) return ReadFailure(PreferenceReadStatus.IoFailure, "backup-without-writer-lease");
+            try
+            {
+                using (var backup = OpenBackup())
+                {
+                    if (backup == null) return new PreferenceReadResult(PreferenceReadStatus.Missing, null, MissingIdentity, null);
+                    byte[] bytes = ReadBounded(backup);
+                    return bytes == null ? ReadFailure(PreferenceReadStatus.TooLarge, "backup-too-large") :
+                        new PreferenceReadResult(PreferenceReadStatus.Loaded, bytes, Identity(bytes), null);
+                }
+            }
+            catch (IOException) { return ReadFailure(PreferenceReadStatus.IoFailure, "backup-read-failed"); }
+            catch (UnauthorizedAccessException) { return ReadFailure(PreferenceReadStatus.IoFailure, "backup-read-failed"); }
+            catch (SecurityException) { return ReadFailure(PreferenceReadStatus.IoFailure, "backup-read-failed"); }
+        }
+
+        private FileStream OpenBackup() => OpenOrdinaryRead(path + ".bak");
+
+        private static FileStream OpenOrdinaryRead(string candidate)
+        {
+            try
+            {
+                if ((File.GetAttributes(candidate) & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                    throw new IOException("Recovery path is not an ordinary file.");
+                return new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+            catch (FileNotFoundException) { return null; }
+        }
+
+        private bool MatchesBackup(string expected)
+        {
+            if (expected == null) return true;
+            // Windows cannot replace an open backup destination. Verify the exact
+            // observed bytes under the writer lease, not a CAS against unrelated processes.
+            using (var backup = OpenBackup())
+                return String.Equals(backup == null ? MissingIdentity : Identity(ReadBounded(backup)), expected, StringComparison.Ordinal);
+        }
+
+        // Keep Write unique: existing Harmony fixtures select it by name.
+        public PreferenceWriteResult Write(string expectedIdentity, byte[] contents) =>
+            WriteCore(expectedIdentity, contents, null, keepBackup: false);
+
+        internal PreferenceWriteResult WriteWithVerifiedBackup(string expectedIdentity, byte[] contents, string expectedBackupIdentity) =>
+            WriteCore(expectedIdentity, contents, expectedBackupIdentity, keepBackup: false);
+
+        // Some partial updates must not consume an existing recovery generation.
+        // Keep .bak untouched, but still retain the actual displaced primary until both identities are confirmed.
+        internal PreferenceWriteResult WriteKeepingBackup(string expectedIdentity, byte[] contents, string expectedBackupIdentity = null) =>
+            WriteCore(expectedIdentity, contents, expectedBackupIdentity, keepBackup: true);
+
+        private PreferenceWriteResult WriteCore(string expectedIdentity, byte[] contents, string expectedBackupIdentity, bool keepBackup)
         {
             if (disposed) return Failure(PreferenceWriteStatus.IoFailure, "storage-disposed");
             if (protection.HasValue) return new PreferenceWriteResult(protection.Value, null, protectionError, unconfirmed, true);
-            if (initialRead == null || !String.Equals(expectedIdentity, acceptedIdentity, StringComparison.Ordinal))
+            if (initialRead == null || !String.Equals(expectedIdentity, acceptedIdentity, StringComparison.Ordinal) ||
+                (keepBackup && acceptedIdentity == MissingIdentity))
                 return Protect(PreferenceWriteStatus.Conflict, "unexpected-source-identity");
             if (contents == null || contents.Length > MaximumBytes)
                 return Protect(PreferenceWriteStatus.IoFailure, "invalid-candidate-size");
@@ -149,11 +204,18 @@ namespace JueMingR.Infrastructure.Storage
             // Missing) may reach here; corrupt/future/unknown-field documents stay read-only.
             byte[] candidate = (byte[])contents.Clone();
             string candidateIdentity = Identity(candidate);
-            string temporaryPath = path + ".tmp";
+            string temporaryPath = path + (keepBackup ? ".replacement.tmp" : ".tmp");
+            string displacedPath = path + (keepBackup ? ".tmp" : ".bak");
             bool ownsTemporary = false;
+            bool ownsDisplacedSlot = false;
             bool commitAttempted = false;
             try
             {
+                // Reserve the usual recovery slot with CreateNew; an interrupted
+                // update then blocks future ordinary writes without touching .bak.
+                if (keepBackup)
+                    using (new FileStream(displacedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        ownsDisplacedSlot = true;
                 using (var temporary = new FileStream(temporaryPath, FileMode.CreateNew,
                     FileAccess.ReadWrite, FileShare.None))
                 {
@@ -175,6 +237,8 @@ namespace JueMingR.Infrastructure.Storage
 
                 if (acceptedIdentity == MissingIdentity)
                 {
+                    if (!MatchesBackup(expectedBackupIdentity))
+                        return Protect(PreferenceWriteStatus.Conflict, "external-backup-change");
                     // Move is the first-create commit point and never overwrites an existing
                     // destination, including a file appearing after the initial Missing read.
                     commitAttempted = true;
@@ -197,16 +261,20 @@ namespace JueMingR.Infrastructure.Storage
                         if (retainSource && !RetainOriginal(current, expectedIdentity))
                             return Protect(PreferenceWriteStatus.Conflict, "retained-source-conflict");
 
+                        if (!MatchesBackup(expectedBackupIdentity) || (keepBackup && !MatchesScratch(displacedPath, null)))
+                            return Protect(PreferenceWriteStatus.Conflict, "external-backup-change");
+
                         // This handle forbids ordinary in-place writers through Replace.
                         // Delete sharing is required for our replacement; it also means an
                         // uncooperative external atomic rename is outside this exclusion.
                         // Replace preserves the actual displaced bytes, then we verify them.
                         commitAttempted = true;
-                        File.Replace(temporaryPath, path, path + ".bak");
+                        File.Replace(temporaryPath, path, displacedPath);
                     }
-                    using (var backup = new FileStream(path + ".bak", FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var backup = keepBackup ? OpenOrdinaryRead(displacedPath) :
+                        new FileStream(displacedPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                     {
-                        byte[] previous = ReadBounded(backup);
+                        byte[] previous = backup == null ? null : ReadBounded(backup);
                         if (previous == null || !String.Equals(Identity(previous), expectedIdentity, StringComparison.Ordinal))
                             return Protect(PreferenceWriteStatus.Conflict, "replace-race-backup-preserved", true);
                     }
@@ -217,6 +285,7 @@ namespace JueMingR.Infrastructure.Storage
                     byte[] actual = ReadBounded(committed);
                     if (actual == null || !String.Equals(Identity(actual), candidateIdentity, StringComparison.Ordinal))
                         return Protect(PreferenceWriteStatus.Conflict, "committed-document-changed", true);
+                    if (ownsDisplacedSlot) RetireVerifiedScratch(displacedPath, expectedIdentity);
                 }
                 acceptedIdentity = candidateIdentity;
                 retainSource = false;
@@ -240,7 +309,25 @@ namespace JueMingR.Infrastructure.Storage
                     catch (UnauthorizedAccessException) { }
                     catch (SecurityException) { }
                 }
+                if (ownsDisplacedSlot && !commitAttempted) RetireVerifiedScratch(displacedPath, null);
             }
+        }
+
+        private bool MatchesScratch(string scratch, string expected)
+        {
+            using (var source = OpenOrdinaryRead(scratch))
+                return source != null && (expected == null ? source.Length == 0 :
+                    String.Equals(Identity(ReadBounded(source)), expected, StringComparison.Ordinal));
+        }
+
+        private void RetireVerifiedScratch(string scratch, string expected)
+        {
+            // A leftover scratch can block later writes, but is not a failed binding commit.
+            // With the writer lease still held, retire only the verified original or empty reservation.
+            try { if (MatchesScratch(scratch, expected)) File.Delete(scratch); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (SecurityException) { }
         }
 
         public void Dispose()

@@ -27,6 +27,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal ArrivalSearch Arrival;
             internal CompanionFishingWater.Pond Pond;
             internal bool PondMeasured, BiomeRejected;
+            internal bool RouteBudgetSpent;
             internal int ProbeOffset, ScoutOffset;
             internal Point? ProbeWater;
             internal Dictionary<Point, Queue<Point>> ProbeGaps;
@@ -34,7 +35,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal (Point Pool, Point Stand)? FishingRetry;
             internal (Vector2 Feet, long Distance)? EarlierFishingBank;
             internal bool ReturningToFishingBank;
-            internal ArrivalSearch BankFootings;
+            internal ArrivalSearch BankFootings, RetryFootings;
+            internal Rectangle? ParkedStandTerrain;
+            internal int ParkedStandRevision;
         }
 
         private sealed class SiteWork
@@ -90,7 +93,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool CompareFishingBanks;
             internal (Vector2 Feet, long Distance)? EarlierFishingBank;
             internal bool ReturningToFishingBank;
-            internal ArrivalSearch BankFootings;
+            internal ArrivalSearch BankFootings, RetryFootings;
             internal bool CandidatesSeeded, LocalWaterTried;
             internal bool ReferenceWaterRead;
             internal CompanionFishingWater ReferenceWater;
@@ -186,7 +189,7 @@ namespace JueMingR.TerrariaHost.Companions
             // expensive in-transit scouting slice to a different actor.
             if (!TaskSearchTurn(actor))
                 return actor.TaskTravel is TaskTravel travelling && !travelling.Arrived
-                    ? TaskTravelProgress(actor, "正在前往已知候选地点。", work.Caught)
+                    ? SiteTravelProgress(actor, work, "正在前往已知候选地点。")
                     : TaskOutcome("running", "正在分批核对已知资源和站位。", work.Caught, reason: "search_budget");
             ReopenChangedSiteCandidates(work);
             RefreshFishingBankTerrain(actor, work);
@@ -204,7 +207,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var reference = ReadReferenceFishingWater(actor, work);
                 if (reference != null) return reference;
             }
-            if (work.Chosen == null)
+            if (work.Chosen == null && !work.RetryingUnconfirmed.HasValue)
             {
                 while (work.LocalFishingCandidates?.Count > 0 && work.Chosen == null)
                 {
@@ -245,15 +248,9 @@ namespace JueMingR.TerrariaHost.Companions
                 for (int i = work.Deferred.Count - 1; i >= 0; i--)
                 {
                     var deferred = work.Deferred[i];
-                    bool sectionReceived = WorldTileKnowledge.CellKnown(deferred.Missing.X, deferred.Missing.Y);
-                    if (!sectionReceived && deferred.ProbeGaps != null)
-                        sectionReceived = deferred.ProbeGaps.Keys.Any(key => WorldTileKnowledge.CellKnown(key.X, key.Y));
-                    if (!sectionReceived && deferred.Arrival != null)
-                        sectionReceived = deferred.Arrival.Deferred.Keys.Any(key =>
-                            WorldTileKnowledge.CellKnown(key.X * Main.sectionWidth, key.Y * Main.sectionHeight));
-                    if (!sectionReceived)
+                    if (!DeferredSiteTerrainReceived(deferred))
                     {
-                        RegisterSharedTerrainDependency(actor, deferred.Missing);
+                        if (!deferred.RouteBudgetSpent) RegisterSharedTerrainDependency(actor, deferred.Missing);
                         continue;
                     }
                     work.Deferred.RemoveAt(i);
@@ -274,6 +271,7 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         work.Take(next);
                         work.Resumable.Remove(next);
+                        if (ReservedUnconfirmedSite(work, next)) ClearSiteFishingRetry(work);
                         continue;
                     }
                     if (!ReservedUnconfirmedSite(work, next) && NeedsCloserSitePages(work, next))
@@ -286,25 +284,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (work.Resumable.TryGetValue(next, out var resume))
                     {
                         work.Resumable.Remove(next);
-                        if (resume.FishingRetry.HasValue && work.UnconfirmedCasts.ContainsKey(resume.FishingRetry.Value))
-                            work.RetryingUnconfirmed = resume.FishingRetry;
-                        work.Scout = resume.Scout;
-                        work.Arrival = resume.Arrival;
-                        work.Pond = resume.Pond;
-                        work.PondMeasured = resume.PondMeasured;
-                        work.BiomeRejected = resume.BiomeRejected;
-                        work.ProbeOffset = resume.ProbeOffset;
-                        work.ProbeWater = resume.ProbeWater;
-                        work.ProbeGaps = resume.ProbeGaps;
-                        work.ScoutOffset = resume.ScoutOffset;
-                        work.EarlierFishingBank = resume.EarlierFishingBank;
-                        work.ReturningToFishingBank = resume.ReturningToFishingBank;
-                        work.BankFootings = resume.BankFootings;
-                        if (resume.Travel != null)
-                        {
-                            resume.Travel.Arrived = resume.Travel.Temporary = false;
-                            SetTaskTravel(actor, resume.Travel);
-                        }
+                        RestoreSiteContinuation(actor, work, resume);
                     }
                 }
                 if (work.Chosen == null)
@@ -318,7 +298,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (retry != null) return retry;
                     if (work.Awaiting.HasValue || SharedWorldMemory != null && work.Index.WaitingForIndex)
                     {
-                        if (work.Awaiting.HasValue && work.Deferred.Any(entry => !TerrainDependencyExhausted(entry.Missing)))
+                        if (work.Awaiting.HasValue && work.Deferred.Any(entry => !DeferredSiteTerrainExhausted(actor, entry)))
                             return TaskOutcome("waiting", "当前已查范围没有合适地点，正在等待相关原版地形。", work.Caught,
                                 reason: "waiting_for_world");
                         if (!work.Awaiting.HasValue && Main.netMode != 1)
@@ -341,10 +321,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (missingResource is Point missing) return DeferSiteCandidate(actor, work, missing);
                 if (ReservedUnconfirmedSite(work, chosen) && work.RetryingUnconfirmed.HasValue)
-                {
-                    work.UnconfirmedCasts.Remove(work.RetryingUnconfirmed.Value);
-                    work.RetryingUnconfirmed = null;
-                }
+                    ForgetUnconfirmedCast(work, work.RetryingUnconfirmed.Value);
                 // A confirmed choice is a particular observed resource, not
                 // a search hint that can be replaced as conditions change.
                 if (work.FixedOption) return RejectSiteCandidate(actor, work, "选定地点的资源已变化或无法核实。",
@@ -365,7 +342,7 @@ namespace JueMingR.TerrariaHost.Companions
                         work.Arrival = null;
                         work.EarlierFishingBank = null;
                         work.ReturningToFishingBank = chosen.ComparedReferenceBank = false;
-                        work.BankFootings = null;
+                        work.BankFootings = work.RetryFootings = null;
                         chosen.BankTerrain = null;
                         chosen.ProvenCastDistance = null;
                         chosen.Banks = null;
@@ -426,7 +403,7 @@ namespace JueMingR.TerrariaHost.Companions
                     chosen.LowerRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
                     // The page clue is only an optimistic rank. Use the
                     // measured row before asking the body to travel there.
-                    if (!chosen.ProvenCastDistance.HasValue && work.Observed.Any(other =>
+                    if (!chosen.ProvenCastDistance.HasValue && !ReservedUnconfirmedSite(work, chosen) && work.Observed.Any(other =>
                         other.ProvenCastDistance is long proved && proved <= lower))
                     {
                         YieldRankedSite(actor, work);
@@ -462,29 +439,34 @@ namespace JueMingR.TerrariaHost.Companions
                 work.Arrival.RejectedBiomeStands.Clear();
                 work.BiomeRejected = false;
             }
-            RotateTaskFooting(actor, work.Arrival);
+            var currentPool = work.Pond?.SurfaceBounds.Location ?? chosen.Point;
+            bool retryingStand = work.RetryingUnconfirmed?.Pool == currentPool;
+            var footings = retryingStand ? work.RetryFootings ?? (work.RetryFootings = NewUnconfirmedFishingFooting(actor, work)) : work.Arrival;
+            RotateTaskFooting(actor, footings);
             // The actual current stand is eligible even before a route has
             // been assigned. The same pond, biome, support and cast geometry
             // gates apply here and after a navigation arrival.
-            if (fishing && !chosen.Clue && actor.TaskTravel == null && TaskPylonRequirementMet(actor, execution.Job) &&
+            if (fishing && !chosen.Clue && !retryingStand && actor.TaskTravel == null && TaskPylonRequirementMet(actor, execution.Job) &&
                 TryObservedSiteFeet(actor, work, out var localFeet))
                 SetTaskTravel(actor, new TaskTravel { Feet = localFeet, Arrived = true, Name = chosen.Name });
             if (actor.TaskTravel == null)
             {
-                if (!FindTaskFooting(actor, work.Arrival, out var feet, out bool exhausted,
-                    fishing ? (Func<Vector2, bool>)(point => !SiteCastUnavailable(work, point) && CanImproveFishingBank(actor.Body, work, point)) : null))
+                if (!FindTaskFooting(actor, footings, out var feet, out bool exhausted,
+                    fishing ? (Func<Vector2, bool>)(point => !SiteCastUnavailable(work, point) &&
+                        (retryingStand || CanImproveFishingBank(actor.Body, work, point))) : null))
                 {
                     if (exhausted)
                     {
-                        var currentPool = work.Pond?.SurfaceBounds.Location ?? chosen.Point;
-                        if (work.RetryingUnconfirmed.HasValue && work.RetryingUnconfirmed.Value.Pool == currentPool)
+                        if (retryingStand)
                         {
                             var unavailable = work.RetryingUnconfirmed.Value;
-                            work.RetryingUnconfirmed = null;
-                            // No stance was reached. A missing or unproved
-                            // path is not an issued retry; keep its evidence.
-                            if (work.Arrival.UnprovenRoute) work.UnprovedRetryRoutes.Add(unavailable);
+                            ClearSiteFishingRetry(work);
+                            // A route without proof is still unknown, not an
+                            // issued retry. Either way the ordinary bank cursor
+                            // was never consumed while finding this exact stand.
+                            if (footings.UnprovenRoute) work.UnprovedRetryRoutes.Add(unavailable);
                             else work.RetriedUnconfirmed.Add(unavailable);
+                            return TaskOutcome("running", "此钓位的原版浮漂尚未确认，正在核对其他钓位。", work.Caught, reason: "cast_reposition");
                         }
                         if (work.UnconfirmedCasts.Keys.Any(key => key.Pool == currentPool))
                         {
@@ -494,7 +476,10 @@ namespace JueMingR.TerrariaHost.Companions
                             // while a different pool gets a normal or retry turn.
                             work.UnconfirmedRows[currentPool] = (chosen, work.Pond, true);
                             if (work.CandidateCount != 0 || SharedWorldMemory?.HasSiteSearchWork(work.Index) == true)
-                                return RejectSiteCandidate(actor, work, "这处原版浮漂尚未确认，正在核对其他候选。");
+                            {
+                                YieldSiteForOtherWater(actor, work, resumeBank: false);
+                                return TaskOutcome("running", "这处原版浮漂尚未确认，正在核对其他候选。", work.Caught);
+                            }
                             return RetryUnconfirmedSiteCast(actor, work, work.Caught);
                         }
                         if (work.EarlierFishingBank.HasValue)
@@ -515,10 +500,9 @@ namespace JueMingR.TerrariaHost.Companions
                             work.Arrival.RejectedRoute ? "已知通路未能抵达这一处可站立的位置，正在核对其他候选。" :
                             "这一处没有找到可确认的安全落脚点。", footprint, castFailed ? pool : (Point?)null, castDependent: fishing, castReads: castReads);
                     }
-                    if (work.Arrival.Awaiting is Point missing && (work.CandidateCount != 0 ||
-                        work.RetryingUnconfirmed.HasValue))
+                    if (footings.Awaiting is Point missing && (work.CandidateCount != 0 || retryingStand))
                         return DeferSiteCandidate(actor, work, missing);
-                    return TaskFootingWait(work.Arrival, work.Caught);
+                    return TaskFootingWait(footings, work.Caught);
                 }
                 SetTaskTravel(actor, new TaskTravel { Feet = feet, Name = chosen.Name });
                 if (finish == "survey" && !work.SurveyDeparted)
@@ -528,7 +512,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             }
             if (actor.TaskTravel.Temporary || !actor.TaskTravel.Arrived)
-                return TaskTravelProgress(actor, "正在前往" + chosen.Name + "核实。", work.Caught);
+                return SiteTravelProgress(actor, work, "正在前往" + chosen.Name + "核实。");
             if (chosen.Clue && needsResource) return ReconnoiterSite(actor, work, fishing);
             if (work.Spec.Biome != null && !ReadActorEnvironment(actor, exactOrigin: true))
             {
@@ -548,7 +532,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // A native rejection is valid only for the same sample
                 // origin. Interior stands at the same height can differ.
                 RejectSiteBiome(actor, work.Arrival, actor.TaskTravel.Feet);
-                RotateTaskFooting(actor, work.Arrival, arrivedOutsideReach: true);
+                RotateTaskFooting(actor, footings, arrivedOutsideReach: true);
                 return TaskOutcome("running", "到场后原版没有判定为" + SiteBiomeName(work.Spec.Biome) + "，正在核对同一处其他站位。");
             }
             if (!fishing)
@@ -894,7 +878,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Invalidate(saved.Candidate);
                 saved.Arrival = NewArrivalForCapability(saved.Arrival);
                 saved.Travel = null;
-                saved.BankFootings = null;
+                saved.BankFootings = saved.RetryFootings = null;
                 saved.EarlierFishingBank = null;
                 saved.ReturningToFishingBank = false;
             }
@@ -928,7 +912,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             work.EarlierFishingBank = null;
             work.ReturningToFishingBank = false;
-            work.BankFootings = null;
+            work.BankFootings = work.RetryFootings = null;
 
             void Invalidate(SiteCandidate site)
             {
@@ -1167,6 +1151,8 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome RejectSiteCandidate(Actor actor, SiteWork work, string reason, Rectangle? dependency = null,
             Point? castPool = null, bool castDependent = false, (Rectangle Bounds, int Revision)[] castReads = null)
         {
+            if (work.RetryingUnconfirmed.HasValue && work.RetryingUnconfirmed.Value.Pool == (work.Pond?.SurfaceBounds.Location ?? work.Chosen?.Point))
+                ClearSiteFishingRetry(work);
             if (dependency.HasValue && work.Chosen != null)
             {
                 work.RecheckCandidates[(work.Chosen.Point, work.Chosen.Clue)] =
@@ -1264,38 +1250,105 @@ namespace JueMingR.TerrariaHost.Companions
                 activity.CompareSiteCast = true;
         }
 
+        private static SiteContinuation CaptureSiteContinuation(Actor actor, SiteWork work) => new SiteContinuation
+        {
+            Candidate = work.Chosen, Scout = work.Scout, Arrival = work.Arrival, Pond = work.Pond,
+            PondMeasured = work.PondMeasured, BiomeRejected = work.BiomeRejected,
+            ProbeOffset = work.ProbeOffset, ProbeWater = work.ProbeWater, ProbeGaps = work.ProbeGaps,
+            ScoutOffset = work.ScoutOffset, Travel = actor.TaskTravel,
+            FishingRetry = work.RetryingUnconfirmed, RetryFootings = work.RetryFootings,
+            EarlierFishingBank = work.EarlierFishingBank, ReturningToFishingBank = work.ReturningToFishingBank,
+            BankFootings = work.BankFootings
+        };
+
+        private void RestoreSiteContinuation(Actor actor, SiteWork work, SiteContinuation saved)
+        {
+            bool standsChanged = saved.ParkedStandTerrain.HasValue &&
+                SharedWorldMemory?.SiteTerrainChanged(saved.ParkedStandTerrain.Value, saved.ParkedStandRevision) == true;
+            var retry = saved.FishingRetry;
+            if (retry.HasValue && work.UnconfirmedCasts.ContainsKey(retry.Value)) work.RetryingUnconfirmed = retry;
+            work.RetryFootings = work.RetryingUnconfirmed == saved.FishingRetry && !standsChanged ? saved.RetryFootings : null;
+            work.Scout = saved.Scout;
+            work.Arrival = standsChanged ? NewArrivalForCapability(saved.Arrival) : saved.Arrival;
+            work.Pond = saved.Pond;
+            work.PondMeasured = saved.PondMeasured;
+            work.BiomeRejected = saved.BiomeRejected;
+            work.ProbeOffset = saved.ProbeOffset;
+            work.ProbeWater = saved.ProbeWater;
+            work.ProbeGaps = saved.ProbeGaps;
+            work.ScoutOffset = saved.ScoutOffset;
+            work.EarlierFishingBank = standsChanged ? null : saved.EarlierFishingBank;
+            work.ReturningToFishingBank = !standsChanged && saved.ReturningToFishingBank;
+            work.BankFootings = standsChanged ? null : saved.BankFootings;
+            if (saved.Travel != null && !standsChanged &&
+                (!saved.FishingRetry.HasValue || work.RetryingUnconfirmed == saved.FishingRetry))
+            {
+                saved.Travel.Arrived = saved.Travel.Temporary = false;
+                SetTaskTravel(actor, saved.Travel);
+            }
+        }
+
+        private void ClearCurrentSite(Actor actor, SiteWork work)
+        {
+            MoveSiteFishingBank(actor, work, work.Caught, null);
+            ClearSiteFishingRetry(work);
+            work.Chosen = work.Scout = null;
+            work.Pond = null;
+            work.EarlierFishingBank = null;
+            work.ReturningToFishingBank = false;
+            work.BankFootings = null;
+            work.PondMeasured = work.BiomeRejected = false;
+            work.ProbeOffset = 0;
+            work.ProbeWater = null;
+            work.ProbeGaps = null;
+        }
+
+        private CompanionTaskOutcome SiteTravelProgress(Actor actor, SiteWork work, string travelling)
+        {
+            var progress = TaskTravelProgress(actor, travelling, work.Caught);
+            var retry = work.RetryingUnconfirmed;
+            if (!work.FixedOption && retry.HasValue && actor.TaskTravel.Feet.ToTileCoordinates() == retry.Value.Stand &&
+                retry.Value.Pool == (work.Pond?.SurfaceBounds.Location ?? work.Chosen?.Point) &&
+                progress.State == "blocked" && progress.Reason == "site_coverage_incomplete" &&
+                actor.Behavior.Navigator.AwaitingRouteCell is Point missing)
+            {
+                // TaskTravelProgress exhausted this exact travel's section.
+                // Park the reservation, not a cast failure; do not start a
+                // second budget under the parent or wake on an unrelated read.
+                ParkSiteForTerrain(actor, work, missing, routeBudgetSpent: true);
+                return TaskOutcome("running", "此钓位的原版浮漂尚未确认，正在核对其他钓位。", work.Caught, reason: "cast_reposition");
+            }
+            return progress;
+        }
+
+        private static bool DeferredSiteTerrainReceived(SiteContinuation saved)
+        {
+            if (WorldTileKnowledge.CellKnown(saved.Missing.X, saved.Missing.Y)) return true;
+            if (saved.RouteBudgetSpent) return false;
+            if (saved.ProbeGaps?.Keys.Any(key => WorldTileKnowledge.CellKnown(key.X, key.Y)) == true) return true;
+            var footings = saved.RetryFootings ?? saved.Arrival;
+            return footings?.Deferred.Keys.Any(key => WorldTileKnowledge.CellKnown(key.X * Main.sectionWidth, key.Y * Main.sectionHeight)) == true;
+        }
+
+        private bool DeferredSiteTerrainExhausted(Actor actor, SiteContinuation saved) =>
+            saved.RouteBudgetSpent || TerrainDependencyExhausted(actor, saved.Missing);
+
+        private void ParkSiteForTerrain(Actor actor, SiteWork work, Point missing, bool routeBudgetSpent = false)
+        {
+            var saved = CaptureSiteContinuation(actor, work);
+            saved.Missing = missing;
+            saved.RouteBudgetSpent = routeBudgetSpent;
+            work.Deferred.Add(saved);
+            work.Awaiting = missing;
+            ClearCurrentSite(actor, work);
+        }
+
         private CompanionTaskOutcome DeferSiteCandidate(Actor actor, SiteWork work, Point missing)
         {
             work.Awaiting = missing;
             RegisterSharedTerrainDependency(actor, missing);
-            if (!work.FixedOption)
-            {
-                // Defer the local request while other known places can be
-                // evaluated. The original resource identity is retained.
-                work.Deferred.Add(new SiteContinuation
-                {
-                    Candidate = work.Chosen, Scout = work.Scout, Arrival = work.Arrival, Pond = work.Pond,
-                    PondMeasured = work.PondMeasured, BiomeRejected = work.BiomeRejected, Missing = missing,
-                    ProbeOffset = work.ProbeOffset, ProbeWater = work.ProbeWater, ProbeGaps = work.ProbeGaps,
-                    ScoutOffset = work.ScoutOffset, Travel = actor.TaskTravel,
-                    FishingRetry = work.RetryingUnconfirmed,
-                    EarlierFishingBank = work.EarlierFishingBank, ReturningToFishingBank = work.ReturningToFishingBank,
-                    BankFootings = work.BankFootings
-                });
-                work.RetryingUnconfirmed = null;
-                work.Chosen = work.Scout = null;
-                work.Arrival = null;
-                work.Pond = null;
-                work.EarlierFishingBank = null;
-                work.ReturningToFishingBank = false;
-                work.BankFootings = null;
-                work.PondMeasured = work.BiomeRejected = false;
-                work.ProbeOffset = 0;
-                work.ProbeWater = null;
-                work.ProbeGaps = null;
-                SetTaskTravel(actor, null);
-            }
-            return TerrainDependencyExhausted(missing) ?
+            if (!work.FixedOption) ParkSiteForTerrain(actor, work, missing);
+            return TerrainDependencyExhausted(actor, missing) ?
                 TaskOutcome("blocked", "这处原版地形经重试仍未收到。", work.Caught, reason: "site_coverage_incomplete") :
                 TaskOutcome("waiting", "正在等待这处的原版地形。", work.Caught, reason: "waiting_for_world");
         }
@@ -1312,7 +1365,9 @@ namespace JueMingR.TerrariaHost.Companions
             // its untried footings. Duplicate index samples must not steal
             // the turn from a distinct known pool while this row waits.
             return !site.Clue && (!ReservedUnconfirmedSite(work, site) &&
-                work.Deferred.Any(saved => saved.PondMeasured && saved.Pond?.Contains(site.Point.X, site.Point.Y) == true) ||
+                (work.Deferred.Any(saved => saved.PondMeasured && saved.Pond?.Contains(site.Point.X, site.Point.Y) == true) ||
+                 work.Resumable.Values.Any(saved => saved.ParkedStandTerrain.HasValue && !ReferenceEquals(saved.Candidate, site) &&
+                    saved.PondMeasured && saved.Pond?.Contains(site.Point.X, site.Point.Y) == true)) ||
                 work.UnconfirmedRows.Any(row => row.Value.Exhausted && row.Value.Pond.Contains(site.Point.X, site.Point.Y) &&
                     (work.RetryingUnconfirmed?.Pool != row.Key || !ReferenceEquals(row.Value.Site, site))));
         }
@@ -1411,8 +1466,9 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     RememberFishingBankTerrain(actor, work, activity);
                     if (FindTaskFooting(actor, footings, out var betterFeet, out bool exhausted,
-                        point => !SiteCastUnavailable(work, point) && CanImproveFishingBank(actor.Body, work, point)))
+                        point => !SiteCastUnavailable(work, point, reserveStand: false) && CanImproveFishingBank(actor.Body, work, point)))
                     {
+                        if (activeRetry.HasValue) ClearSiteFishingRetry(work);
                         MoveSiteFishingBank(actor, work, caught, footings);
                         SetTaskTravel(actor, new TaskTravel { Feet = betterFeet, Name = chosen.Name });
                         return TaskOutcome("running", "正在核对同一水面仍可能更近的站位。", caught, reason: "search_budget");
@@ -1437,7 +1493,7 @@ namespace JueMingR.TerrariaHost.Companions
                 foreach (var waiting in work.Deferred)
                 {
                     if (SiteSearchRank(work.Spec, waiting.Candidate) >= upper) continue;
-                    RegisterSharedTerrainDependency(actor, waiting.Missing);
+                    if (!waiting.RouteBudgetSpent) RegisterSharedTerrainDependency(actor, waiting.Missing);
                     if (WorldTileKnowledge.CellKnown(waiting.Missing.X, waiting.Missing.Y))
                     {
                         // Let the normal deferred selector restore this
@@ -1448,7 +1504,7 @@ namespace JueMingR.TerrariaHost.Companions
                         work.Deferred.Remove(waiting);
                         break;
                     }
-                    return TerrainDependencyExhausted(waiting.Missing) ?
+                    return DeferredSiteTerrainExhausted(actor, waiting) ?
                         TaskOutcome("blocked", "可能更近的水面仍缺原版地形。", caught, reason: "site_coverage_incomplete") :
                         TaskOutcome("waiting", "正在等待可能更近的水面地形。", caught, reason: "waiting_for_world");
                 }
@@ -1469,11 +1525,8 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 // A native birth failure is still an unresolved contender.
                 // A proven lower bound may exclude it, but not its silence.
-                var stance = activeRetry ?? (work.Pond.SurfaceBounds.Location, activity.FeetGoal.ToTileCoordinates());
-                bool retestingThisStand = activeRetry.HasValue;
-                if (work.UnconfirmedCasts.Any(missing => (!retestingThisStand || !stance.Equals(missing.Key)) &&
-                    missing.Value.Lower < upper))
-                    return RetryUnconfirmedSiteCast(actor, work, caught, rankBelow: upper);
+                if (work.UnconfirmedCasts.Any(missing => activeRetry?.Equals(missing.Key) != true && missing.Value.Lower < upper))
+                    return RetryUnconfirmedSiteCast(actor, work, caught, rankBelow: upper, exceptStand: activeRetry);
                 activity.CompareSiteCast = false;
             }
             if (activity.RetryUnconfirmedAt != 0 && TryFishingRod(actor, work.Spec.Liquid, out var attemptedRod))
@@ -1484,33 +1537,32 @@ namespace JueMingR.TerrariaHost.Companions
                 var bounds = activity.CastSearchBounds ?? SiteStandSearchBounds(actor.Body, work.Arrival);
                 work.UnconfirmedCasts[(pool, stand)] = (SiteCastReads(activity, bounds),
                     new FishingCastCapability(actor.Body, attemptedRod), work.Chosen.MeasuredFishingLower ?? 0, activity.RetryUnconfirmedAt);
-                if (work.RetryingUnconfirmed?.Equals((pool, stand)) == true) work.RetryingUnconfirmed = null;
+                if (work.RetryingUnconfirmed?.Equals((pool, stand)) == true) ClearSiteFishingRetry(work);
                 work.ReadCastRevision = -1;
                 work.Chosen.Banks?.Confirmed.Remove(feet);
                 work.Chosen.ComparedReferenceBank = false;
                 work.Chosen.ProvenCastDistance = null;
                 work.EarlierFishingBank = null;
                 work.ReturningToFishingBank = false;
+                work.Arrival = work.BankFootings ?? work.Arrival;
                 work.Arrival.Offered.Add(feet);
                 if (!work.FixedOption && work.Pond != null)
                 {
-                    // A normal rank handoff can happen before this pool
-                    // scans all of its stands. Retain its native no-birth
-                    // independently of that ordinary candidate cursor.
-                    work.UnconfirmedRows[pool] = (work.Chosen, work.Pond, false);
-                    if (work.UnconfirmedCasts.Any(entry => entry.Key.Pool != pool &&
-                        work.UnconfirmedRows.ContainsKey(entry.Key.Pool) && !work.RetriedUnconfirmed.Contains(entry.Key) &&
-                        unchecked((int)(Main.GameUpdateCount - entry.Value.RetryAt)) >= 0))
-                        return RetryUnconfirmedSiteCast(actor, work, caught, exceptPool: pool);
+                    bool exhausted = work.UnconfirmedRows.TryGetValue(pool, out var row) &&
+                        ReferenceEquals(row.Site, work.Chosen) && row.Exhausted;
+                    work.UnconfirmedRows[pool] = (work.Chosen, work.Pond, exhausted);
+                    // An unresolved rival is not necessarily actionable. Only
+                    // an actual reservation can interrupt this pool's bank work.
+                    var retry = ScheduleUnconfirmedSiteCast(actor, work, caught, out _, exceptPool: pool);
+                    if (retry != null) return retry;
                 }
-                MoveSiteFishingBank(actor, work, caught, work.BankFootings ?? work.Arrival);
+                MoveSiteFishingBank(actor, work, caught, work.Arrival);
                 return TaskOutcome("running", "此钓位的原版浮漂尚未确认，正在核对其他钓位。", caught, reason: "cast_reposition");
             }
             if (activity.CastConfirmed && work.Pond != null)
             {
                 var key = activeRetry ?? (work.Pond.SurfaceBounds.Location, activity.FeetGoal.ToTileCoordinates());
-                work.UnconfirmedCasts.Remove(key);
-                if (work.RetryingUnconfirmed?.Equals(key) == true) work.RetryingUnconfirmed = null;
+                ForgetUnconfirmedCast(work, key);
             }
             if (!work.ContinuousStarted && activity.CastConfirmed && work.Fish.Quantity == 0 && !work.Fish.FinishIfBlocked)
             {
@@ -1562,8 +1614,7 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         // The exact selected stand has lost its legal cast
                         // under observed conditions, not just its receipt.
-                        work.UnconfirmedCasts.Remove(activeRetry.Value);
-                        work.RetryingUnconfirmed = null;
+                        ForgetUnconfirmedCast(work, activeRetry.Value);
                     }
                     if (firstCastRejection)
                     {
@@ -1596,7 +1647,7 @@ namespace JueMingR.TerrariaHost.Companions
                     work.Fish = null;
                     return DeferSiteCandidate(actor, work, unavailable);
                 }
-                if ((activity.AwaitingTile ?? activity.SurveyDependency) is Point pending && TerrainDependencyExhausted(pending))
+                if ((activity.AwaitingTile ?? activity.SurveyDependency) is Point pending && FishingTerrainExhausted(actor, pending, activity))
                     return TaskOutcome("blocked", "抛竿所需的原版地形经重试仍未收到。", caught, reason: "site_coverage_incomplete");
                 return TaskOutcome("waiting", activity.Status ?? "正在等待原版水域地形。", caught, reason: "waiting_for_world");
             }
@@ -1606,6 +1657,7 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome ReturnToEarlierFishingBank(Actor actor, SiteWork work, int caught)
         {
             var earlier = work.EarlierFishingBank.Value;
+            ClearSiteFishingRetry(work);
             work.EarlierFishingBank = null;
             work.ReturningToFishingBank = true;
             work.Chosen.ComparedReferenceBank = true;
@@ -1646,13 +1698,38 @@ namespace JueMingR.TerrariaHost.Companions
             work.BankFootings = null;
         }
 
-        private static bool SiteCastUnavailable(SiteWork work, Vector2 feet)
+        private static ArrivalSearch NewUnconfirmedFishingFooting(Actor actor, SiteWork work)
+        {
+            var stand = work.RetryingUnconfirmed.Value.Stand;
+            var ordinary = work.Arrival;
+            return new ArrivalSearch
+            {
+                X = stand.X, Y = stand.Y, Name = ordinary.Name, ResourceBounds = ordinary.ResourceBounds, SiteWater = ordinary.SiteWater,
+                OnlyFooting = new Point(stand.X, stand.Y - (actor.Body.gravDir < 0 ? 1 : 0)),
+                RejectedBiomeOrigins = ordinary.RejectedBiomeOrigins
+            };
+        }
+
+        private static bool SiteCastUnavailable(SiteWork work, Vector2 feet, bool reserveStand = true)
         {
             var key = (work.Pond?.SurfaceBounds.Location ?? work.Chosen.Point, feet.ToTileCoordinates());
             if (work.RejectedCasts.ContainsKey(key)) return true;
-            if (work.RetryingUnconfirmed.HasValue && work.RetryingUnconfirmed.Value.Pool == key.Item1)
+            if (reserveStand && work.RetryingUnconfirmed.HasValue && work.RetryingUnconfirmed.Value.Pool == key.Item1)
                 return !work.RetryingUnconfirmed.Value.Equals(key);
             return work.UnconfirmedCasts.ContainsKey(key);
+        }
+
+        private static void ClearSiteFishingRetry(SiteWork work)
+        {
+            work.RetryingUnconfirmed = null;
+            work.RetryFootings = null;
+        }
+
+        private static void ForgetUnconfirmedCast(SiteWork work, (Point Pool, Point Stand) key)
+        {
+            if (work.UnconfirmedCasts.Remove(key) && !work.UnconfirmedCasts.Keys.Any(other => other.Pool == key.Pool))
+                work.UnconfirmedRows.Remove(key.Pool);
+            if (work.RetryingUnconfirmed?.Equals(key) == true) ClearSiteFishingRetry(work);
         }
 
         private void RejectSiteBiome(Actor actor, ArrivalSearch arrival, Vector2 feet)
@@ -1723,7 +1800,11 @@ namespace JueMingR.TerrariaHost.Companions
                 work.UnconfirmedCasts.Remove(entry.Key);
                 work.RetriedUnconfirmed.Remove(entry.Key);
                 work.UnprovedRetryRoutes.Remove(entry.Key);
-                if (work.RetryingUnconfirmed?.Equals(entry.Key) == true) work.RetryingUnconfirmed = null;
+                if (work.RetryingUnconfirmed?.Equals(entry.Key) == true)
+                {
+                    ClearSiteFishingRetry(work);
+                    if (work.Fish == null && entry.Key.Pool == currentPool) SetTaskTravel(actor, null);
+                }
                 if (entry.Key.Pool == currentPool && work.Arrival != null)
                 {
                     ReopenSiteFooting(work.Arrival, entry.Key.Stand);
@@ -1734,6 +1815,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (work.UnconfirmedCasts.Keys.Any(key => key.Pool == entry.Key.Pool))
                         work.UnconfirmedRows[entry.Key.Pool] = (unresolved.Site, unresolved.Pond, false);
                     else work.UnconfirmedRows.Remove(entry.Key.Pool);
+                    if (work.Resumable.TryGetValue(unresolved.Site, out var saved) && saved.Arrival != null)
+                        ReopenSiteFooting(saved.Arrival, entry.Key.Stand);
                     ReopenSiteCandidate(work, unresolved.Site);
                 }
                 changed = true;
@@ -1745,14 +1828,56 @@ namespace JueMingR.TerrariaHost.Companions
             activity.CastSearchDependencies?.Count > 0 ? activity.CastSearchDependencies.ToArray() :
                 new[] { (fallback, SharedWorldMemory?.SiteTerrainStamp ?? 0) };
 
+        private void YieldSiteForOtherWater(Actor actor, SiteWork work, bool resumeBank)
+        {
+            // This pool is parked, not rejected. Keep the untried standings
+            // and any still-valid bound across the other retry. If the
+            // ordinary scan finished, retain it only for an exact retry.
+            var saved = CaptureSiteContinuation(actor, work);
+            if (saved.Arrival != null)
+            {
+                var bounds = SiteStandSearchBounds(actor.Body, saved.Arrival);
+                if (saved.BankFootings != null && !ReferenceEquals(saved.BankFootings, saved.Arrival))
+                    bounds = Rectangle.Union(bounds, SiteStandSearchBounds(actor.Body, saved.BankFootings));
+                saved.ParkedStandTerrain = bounds;
+                saved.ParkedStandRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;
+                if (saved.Candidate.ProvenCastDistance.HasValue && work.Fish?.Activity is FishingActivity ready)
+                {
+                    saved.Candidate.Footing = ready.FeetGoal.ToTileCoordinates();
+                    ReopenSiteFooting(saved.Arrival, saved.Candidate.Footing.Value);
+                }
+            }
+            if (resumeBank) QueueSiteContinuation(work, saved);
+            else
+            {
+                work.Resumable[saved.Candidate] = saved;
+                if (saved.Scout != null)
+                {
+                    QueueSiteContinuation(work, new SiteContinuation { Candidate = saved.Scout, ProbeOffset = saved.ScoutOffset, ProbeGaps = saved.ProbeGaps });
+                    saved.Scout = null;
+                    saved.ProbeGaps = null;
+                }
+            }
+            ClearCurrentSite(actor, work);
+            work.Awaiting = null;
+        }
+
+        private static void QueueSiteContinuation(SiteWork work, SiteContinuation saved)
+        {
+            var candidate = saved.Candidate;
+            work.CandidateVersions.Remove((candidate.Point, candidate.Clue));
+            work.Resumable[candidate] = saved;
+            work.Add(candidate);
+        }
+
         private CompanionTaskOutcome RetryUnconfirmedSiteCast(Actor actor, SiteWork work, int caught, Point? onlyPool = null,
-            long rankBelow = long.MaxValue, Point? exceptPool = null) =>
-            ScheduleUnconfirmedSiteCast(actor, work, caught, out bool coolingDown, onlyPool, rankBelow, exceptPool) ??
+            long rankBelow = long.MaxValue, (Point Pool, Point Stand)? exceptStand = null) =>
+            ScheduleUnconfirmedSiteCast(actor, work, caught, out bool coolingDown, onlyPool, rankBelow, exceptStand: exceptStand) ??
             (coolingDown ? TaskOutcome("waiting", "正在等下一次原版抛竿确认机会。", caught, reason: "site_cast_unconfirmed") :
                 TaskOutcome("blocked", "原版浮漂仍未确认，暂时无法核实这个抛竿位置。", caught, reason: "site_cast_unconfirmed"));
 
         private CompanionTaskOutcome ScheduleUnconfirmedSiteCast(Actor actor, SiteWork work, int caught, out bool coolingDown,
-            Point? onlyPool = null, long rankBelow = long.MaxValue, Point? exceptPool = null)
+            Point? onlyPool = null, long rankBelow = long.MaxValue, Point? exceptPool = null, (Point Pool, Point Stand)? exceptStand = null)
         {
             var livePool = work.Pond?.SurfaceBounds.Location ?? work.Chosen?.Point;
             var now = Main.GameUpdateCount;
@@ -1762,11 +1887,11 @@ namespace JueMingR.TerrariaHost.Companions
             foreach (var entry in work.UnconfirmedCasts)
             {
                 var key = entry.Key;
-                if (onlyPool.HasValue && onlyPool.Value != key.Pool || exceptPool == key.Pool || entry.Value.Lower >= rankBelow ||
-                    work.RetriedUnconfirmed.Contains(key) || work.UnprovedRetryRoutes.Contains(key) ||
+                if (onlyPool.HasValue && onlyPool.Value != key.Pool || exceptPool == key.Pool || exceptStand?.Equals(key) == true ||
+                    entry.Value.Lower >= rankBelow || work.RetriedUnconfirmed.Contains(key) || work.UnprovedRetryRoutes.Contains(key) ||
                     work.Deferred.Any(saved => saved.FishingRetry?.Equals(key) == true) ||
-                    livePool != key.Pool && (!work.UnconfirmedRows.TryGetValue(key.Pool, out var row) ||
-                        SitePoolRejected(work, row.Site.Point)))
+                    livePool != key.Pool && (work.FixedOption || !work.UnconfirmedRows.TryGetValue(key.Pool, out var row) ||
+                        work.RecheckCandidates.ContainsKey((row.Site.Point, row.Site.Clue)) || SitePoolRejected(work, row.Site.Point)))
                     continue;
                 int elapsed = unchecked((int)(now - entry.Value.RetryAt));
                 if (elapsed < 0) coolingDown = true;
@@ -1775,32 +1900,28 @@ namespace JueMingR.TerrariaHost.Companions
             if (retry.HasValue)
             {
                 var next = retry.Value;
-                // Give the oldest ready stance its single delayed retry.
-                // Retain its pool so other unresolved stances can still return.
-                work.RetryingUnconfirmed = next;
+                // Give the oldest eligible stance its single delayed retry.
+                // Selection is not an issued cast and not contrary evidence
+                // against the currently parked pool or any other stance.
                 work.Caught = caught;
                 if (livePool == next.Pool)
                 {
                     if (work.Fish != null) MoveSiteFishingBank(actor, work, caught, work.Arrival);
-                    work.Arrival.PreferredFooting = next.Stand;
-                    ReopenSiteFooting(work.Arrival, next.Stand);
                 }
                 else
                 {
                     if (work.Chosen != null)
                     {
-                        // Only put a confirmed upper bound back into the
-                        // ordinary candidate stream. Unconfirmed rows own
-                        // their own remaining opportunities.
-                        if (work.Chosen.ProvenCastDistance.HasValue)
-                            YieldRankedSite(actor, work);
-                        else
-                            RejectSiteCandidate(actor, work, "当前钓位未确认，正在重试先前的原版抛竿。");
+                        bool ordinaryExhausted = livePool.HasValue && work.UnconfirmedRows.TryGetValue(livePool.Value, out var previous) &&
+                            ReferenceEquals(previous.Site, work.Chosen) && previous.Exhausted;
+                        YieldSiteForOtherWater(actor, work, !ordinaryExhausted || work.Chosen.ProvenCastDistance.HasValue);
                     }
                     var row = work.UnconfirmedRows[next.Pool];
-                    row.Site.Footing = next.Stand;
-                    ReopenSiteCandidate(work, row.Site);
+                    work.CandidateVersions.Remove((row.Site.Point, row.Site.Clue));
+                    work.Add(row.Site);
                 }
+                work.RetryingUnconfirmed = next;
+                work.RetryFootings = null;
                 return TaskOutcome("running", "正在重试此前未确认的原版抛竿。", caught, reason: "cast_reposition");
             }
             return null;

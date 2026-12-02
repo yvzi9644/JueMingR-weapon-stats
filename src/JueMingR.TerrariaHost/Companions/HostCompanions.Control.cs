@@ -25,9 +25,44 @@ namespace JueMingR.TerrariaHost.Companions
             a.Aim=a.Body.Center;a.HasAim=a.WasUsing=false;
             a.AimTimeline=null;a.AimTerrain=null;a.AimRevision=0;a.AimPlayer=null;
         }
+        internal void DrainCompanionInput(Actor actor)
+        {
+            var p = actor.Body;
+            p.controlLeft = p.controlRight = p.controlJump = p.controlDown = p.controlUp = p.controlUseItem =
+                p.controlUseTile = p.controlHook = p.controlThrow = p.controlMount = p.controlDash =
+                p.controlQuickHeal = p.controlQuickMana = p.controlArmorSetAbility = false;
+            if (p.altFunctionUse == 1) p.altFunctionUse = 0; // Staged, not an active alt-use animation.
+            actor.Mobility.Prepared = actor.Mobility.HandPressed = false;
+            actor.FishingLine.Gear.ManualLoadout = -1;
+            actor.Combat.ResetHand();
+            actor.Combat.Armed = default;
+            actor.WasUsing = false;
+            var hand = actor.TaskWorldHand;
+            if (hand != null)
+            {
+                hand.Pressed = false;
+                hand.Cancelled = true;
+                if (!hand.Submitted)
+                {
+                    if (hand.Previous >= 0) p.selectedItemState.Select(hand.Previous);
+                    ReleaseWorldHand(actor, hand);
+                }
+            }
+            CancelUnstartedRecallItems(actor);
+        }
+
         internal void Control(Actor a)
         {
             var p=a.Body;
+            if (a.DrainingActions)
+            {
+                // Keep native clocks and hand release, but do not run any
+                // scheduler, assistance, recovery, or prospective hand work.
+                DrainCompanionInput(a);
+                FinishMobilityHand(a);
+                RunCompanionItemOnce(a); // In drain this only finishes/restores an original use.
+                return;
+            }
             bool mobilityHand=FinishMobilityHand(a);
             if((p.selectedItem<0 || p.selectedItem>=CompanionBehavior.MainInventorySlots) && FreeHand(p))p.selectedItemState.Select(0);
             p.controlLeft=p.controlRight=p.controlJump=p.controlDown=p.controlUp=p.controlUseItem=p.controlUseTile=p.controlHook=p.controlThrow=false;
@@ -98,13 +133,19 @@ namespace JueMingR.TerrariaHost.Companions
             using (CompanionNativeContact.BeginReadScope())
                 frame = a.Behavior.DecideMobility(p,owner,behavior,planning,movementTarget,pursuit.CloseCombat,clearOpening,pursuit.Weapon,
                     a.Mobility, maintainMeleeApproach, taskPaused ? null : a.Fishing);
-            var movementDependency = a.Behavior.Navigator.AwaitingCell;
-            if (movementDependency is Point missingContact)
-                RegisterSharedTerrainDependency(a, missingContact);
-            // The temporary route may need a different section from the
-            // owner contact. Both use the shared section request queue.
-            if (a.Behavior.Navigator.AwaitingRouteCell is Point missingRoute && missingRoute != movementDependency)
-                RegisterSharedTerrainDependency(a, missingRoute);
+            var navigator = a.Behavior.Navigator;
+            var movementDependency = navigator.AwaitingCell;
+            var routeDependency = navigator.AwaitingRouteCell;
+            // Safety movement and owner contact can need different sections.
+            // Neither owns the current task's destination route or its budget.
+            if (movementDependency is Point missingContact && missingContact != routeDependency)
+                RegisterNavigationTerrain(a, missingContact);
+            if (routeDependency is Point missingRoute)
+            {
+                var travel = a.TaskTravel;
+                bool taskRoute = !taskPaused && !frame.TemporaryGoal && !navigator.TemporaryControl && travel?.FollowOwner == false;
+                RegisterNavigationTerrain(a, missingRoute, taskRoute ? travel : null);
+            }
             if (a.TaskTravel != null)
             {
                 a.TaskTravel.Temporary = frame.TemporaryGoal;
@@ -405,6 +446,11 @@ namespace JueMingR.TerrariaHost.Companions
         internal void AfterBody(Actor a)
         {
             if(a.Profile.PermanentlyDead || a.PermanentDeathPending)return;
+            if (a.DrainingActions)
+            {
+                if (a.TaskWorldHand?.Submitted == true) AfterWorldTaskHand(a);
+                return;
+            }
             ObserveAttackHand(a);
             ConfirmCeaseFireTakeover(a);
             if(!a.Body.dead)

@@ -103,11 +103,7 @@ namespace JueMingR.TerrariaHost.Companions
             else if (goal.Goal == "services" && goal.Action != null)
             {
                 var service = StrategyNpc(goal.Npc);
-                if (goal.Action == "heal")
-                {
-                    service["budget_copper"] = goal.Budget;
-                    steps.Add(new CompanionTaskStep("nurse_heal", service));
-                }
+                if (goal.Action == "heal") steps.Add(new CompanionTaskStep("nurse_heal", service));
                 else if (goal.Action == "buy" || goal.Action == "sell")
                 {
                     service["item_type"] = goal.ItemType;

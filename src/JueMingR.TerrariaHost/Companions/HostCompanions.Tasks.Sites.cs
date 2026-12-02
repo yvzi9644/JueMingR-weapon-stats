@@ -241,7 +241,9 @@ namespace JueMingR.TerrariaHost.Companions
             var observed = ReadSiteCandidates(actor, spec, query?.Cursor, pageBudget: 192);
             if (query != null)
             {
-                query.Results = RankSiteCandidates(observed.Concat(query.Results.Where(site => site.Clue || !spec.NeedsResource ||
+                // The confirmed biome-only row describes the actor's current stance.
+                // Only this read may publish it; a prior cursor keeps evidence, not a current body observation.
+                query.Results = RankSiteCandidates(observed.Concat(query.Results.Where(site => site.Clue || spec.NeedsResource &&
                     ActualSiteResource(site.Point, spec, spec.Purpose == "fish"))).GroupBy(site => site.Point)
                     .Select(group => group.First()), spec).Take(24).ToArray();
                 observed = query.Results;
@@ -258,6 +260,8 @@ namespace JueMingR.TerrariaHost.Companions
                 (candidates.Count == 0 ? "还没有核实到符合条件的地点。" :
                     candidates[0].Surface ? (spec.Ore >= 0 ? "已见到矿物，落脚和行动条件待现场复核。" : "已见到液体，落脚和行动条件待现场复核。") :
                     "有可调查的地点线索，尚未核实行动条件。");
+            // The compact reply also keeps the index warning without including search cursors.
+            if (SharedWorldMemory?.SiteIndexNotice is string indexNotice) first += " " + indexNotice;
             string details = SharedWorldMemory?.SiteCoverage ?? "只读取当前已经知道的地形。";
             bool pending = query != null && (query.Cursor.WaitingForIndex || SharedWorldMemory?.HasSiteSearchWork(query.Cursor) == true);
             if (pending)

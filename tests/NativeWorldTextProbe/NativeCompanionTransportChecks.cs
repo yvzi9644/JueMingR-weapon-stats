@@ -94,8 +94,25 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(badConnection,"Finished") && (bool)Get(sendFailure,"Finished") && !(bool)Get(healthy,"Finished") && flows.Count==1,"known oversize/input and P2P-send failures retire only their own real stream state");
                 var packet=(byte[])Call(healthy,"Receive");Require(packet!=null && packet.Length==1 && packet[0]==154 && FaultSteamApi.Pending.Count==0 && FaultSteamApi.Reads==2,"bounded oversized P2P head is consumed before healthy following stream continues");
                 Console.WriteLine("PASS companion Steam stream fault scope using injected API failure boundary and real bridge/connection queues; no Steam SDK handshake/two-PC acceptance.");
+
+                var eofId = Guid.NewGuid();
+                var eof = add(2, eofId, true);
+                var forwarded = new List<byte[]>();
+                FaultSteamApi.Sent = frame =>
+                {
+                    if (new Guid(frame.Skip(14).Take(16).ToArray()) == eofId) forwarded.Add(frame);
+                };
+                for (int i = 0; i <= 96; i++) Call(eof, "ReceiveRelay", new byte[] { 5, 0, 74, (byte)i, 0 });
+                Call(eof, "Disconnect", "fixture TCP EOF");
+                Call(bridge, "Pump");
+                Require(forwarded.Count == 96 && forwarded.All(frame => frame[5] == 3) && flows.Count == 2,
+                    "the host bridge forwards only its first 96 ready TCP frames at EOF, with no premature close envelope");
+                Call(bridge, "Pump");
+                Require(forwarded.Count == 98 && forwarded.Take(97).Select(frame => (int)frame[33]).SequenceEqual(Enumerable.Range(0, 97)) &&
+                    forwarded[96][5] == 3 && forwarded[97][5] == 5 && flows.Count == 1,
+                    "the genuine bridge forwards the final received frame in FIFO before announcing closure, without closing the other role");
             }
-            finally{((IDisposable)bridge).Dispose();Main.LobbyId=lobby;Main.netMode=mode;Main.gameMenu=menu;FaultSteamApi.Pending.Clear();}
+            finally{FaultSteamApi.Sent=null;((IDisposable)bridge).Dispose();Main.LobbyId=lobby;Main.netMode=mode;Main.gameMenu=menu;FaultSteamApi.Pending.Clear();}
         }
         private static object SteamFixture(Assembly assembly)
         {
@@ -176,6 +193,7 @@ namespace NativeWorldTextProbe
         public static class FaultSteamApi
         {
             public static readonly Queue<Tuple<ulong,byte[]>> Pending=new Queue<Tuple<ulong,byte[]>>();public static Guid Fail;public static int Reads;
+            public static Action<byte[]> Sent;
             public static FaultSteamId GetSteamID(){return new FaultSteamId(1);}
             public static FaultSteamId GetLobbyOwner(FaultSteamId lobby){return new FaultSteamId(1);}
             public static int GetNumLobbyMembers(FaultSteamId lobby){return 3;}
@@ -184,7 +202,7 @@ namespace NativeWorldTextProbe
             public static bool ReadP2PPacket(byte[] data,uint capacity,ref uint written,ref FaultSteamId peer,int channel)
             {var value=Pending.Dequeue();written=(uint)Math.Min(value.Item2.Length,(int)capacity);Buffer.BlockCopy(value.Item2,0,data,0,(int)written);peer=new FaultSteamId(value.Item1);Reads++;return true;}
             public static bool SendP2PPacket(FaultSteamId peer,byte[] data,uint size,FaultSend mode,int channel)
-            {return new Guid(data.Skip(14).Take(16).ToArray())!=Fail;}
+            { Sent?.Invoke(data); return new Guid(data.Skip(14).Take(16).ToArray()) != Fail; }
         }
     }
 }

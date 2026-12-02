@@ -253,6 +253,8 @@ namespace JueMingR.TerrariaHost.F5
                     ("keep-preset", "保留当前配置", () => { pendingModelPreset = null; Invalidate(); }, true));
             }
 
+            ModelParagraph("模型请求会发送给所选服务商，是否留存由服务商政策决定。");
+            if (!String.IsNullOrEmpty(modelStorage)) ModelParagraph(modelStorage);
             if (modelPreset?.Policy == "reference_only")
             {
                 ModelParagraph("这项套餐仅供参考。可切换到按量 API 继续连接。");

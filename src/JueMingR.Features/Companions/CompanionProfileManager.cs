@@ -197,6 +197,10 @@ namespace JueMingR.Features.Companions
         { Entry entry; if (generation > 0 && entries.TryGetValue(id, out entry) && entry.Activation == generation) entry.Activation = 0; }
         public bool IsSaved(Guid id)
         { Entry entry; return entries.TryGetValue(id, out entry) && entry.SavedRevision == entry.Profile.Revision; }
+        // A coalesced newer save does not acknowledge the particular body
+        // snapshot that a prepared native request was admitted against.
+        public bool IsRevisionSaved(CompanionProfile expected) => expected != null && !IsDeleting(expected.Id) &&
+            entries.TryGetValue(expected.Id, out var entry) && ReferenceEquals(entry.Profile, expected) && entry.SavedRevision == expected.Revision;
         public long SettingRevision(Guid id, CompanionSetting setting)
         {
             if (IsDeleting(id) || !entries.TryGetValue(id, out var entry) || entry.Profile.OwnerId != OwnerId) return 0;

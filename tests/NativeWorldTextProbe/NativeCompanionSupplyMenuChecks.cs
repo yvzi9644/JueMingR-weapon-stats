@@ -70,6 +70,16 @@ namespace NativeWorldTextProbe
             var panel = Get(window, "panel");
             var parentMaximum = Get(window, "bodyMaximum");
             Require(Behavior.AllowNurse && !Behavior.FurnitureEnabled, "new profiles retain the established nurse default and start with automatic furniture off");
+            Require(Equals(Call(host, "NursePlayerCoins", id), false), "allowing nurse treatment by default does not include the player's purse");
+            int lifeBeforePermission = body.statLife;
+            long coinsBeforePermission = NativeRecoveryServiceChecks.Total(Main.LocalPlayer);
+            click("nurse-player-coins/允许/");
+            Require(Equals(Call(host, "NursePlayerCoins", id), true) && body.statLife == lifeBeforePermission &&
+                NativeRecoveryServiceChecks.Total(Main.LocalPlayer) == coinsBeforePermission,
+                "the real F5 click permits the current companion's shortfall, but does not buy any treatment");
+            click("nurse-player-coins/不允许/");
+            Require(Equals(Call(host, "NursePlayerCoins", id), false) && Behavior.AllowNurse,
+                "revoking the player's wallet leaves the independent nurse treatment setting on");
             click("config-Life/关闭/"); click("config-Furniture/开启/");
             Require(!Behavior.HealthRecoveryEnabled && Behavior.AllowNurse && Behavior.FurnitureEnabled, "nurse and furniture have independent parent rows beside potion recovery");
             click("config-Nurse/关闭/"); click("config-Furniture/关闭/");

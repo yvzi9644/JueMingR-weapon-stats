@@ -1609,9 +1609,8 @@ namespace JueMingR.TerrariaHost.Companions
                             ResourceAmount(reforgeType, DescribesReforge, false, "budget_copper") > 0 &&
                             Reserve(cost, "reforge", reforgeType, (long)attempts * repeats, maximum, actionAccount) &&
                             SpendForEffect("budget_copper", "item_type");
-                    case "nurse_heal": return (Starts("治疗", "找护士", "去找护士", "去护士", "heal", "visit the nurse") ||
-                        Sealed("budget_copper")) && BindActionAccount(EffectGrant("budget_copper"), DescribesNursing) &&
-                        SpendForEffect("budget_copper");
+                    case "nurse_heal": return repeats == 1 &&
+                        (Starts("治疗", "找护士", "去找护士", "去护士", "heal", "visit the nurse") || Sealed()) && SpendForEffect();
                     case "turn_in_angler":
                         return Acted(@"交任务鱼|交鱼|交给渔夫|提交.*(?:任务鱼|渔夫)|(?:任务鱼|渔夫).*(?:提交|交付|交上)|\bturn in\b") &&
                             (!args.ContainsKey("npc") || Sealed("npc") || Starts("交任务", "交鱼", "提交", "找渔夫", "turn in") ||
@@ -1691,8 +1690,14 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     var effect = EffectGrant(fields);
                     if (!TryReadPaymentLimit(operation, effect, effect?.Source ?? player?.Evidence, out var payment) ||
-                        (actionAccount != 0 && payment.ActionAccount != actionAccount) ||
-                        !args.TryGetValue("budget_copper", out var proposed) || !(proposed is int ceiling) || ceiling < 0 ||
+                        (actionAccount != 0 && payment.ActionAccount != actionAccount)) return false;
+                    if (operation == "nurse_heal")
+                    {
+                        // Only one visit per authored effect, not a license to
+                        // repeat an uncapped charge whenever the body is hurt.
+                        if (!Reserve(cost, "nurse visit", 0, 1, 1, payment.ActionAccount)) return false;
+                    }
+                    else if (!args.TryGetValue("budget_copper", out var proposed) || !(proposed is int ceiling) || ceiling < 0 ||
                         (payment.LocalCap >= 0 && ceiling > payment.LocalCap)) return false;
                     cost.Payments[(step, iteration)] = payment;
                     return true;
@@ -2029,14 +2034,25 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 int account = AuthoredActionAccount(direction, source, effect?.Condition);
                 if (account == 0) return false;
-                int local = ReadEffectBudget(account, effect?.Condition), order = WholeOrderBudget;
-                if (local == UnresolvedBudget || order == UnresolvedBudget || (local == NoBudget && order == NoBudget)) return false;
+                int order = WholeOrderBudget;
+                if (order == UnresolvedBudget) return false;
+                // The authored visit supplies authority to buy one complete
+                // native treatment. Only an explicit order-wide ceiling still
+                // limits it; the actual debit remains in that order's ledger.
+                if (operation == "nurse_heal")
+                {
+                    limit = new PaymentLimit(account, NoBudget);
+                    return true;
+                }
+                int local = ReadEffectBudget(account, effect?.Condition);
+                if (local == UnresolvedBudget || (local == NoBudget && order == NoBudget)) return false;
                 limit = new PaymentLimit(account, local);
                 return true;
             }
 
             // A ceiling is permission to pay, never a quote or a debit. The
             // original commission owns settled payments through every stage.
+            internal bool HasWholeOrderBudget => WholeOrderBudget != NoBudget;
             internal long OrderCopperRemaining => CopperRemaining(WholeOrderBudget, paidCopper);
             internal long ActionCopperRemaining(PaymentLimit limit) => CopperRemaining(limit.LocalCap,
                 paidByAction.TryGetValue(limit.ActionAccount, out long amount) ? amount : 0L);

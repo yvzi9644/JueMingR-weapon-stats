@@ -51,7 +51,7 @@ namespace JueMingR.TerrariaHost.Companions
             // and revision, and write v4 only at its next accepted save.
             preferences.MainWeapons = eligible.ToArray();
             return new CompanionProfile(profile.Id, profile.OwnerId, profile.Name, profile.Revision,
-                profile.DataEpoch, preferences, profile.NativeData, profile.PermanentlyDead);
+                profile.DataEpoch, preferences, profile.NativeData, profile.PermanentlyDead, profile.CraftResultUnconfirmed);
         }
         internal IReadOnlyList<CompanionProfile> Profiles { get { return manager.Profiles; } }
         internal IReadOnlyList<CompanionDeletion> Deletions => manager.Deletions;
@@ -65,6 +65,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void Pump() { manager.Pump(); }
         internal CompanionProfile Find(Guid id) { return manager.Find(id); }
         internal bool IsSaved(Guid id) { return manager.IsSaved(id); }
+        internal bool IsRevisionSaved(CompanionProfile expected) => manager.IsRevisionSaved(expected);
         internal long SettingRevision(Guid id, CompanionSetting setting) => manager.SettingRevision(id, setting);
         internal long CompletedSettingRevision(Guid id, CompanionSetting setting, out bool succeeded) =>
             manager.CompletedSettingRevision(id, setting, out succeeded);
@@ -146,11 +147,12 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionProfile CaptureAndSave(Guid id, Player body, long activation)
         { return CapturePreferencesAndSave(id, body, activation, null); }
         internal CompanionProfile CapturePreferencesAndSave(Guid id, Player body, long activation, CompanionBehavior preferences,
-            ulong resolvedStorageSlots = 0)
+            ulong resolvedStorageSlots = 0, bool? craftResultUnconfirmed = null)
         {
             var current = manager.FindActivated(id, activation);
             if (current == null) throw new InvalidOperationException("队友实例已失效，未保存旧身体。");
-            var revised = current.Revise(Capture(body), preferences, resolvedStorageSlots: resolvedStorageSlots);
+            var revised = current.Revise(Capture(body), preferences, resolvedStorageSlots: resolvedStorageSlots,
+                craftResultUnconfirmed: craftResultUnconfirmed);
             manager.Update(revised, activation);
             return revised;
         }

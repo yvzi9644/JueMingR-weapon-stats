@@ -42,13 +42,12 @@ namespace JueMingR.Infrastructure.Llm
             }
             var body = Obj("model", settings.Model, "input", input, "stream", settings.Stream);
             if (request.Instructions.Length != 0) body["instructions"] = request.Instructions;
-            // Responses output, including encrypted reasoning, is replayed from memory. No server response IDs are required.
-            if (connection.Preset.Provider == "openai")
-            {
+            // Responses are replayed from memory. Only documented routes get a storage directive;
+            // an editable preset or a custom provider speaking Responses is not a capability guarantee.
+            bool openAi = IsOfficialRoute(connection, "openai_official_responses", "api.openai.com", "/v1/responses");
+            if (openAi || IsOfficialRoute(connection, "openrouter_official_responses", "openrouter.ai", "/api/v1/responses"))
                 body["store"] = false;
-                if (connection.Endpoint.IdnHost == "api.openai.com")
-                    body["include"] = new[] { "reasoning.encrypted_content" };
-            }
+            if (openAi) body["include"] = new[] { "reasoning.encrypted_content" };
             SetOptions(body, settings, "max_output_tokens", null);
             if (!string.IsNullOrWhiteSpace(settings.Reasoning)) body["reasoning"] = Obj("effort", settings.Reasoning);
             if (request.Tools.Count != 0)
@@ -59,6 +58,11 @@ namespace JueMingR.Infrastructure.Llm
             }
             return body;
         }
+
+        private static bool IsOfficialRoute(LlmConnectionSnapshot connection, string preset, string host, string path) =>
+            connection.Preset.Id == preset && connection.Endpoint.Scheme == Uri.UriSchemeHttps &&
+            connection.Endpoint.IdnHost == host && connection.Endpoint.Port == 443 &&
+            connection.Endpoint.AbsolutePath == path;
 
         public override LlmTurn Decode(object response) => Finish(response, null);
         public override void ReadResponseUsage(object response) => ObserveUsage(ReadOpenAiUsage(Get(response, "usage"), chat: false));

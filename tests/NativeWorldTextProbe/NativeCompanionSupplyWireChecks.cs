@@ -208,12 +208,19 @@ namespace NativeWorldTextProbe
                         }
                         finally { Main.npc = observedTable; body.currentShoppingSettings = originalSettings; }
                     }
+                    NativeCompanionSupplyChecks.SetNursePlayerCoins(host, actor, false);
+                    Require(Call(host, "TryCompanionNurse", actor).ToString() == "Unpaid" &&
+                        NativeRecoveryServiceChecks.Total(body) == 3 && NativeRecoveryServiceChecks.Total(human) == oldBalance - 3,
+                        "connected owner wallet remains untouched when the live payment permission is off");
+                    NativeCompanionSupplyChecks.SetNursePlayerCoins(host, actor, true);
+                    for (int i = 0; i < 30; i++) NativeQuickItemChecks.BeginWorldStep();
                     Require(Call(host, "TryCompanionNurse", actor).ToString() == "Treated",
-                        "loopback native nurse runs its normal AI payment and effect consumers: " + GetOptional(host, "Feedback"));
+                        "loopback native nurse runs its normal split payment and effect consumers: " + GetOptional(host, "Feedback"));
                 }
                 finally { Call(host, "LeaveNpcObservation", previous); }
-                Require(oldBalance - NativeRecoveryServiceChecks.Total(body) - NativeRecoveryServiceChecks.Total(human) == expectedQuote,
-                    "accepted 60 lowers the actual two-wallet debit to the original housed nurse price");
+                Require(expectedQuote > 3 && NativeRecoveryServiceChecks.Total(body) == 0 &&
+                    oldBalance - NativeRecoveryServiceChecks.Total(human) == expectedQuote,
+                    "accepted 60 lowers the native quote; the owner supplies exactly the shortfall after the AI's first three copper");
 
                 var actorChanged = Changed(oldActorCoins, ItemSignatures(body));
                 var humanChanged = Changed(oldHumanCoins, ItemSignatures(human));
@@ -380,6 +387,17 @@ namespace NativeWorldTextProbe
 
         private static bool ReadTerrainFooting(object host, object actor, object cursor, out Vector2 feet, out bool exhausted)
         {
+            // This direct probe skips Control/Update, which normally grant the
+            // actor its work slice. If the other role owns this frame, the
+            // next simulated step gives the real round-robin its turn.
+            Call(host, "EnsureTaskSearchFrame");
+            if (!(bool)Call(host, "HasTaskSearchGrant", actor))
+            {
+                NativeQuickItemChecks.BeginWorldStep();
+                Call(host, "EnsureTaskSearchFrame");
+                if (!(bool)Call(host, "HasTaskSearchGrant", actor))
+                    throw new InvalidOperationException("Terrain footing fixture did not receive the tested actor's search grant.");
+            }
             var inputs = new[] { actor, cursor, (object)Vector2.Zero, false, null };
             bool found = (bool)host.GetType().GetMethod("FindTaskFooting", Flags).Invoke(host, inputs);
             feet = (Vector2)inputs[2];

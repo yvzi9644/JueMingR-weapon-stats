@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
+using JueMingR.Platform.Companions;
 using JueMingR.Platform.Items;
 using JueMingR.TerrariaHost.Fishing;
 using JueMingR.TerrariaHost.Items;
@@ -21,19 +21,26 @@ namespace JueMingR.TerrariaHost.Companions
             internal Dictionary<int, FishSource> ManualSources;
             internal readonly Dictionary<int, uint> CapacityBackoff = new Dictionary<int, uint>();
             internal CompanionConnection Connection;
-            internal int Mode, TaskFish = -1, Moved;
+            internal Player Body;
+            internal CompanionProfile ProtectedRevision;
+            internal ulong HeldSlots;
+            internal long Session, Activation;
+            internal int ActorSlot, Mode, TaskFish = -1, Moved;
             internal uint NextTaskRead;
             internal Vector2 RequestPosition, CapacityPosition;
             internal uint RequestedAt;
-            internal bool UnknownReply, RecallAfterReceipt;
-            internal void CancelQueued() { Queued.Clear(); }
+            internal bool Sent, StopBeforeSend;
+            internal void CancelQueued()
+            {
+                Queued.Clear();
+                if (Pending != null && !Sent) StopBeforeSend = true;
+            }
         }
 
         internal sealed class FishSource
         {
             internal int Slot, Type, Prefix, Stack;
             internal Item Item;
-            internal bool Replied;
         }
 
         internal sealed class FishingGrant
@@ -51,67 +58,35 @@ namespace JueMingR.TerrariaHost.Companions
 
         private Player fishStorageClientSnapshot;
 
-        private static bool FishingStorageAwaiting(Actor a) => a.FishingLine.Storage?.Pending != null &&
-            a.Connection != null && !a.Connection.Finished;
+        private const uint FishStorageWaitTicks = 600;
+        private static bool FishingStorageAwaiting(Actor a) => a.FishingLine.Storage?.Pending != null;
+        private static bool FishDepositSubmitted(Actor a) => a.FishingLine.Storage?.Sent == true;
 
-        private bool QueueRecallForFishStorage(Actor a)
-        {
-            if (!FishingStorageAwaiting(a)) return false;
-            var state = a.FishingLine.Storage;
-            state.RecallAfterReceipt = true;
-            state.CancelQueued();
-            EndFishingActivity(a);
-            return true;
-        }
-
-        internal static bool FishingSourceHeld(Actor a, int slot)
+        private static ulong FishingStorageHeldSlots(Actor a)
         {
             var state = a.FishingLine.Storage;
-            if (state?.Pending == null || !ReferenceEquals(state.Connection, a.Connection)) return false;
-            foreach (var entry in state.Pending) if (!entry.Replied && entry.Slot == slot) return true;
-            return false;
+            return state?.Pending != null && ReferenceEquals(state.Body, a.Body) ? state.HeldSlots : 0;
         }
 
-        private bool CompleteUnconfirmedFishingRecall(Actor a)
+        private bool FishDepositCanStillReply(Actor a)
         {
             var state = a.FishingLine.Storage;
-            if (state?.Pending == null || !state.RecallAfterReceipt ||
-                !state.UnknownReply && Main.GameUpdateCount - state.RequestedAt < 600) return false;
-            // Player Control must not detach its own body inside Player.Update.
-            // The connection pump runs outside it and has just drained replies.
-            CloseActor(a, "存鱼结果尚未确认，已保留待核对库存。");
-            return true;
+            return state?.Sent == true && FishDepositContextCurrent(a, state) && (state.Connection.Finished ?
+                !state.Connection.FinishedAndDrained : Main.GameUpdateCount - state.RequestedAt < FishStorageWaitTicks);
         }
 
-        private static ulong FishingDepositEvidence(Actor a)
-        {
-            var pending = a.FishingLine.Storage?.Pending;
-            if (pending == null) return 0;
-            ulong affected = 0;
-            foreach (var entry in pending)
-                if (!entry.Replied) affected |= 1UL << entry.Slot;
-            if (affected != 0)
-            {
-                const string reason = "断开前未收到存鱼回执，涉及的背包格已保留待核对。";
-                a.TerminalFailure = a.TerminalFailure == null ? reason : a.TerminalFailure + " " + reason;
-            }
-            // The archive keeps those exact player-slot bytes under the
-            // unresolved marker. A fresh non-SSC logon cannot recover the
-            // previous actor connection's remaining server-owned quantities.
-            return affected;
-        }
+        private static ulong FishingDepositEvidence(Actor a) => FishDepositSubmitted(a) ? FishingStorageHeldSlots(a) : 0;
 
         private static void RetireDroppedFishStorage(Actor a)
         {
             var state = a.FishingLine.Storage;
             if (state?.Pending == null) return;
-            // Before native death the server received the transfer request,
-            // then settles death against its authoritative remaining slots.
-            // A late pre-death slot must not resurrect dropped fish locally.
-            foreach (var entry in state.Pending) a.Body.inventoryChestStack[entry.Slot] = false;
-            state.Pending = null;
-            state.Connection = null;
-            state.RecallAfterReceipt = false;
+            // The server handles its own death drops after the submitted
+            // quick-stack. A late pre-death 5 cannot resurrect them locally;
+            // keep durable uncertainty for any slot not actually confirmed.
+            foreach (var entry in state.Pending)
+                if ((state.HeldSlots & (1UL << entry.Slot)) != 0) a.Body.inventoryChestStack[entry.Slot] = false;
+            ClearFishDeposit(state);
         }
 
         internal FishingGrant BeforeFishingGrant(Actor a, Projectile bobber, int type)
@@ -176,7 +151,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var p = a.Body;
             var item = p.inventory[slot];
-            if (slot == p.selectedItem || item.favorited || !SupplyAdmitted(a, p.inventory, 0, slot)) return false;
+            if (slot == p.selectedItem || item.favorited || TaskChestSourceHeld(a, slot) ||
+                !SupplyAdmitted(a, p.inventory, 0, slot)) return false;
             var manual = a.FishingLine.Storage?.ManualSources;
             if (manual != null && manual.TryGetValue(slot, out var touched))
             {
@@ -219,8 +195,12 @@ namespace JueMingR.TerrariaHost.Companions
                 state.TaskFish = -1;
                 state.ManualSources?.Clear();
             }
-            if (state.Pending != null) return;
-            if (Main.ServerSideCharacter ||
+            if (state.Pending != null)
+            {
+                if (!state.Sent) SendPreparedFishDeposit(a, state);
+                return;
+            }
+            if (Main.ServerSideCharacter || a.RecallAfterItemReceipt || CraftPreparingArchive(a) ||
                 Main.netMode == 1 && (a.Connection == null || a.Connection.Finished) || p.dead || a.Closing) return;
             if (state.Mode == 2) ObserveQuestStock(a);
             if (state.Queued.Count == 0 || p.IsStackingItems()) return;
@@ -263,7 +243,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (native == null) return;
             try
             {
-                using (var scope = CompanionHooks.Enter(a, a.Aim, inventory: true))
+                using (CompanionHooks.Enter(a, a.Aim, inventory: true))
                 {
                     var identity = new ItemIdentity(first.Type, (byte)first.Prefix);
                     int bankMoved = native.ExecuteBanks(p, identity, items, slots, ulong.MaxValue,
@@ -293,22 +273,10 @@ namespace JueMingR.TerrariaHost.Companions
                         if (bankMoved == 0) RememberFullFishChests(state, first, p.position);
                         return;
                     }
-                    var request = native.Prepare(p, items, slots);
-                    if (Main.netMode == 1)
-                    {
-                        state.Pending = batch.ToArray();
-                        state.Connection = a.Connection;
-                        state.RequestPosition = p.position;
-                        state.RequestedAt = Main.GameUpdateCount;
-                        state.Moved = 0;
-                    }
-                    native.Execute(p, request);
-                    // Original QuickStack ends with exactly one 85 after the
-                    // source frames. A normal return with no accepted 85
-                    // leaves the source unchanged on both client and server.
-                    if (state.Pending != null && !scope.PacketAccepted) CancelUnsentFishStorage(a);
+                    if (Main.netMode == 0) native.Execute(p, native.Prepare(p, items, slots));
                 }
-                if (Main.netMode == 0)
+                if (Main.netMode == 1) PrepareFishDeposit(a, state, batch.ToArray());
+                else if (Main.netMode == 0)
                 {
                     bool moved = false;
                     foreach (var source in batch)
@@ -320,18 +288,84 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!moved) RememberFullFishChests(state, first, p.position);
                 }
             }
-            catch (TargetInvocationException e) when (e.InnerException is CompanionConnection.SendQueueFullException)
+            catch (Exception) { CancelUnsentFishStorage(a); }
+        }
+
+        private void PrepareFishDeposit(Actor actor, CompanionFishStorage state, FishSource[] sources)
+        {
+            // The same archive owner as task world-box deposits captures the
+            // intact sources and their quarantine before any real 85 can send.
+            state.Pending = sources;
+            state.Body = actor.Body;
+            state.Connection = actor.Connection;
+            state.Session = session;
+            state.Activation = actor.Generation;
+            state.ActorSlot = actor.Body.whoAmI;
+            state.RequestedAt = Main.GameUpdateCount;
+            foreach (var source in sources)
             {
-                // The direct FIFO can prove rejection before transmission.
-                // Earlier 5s only mirrored the unchanged source quantities.
-                CancelUnsentFishStorage(a);
+                state.HeldSlots |= 1UL << source.Slot;
+                actor.Body.inventoryChestStack[source.Slot] = true;
             }
-            catch (Exception)
+            CaptureActorState(actor, fishingDepositUnconfirmedSlots: state.HeldSlots);
+            state.ProtectedRevision = actor.Profile;
+        }
+
+        private bool FishDepositContextCurrent(Actor actor, CompanionFishStorage state)
+        {
+            var expected = state.ProtectedRevision;
+            return expected != null && Main.netMode == 1 && !Main.ServerSideCharacter && !actor.Closing && actor.Ready &&
+                session == state.Session && ReferenceEquals(world, Main.ActiveWorldFileData) &&
+                ReferenceEquals(actor.Connection, state.Connection) && state.Connection != null && ReferenceEquals(actor.Body, state.Body) &&
+                state.ActorSlot == actor.Body.whoAmI && ReferenceEquals(Owned(state.Body), actor) &&
+                actor.Profile.Id == expected.Id && actor.Profile.OwnerId == expected.OwnerId && actor.Profile.DataEpoch == expected.DataEpoch &&
+                profiles.OwnsActivation(actor.Profile.Id, actor.Generation);
+        }
+
+        private static bool FishSourceCurrent(Player player, FishSource source)
+        {
+            Item actual = player.inventory[source.Slot];
+            return ReferenceEquals(actual, source.Item) && actual.stack == source.Stack &&
+                actual.type == source.Type && actual.prefix == source.Prefix && !actual.favorited;
+        }
+
+        private void SendPreparedFishDeposit(Actor actor, CompanionFishStorage state)
+        {
+            if (!FishDepositContextCurrent(actor, state) || state.Connection.Finished || state.StopBeforeSend ||
+                actor.RecallAfterItemReceipt || state.Activation != actor.Generation || actor.Body.dead ||
+                !ReferenceEquals(actor.Profile, state.ProtectedRevision) || profiles.SaveFailed(actor.Profile.Id) ||
+                Main.GameUpdateCount - state.RequestedAt >= FishStorageWaitTicks ||
+                (actor.Profile.FishingDepositUnconfirmedSlots & state.HeldSlots) != state.HeldSlots)
+            { CancelUnsentFishStorage(actor); return; }
+            if (!profiles.IsRevisionSaved(state.ProtectedRevision)) return;
+
+            var native = CompanionHooks.FishingChestStack;
+            var p = actor.Body;
+            var sources = state.Pending;
+            var items = new Item[sources.Length];
+            var slots = new PlayerItemSlotID.SlotReference[sources.Length];
+            for (int i = 0; i < sources.Length; i++)
             {
-                // A server may already own the transfer. Retain only the
-                // original expected slots for late replies, never retry.
-                if (state.Pending != null) state.UnknownReply = true;
+                var source = sources[i];
+                if (!FishSourceCurrent(p, source) || source.Slot == p.selectedItem)
+                { CancelUnsentFishStorage(actor); return; }
+                items[i] = source.Item;
+                slots[i] = new PlayerItemSlotID.SlotReference(p, PlayerItemSlotID.Inventory0 + source.Slot);
             }
+            state.RequestPosition = p.position;
+            state.RequestedAt = Main.GameUpdateCount;
+            try
+            {
+                using (var scope = CompanionHooks.Enter(actor, actor.Aim))
+                {
+                    scope.FishStorageConnection = state.Connection;
+                    scope.FishStorageSourceCount = sources.Length;
+                    try { native.Execute(p, native.Prepare(p, items, slots)); }
+                    finally { state.Sent = scope.FishStorageMayHaveSent; }
+                }
+            }
+            catch (Exception) { /* The send hook distinguishes a rejected frame from an ambiguous 85. */ }
+            if (!state.Sent) CancelUnsentFishStorage(actor);
         }
 
         private bool FishBankAdmitted(Actor actor, Chest bank, int type)
@@ -348,14 +382,41 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private static void CancelUnsentFishStorage(Actor a)
+        internal void CancelUnsentFishStorage(Actor a)
         {
             var state = a.FishingLine.Storage;
-            if (state?.Pending == null) return;
-            foreach (var source in state.Pending)
-                if (ReferenceEquals(a.Body.inventory[source.Slot], source.Item)) a.Body.inventoryChestStack[source.Slot] = false;
+            if (state?.Pending == null || state.Sent) return;
+            if (ReferenceEquals(a.Body, state.Body) && (state.ProtectedRevision == null ||
+                a.Profile.Id == state.ProtectedRevision.Id && a.Profile.DataEpoch == state.ProtectedRevision.DataEpoch))
+            {
+                foreach (var source in state.Pending)
+                {
+                    a.Body.inventoryChestStack[source.Slot] = false;
+                    RememberTaskSlot(state, a.Body, source.Slot);
+                }
+                a.ResolvedDepositSlots |= ArchivedStorageSlots(a) & state.HeldSlots;
+            }
+            ClearFishDeposit(state);
+        }
+
+        private static void ClearFishDeposit(CompanionFishStorage state)
+        {
             state.Pending = null;
             state.Connection = null;
+            state.Body = null;
+            state.ProtectedRevision = null;
+            state.HeldSlots = 0;
+            state.Moved = 0;
+            state.Sent = state.StopBeforeSend = false;
+        }
+
+        private void CaptureSettledDepositSlots(Actor actor)
+        {
+            if (actor.ResolvedDepositSlots == 0 || profiles.SaveFailed(actor.Profile.Id)) return;
+            // Batch all validated slots drained by this pump into one native
+            // archive capture. A partial result never releases its other slots.
+            try { CaptureActorState(actor); }
+            catch (Exception) { pendingItemCaptures.Add(actor.Profile.Id); }
         }
 
         private void ObserveQuestStock(Actor a)
@@ -421,23 +482,21 @@ namespace JueMingR.TerrariaHost.Companions
         private void DecodeFishStorageReply(Actor a, byte[] packet)
         {
             var state = a.FishingLine.Storage;
-            if (state?.Pending == null || !ReferenceEquals(state.Connection, a.Connection) || packet.Length != 10 ||
-                !a.Ready || a.Closing || packet[1] != a.Body.whoAmI) return;
+            if (state?.Sent != true || packet.Length != 10 || packet[1] != state.ActorSlot || !FishDepositContextCurrent(a, state)) return;
             int slot = BitConverter.ToInt16(packet, 2) - PlayerItemSlotID.Inventory0;
+            if ((uint)slot >= CompanionBehavior.MainInventorySlots) return;
+            ulong bit = 1UL << slot;
+            if ((state.HeldSlots & ArchivedStorageSlots(a) & bit) == 0) return;
             FishSource source = null;
             foreach (var member in state.Pending)
-                if (!member.Replied && member.Slot == slot) { source = member; break; }
+                if (member.Slot == slot) { source = member; break; }
             var p = a.Body;
-            if (source == null || !p.inventoryChestStack[slot] || !ReferenceEquals(p.inventory[slot], source.Item) ||
-                source.Item.stack != source.Stack || source.Item.type != source.Type || source.Item.prefix != source.Prefix) return;
+            if (source == null || !FishSourceCurrent(p, source)) return;
             int count = BitConverter.ToInt16(packet, 4);
             int prefix = packet[6];
             int type = BitConverter.ToInt16(packet, 7);
-            if (count < 0 || count > source.Stack || (type == 0 ? count != 0 : type != source.Type || prefix != source.Prefix || count == 0))
-            {
-                state.UnknownReply = true;
-                return;
-            }
+            if (count < 0 || count > source.Stack || (packet[9] & 1) != 0 ||
+                (type == 0 ? count != 0 || prefix != 0 : type != source.Type || prefix != source.Prefix || count == 0)) return;
             Buffer.BlockCopy(packet, 0, decoder.readBuffer, 0, packet.Length);
             decoder.ResetReader();
             Decoding = a;
@@ -451,10 +510,14 @@ namespace JueMingR.TerrariaHost.Companions
             }
             finally { Main.clientPlayer = humanSnapshot; Decoding = null; }
             var actual = p.inventory[slot];
-            if (p.inventoryChestStack[slot] || actual.type != type || actual.stack != count || actual.prefix != prefix)
-            { state.UnknownReply = true; return; }
-            source.Replied = true;
-            a.Dirty |= count != source.Stack;
+            if (p.inventoryChestStack[slot] || actual.type != type || actual.stack != count || actual.prefix != prefix || actual.favorited)
+            {
+                p.inventoryChestStack[slot] = true; // Keep protecting an unmatched source; do not restore the old item.
+                return;
+            }
+            state.HeldSlots &= ~bit;
+            a.ResolvedDepositSlots |= bit;
+            a.Dirty = true;
             state.Moved += source.Stack - count;
             RememberTaskSlot(state, p, slot);
             // The server already owns this state. Update the actor's share
@@ -465,17 +528,10 @@ namespace JueMingR.TerrariaHost.Companions
                 a.SyncType[index] = type; a.SyncStack[index] = count;
                 a.SyncPrefix[index] = prefix; a.SyncFavorite[index] = actual.favorited;
             }
-            foreach (var member in state.Pending) if (!member.Replied) return;
+            if (state.HeldSlots != 0) return;
             if (state.Moved == 0 && Vector2.DistanceSquared(state.RequestPosition, p.position) <= 16f * 16f)
                 RememberFullFishChests(state, source, state.RequestPosition);
-            state.Pending = null;
-            state.Connection = null;
-            state.UnknownReply = false;
-            if (state.RecallAfterReceipt)
-            {
-                state.RecallAfterReceipt = false;
-                CloseActor(a, null);
-            }
+            ClearFishDeposit(state);
         }
     }
 }

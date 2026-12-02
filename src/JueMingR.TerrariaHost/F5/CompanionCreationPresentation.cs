@@ -18,6 +18,12 @@ namespace JueMingR.TerrariaHost.F5
             Close();
             CompanionCreationSession.Open(CreationShell,host,input,ResumeAfterCreation);
         }
+        private string PendingCreationStatus() => pendingCreatedId != Guid.Empty && pendingCreatedId == selected &&
+            pendingCreationToken == host.CreationSessionToken && pendingCreatedId == host.LastCreatedId &&
+            host.CreationSavePending && !host.SaveFailed(pendingCreatedId) ? "正在保存新人物" : null;
+
+        private string CompanionHeaderStatus() => PendingCreationStatus() ?? host.RespawnStatus(selected);
+
         private void ResumeAfterCreation(string createdName,bool failed)
         {
             if (CreationShell?.OwnsCompanionCreation != true) return;

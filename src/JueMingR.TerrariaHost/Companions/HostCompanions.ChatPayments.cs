@@ -23,19 +23,26 @@ namespace JueMingR.TerrariaHost.Companions
                 var step = steps[index];
                 // Conditional effects and references returned by later native
                 // observations may not have a payable quote until execution.
-                if (step.Condition != null) continue;
+                if (step.Condition != null || step.Operation == "nurse_heal" && !authority.HasWholeOrderBudget) continue;
                 var args = step.Each.Count == 0 ? step.Arguments : MergeTaskArguments(step.Arguments, step.Each[iteration]);
                 var row = accounting?[index];
                 var target = iteration < (row?.Length ?? 0) ? row[iteration]?.TradeTarget : null;
-                if (!TryReadKnownTaskPayment(actor, step.Operation, args, target, out long quote)) continue;
+                if (!TryReadKnownTaskPayment(actor, step.Operation, args, target, out long quote, out var quotedNurse)) continue;
                 int repeats = step.Each.Count == 0 ? step.Repeat : 1;
                 long amount = quote * repeats;
                 var limit = entry.Value;
                 knownAccounts.TryGetValue(limit.ActionAccount, out long account);
-                int maximum = (int)args["budget_copper"];
-                if (quote > maximum || knownOrder + amount > authority.OrderCopperRemaining ||
+                // A nurse quote contributes to the whole order, but has no
+                // per-visit ceiling field. Buying and reforging still do.
+                if ((step.Operation != "nurse_heal" && quote > (int)args["budget_copper"]) ||
+                    knownOrder + amount > authority.OrderCopperRemaining ||
                     account + amount > authority.ActionCopperRemaining(limit))
                 {
+                    // A definite rejection of this live visit also applies to
+                    // its automatic path. A speculative sum of other quotes
+                    // must not create a refusal outside an admitted order.
+                    if (quotedNurse != null && quote > authority.OrderCopperRemaining)
+                        RememberNurseOrderRefusal(actor, quotedNurse);
                     cost.Denial = "按当前原版报价，此计划会超出这笔或整单剩余预算。没有提交任务，也没有扣款。";
                     return false;
                 }
@@ -46,9 +53,10 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private bool TryReadKnownTaskPayment(Actor actor, string operation, IReadOnlyDictionary<string, object> args,
-            TradeTarget target, out long quote)
+            TradeTarget target, out long quote, out NPC quotedNurse)
         {
             quote = 0;
+            quotedNurse = null;
             string reference = StepText(args, "npc");
             if (IsStepReference(reference)) return false;
             int type = args.TryGetValue("item_type", out var itemType) && itemType is int id ? id : 0;
@@ -76,8 +84,10 @@ namespace JueMingR.TerrariaHost.Companions
                 body.currentShoppingSettings = NurseShoppingSettings(actor, npc);
                 if (operation == "nurse_heal")
                 {
-                    if (!actor.Preferences.AllowNurse || !NurseNeedsService(body) || !ReferenceEquals(FindNurse(actor), npc)) return false;
+                    if (!actor.Preferences.AllowNurse || !NurseNeedsService(body) ||
+                        !NurseCurrent(body, npc, npc.whoAmI, npc.generation)) return false;
                     quote = Main.GetNurseHealCost();
+                    quotedNurse = npc;
                     return quote > 0;
                 }
                 int preferred = args.TryGetValue("slot", out var value) && value is int slot ? slot : -1;
@@ -107,6 +117,15 @@ namespace JueMingR.TerrariaHost.Companions
                 // product delivery, UI publication or later receipt retries.
                 Authority?.RecordCopper(Limit, paid);
             }
+        }
+
+        private bool TryNurseOrderBudget(TaskJob job, out ChatAuthority authority)
+        {
+            authority = null;
+            if (job.GoalId == Guid.Empty || !chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) ||
+                chat.Goal?.Id != job.GoalId || chat.Goal.Permission?.HasWholeOrderBudget != true) return false;
+            authority = chat.Goal.Permission;
+            return true;
         }
 
         private bool TryTaskServicePayment(TaskExecution execution, long quote, out TaskServicePayment payment)

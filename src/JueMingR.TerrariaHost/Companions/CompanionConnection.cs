@@ -28,6 +28,9 @@ namespace JueMingR.TerrariaHost.Companions
         private long deathDeadline;
         private volatile bool deathConfirmed;
         internal bool Finished {get{return finished;}}
+        // EOF stops sends immediately. Frames completely received before EOF
+        // still belong to this connection until the bounded host pump drains them.
+        internal bool FinishedAndDrained { get { lock (gate) return finished && incoming.Count == 0; } }
         internal string Error {get{return error;}}
         internal bool IsRelay {get{return relay!=null;}}
         internal bool DeathConfirmed {get{return deathConfirmed;}}
@@ -68,11 +71,34 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal void ReceiveRelay(byte[] framed)
         {
+            if (stopped || finished) return;
             if(framed.Length<3 || (framed[0]|framed[1]<<8)!=framed.Length)throw new InvalidDataException("无效队友桥接数据。");
             var p=new byte[framed.Length-2];Buffer.BlockCopy(framed,2,p,0,p.Length);
-            lock(gate){if(incomingBytes+p.Length>8*1024*1024)throw new IOException("队友接收队列已满。");incoming.Enqueue(p);incomingBytes+=p.Length;}
+            EnqueueReceived(p);
         }
-        internal void Disconnect(string reason){error=reason;finished=true;}
+        private bool EnqueueReceived(byte[] packet)
+        {
+            lock (gate)
+            {
+                if (stopped || finished) return false;
+                if (incomingBytes + packet.Length > 8 * 1024 * 1024) throw new IOException("队友接收队列已满。");
+                incoming.Enqueue(packet); incomingBytes += packet.Length;
+                return true;
+            }
+        }
+        internal bool TrySealReceivedOnPrimaryOff(string reason)
+        {
+            lock (gate)
+            {
+                if (stopped || incoming.Count == 0) return false;
+                // Only frames that already crossed this lock belong to the
+                // old role's drain. Keep them in place; producers cannot append.
+                if (!finished) { error = reason; finished = true; }
+                outgoing.Clear(); outgoingBytes = 0;
+                return true;
+            }
+        }
+        internal void Disconnect(string reason){lock(gate){error=reason;finished=true;}}
         internal bool HasUnconfirmedDeath
         {
             get { lock(gate) return pendingDeathPing>receivedPings; }
@@ -115,11 +141,11 @@ namespace JueMingR.TerrariaHost.Companions
                 using(pending.AsyncWaitHandle){if(!pending.AsyncWaitHandle.WaitOne(5000))throw new TimeoutException("连接服务器超时。");client.EndConnect(pending);}
                 var stream=client.GetStream();stream.WriteTimeout=3000;
                 var buffer=new byte[65536];int used=0;
-                while(!stopped)
+                while(!stopped && !finished)
                 {
                     if(DeathCloseReady())break;
-                    byte[] tx=null;lock(gate){if(outgoing.Count!=0){tx=outgoing.Dequeue();outgoingBytes-=tx.Length;}}
-                    if(tx!=null)stream.Write(tx,0,tx.Length);
+                    byte[] tx=null;lock(gate){if(!finished && outgoing.Count!=0){tx=outgoing.Dequeue();outgoingBytes-=tx.Length;}}
+                    if(tx!=null && !finished)stream.Write(tx,0,tx.Length);
                     if(client.Client.Poll(0,SelectMode.SelectRead) && client.Available==0){DeathCloseReady();break;}
                     if(client.Available>0)
                     {
@@ -128,7 +154,7 @@ namespace JueMingR.TerrariaHost.Companions
                         {
                             int length=buffer[offset]|buffer[offset+1]<<8;if(length<3)throw new InvalidDataException("服务器返回无效数据。");if(used-offset<length)break;
                             var packet=new byte[length-2];Buffer.BlockCopy(buffer,offset+2,packet,0,packet.Length);
-                            lock(gate){if(incomingBytes+packet.Length>8*1024*1024)throw new IOException("队友接收队列已满。");incoming.Enqueue(packet);incomingBytes+=packet.Length;}
+                            if (!EnqueueReceived(packet)) return;
                             offset+=length;
                         }
                         if(offset!=0){Buffer.BlockCopy(buffer,offset,buffer,0,used-offset);used-=offset;}
@@ -136,10 +162,10 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     if(tx==null)Thread.Sleep(2);
                 }
-                if(!stopped && !deathConfirmed)error="队友连接已断开。";
+                lock(gate){if(!stopped && !finished && !deathConfirmed)error="队友连接已断开。";}
             }
-            catch(Exception e){if(!stopped)error=e.Message;}
-            finally{try{client?.Close();}catch{}finished=true;lock(gate){outgoing.Clear();outgoingBytes=0;}}
+            catch(Exception e){lock(gate){if(!stopped && !finished)error=e.Message;}}
+            finally{try{client?.Close();}catch{}lock(gate){finished=true;outgoing.Clear();outgoingBytes=0;}}
         }
         public void Dispose(){if(stopped)return;stopped=true;closeRelay?.Invoke();try{client?.Close();}catch{}lock(gate){incoming.Clear();outgoing.Clear();incomingBytes=outgoingBytes=0;}}
     }

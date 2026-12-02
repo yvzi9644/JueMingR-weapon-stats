@@ -29,6 +29,9 @@ namespace JueMingR.TerrariaHost.World
             }
         }
 
+        internal string SiteIndexNotice => Ready && live.IndexLoaded && hooksUnavailable ?
+            "自动地形更新不可用，索引只代表上次扫描。" : null;
+
         private const int SitePageHistory = 2048;
         private const int SiteTerrainHistory = 512;
         private sealed partial class Session
@@ -88,7 +91,8 @@ namespace JueMingR.TerrariaHost.World
 
         internal bool SiteSceneCannotBeDesert(Rectangle scan)
         {
-            if (!Ready || !live.IndexLoaded || Main.dualDungeonsSeed) return false;
+            // A previously scanned page cannot prove absence if native terrain changes are not tracked.
+            if (!Ready || !live.IndexLoaded || hooksUnavailable || Main.dualDungeonsSeed) return false;
             var area = Rectangle.Intersect(scan, new Rectangle(0, 0, live.Width, live.Height));
             if (area.Width <= 0 || area.Height <= 0) return false;
             // Every possible native scan fits inside this union. Whole pages

@@ -51,11 +51,13 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskExecution Execution;
             internal readonly Queue<CraftingRequests.RemoteCraftRequest> Pending = new Queue<CraftingRequests.RemoteCraftRequest>();
             internal CompanionConnection Connection;
+            internal Player Body;
+            internal CompanionProfile ProtectedRevision;
             internal Recipe Recipe;
             internal byte[] Frame;
-            internal int Completed, Granted;
-            internal uint Deadline;
-            internal bool Cancelled;
+            internal int BodySlot, Completed, Granted;
+            internal uint StartedAt;
+            internal bool Cancelled, Sent, PreviousCraftUnconfirmed;
         }
 
         private sealed class NativeTaskCraftScope : IDisposable
@@ -178,7 +180,7 @@ namespace JueMingR.TerrariaHost.Companions
                 !ReferenceEquals(Main.chest[chest.index], chest) || !CraftingRequests.CanCraftFromChest(chest, actor.Body.whoAmI)) return false;
             var origin = Main.tile[chest.x, chest.y];
             return origin.active() && TileID.Sets.BasicChest[origin.type] &&
-                (Main.netMode != 1 || ChestReceiveObserver.TaskContentsCurrent(chest));
+                (Main.netMode != 1 || !ReferenceEquals(actor.Connection, actor.ExpiredCraftConnection) && ChestReceiveObserver.TaskContentsCurrent(chest));
         }
 
         private int ChooseCraftRecipe(TaskExecution execution, int amount, out int count, out string reason)
@@ -265,58 +267,143 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var actor = execution.Actor;
             int amount = execution.Number("amount");
+            if (actor.RecallAfterItemReceipt) return TaskOutcome("waiting", RecallSettlementMessage);
             if (!(execution.State is NativeTaskCraft work))
             {
-                if (taskCrafts.ContainsKey(actor)) return TaskOutcome("waiting", "正在等待上次制作的原版回执。");
-                execution.State = work = new NativeTaskCraft { Execution = execution, Connection = actor.Connection };
+                if (taskCrafts.ContainsKey(actor)) return TaskOutcome("waiting", "正在等待上次制作结算。");
+                execution.State = work = new NativeTaskCraft { Execution = execution, Connection = actor.Connection,
+                    Body = actor.Body, BodySlot = actor.Body.whoAmI };
             }
-            if (work.Pending.Count != 0)
-                return TaskOutcome(Main.GameUpdateCount >= work.Deadline ? "unconfirmed" : "waiting", "正在等待服务器原版制作回执。", work.Completed);
+            if (work.Pending.Count != 0) return work.Sent ? WaitingForCraftReceipt(work) : SendPreparedTaskCraft(work);
             if (work.Completed >= amount) return CompletedTaskCraft(work);
             if (!FishingHandFree(actor.Body) || actor.Body.IsStackingItems() || actor.Body.chest != -1)
                 return TaskOutcome("waiting", "等待队友结束手中动作和容器操作。", work.Completed);
-            if (Main.netMode == 1 && (actor.Connection == null || actor.Connection.Finished || !EnsureCraftHooks()))
+            if (Main.netMode == 1 && (actor.Connection == null || actor.Connection.Finished))
                 return TaskOutcome("failed", "队友的原版制作连接未就绪。", work.Completed);
             if (!EnsureCraftHooks()) return TaskOutcome("failed", "原版制作结果接口未就绪。", work.Completed);
-            string failure = null;
             using (new NativeTaskCraftScope(actor, work))
             {
-                if (!PrepareCraftScene(execution, out failure)) return TaskOutcome("waiting", failure, work.Completed);
+                if (!PrepareCraftScene(execution, out string failure)) return TaskOutcome("waiting", failure, work.Completed);
                 int index = ChooseCraftRecipe(execution, 1, out _, out failure);
-                if (index < 0) return TaskOutcome(work.Completed > 0 ? "partial" : "failed", failure, work.Completed);
+                if (index < 0)
+                {
+                    if (actor.Connection != null && ReferenceEquals(actor.Connection, actor.ExpiredCraftConnection))
+                        failure = "上次联机制作未确认。当前连接只使用本地材料。";
+                    return TaskOutcome(work.Completed > 0 ? "partial" : "failed", failure, work.Completed);
+                }
                 work.Recipe = Main.recipe[index];
                 work.Frame = null;
                 work.Granted = 0;
-                execution.MarkSubmitted();
+                work.PreviousCraftUnconfirmed = actor.CraftResultEvidenceUpdate ?? actor.Profile.CraftResultUnconfirmed;
                 try
                 {
                     CraftingRequests.CraftItem(work.Recipe, 1, quickCraft: true);
                     FinishNativeCraftCursor(actor);
-                    if (work.Pending.Count != 0)
-                    {
-                        if (work.Frame == null) SettleCraftWithoutSend(false);
-                        else
-                        {
-                            // Record before relaying. An ambiguous relay failure
-                            // must retain the debit and wait instead of retrying.
-                            taskCrafts[actor] = work;
-                            work.Deadline = Main.GameUpdateCount + 600;
-                            bool queued;
-                            try { queued = work.Connection.TrySend(work.Frame); }
-                            catch (CompanionConnection.SendQueueFullException) when (!work.Connection.IsRelay) { queued = false; }
-                            if (!queued) { taskCrafts.Remove(actor); SettleCraftWithoutSend(false); }
-                            else return TaskOutcome("waiting", "制作已交给队友连接，等待服务器确认材料。", work.Completed);
-                        }
-                        failure = "服务器制作请求未发出，原版已退回本次扣料。";
-                    }
+                }
+                catch (Exception) when (work.Pending.Count == 1)
+                {
+                    // The actor's original packet is intercepted, not sent
+                    // here. There is a native refund only if it kept the debit.
+                    SettleCraftWithoutSend(false);
+                    InvalidateItemSources(actor);
+                    return TaskOutcome(work.Completed > 0 ? "partial" : "failed", CraftNotSentMessage, work.Completed);
+                }
+                catch (Exception)
+                {
+                    execution.MarkSubmitted(); // A local native debit may already have happened.
+                    throw;
                 }
                 finally { actor.Dirty = true; }
             }
-            work.Completed += work.Granted;
             InvalidateItemSources(actor);
-            if (work.Granted == 0) return TaskOutcome(work.Completed > 0 ? "partial" : "failed", failure ?? "原版未发放指定产物。", work.Completed);
+            if (work.Pending.Count != 0)
+            {
+                taskCrafts[actor] = work;
+                if (work.Frame == null) return CancelPreparedTaskCraft(work);
+                // Capture the real post-debit body and uncertainty together.
+                // A process exit cannot reload it as a clean, pre-debit save.
+                work.StartedAt = Main.GameUpdateCount;
+                actor.CraftResultEvidenceUpdate = true;
+                try { CaptureActorState(actor); }
+                catch (Exception) { return CancelPreparedTaskCraft(work); }
+                work.ProtectedRevision = actor.Profile;
+                return TaskOutcome("waiting", "正在保存本次联机制作的扣料记录。", work.Completed);
+            }
+            execution.MarkSubmitted();
+            work.Completed += work.Granted;
+            if (work.Granted == 0) return TaskOutcome(work.Completed > 0 ? "partial" : "failed", "原版未发放指定产物。", work.Completed);
             return work.Completed >= amount ? CompletedTaskCraft(work) :
                 TaskOutcome("running", "已制作 " + work.Completed + " 件。", work.Completed);
+        }
+
+        private const string CraftNotSentMessage = "联机制作请求未发出，原版已退回本次扣料。";
+        private const string CraftUnconfirmedMessage = "这名队友有尚未确认的联机制作。未补发材料或成品。";
+        private const uint CraftWaitTicks = 600;
+
+        private static CompanionTaskOutcome WaitingForCraftReceipt(NativeTaskCraft work) =>
+            TaskOutcome("waiting", "制作已交给队友连接，等待服务器确认材料。", work.Completed);
+
+        private bool CraftReceiptCurrent(NativeTaskCraft work)
+        {
+            var actor = work.Execution.Actor;
+            var identity = work.Execution.Job.Identity;
+            // Bool replies carry no recipe, sequence or player-slot identity.
+            // Only the original connection and its original live body qualify.
+            return Main.netMode == 1 && ReferenceEquals(world, Main.ActiveWorldFileData) && identity.WorldSession == session &&
+                identity.OwnerId == actor.Profile.OwnerId && identity.ProfileId == actor.Profile.Id && identity.DataEpoch == actor.Profile.DataEpoch &&
+                identity.Activation == actor.Generation && profiles.OwnsActivation(identity.ProfileId, actor.Generation) &&
+                work.Connection != null && ReferenceEquals(actor.Connection, work.Connection) && ReferenceEquals(actor.Body, work.Body) &&
+                actor.Body.whoAmI == work.BodySlot && actor.Ready && !actor.Body.dead && ReferenceEquals(Owned(work.Body), actor);
+        }
+
+        private CompanionTaskOutcome SendPreparedTaskCraft(NativeTaskCraft work)
+        {
+            var actor = work.Execution.Actor;
+            if (!CraftReceiptCurrent(work)) return ForgetUnconfirmedCraft(work);
+            if (work.Connection.Finished || work.Cancelled || actor.RecallAfterItemReceipt ||
+                !ReferenceEquals(actor.Profile, work.ProtectedRevision) || profiles.SaveFailed(actor.Profile.Id) ||
+                Main.GameUpdateCount - work.StartedAt >= CraftWaitTicks) return CancelPreparedTaskCraft(work);
+            if (!profiles.IsRevisionSaved(work.ProtectedRevision))
+                return TaskOutcome("waiting", "正在保存本次联机制作的扣料记录。", work.Completed);
+            bool accepted;
+            try { accepted = work.Connection.TrySend(work.Frame); }
+            catch (CompanionConnection.SendQueueFullException) when (!work.Connection.IsRelay) { accepted = false; }
+            // A relay can publish the frame before throwing. Only a proven
+            // non-send can run the native refund without a server denial.
+            catch (Exception) { accepted = true; }
+            if (!accepted) return CancelPreparedTaskCraft(work);
+            work.Sent = true;
+            work.Frame = null;
+            work.StartedAt = Main.GameUpdateCount;
+            work.Execution.MarkSubmitted();
+            return WaitingForCraftReceipt(work);
+        }
+
+        private CompanionTaskOutcome CancelPreparedTaskCraft(NativeTaskCraft work, bool capture = true)
+        {
+            if (work.Sent || work.Pending.Count != 1) return ForgetUnconfirmedCraft(work);
+            var actor = work.Execution.Actor;
+            taskCrafts.Remove(actor);
+            using (new NativeTaskCraftScope(actor, work))
+            {
+                SettleCraftWithoutSend(false);
+                FinishNativeCraftCursor(actor);
+            }
+            RecordSettledCraft(work, capture);
+            return TaskOutcome(work.Completed > 0 ? "partial" : "failed", CraftNotSentMessage, work.Completed);
+        }
+
+        private void RecordSettledCraft(NativeTaskCraft work, bool capture = true)
+        {
+            var actor = work.Execution.Actor;
+            actor.CraftResultEvidenceUpdate = work.PreviousCraftUnconfirmed;
+            actor.Dirty = true;
+            InvalidateItemSources(actor);
+            // The exact grant/refund and removal of this attempt's marker
+            // must share a save. A capture error retains the real live body.
+            if (!capture) return;
+            try { CaptureActorState(actor); }
+            catch (Exception) { pendingItemCaptures.Add(actor.Profile.Id); }
         }
 
         private static CompanionTaskOutcome CompletedTaskCraft(NativeTaskCraft work) => TaskOutcome("succeeded",
@@ -374,25 +461,22 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (packet.Length != 4 || packet[0] != MessageID.NetModules ||
                 BitConverter.ToUInt16(packet, 1) != NetManager.Instance.GetId<CraftingRequests.NetCraftingRequestsModule>()) return false;
-            if (!taskCrafts.TryGetValue(actor, out var work) || work.Pending.Count != 1 || !ReferenceEquals(actor.Connection, work.Connection)) return true;
+            if (!taskCrafts.TryGetValue(actor, out var work) || !work.Sent || work.Pending.Count != 1 ||
+                actor.Closing || packet[3] > 1 || !CraftReceiptCurrent(work)) return true;
             taskCrafts.Remove(actor);
-            if (actor.Closing || work.Execution.Job.Identity.DataEpoch != actor.Profile.DataEpoch || work.Execution.Job.Identity.WorldSession != session)
-            {
-                work.Execution.Settle(TaskOutcome("unconfirmed", "制作回执到达时身体已退役。", work.Completed));
-                return true;
-            }
             using (new NativeTaskCraftScope(actor, work))
             {
                 work.Granted = 0;
                 SettleNativeCraftReceipt(packet[3] != 0);
                 FinishNativeCraftCursor(actor);
             }
-            actor.Dirty = true;
-            InvalidateItemSources(actor);
+            work.Sent = false;
+            work.ProtectedRevision = null;
+            RecordSettledCraft(work);
             work.Completed += work.Granted;
             int amount = work.Execution.Number("amount");
             if (work.Completed >= amount) work.Execution.Settle(CompletedTaskCraft(work));
-            else if (work.Cancelled || work.Granted == 0)
+            else if (work.Cancelled || actor.RecallAfterItemReceipt || work.Granted == 0)
                 work.Execution.Settle(TaskOutcome(work.Completed > 0 ? "partial" : "failed",
                     packet[3] != 0 ? "服务器已确认，实际制作 " + work.Completed + " 件。" : "服务器未批准扣料，原版已退回本次本地材料。", work.Completed));
             return true;
@@ -403,11 +487,44 @@ namespace JueMingR.TerrariaHost.Companions
             if (execution.State is NativeTaskCraft work) work.Cancelled = true;
         }
 
+        private bool CraftAwaiting(Actor actor) => taskCrafts.TryGetValue(actor, out var work) && work.Sent;
+        private bool CraftPreparingArchive(Actor actor) => taskCrafts.TryGetValue(actor, out var work) && !work.Sent;
+
+        private CompanionTaskOutcome ForgetUnconfirmedCraft(NativeTaskCraft work)
+        {
+            var actor = work.Execution.Actor;
+            taskCrafts.Remove(actor);
+            // Do not reuse an unfenced bool on this socket after an expired
+            // request. Neither a late frame nor a fresh login can replay it.
+            if (work.Sent) actor.ExpiredCraftConnection = work.Connection;
+            return TaskOutcome("unconfirmed", CraftUnconfirmedMessage, work.Completed);
+        }
+
+        private void PumpTaskCraftReceipts(Actor actor)
+        {
+            if (!taskCrafts.TryGetValue(actor, out var work)) return;
+            if (!CraftReceiptCurrent(work)) { work.Execution.Settle(ForgetUnconfirmedCraft(work)); return; }
+            bool expired = Main.GameUpdateCount - work.StartedAt >= CraftWaitTicks;
+            if (work.Sent)
+            {
+                if (work.Connection.Finished ? work.Connection.FinishedAndDrained : expired)
+                    work.Execution.Settle(ForgetUnconfirmedCraft(work));
+            }
+            else if (work.Connection.Finished || expired || work.Cancelled || actor.RecallAfterItemReceipt ||
+                !ReferenceEquals(actor.Profile, work.ProtectedRevision) || profiles.SaveFailed(actor.Profile.Id))
+                work.Execution.Settle(CancelPreparedTaskCraft(work));
+        }
+
+        internal void BeforeCompanionCraftDeath(Actor actor)
+        {
+            if (taskCrafts.TryGetValue(actor, out var work) && !work.Sent && CraftReceiptCurrent(work))
+                work.Execution.Settle(CancelPreparedTaskCraft(work, capture: false));
+        }
+
         private void RetireTaskCraftConnection(Actor actor)
         {
             if (!taskCrafts.TryGetValue(actor, out var work)) return;
-            taskCrafts.Remove(actor);
-            work.Execution.Settle(TaskOutcome("unconfirmed", "队友连接中断，已提交的原版制作结果未确认。", work.Completed));
+            work.Execution.Settle(!work.Sent && CraftReceiptCurrent(work) ? CancelPreparedTaskCraft(work, capture: false) : ForgetUnconfirmedCraft(work));
         }
     }
 }

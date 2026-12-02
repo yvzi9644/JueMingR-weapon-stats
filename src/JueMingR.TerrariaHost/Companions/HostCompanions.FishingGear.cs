@@ -175,7 +175,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (FishingGearSourceHeld(a, array, slot)) return false;
             if (ReferenceEquals(array, p.armor))
                 return slot >= 10 && p.IsItemSlotUnlockedAndUsable(slot) && SupplyAdmitted(a, array, -1, slot);
-            if (ReferenceEquals(array, p.inventory)) return slot < 50 && SupplyAdmitted(a, array, 0, slot);
+            if (ReferenceEquals(array, p.inventory)) return slot < 50 && !TaskChestSourceHeld(a, slot) && SupplyAdmitted(a, array, 0, slot);
             return ReferenceEquals(array, p.bank4.item) && p.useVoidBag() && SupplyAdmitted(a, array, 4, slot);
         }
 

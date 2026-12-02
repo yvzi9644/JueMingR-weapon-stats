@@ -91,35 +91,38 @@ namespace JueMingR.TerrariaHost.Companions
                 Main.GameUpdateCount < actor.Supplies.NextNurseAttempt)
                 return TaskOutcome("waiting", "正在等该护士与现行补给付款入口就绪。");
             using (CompanionHooks.Enter(actor, actor.Aim))
-            {
-                if (!ReferenceEquals(FindNurse(actor), visit.Npc))
-                    return TaskOutcome("failed", "当前原版治疗入口对不上指定护士，没有扣款。");
                 return PayTaskNurse(execution, visit);
-            }
         }
 
         private CompanionTaskOutcome PayTaskNurse(TaskExecution execution, ServiceVisit visit)
         {
             var actor = execution.Actor;
-            var body = actor.Body;
-            var previous = body.currentShoppingSettings;
-            int quote;
-            try
+            TaskServicePayment payment = default;
+            bool denied = false, overOrderBudget = false;
+            long ownerShare = 0;
+            var outcome = RunCompanionNurse(actor, visit.Npc, quote =>
             {
-                body.currentShoppingSettings = NurseShoppingSettings(actor, visit.Npc);
-                quote = Main.GetNurseHealCost();
-            }
-            finally { body.currentShoppingSettings = previous; }
-            if (quote < 1 || quote > execution.Number("budget_copper") || !TryTaskServicePayment(execution, quote, out var payment))
-                return TaskOutcome("failed", "护士当场需要 " + quote + " 铜币，未在本次预算内付款。");
-            execution.CopperNeeded = quote;
-            execution.MarkSubmitted();
-            var outcome = RunCompanionNurse(actor, quote, paid => payment.Record(visit, paid));
+                execution.CopperNeeded = quote;
+                if (TryTaskServicePayment(execution, quote, out payment)) return true;
+                denied = true;
+                overOrderBudget = TryNurseOrderBudget(execution.Job, out var order) && quote > order.OrderCopperRemaining;
+                if (overOrderBudget) RememberNurseOrderRefusal(actor, visit.Npc);
+                return false;
+            }, (patientPaid, ownerPaid) =>
+            {
+                execution.MarkSubmitted();
+                payment.Record(visit, patientPaid + ownerPaid);
+                ownerShare = ownerPaid;
+            });
             if (outcome == CompanionNurseOutcome.Treated)
-                return TaskOutcome("succeeded", "护士已实际治疗队友，队友实际支出 " + visit.Spent + " 铜币。", 1);
+                return TaskOutcome("succeeded", "护士已治疗队友，实际支出 " + visit.Spent + " 铜币" +
+                    (ownerShare > 0 ? "，其中玩家补差 " + ownerShare + " 铜币。" : "。"), 1);
             if (outcome == CompanionNurseOutcome.Unconfirmed)
                 return TaskOutcome("unconfirmed", "护士已经扣款，治疗结果未确认，未再次付款。");
-            return TaskOutcome("failed", "护士未成交，请检查资格和现行护士钱包规则。");
+            if (overOrderBudget)
+                return TaskOutcome("failed", "护士当前收费 " + execution.CopperNeeded + " 铜币，超过整单剩余预算，未扣款。");
+            if (denied) return TaskOutcome("failed", "无法确认本次护士付款授权，未扣款。");
+            return TaskOutcome("failed", "护士未成交，未扣款。");
         }
 
         private sealed class AnglerServiceClaim

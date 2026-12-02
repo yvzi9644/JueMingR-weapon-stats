@@ -92,7 +92,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal NavigationStandAnchor? StandAnchor;
             internal Queue<(int Sample, Point Missing)> DeferredStands;
             internal int HorizontalRadius, VerticalRadius, Side;
-            internal Point? Awaiting, PreferredFooting;
+            internal Point? Awaiting, PreferredFooting, OnlyFooting;
             internal Rectangle? ResourceBounds;
             internal bool PreferredChecked;
             internal readonly Dictionary<Point, Queue<Point>> Deferred = new Dictionary<Point, Queue<Point>>();
@@ -629,8 +629,12 @@ namespace JueMingR.TerrariaHost.Companions
             switch (progress.Waiting)
             {
                 case CompanionNavigationWait.WorldData:
-                    if (actor.Behavior.Navigator.AwaitingCell is Point missing && TerrainDependencyExhausted(missing))
-                        return TaskOutcome("blocked", "沿途所需的原版地形经重试仍未收到。", completed, reason: "site_coverage_incomplete");
+                    if (actor.Behavior.Navigator.AwaitingRouteCell is Point missing)
+                    {
+                        RegisterNavigationTerrain(actor, missing, travel);
+                        if (TerrainClaimExhausted(actor, missing, travel))
+                            return TaskOutcome("blocked", "沿途所需的原版地形经重试仍未收到。", completed, reason: "site_coverage_incomplete");
+                    }
                     return TaskOutcome("waiting", "正在等待沿途原版地形。", completed, reason: "waiting_for_world");
                 case CompanionNavigationWait.NativeAction: return TaskOutcome("waiting", "正在核对已发起的原版移动。", completed, reason: "native_action");
                 case CompanionNavigationWait.Planning: return TaskOutcome("running", "正在核算通往目标的下一段路线。", completed, reason: "search_budget");
@@ -650,8 +654,15 @@ namespace JueMingR.TerrariaHost.Companions
                 exhausted = false;
                 return false;
             }
-            Rectangle bounds = area.ResourceBounds ?? new Rectangle(area.X, area.Y, 1, 1);
-            bounds.Inflate(area.HorizontalRadius, area.VerticalRadius);
+            // An exact delayed fishing retry has its own cursor. The pool's
+            // wet row still constrains native footing, but does not set the scan bounds.
+            Rectangle bounds;
+            if (area.OnlyFooting is Point only) bounds = new Rectangle(only.X, only.Y, 1, 1);
+            else
+            {
+                bounds = area.ResourceBounds ?? new Rectangle(area.X, area.Y, 1, 1);
+                bounds.Inflate(area.HorizontalRadius, area.VerticalRadius);
+            }
             int total = bounds.Width * bounds.Height;
             int budget = area.NearWater ? 16 : 72;
             area.TerrainStalled = false;
@@ -709,7 +720,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             exhausted = area.Next >= total && area.Deferred.Count == 0 && (area.Reopened == null || area.Reopened.Count == 0);
             area.TerrainStalled = area.Next >= total && area.Deferred.Count != 0 && area.Deferred.Keys.All(key =>
-                TerrainDependencyExhausted(new Point(key.X * Main.sectionWidth, key.Y * Main.sectionHeight)));
+                TerrainDependencyExhausted(actor, new Point(key.X * Main.sectionWidth, key.Y * Main.sectionHeight)));
             return false;
 
             bool Test(Point point, out Vector2 candidate)
@@ -758,7 +769,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool pendingTerrain = area.DeferredStands?.Count > 0;
             exhausted = area.Next >= samples && !pendingTerrain;
             area.TerrainStalled = area.Next >= samples && pendingTerrain &&
-                area.DeferredStands.All(entry => TerrainDependencyExhausted(entry.Missing));
+                area.DeferredStands.All(entry => TerrainDependencyExhausted(actor, entry.Missing));
             return false;
 
             bool Read(int sample, out Vector2 point)

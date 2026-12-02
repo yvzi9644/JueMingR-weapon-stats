@@ -290,7 +290,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var state = actor.Supplies;
             var teleport = state.ChatTeleportPending;
-            if (teleport != null && !teleport.ChatTeleportEndQueued &&
+            if (teleport != null && (!actor.DrainingActions || teleport.ChatTeleportSubmitted) && !teleport.ChatTeleportEndQueued &&
                 unchecked((int)(Main.GameUpdateCount - teleport.ChatTeleportRetry)) >= 0)
                 QueueChatItemTeleportEnd(actor, teleport);
             if (state.RestoreSelection >= 0)
@@ -305,6 +305,7 @@ namespace JueMingR.TerrariaHost.Companions
                 state.RestoreSelection = -1;
             }
             else if (state.ChatFinishingOnce != null) FinishChatHeldItemIfReady(actor, true);
+            if (actor.DrainingActions) return false;
             var command = state.Once;
             if (command == null) return false;
             // The task still owns queued hands. During a pause do not claim
@@ -348,6 +349,20 @@ namespace JueMingR.TerrariaHost.Companions
             if (!(command?.Task is TaskExecution task) || task.Issued) return;
             task.MarkSubmitted();
             command.TaskStarted?.Invoke();
+        }
+
+        private static void CancelUnstartedRecallItems(Actor actor)
+        {
+            var state = actor.Supplies;
+            var queued = state.Once;
+            var staged = state.HeldOnce;
+            // HeldOnce exists only between staging and that ItemCheck's
+            // finalizer. The already-started tail lives in ChatFinishingOnce.
+            state.Once = state.HeldOnce = null;
+            state.HeldSource = default(RecoverySource);
+            const string reason = "正在收回队友，未开始的用物已撤回。";
+            queued?.ChatComplete?.Invoke("cancelled", reason);
+            staged?.ChatComplete?.Invoke("cancelled", reason);
         }
 
         internal void CancelCompanionItemOnce(Actor actor)
@@ -428,7 +443,8 @@ namespace JueMingR.TerrariaHost.Companions
         private bool ChatItemActivationCurrent(Actor actor, ItemOnce command) => command?.ChatComplete != null &&
             command.Session == session && ReferenceEquals(command.World, world) && command.ChatActivation == actor.Generation &&
             command.ChatDataEpoch == actor.Profile.DataEpoch && ReferenceEquals(command.Source.Player, actor.Body) &&
-            SupplyActorReady(actor);
+            SupplyActorReceiptReady(actor) && (!actor.DrainingActions || command.ChatTeleportSubmitted ||
+                ReferenceEquals(actor.Supplies.ChatFinishingOnce, command));
 
         private ItemOnce CurrentChatTeleportItem(Actor actor)
         {

@@ -954,10 +954,9 @@ namespace NativeWorldTextProbe
                             preferences.AllowNurse = true;
                             resident.statLife = 30;
                             Main.npc[2] = NativeCompanionFacilityFollowChecks.PylonResident(NPCID.Nurse, 2, 96, floor);
-                            const string visit = "去找护士治疗，预算一金币。";
-                            Send(visit, _ => Meaning(visit, Grant("nurse_heal", ("budget_copper", 10000))),
-                                _ => Turn(Task("nurse-work", Fields(("operation", "nurse_heal"),
-                                    ("arguments", Fields(("budget_copper", 10000)))))), _ => Text("已受理前往护士。"));
+                            const string visit = "去找护士治疗。";
+                            Send(visit, _ => Meaning(visit, Grant("nurse_heal")),
+                                _ => Turn(Task("nurse-work", Fields(("operation", "nurse_heal")))), _ => Text("已受理前往护士。"));
                             var task = TaskView();
                             Require(task?.IsActive == true, "the native service was admitted from the real chat submission gate");
                             var serviceJob = ledger[task.TaskId];

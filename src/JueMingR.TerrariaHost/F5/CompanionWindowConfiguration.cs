@@ -15,9 +15,12 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly string[] LifeActions = { "智能", "快速", "关闭", "配置", "键" };
         private static readonly string[] RecallActions = { "传送", "键" };
         private static readonly string[] RecallButtonOnly = { "传送" };
+        private static readonly string[] NursePaymentActions = { "允许", "不允许" };
         private const string ManualRecallControl = "manual-wormhole";
         private static readonly F5RowDescription autoTeleportDescription = new F5RowDescription("auto-warp",
             "到达条件后AI尝试自动传送到玩家");
+        private static readonly F5RowDescription nursePaymentDescription = new F5RowDescription("nurse-payment",
+            "仅此队友在本世界加入期间");
         private F5Rect configurationViewport, configurationNameRect;
         private string configurationName;
         private CompanionProfile deletionTarget;
@@ -52,7 +55,7 @@ namespace JueMingR.TerrariaHost.F5
             y += row + 6;
             configurationViewport = new F5Rect(x, y, width, Math.Max(0, bodyView.Bottom - y));
             contentY = y - bodyOffset;
-            if (profile.FishingDepositUnconfirmedSlots != 0)
+            if (host.HasUnconfirmedStorage(profile.Id))
                 ConfigurationText(HostCompanions.FishingDepositUnconfirmedMessage, row);
             if (fishingPage)
             {
@@ -66,7 +69,7 @@ namespace JueMingR.TerrariaHost.F5
             ConfigurationPair(profile, behavior, CompanionSetting.Buff, CompanionSetting.Growth);
             ConfigurationPair(profile, behavior, CompanionSetting.Nurse, CompanionSetting.Furniture);
             ConfigurationPair(profile, behavior, CompanionSetting.Respawn, null, recall: true);
-            ConfigurationPair(profile, behavior, CompanionSetting.AutoTeleportEnabled, null);
+            ConfigurationPair(profile, behavior, CompanionSetting.AutoTeleportEnabled, null, nursePayment: true);
 
             if (host.SaveFailed(selected))
                 ConfigurationAction("retry-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(selected)), row);
@@ -155,14 +158,49 @@ namespace JueMingR.TerrariaHost.F5
             if (bodyOffset > bodyMaximum) { bodyOffset = bodyMaximum; bodyOffsetClamped = true; Invalidate(); }
         }
 
-        private void ConfigurationPair(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting left, CompanionSetting? right, bool recall = false)
+        private void ConfigurationPair(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting left, CompanionSetting? right,
+            bool recall = false, bool nursePayment = false)
         {
             float x = configurationViewport.X, width = (configurationViewport.Width - 8) / 2;
             float leftEnd = contentY, rightEnd = contentY;
             ConfigurationRow(profile, behavior, left, x, width, ref leftEnd);
             if (right.HasValue) ConfigurationRow(profile, behavior, right.Value, x + width + 8, width, ref rightEnd);
             if (recall) ConfigurationRecall(profile, x + width + 8, width, ref rightEnd);
+            if (nursePayment) ConfigurationNursePayment(profile, x + width + 8, width, ref rightEnd);
             contentY = Math.Max(leftEnd, rightEnd);
+        }
+
+        private void ConfigurationNursePayment(CompanionProfile profile, float x, float width, ref float y)
+        {
+            bool? allowed = host.NursePlayerCoins(profile.Id);
+            long activation = host.ActivationGeneration(profile.Id), session = host.CreationSessionToken, dataEpoch = profile.DataEpoch;
+            rowElements.Clear();
+            new F5RowLayout(rowElements, measure).Row(ref y, x, width, "玩家补护士差价", NursePaymentActions,
+                description: nursePaymentDescription);
+            int actionIndex = 0;
+            foreach (var element in rowElements)
+            {
+                var bounds = element.Rect;
+                if (element.Kind == F5ElementKind.Panel) AddActorHeader(bounds, configurationViewport);
+                else if (element.Kind == F5ElementKind.Text)
+                {
+                    if (ConfigurationVisible(bounds)) labels.Add(element);
+                }
+                else
+                {
+                    int index = actionIndex++;
+                    if (!ConfigurationVisible(bounds)) continue;
+                    bool enable = index == 0;
+                    string text = NursePaymentActions[index];
+                    var button = ConfigurationButton("nurse-player-coins/" + text + "/" + session + "/" + activation + "/" + dataEpoch,
+                        text, bounds, () => Command(() => host.SetNursePlayerCoins(profile.OwnerId, profile.Id,
+                            session, activation, dataEpoch, enable)), (allowed ?? false) == enable, !enable);
+                    button.Element = element;
+                    button.Enabled = allowed.HasValue;
+                    button.Hint = allowed.HasValue ? "队友先付，你只补差价。队友复活、收回、换角色或离开世界后需要重新开启。" :
+                        "队友加入世界后可允许补差。";
+                }
+            }
         }
 
         private void ConfigurationRecall(CompanionProfile profile, float x, float width, ref float y)

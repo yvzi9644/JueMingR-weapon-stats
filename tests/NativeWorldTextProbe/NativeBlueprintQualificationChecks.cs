@@ -76,11 +76,13 @@ namespace NativeWorldTextProbe
                     var native = Get(Get(host,"materialKnowledge"),"Native");
                     ColdDisplay(context,host,input,native,pure,language,step);
                     var catalog = (BlueprintPlacementCatalog)Get(host,"MaterialCatalog");
+                    Require(catalog.TargetVersion==typeof(Main).Assembly.GetName().Version.ToString(),
+                        "placement producer directory is bound to the running original assembly");
                     NativePairs(host,source,catalog,natural,replicas,step);
                     MixedMaskAndRevision(host,input,natural,library,language,step);
                     ReplicaWorld(host,input,replicas,step);
-                    ForeignVersion(context,host,tools,input,library,source,step);
-                    Console.WriteLine("PASS BlueprintQualification Host: real cold catalog with views/build OFF, exact native originals/replicas, production capture/files, sibling layers, display move, catalog/mask stale receipts, complete current retirement and foreign-version Unknown with real automatic positive control. Original large asset/GPU/FPS/multiplayer/owner experience NOT_RUN by this leaf.");
+                    ConstructionVersions(context,host,tools,input,library,source,step);
+                    Console.WriteLine("PASS BlueprintQualification Host: real cold catalog with views/build OFF, exact native originals/replicas, production capture/files, sibling layers, display move, catalog/mask stale receipts, complete current retirement, old/current automatic construction and foreign-version Unknown without consumption. Original large asset/GPU/FPS/multiplayer/owner experience NOT_RUN by this leaf.");
                 }
             }
             finally
@@ -267,17 +269,24 @@ namespace NativeWorldTextProbe
             WriteObject(144,30,700,0);NativeQuickItemChecks.Until(()=>{step();return !Scene(host).Contains(item);});
             Console.WriteLine("BlueprintQualification replicas required=7 nativeBodyMatch=6+1 naturalRetirement=true");
         }
-        private static void ForeignVersion(object context,object host,object tools,object input,LibraryState library,IBlueprintCaptureSource source,Action step)
+        private static void ConstructionVersions(object context,object host,object tools,object input,LibraryState library,IBlueprintCaptureSource source,Action step)
         {
             Call(host,"ClearProjection");Call(host,"SetAutoBuild",false);
             var p=NativeToolExecutionChecks.Reset(context,tools,input,ItemID.CopperPickaxe,0,0);p.releaseUseItem=true;p.builderAccStatus[10]=0;
-            p.inventory[12].SetDefaults(ItemID.DirtBlock);p.inventory[12].stack=2;
+            p.inventory[12].SetDefaults(ItemID.DirtBlock);p.inventory[12].stack=3;
             Require(WorldGen.PlaceTile(60,40,TileID.Stone,true,true) && WorldGen.PlaceTile(61,40,TileID.Dirt,true,true),"real native block source for independent old-version v1 fixture");
             WorldGen.PlaceWire(60,40);WorldGen.PlaceActuator(60,40);
             CaptureCell first,second;Require(source.Read(60,40,out first),"root-version fixture uses first real captured source value");
             Require(source.Read(61,40,out second),"root-version fixture uses second real captured source value");
             first.X=first.Y=0;second.X=1;second.Y=0;
             var entry=Save(library,new CaptureSummary{Width=2,Height=1,TargetVersion="1.4.5.7"},new[]{first,second});
+            // Same direct DirtBlock producer, one prior-format root and one
+            // current root written by real capture. Neither version is swapped
+            // into the runtime catalog by the test.
+            second.X=0;
+            var older=Save(library,new CaptureSummary{Width=1,Height=1,TargetVersion="1.4.6.1"},new[]{second});
+            var current=NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context,host,input,library,step,61,40,1,1,"当前原版采集施工");
+            string currentVersion=typeof(Main).Assembly.GetName().Version.ToString();
             Require(WorldGen.PlaceTile(44,42,TileID.Stone,true,true),"old-version first body really matches");WorldGen.PlaceWire(44,42);WorldGen.PlaceActuator(44,42);
             var item=NativeBlueprintWorldMatchChecks.Place(host,input,entry,44,42,step);Ready(host,item,step);Window(host,item,step);
             var qualification=Qualification(item);var state=Get(item,"Match");
@@ -309,20 +318,27 @@ namespace NativeWorldTextProbe
             long started=(long)Get(host,"BuildUsesStarted");Call(host,"SetAutoBuild",true);
             Action nativeStep=()=>{NativeToolExecutionChecks.Sample(context,input,new Vector2(480,540),false);NativeQuickItemChecks.BeginWorldStep();p.Update(0);Call(context,"UpdateRuntime");};
             for(int i=0;i<48;i++)nativeStep();
-            Require(p.inventory[12].stack==2 && !Main.tile[45,42].active() && (long)Get(host,"BuildUsesStarted")==started && GetOptional(host,"preparedBuild")==null &&
+            Require(p.inventory[12].stack==3 && !Main.tile[45,42].active() && (long)Get(host,"BuildUsesStarted")==started && GetOptional(host,"preparedBuild")==null &&
                 ((IEnumerable)Get(Get(item,"Match"),"Ranges")).Cast<object>().All(r=>GetOptional(r,"Materials")==null || GetOptional(Get(r,"Materials"),"Candidate")==null),
                 "unknown root qualification never becomes an automatic candidate or native use despite real source material/support/reach");
-            // Reset installs a real Stone floor at y=43. The positive control
-            // uses that support while leaving the protected x=45 target empty.
-            Require(Main.tile[46,43].active() && Main.tile[46,43].type==TileID.Stone && !Main.tile[45,42].active(),
-                "valid control has its own original Stone support directly below, without filling the foreign-version target");
-            var valid=Save(library,new CaptureSummary{Width=1,Height=1},new[]{new CaptureCell{Layers=CaptureLayer.Tile,TileType=TileID.Dirt}});
-            var control=NativeBlueprintWorldMatchChecks.Place(host,input,valid,46,42,nativeStep);
-            NativeQuickItemChecks.Until(()=>{nativeStep();return !Scene(host).Contains(control) && !(bool)Get(Get(tools,"Use"),"Active");});
-            Require(Main.tile[46,42].active() && Main.tile[46,42].type==TileID.Dirt && p.inventory[12].stack==1 && Scene(host).Contains(item) && !Main.tile[45,42].active(),
-                "same actor/material/reach/support really consumes one valid-version target while the old-version target remains protected");
+            // Reset installs a real Stone floor at y=43. Both nearby controls
+            // run with the same actor and material as the refused target.
+            void BuildControl(LibraryEntry asset,int x,string expectedSource,int remaining)
+            {
+                Require(Main.tile[x,43].active() && Main.tile[x,43].type==TileID.Stone && !Main.tile[x,42].active(),
+                    "valid version control starts empty with its original support");
+                var control=NativeBlueprintWorldMatchChecks.Place(host,input,asset,x,42,nativeStep);
+                Require(((CaptureSummary)Get(control,"Summary")).TargetVersion==expectedSource,
+                    "opening the asset preserves its saved capture version: "+expectedSource);
+                NativeQuickItemChecks.Until(()=>{nativeStep();return !Scene(host).Contains(control) && !(bool)Get(Get(tools,"Use"),"Active");});
+                Require(Main.tile[x,42].active() && Main.tile[x,42].type==TileID.Dirt && p.inventory[12].stack==remaining &&
+                    (bool)Get(control,"CompletedByWorldMatch") && Scene(host).Contains(item) && !Main.tile[45,42].active(),
+                    "native use consumes one material and the current matcher retires only the compatible instance: "+expectedSource);
+            }
+            BuildControl(older,46,"1.4.6.1",2);
+            BuildControl(current,43,currentVersion,1);
             Call(host,"SetAutoBuild",false);Call(host,"ClearProjection");
-            Console.WriteLine("BlueprintQualification foreignVersion=1.4.5.7 unknownLayers=4 visible=true unknownNativeUses=0 validControlConsumed=1");
+            Console.WriteLine("BlueprintQualification current="+currentVersion+" prior=1.4.6.1 eachConsumed=1 foreignVersion=1.4.5.7 unknownLayers=4 visible=true unknownNativeUses=0");
         }
         private static LibraryEntry Save(LibraryState library,CaptureSummary summary,CaptureCell[] cells)
         {

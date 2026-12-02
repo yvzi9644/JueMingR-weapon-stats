@@ -21,7 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal long CompletedSettingSave(Guid id, CompanionSetting setting, out bool succeeded) =>
             profiles.CompletedSettingRevision(id, setting, out succeeded);
 
-        internal bool RecallPending(Guid id) => actors.TryGetValue(id,out var actor) && actor.Closing && Find(id)!=null;
+        internal bool RecallPending(Guid id) => actors.TryGetValue(id,out var actor) && (actor.Closing || actor.RecallAfterItemReceipt) && Find(id)!=null;
 
         internal bool CanChangeCompanionPresence(Guid id, bool recall, out string reason)
         {
@@ -32,9 +32,10 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 // A pending connection remains cancelable by the actual
                 // Recall command. Once closing, its save/retry owns the body.
+                bool recalling = actor.Closing || actor.RecallAfterItemReceipt;
                 reason = actor.Closing && SaveFailed(id) ? "保存失败，请在配置页重试保存。" :
-                    !recall || actor.Closing ? Status(id) : null;
-                return recall && !actor.Closing;
+                    !recall || recalling ? Status(id) : null;
+                return recall && !recalling;
             }
             reason = recall ? "人物已收回。" : profile.FishingDepositUnconfirmedSlots != 0 ? FishingDepositUnconfirmedMessage :
                 profile.PermanentlyDead ? "永久死亡人物无法加入。" :
@@ -296,8 +297,9 @@ namespace JueMingR.TerrariaHost.Companions
             // Native inventory and moves/removals of weapon hints are captured
             // in one revision. A failed write retries that same latest body.
             actor.Profile = profiles.CapturePreferencesAndSave(actor.Profile.Id, actor.Body, actor.Generation, preferences,
-                actor.TaskChestResolvedDepositSlots);
-            actor.TaskChestResolvedDepositSlots = 0;
+                actor.ResolvedDepositSlots, actor.CraftResultEvidenceUpdate);
+            actor.ResolvedDepositSlots = 0;
+            actor.CraftResultEvidenceUpdate = null;
         }
     }
 }

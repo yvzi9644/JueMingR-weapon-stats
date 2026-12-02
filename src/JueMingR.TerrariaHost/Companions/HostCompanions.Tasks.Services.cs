@@ -44,8 +44,8 @@ namespace JueMingR.TerrariaHost.Companions
             RegisterTravelTaskOperation("reforge_item", "到哥布林工匠处给指定装备重铸，使用队友的铜币预算和次数上限；可在达到指定词缀时停止。",
                 ReforgeTaskItem, CancelTravelTask, item, budget, npc, slot,
                 new TaskField("attempts", "integer", min: 1, max: 32), new TaskField("stop_prefix", "integer", min: 1, max: PrefixID.Count - 1));
-            RegisterTravelTaskOperation("nurse_heal", "前往护士。在队友已允许护士补给时执行一次正常治疗，按现行钱包规则和本次最高预算结算。",
-                HealTaskNurse, CancelTravelTask, budget, npc);
+            RegisterTravelTaskOperation("nurse_heal", "前往护士。队友允许护士治疗时，按原版当前报价治疗一次；明确给出的整单预算仍有效。只有玩家在队友设置里允许时才补差价。",
+                HealTaskNurse, CancelTravelTask, npc);
             RegisterTravelTaskOperation("turn_in_angler", "在渔夫处提交该队友当天实际拥有的任务鱼，核对该队友累计次数、奖励和当天资格。",
                 TurnInTaskAngler, CancelTravelTask, npc);
             RegisterOtherServiceTasks();

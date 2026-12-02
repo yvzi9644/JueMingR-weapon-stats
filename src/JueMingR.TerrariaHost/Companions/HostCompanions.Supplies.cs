@@ -27,6 +27,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal int NurseSlot = -1;
         internal byte NurseGeneration;
         internal Microsoft.Xna.Framework.Rectangle NurseRegion;
+        // Only a manual owner click grants this activation's shortfall. Death
+        // renews the activation even when it retains the same Actor and supply state.
+        internal long? NurseCoinPermissionActivation;
+        internal (NPC Npc, int Slot, byte Generation, int Life) NurseOrderRefusal;
         internal readonly SupplyFailure[] Refusals = new SupplyFailure[4];
 #if DEBUG
         internal long SourceReads, GrowthReads, NurseReads, WalletPlans;
@@ -47,7 +51,9 @@ namespace JueMingR.TerrariaHost.Companions
             PlayerItemSlotID.Bank3_0, PlayerItemSlotID.Bank4_0
         };
 
-        private bool SupplyActorReady(Actor actor)
+        private bool SupplyActorReady(Actor actor) => actor?.DrainingActions == false && SupplyActorReceiptReady(actor);
+
+        private bool SupplyActorReceiptReady(Actor actor)
         {
             Player body = actor?.Body;
             return Thread.CurrentThread.ManagedThreadId == itemThread &&
