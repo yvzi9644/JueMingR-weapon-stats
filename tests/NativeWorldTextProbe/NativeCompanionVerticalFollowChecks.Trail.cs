@@ -182,21 +182,31 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void TrailFollow(object host, object profiles, Player human)
+        private static void TrailFollow(object host, object profiles, Player human) =>
+            TrailFollow(host, profiles, human, delayed: false);
+
+        private static void DelayedTrailFollow(object host, object profiles, Player human) =>
+            TrailFollow(host, profiles, human, delayed: true);
+
+        private static void TrailFollow(object host, object profiles, Player human, bool delayed)
         {
             const int top = 80, lower = 92, wall = 68, wallTop = 75, leftEdge = 62, start = 65 * 16;
-            using (var run = new Scenario(host, profiles, human, "follow-owner-turn", start, top, () =>
+            using (var run = new Scenario(host, profiles, human, delayed ? "follow-owner-delayed" : "follow-owner-turn", start, top, () =>
             {
                 Fill(leftEdge, wall - 1, top, TileID.Stone);
-                Fill(49, 98, lower, TileID.Stone);
+                Fill(49, delayed ? 118 : 98, lower, TileID.Stone);
                 for (int y = wallTop; y < 88; y++) StoneVertical(wall, y);
             }))
             using (var work = new TerrainSearchWork(Navigator(run.Actor)))
             {
                 // These genuine native effects hold the first actor while
                 // his moving owner records a useful old lip. He has no wings.
-                run.Body.AddBuff(BuffID.Frozen, 38);
-                Require((bool)Call(host, "Create", "follow-owner-peer"), "a second same-owner profile enters the normal lifecycle");
+                int releaseAfter = delayed ? 218 : 38;
+                int observationFrames = delayed ? 650 : 470;
+                int ownerRestAt = delayed ? 615 : 445;
+                run.Body.AddBuff(BuffID.Frozen, releaseAfter);
+                Require((bool)Call(host, "Create", delayed ? "follow-delayed-peer" : "follow-owner-peer"),
+                    "a second same-owner profile enters the normal lifecycle");
                 Guid secondId = (Guid)Get(host, "LastCreatedId");
                 NativeQuickItemChecks.Until(() => { Call(profiles, "Pump"); return (bool)Call(profiles, "IsSaved", secondId); });
                 Require((bool)Call(host, "Join", secondId), "join the second real body");
@@ -215,21 +225,24 @@ namespace NativeWorldTextProbe
                     Require(OnFloor(first, top) && Math.Abs(first.Bottom.X - start) <= .1f && first.Right.X < wall * 16,
                         "the first native body starts on the unchanged upper shelf strictly to the west of the wall");
                     long elapsed = 0, peak = 0;
-                    long previous = 0, observedAtOwnerRest = 0;
+                    long previous = 0, observedAtOwnerRest = 0, attachedWitness = 0, offeredWitness = 0;
                     Vector2 ownerAtRest = Vector2.Zero;
                     bool ownerRemainedStill = true;
                     bool together = false;
                     var navigation = Navigator(run.Actor);
                     var peerNavigation = Navigator(secondActor);
                     bool debugWork = GetOptional(navigation, "ExpansionWork") != null;
-                    for (int tick = 0; tick < 470; tick++)
+                    for (int tick = 0; tick < observationFrames; tick++)
                     {
                         Vector2 target = tick < 16 ? new Vector2(59 * 16, top * 16) : tick < 46 ? new Vector2(59 * 16, lower * 16) :
-                            tick < 93 ? new Vector2(79 * 16, lower * 16) : new Vector2(75 * 16, lower * 16);
-                        if (tick >= 93 && tick < 108) target.X = 82 * 16;
+                            tick < (delayed ? 120 : 93) ? new Vector2((delayed ? 94 : 79) * 16, lower * 16) :
+                            new Vector2((delayed ? 89 : 75) * 16, lower * 16);
+                        if (!delayed && tick >= 93 && tick < 108) target.X = 82 * 16;
                         Vector2 firstBefore = run.Body.position, before = second.position;
                         int firstSlice = (int)(GetOptional(navigation, "PlannerSlices") ?? 0), secondSlice = (int)(GetOptional(peerNavigation, "PlannerSlices") ?? 0);
                         long used = run.StepToward(target, new Vector2(8, 6.5f), measure: true, peer: second);
+                        attachedWitness = Math.Max(attachedWitness, (long)(GetOptional(navigation, "OwnerPassageWitness") ?? 0L));
+                        offeredWitness = Math.Max(offeredWitness, (long)(GetOptional(navigation, "ActiveOwnerWitness") ?? 0L));
                         Measure(used, ref elapsed, ref peak);
                         largestStep = Math.Max(largestStep, Vector2.Distance(firstBefore, first.position));
                         if (Vector2.DistanceSquared(before, second.position) > .25f) otherMoves++;
@@ -267,17 +280,28 @@ namespace NativeWorldTextProbe
                         stable = OnFloor(run.Body, lower) && Math.Abs(run.Body.Bottom.X - human.Bottom.X) < 34 &&
                             Math.Abs(run.Body.velocity.X) < 1 ? stable + 1 : 0;
                         // The owner clock is independent of the two followers' arrival.
-                        if (tick == 445) { observedAtOwnerRest = previous; ownerAtRest = human.Bottom; }
-                        if (tick >= 445) ownerRemainedStill &= human.velocity == Vector2.Zero && human.Bottom == ownerAtRest;
-                        if (tick == 50 || tick == 100 || tick == 180 || tick == 260 || tick == 469)
+                        if (tick == ownerRestAt) { observedAtOwnerRest = previous; ownerAtRest = human.Bottom; }
+                        if (tick >= ownerRestAt) ownerRemainedStill &= human.velocity == Vector2.Zero && human.Bottom == ownerAtRest;
+                        if (tick == 50 || tick == 100 || tick == releaseAfter || tick == 380 || tick == observationFrames - 1)
+                        {
                             Console.WriteLine($"FOLLOW trail t={tick} owner={human.Bottom} actor={run.Body.Bottom}/{run.Body.velocity} route={RouteStep(run.Actor)} dropAction={joined}");
+                            if (delayed && tick == releaseAfter && trail != null) TraceStoredWitnesses(trail);
+                        }
                     }
-                    Console.WriteLine($"FOLLOW trail turn dropAction={joined} nativeLower={lowerLanding} leftmost={leftmost:F1} leftExit={leftExit} wallCrown={crown} east={farSide} maxStep={largestStep:F2} stable={stable} peerMoves={otherMoves} shared={together} maxSamples={maxSamplesInStep} ownerRest={ownerRemainedStill}/{observedAtOwnerRest}→{previous} unplannedSteps={unplannedFirst}/{unplannedSecond} teamWork={(debugWork ? maxTeamWork : -1)}");
-                    work.Report("owner-trail-team", 470, elapsed, peak);
-                    Require(together && maxSamplesInStep <= 2 && (!debugWork || unplannedFirst > 20 && unplannedSecond > 20 && maxTeamWork <= 96) && otherMoves > 30 && ownerRemainedStill && observedAtOwnerRest != 0 && observedAtOwnerRest == previous,
+                    Console.WriteLine($"FOLLOW trail turn delay={releaseAfter} witness={offeredWitness}/{attachedWitness} dropAction={joined} nativeLower={lowerLanding} leftmost={leftmost:F1} leftExit={leftExit} wallCrown={crown} east={farSide} maxStep={largestStep:F2} stable={stable} peerMoves={otherMoves} shared={together} maxSamples={maxSamplesInStep} ownerRest={ownerRemainedStill}/{observedAtOwnerRest}→{previous} unplannedSteps={unplannedFirst}/{unplannedSecond} teamWork={(debugWork ? maxTeamWork : -1)}");
+                    work.Report("owner-trail-team", observationFrames, elapsed, peak);
+                    // The peer can spend most of the search budget while
+                    // the first actor is legitimately frozen. The ordinary
+                    // two-active run retains its original overlap threshold.
+                    int unplannedMinimum = delayed ? 0 : 20;
+                    Require(together && maxSamplesInStep <= 2 && (!debugWork ||
+                        unplannedFirst > unplannedMinimum && unplannedSecond > unplannedMinimum && maxTeamWork <= 96) &&
+                        otherMoves > 30 && ownerRemainedStill && observedAtOwnerRest != 0 && observedAtOwnerRest == previous,
                         "two native followers observe one shared bounded owner trail and a stationary owner creates no duplicate samples");
                     bool exitedLeft = leftExit >= 0 && lowerLanding > leftExit;
                     bool crossedCrown = crown >= 0 && farSide >= crown && farSide < lowerLanding;
+                    Require(!delayed || !debugWork || attachedWitness != 0,
+                        "after more than 150 world steps, the delayed body actually reaches a preserved owner route witness");
                     Require(joined >= 0 && lowerLanding > joined && (exitedLeft || crossedCrown) && stable >= 24 &&
                         ReferenceEquals(first, Main.player[first.whoAmI]) && largestStep < 24 && first.wingsLogic == 0 && !first.mount.Active,
                         "the blocked ground-only follower uses a real descent path into the lower tier and settles after the owner's reversal");
@@ -293,9 +317,9 @@ namespace NativeWorldTextProbe
                         "an actual owner teleport splits the shared trail and retires only guide progress without relocating the follower");
                     int shortcutStable = 0;
                     float peakSpeed = 0;
-                    for (int tick = 0; tick < 155; tick++)
+                    for (int tick = 0; tick < (delayed ? 190 : 155); tick++)
                     {
-                        run.StepToward(new Vector2(94 * 16, lower * 16), new Vector2(1.15f, 0), peer: second);
+                        run.StepToward(new Vector2((delayed ? 112 : 94) * 16, lower * 16), new Vector2(1.15f, 0), peer: second);
                         peakSpeed = Math.Max(peakSpeed, Math.Abs(run.Body.velocity.X));
                         shortcutStable = OnFloor(run.Body, lower) && Math.Abs(run.Body.Bottom.X-human.Bottom.X) < 32 ?
                             shortcutStable + 1 : 0;
@@ -309,6 +333,16 @@ namespace NativeWorldTextProbe
                     Call(host, "Recall", secondId);
                     NativeQuickItemChecks.Until(() => { Call(host, "Update", 0UL); return !((IDictionary)Get(host, "actors")).Contains(secondId); });
                 }
+            }
+        }
+
+        private static void TraceStoredWitnesses(object trail)
+        {
+            foreach (var witness in (Array)Get(trail, "witnesses"))
+            {
+                long sequence = (long)Get(witness, "Sequence");
+                if (sequence != 0)
+                    Console.WriteLine($"FOLLOW trace witness seq={sequence} feet={Get(witness, "Feet")} contact={Get(witness, "Mode")} gravity={Get(witness, "Gravity")}");
             }
         }
     }

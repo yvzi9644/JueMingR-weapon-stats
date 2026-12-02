@@ -174,6 +174,9 @@ namespace NativeWorldTextProbe
             private Guid peerId;
             private readonly Harmony noAchievements;
             private readonly Terraria.Map.WorldMap previousMap;
+            private readonly Tile[,] previousTiles;
+            private readonly int previousWidth;
+            private readonly float previousRight;
             private bool recalled;
             internal readonly Player Body;
             internal readonly object Actor;
@@ -182,20 +185,26 @@ namespace NativeWorldTextProbe
             internal int NativeRelocations { get; private set; }
 
             internal NativeFollowWorld(object context, object host, object profiles, Player human, string name,
-                Vector2 bodyStart, Vector2 ownerStart, Action terrain)
+                Vector2 bodyStart, Vector2 ownerStart, Action terrain, int worldWidth = Width)
             {
                 this.context = context; this.host = host; this.profiles = profiles; this.human = human;
                 input = Get(context, "Input");
                 previousMap = Main.Map;
-                Main.Map = new Terraria.Map.WorldMap(Width, Height);
-                Main.tile = new Tile[Width, Height];
+                previousTiles = Main.tile;
+                previousWidth = Main.maxTilesX;
+                previousRight = Main.rightWorld;
+                Main.maxTilesX = worldWidth;
+                Main.rightWorld = worldWidth * 16;
+                Main.Map = new Terraria.Map.WorldMap(worldWidth, Height);
+                Main.tile = new Tile[worldWidth, Height];
                 for (int y = 0; y < Height; y++)
-                    for (int x = 0; x < Width; x++) Main.tile[x, y] = new Tile();
+                    for (int x = 0; x < worldWidth; x++) Main.tile[x, y] = new Tile();
                 try
                 {
                     terrain();
                     Main.spawnTileX = (int)(ownerStart.X / 16); Main.spawnTileY = (int)(ownerStart.Y / 16) - 2;
                     human.Bottom = ownerStart; human.velocity = Vector2.Zero;
+                    human.fallStart = (int)(human.position.Y / 16);
                     id = Join(name, bodyStart, out Player body);
                     Body = body;
                     Actor = Call(host, "Owned", Body);
@@ -213,7 +222,7 @@ namespace NativeWorldTextProbe
                         throw;
                     }
                 }
-                catch { Main.Map = previousMap; throw; }
+                catch { RestoreWorldDimensions(); throw; }
             }
 
             private Guid Join(string name, Vector2 start, out Player body)
@@ -225,6 +234,7 @@ namespace NativeWorldTextProbe
                 body = (Player)Call(host, "GetBody", profile);
                 body.Bottom = start;
                 body.velocity = Vector2.Zero;
+                body.fallStart = (int)(body.position.Y / 16);
                 Require((bool)Call(host, "SetBehavior", profile, new CompanionBehavior
                 { Follow = true, AttackEnabled = false, HealthRecoveryEnabled = false }), "configure ordinary Follow");
                 return profile;
@@ -238,9 +248,9 @@ namespace NativeWorldTextProbe
             }
 
             internal long Step(int direction = 0, bool jump = false, bool down = false, bool up = false, bool dash = false,
-                Action betweenFollowers = null)
+                Action betweenFollowers = null, Vector2? rodTarget = null, Action beforeFollowers = null)
             {
-                NativeToolExecutionChecks.Sample(context, input, human.Center, false, direction);
+                NativeToolExecutionChecks.Sample(context, input, rodTarget ?? human.Center, rodTarget.HasValue, direction);
                 var controls = PlayerInput.Triggers.Current;
                 controls.Jump = jump; controls.Down = down; controls.Up = up; controls.Dash = dash;
                 NativeQuickItemChecks.BeginWorldStep();
@@ -249,6 +259,7 @@ namespace NativeWorldTextProbe
                 try
                 {
                     human.Update(human.whoAmI);
+                    beforeFollowers?.Invoke();
                     if (!recalled) Body.Update(Body.whoAmI);
                     betweenFollowers?.Invoke();
                     if (!recalled && Peer != null) Peer.Update(Peer.whoAmI);
@@ -292,7 +303,15 @@ namespace NativeWorldTextProbe
                     noAchievements.UnpatchAll(noAchievements.Id);
                     Recall();
                 }
-                finally { Main.Map = previousMap; }
+                finally { RestoreWorldDimensions(); }
+            }
+
+            private void RestoreWorldDimensions()
+            {
+                Main.Map = previousMap;
+                if (Main.maxTilesX != previousWidth) Main.tile = previousTiles;
+                Main.maxTilesX = previousWidth;
+                Main.rightWorld = previousRight;
             }
         }
 

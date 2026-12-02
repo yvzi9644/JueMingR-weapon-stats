@@ -640,8 +640,8 @@ namespace NativeWorldTextProbe
                 AdvanceClock();
                 Require(expected < staleQuote && Call(host, "TryCompanionNurse", actor).ToString() == "Treated" &&
                     total - NativeRecoveryServiceChecks.Total(human) - NativeRecoveryServiceChecks.Total(patient) == expected &&
-                    !patient.ZoneHallow && ReferenceEquals(mainScene, Main.PlayerSceneMetrics) && mainScene.Center == mainSceneCenter,
-                    "distant payer and stale zone flags still charge the native local Hallow quote and leave the human scene alone");
+                    patient.ZoneHallow && ReferenceEquals(mainScene, Main.PlayerSceneMetrics) && mainScene.Center == mainSceneCenter,
+                    "distant payer and stale zone flags still charge the native local Hallow quote, project the patient body, and leave the human scene alone");
                 patient.ZoneHallow = stale;
             }
             finally
@@ -654,19 +654,31 @@ namespace NativeWorldTextProbe
 
         private static void CheckNurseCaptureRetry(object host, object actor, Harmony harness)
         {
+            const int expectedCaptureFailures = 2;
             var body = (Player)Get(actor, "Body");
             var profiles = Get(host, "profiles");
-            var id = ((CompanionProfile)Get(actor, "Profile")).Id;
+            var patient = (CompanionProfile)Get(actor, "Profile");
+            var id = patient.Id;
             var committed = NativeRecoveryServiceChecks.Total(body);
             harness.Patch(AccessTools.DeclaredMethod(profiles.GetType(), "Capture"),
                 prefix: new HarmonyMethod(typeof(NativeCompanionSupplyChecks), nameof(FailCapture)));
             faultPatient = body;
-            captureFailures = 2;
+            captureFailures = expectedCaptureFailures;
             Set(actor, "NextSave", 0u);
             Call(host, "Update", 0UL);
-            Require((bool)Get(actor, "Closing") && !(bool)Get(actor, "CloseCaptured") &&
-                NativeRecoveryServiceChecks.Total(body) == committed,
-                "failed persistence retains the one already-debited body");
+            bool closing = (bool)Get(actor, "Closing");
+            bool closeCaptured = (bool)Get(actor, "CloseCaptured");
+            var coins = NativeRecoveryServiceChecks.Total(body);
+            if (!closing || closeCaptured || coins != committed)
+            {
+                var pendingPayments = (IDictionary)Get(host, "pendingNurse");
+                Console.WriteLine($"NURSE CAPTURE Closing={closing} CloseCaptured={closeCaptured} Dirty={Get(actor, "Dirty")} " +
+                    $"NoRetryReceipt={Equals(pendingPayments[id], patient.DataEpoch)} CaptureFaults={expectedCaptureFailures - captureFailures} " +
+                    $"Coins={coins} Committed={committed} PatientSlot={body.whoAmI} SameBody={ReferenceEquals(body, Get(actor, "Body"))}");
+            }
+            Require(closing, "failed periodic persistence starts closing the original patient");
+            Require(!closeCaptured, "failed closing capture keeps the original patient available for retry");
+            Require(coins == committed, "failed persistence preserves the original patient's already-debited wallet");
             Require((bool)Call(host, "RetrySave", id), "retry captures current real post-payment body");
             NativeQuickItemChecks.Until(() => { Call(host, "Update", 0UL); return !(bool)Call(host, "IsJoined", id); });
             Require((bool)Call(host, "Join", id), "same DataEpoch rejoins after latest capture saved");

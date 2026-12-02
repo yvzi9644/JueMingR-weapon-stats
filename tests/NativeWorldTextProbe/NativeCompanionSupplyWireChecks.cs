@@ -6,8 +6,10 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Threading.Tasks;
 using HarmonyLib;
 using JueMingR.Platform.Companions;
+using JueMingR.Platform.Llm;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
@@ -42,6 +44,7 @@ namespace NativeWorldTextProbe
             var originalNursePosition = nurse.position;
             int originalTilesX = Main.maxTilesX, originalTilesY = Main.maxTilesY;
             int originalSectionsX = Main.maxSectionsX, originalSectionsY = Main.maxSectionsY;
+            float originalRightWorld = Main.rightWorld;
             var activeTimes = AccessTools.Field(typeof(ActiveSections), "LastActiveTime");
             object previousTimes = activeTimes.GetValue(null);
             int originalHomeX = nurse.homeTileX, originalHomeY = nurse.homeTileY;
@@ -53,6 +56,7 @@ namespace NativeWorldTextProbe
             var listener = new TcpListener(IPAddress.Loopback, 0);
             TcpClient humanClient = null, humanPeer = null, actorPeer = null;
             object connection = null;
+            Action restoreChat = null;
             listener.Start();
             try
             {
@@ -92,12 +96,13 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < 257; i++) NetMessage.buffer[i] = new MessageBuffer { whoAmI = i };
                 Netplay.Connection.Socket = new TcpSocket(humanClient);
                 Netplay.Connection.State = 10;
-                Main.maxTilesX = 400; Main.maxTilesY = 160;
-                Main.maxSectionsX = Main.maxSectionsY = 2;
-                Main.tile = new Tile[400, 160];
-                for (int x = 0; x < 400; x++)
+                Main.maxTilesX = 600; Main.maxTilesY = 160;
+                Main.rightWorld = Main.maxTilesX * 16;
+                Main.maxSectionsX = 3; Main.maxSectionsY = 2;
+                Main.tile = new Tile[600, 160];
+                for (int x = 0; x < 600; x++)
                     for (int y = 0; y < 160; y++) Main.tile[x, y] = new Tile();
-                Main.sectionManager = new WorldSections(2, 2);
+                Main.sectionManager = new WorldSections(3, 2);
                 Main.sectionManager.SetSectionLoaded(0, 0);
                 body.position = new Vector2(185 * 16, 58 * 16);
                 nurse.position = body.position + new Vector2(24, 0);
@@ -150,14 +155,41 @@ namespace NativeWorldTextProbe
                         NativeRecoveryServiceChecks.Total(body) + NativeRecoveryServiceChecks.Total(human) == oldBalance,
                         "unknown terrain produces no bill and never materializes an empty tile");
                     Main.tile[center.X, center.Y] = loadedTile;
+                    var nearSupport = new Point(198, 62);
+                    var floor = Main.tile[nearSupport.X, nearSupport.Y];
+                    floor.active(true); floor.type = TileID.Stone;
+                    var nearFooting = CreateTerrainFooting(host, nearSupport);
+                    Require(!ReadTerrainFooting(host, actor, nearFooting, out _, out bool exhausted) && !exhausted &&
+                        Main.sectionManager.TileLoaded(nearSupport.X, nearSupport.Y) &&
+                        GetOptional(nearFooting, "Awaiting") is Point firstGap && Netplay.GetSectionX(firstGap.X) == 1,
+                        "a known support whose native body footprint crosses the missing section stays resumable");
                     Call(host, "RequestSharedTerrain");
                     using (var reader = new BinaryReader(humanPeer.GetStream(), System.Text.Encoding.UTF8, leaveOpen: true))
                     {
                         var terrain = reader.ReadBytes(reader.ReadUInt16() - 2);
                         Require(terrain.Length >= 9 && terrain[0] == 8 && Netplay.GetSectionX(BitConverter.ToInt32(terrain, 1)) == 1,
                             "actual shared primary request loads the neighbouring missing biome section even though the actor section is loaded");
+                        var fartherFooting = CreateTerrainFooting(host, new Point(415, 62));
+                        Require(!ReadTerrainFooting(host, actor, fartherFooting, out _, out exhausted) && !exhausted,
+                            "other missing section also holds its original foot cursor");
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(host, "RequestSharedTerrain");
+                        terrain = reader.ReadBytes(reader.ReadUInt16() - 2);
+                        Require(terrain.Length >= 9 && terrain[0] == 8 && Netplay.GetSectionX(BitConverter.ToInt32(terrain, 1)) == 2 &&
+                            !Main.sectionManager.SectionLoaded(1, 0),
+                            "the second real wire request proceeds while the first section still has no ACK");
                     }
-                    Main.sectionManager.SetSectionLoaded(1, 0);
+                    VerifyFurnitureAcrossTerrain(host, actor, human, body);
+                    Require(ReadTerrainFooting(host, actor, nearFooting, out Vector2 restoredFooting, out _) &&
+                        restoredFooting.ToTileCoordinates() == nearSupport,
+                        "the original common footing cursor offers the native support once its occupancy section arrives");
+                    Main.sectionManager.SetSectionLoaded(2, 0);
+                    Console.WriteLine("PASS original shared terrain wire: known support with missing body footprint, second section requested before the first reply, same foot cursor resumes.");
+                    NativeQuickItemChecks.Until(() =>
+                    {
+                        NativeQuickItemChecks.BeginWorldStep();
+                        return (bool)Call(host, "RefreshActorEnvironment", actor);
+                    });
                     var originalSettings = body.currentShoppingSettings;
                     var hooks = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks", true);
                     using ((IDisposable)hooks.GetMethod("Enter", Flags).Invoke(null, new[] { actor, (object)body.Center, false }))
@@ -206,7 +238,18 @@ namespace NativeWorldTextProbe
                     actorSlot, false, body.bank4.item[bankItemSlot]));
                 actorFrames.Add(NativeCompanionFurnitureChecks.SendToServer(host, actor, actorPeer));
                 VerifyPrimaryRoomHandoff(host, actor, human, nurse);
-                var phoneRequest = UseShellphone(host, actor, body, actorPeer);
+                var chat = NativeCompanionChatChecks.Attach(host);
+                restoreChat = chat.Restore;
+                chat.Remote.CompatibilityAdapter = false;
+                var profile = (CompanionProfile)Get(actor, "Profile");
+                void Follow()
+                {
+                    Require((bool)Call(host, "SetManualFollow", profile.OwnerId, profile.Id, true),
+                        "the player's follow control releases any earlier task standby");
+                }
+                var beforePhone = body.position;
+                Follow();
+                var phoneRequest = UseShellphone(host, actor, body, actorPeer, chat.Remote, out var taskId, out var attemptId);
 
                 Main.netMode = 2;
                 Main.dedServ = true;
@@ -234,18 +277,75 @@ namespace NativeWorldTextProbe
                     "original server consumes the real AI's Wood×7 packet5 into its last actual Bank4 slot");
                 Require(!serverHuman.bank4.item[bankItemSlot].IsNetStateDifferent(ownerBankBeforeTransfer),
                     "original server keeps the human's corresponding Bank4 cell at its post-nurse value");
+                var linkedServerPlayers = Main.player;
                 VerifyShellphoneResponse(host, actor, primaryPlayers, body, human, serverBody, actorPeer, humanPeer, humanClient, phoneRequest);
+                object View() => Call(host, "GetChat", profile.OwnerId, profile.Id);
+                void SettleLateStay(Guid task, Guid attempt, bool revoked)
+                {
+                    Main.netMode = 1; Main.dedServ = false; Main.myPlayer = humanSlot; Main.player = primaryPlayers;
+                    NativeQuickItemChecks.Until(() =>
+                    {
+                        Call(host, "PumpConnection", actor);
+                        return GetOptional(Get(actor, "Supplies"), "ChatTeleportPending") == null;
+                    });
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpTask", actor);
+                    Call(host, "Control", actor);
+                    var settled = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, task);
+                    var arrival = settled.Attempts.Single(row => row.Operation == "return_to_spawn");
+                    Require(arrival.AttemptId == attempt && arrival.Issued && arrival.State == "succeeded" &&
+                        arrival.Detail.Contains("已传送到世界出生点"),
+                        "the late original arrival updates the same attributed attempt: " + arrival.Detail);
+                    var standby = settled.Attempts.Where(row => row.Operation == "stand_by").ToArray();
+                    bool effectiveFollow = (bool)Get(Get(actor, "Behavior"), "EffectiveFollow");
+                    bool savedFollow = ((CompanionProfile)Get(actor, "Profile")).Behavior.Follow;
+                    Require((revoked ? settled.State == "cancelled" && standby.Length == 0 :
+                            settled.State == "succeeded" && standby.Length == 1 && standby[0].State == "succeeded") &&
+                        effectiveFollow == revoked && savedFollow,
+                        "the late arrival honors existing standby authority or preserves the latest manual control: " + settled.Detail);
+                    Console.WriteLine("PHONE settled task=" + task.ToString("N") + " attempt=" + attempt.ToString("N") +
+                        " state=" + settled.State + " standby=" + standby.Length + " manualOverride=" + revoked +
+                        " effectiveFollow=" + effectiveFollow + " savedFollow=" + savedFollow);
+                }
+                SettleLateStay(taskId, attemptId, revoked: false);
+
+                body.position = beforePhone;
+                Follow();
+                var supersededRequest = UseShellphone(host, actor, body, actorPeer, chat.Remote,
+                    out var supersededTask, out var supersededAttempt, expectedRecovery: "队友在抵达处等候");
+                var manual = ((CompanionProfile)Get(actor, "Profile")).Behavior;
+                manual.AttackEnabled = !manual.AttackEnabled;
+                Require((bool)Call(host, "SetBehavior", profile.Id, manual), "manual behavior supersedes the settled model order");
+                Main.netMode = 2; Main.dedServ = true; Main.myPlayer = 255; Main.player = linkedServerPlayers;
+                VerifyShellphoneResponse(host, actor, primaryPlayers, body, human, serverBody, actorPeer, humanPeer, humanClient,
+                    supersededRequest, activateClients: false);
+                SettleLateStay(supersededTask, supersededAttempt, revoked: true);
+
+                LlmRequest recovered = null;
+                chat.Remote.Reply = request =>
+                {
+                    recovered = request;
+                    return Task.FromResult(new LlmTurn("看到了原版传送结果。", Array.Empty<LlmToolCall>(), "{}"));
+                };
+                SendChat(host, profile, "几点前的手机传送完成了吗？");
+                NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return !(bool)Get(View(), "IsRunning"); });
+                Require(recovered?.Messages.Last().Text.Contains("已传送到世界出生点") == true &&
+                    recovered.Messages.Last().Text.Contains("待命指令已失效"),
+                    "next explicit player message includes the second late arrival and its revoked stay");
+                Console.WriteLine("PASS chat Shellphone original 154/73/154, server 65 and ACK after model finish, preserved stay, manual override, and next-user recovery.");
                 Console.WriteLine("PASS split nurse actual owner and AI TCP send streams -> original server 5/16/35/50; no 66; pre-admitted links.");
                 Console.WriteLine("PASS panel void transfer uses separate original TCP player-slot 5 send and receive, with no chest 32.");
             }
             finally
             {
+                restoreChat?.Invoke();
                 Main.player = primaryPlayers;
                 Array.Copy(originalNpcSlots, primaryNpcs, originalNpcSlots.Length);
                 Main.npc = primaryNpcs;
                 Main.tile = originalTiles; Main.sectionManager = originalSections;
                 Main.maxTilesX = originalTilesX; Main.maxTilesY = originalTilesY;
                 Main.maxSectionsX = originalSectionsX; Main.maxSectionsY = originalSectionsY;
+                Main.rightWorld = originalRightWorld;
                 activeTimes.SetValue(null, previousTimes);
                 body.position = originalBodyPosition; nurse.position = originalNursePosition;
                 human.position = originalHumanPosition;
@@ -268,32 +368,256 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static byte[] UseShellphone(object host, object actor, Player body, TcpClient peer)
+        private static object CreateTerrainFooting(object host, Point support)
         {
-            const int slot = 35;
+            var type = host.GetType().GetNestedType("ArrivalSearch", Flags);
+            var cursor = Activator.CreateInstance(type, nonPublic: true);
+            Set(cursor, "X", support.X);
+            Set(cursor, "Y", support.Y);
+            Set(cursor, "PreferredFooting", support);
+            return cursor;
+        }
+
+        private static bool ReadTerrainFooting(object host, object actor, object cursor, out Vector2 feet, out bool exhausted)
+        {
+            var inputs = new[] { actor, cursor, (object)Vector2.Zero, false, null };
+            bool found = (bool)host.GetType().GetMethod("FindTaskFooting", Flags).Invoke(host, inputs);
+            feet = (Vector2)inputs[2];
+            exhausted = (bool)inputs[3];
+            return found;
+        }
+
+        private static void VerifyFurnitureAcrossTerrain(object host, object actor, Player human, Player body)
+        {
+            const int floor = 62;
+            var chosen = new Point(199, floor - 1);
+            for (int x = 198; x <= 200; x++)
+                for (int y = floor - 2; y < floor; y++)
+                {
+                    var tile = Main.tile[x, y];
+                    tile.active(true);
+                    tile.type = TileID.Benches;
+                    tile.frameX = (short)((x - 198) * 18);
+                    tile.frameY = (short)((y - floor + 2) * 18);
+                }
+            Require(PlayerSittingHelper.GetSittingTargetInfo(body, chosen.X, chosen.Y, out _, out Vector2 pose, out _, out _),
+                "native sofa has an actual seat and crosses the unreceived section");
+            var profile = (CompanionProfile)Get(actor, "Profile");
+            var identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
+                (long)Get(actor, "Generation"), profile.DataEpoch);
+            var before = body.Bottom;
+            var oldSeats = Main.sittingManager;
+            var oldHand = (Selection: body.selectedItemState, Animation: body.itemAnimation, UseTime: body.itemTime,
+                ReuseDelay: body.reuseDelay, Reuse: body.pendingItemReuse, Channel: body.channel, Released: body.releaseUseItem);
+            Guid taskId = Guid.Empty;
+            try
+            {
+                Main.sittingManager = new AnchoredEntitiesCollection();
+                body.Bottom = pose;
+                // The previous nurse/hand stages share this body but do not
+                // run their full Player.Update tail in this loopback fixture.
+                // Start the separate service from an ordinarily idle hand.
+                body.selectedItemState = new Player.SelectedItemState(body);
+                body.itemAnimation = body.itemTime = body.reuseDelay = 0;
+                body.pendingItemReuse = body.channel = false;
+                body.releaseUseItem = true;
+                var anchor = Call(host, "CaptureTaskSendAnchor", human);
+                var observation = (CompanionTaskOutcome)Call(host, "TryGetTaskObservation", identity, "observe_tiles",
+                    new Dictionary<string, object> { ["around"] = "companion", ["radius"] = 3, ["tile_type"] = (int)TileID.Benches }, anchor);
+                Require(observation.State == "succeeded", "ordinary tile observation accepts the original known side of the sofa");
+                var targets = (IDictionary)Get(actor, "TaskTiles");
+                string selected = targets.Keys.Cast<string>().Single(key => (Point)Get(targets[key], "Point") == chosen);
+                var step = new CompanionTaskStep("use_furniture", new Dictionary<string, object>
+                    { ["action"] = "sit", ["target"] = selected });
+                var task = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "在跨节区沙发上坐下", new[] { step }, anchor, Guid.NewGuid());
+                taskId = task.TaskId;
+                Require(task.State == "accepted", "actual nested world service is admitted");
+                Call(host, "PumpTask", actor);
+                task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, taskId);
+                Require(task.State == "waiting" && task.Detail.Contains("多格结构") && !body.sitting.isSitting && !Main.sectionManager.SectionLoaded(1, 0),
+                    "the service keeps its already admitted task and waits for the rest of the original sofa: " + task.State + "/" + task.Detail);
+                Main.sectionManager.SetSectionLoaded(1, 0);
+                for (int tick = 0; tick < 8 && task.IsActive; tick++)
+                {
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpTask", actor);
+                    task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, taskId);
+                }
+                Require(task.TaskId == taskId && task.State == "succeeded" && body.sitting.isSitting && body.Bottom == pose,
+                    $"the same admitted service physically sits in the sofa after receipt of its original structure: " +
+                    $"{task.State}/{task.Detail} sitting={body.sitting.isSitting} pose={body.Bottom}/{pose}");
+                Console.WriteLine("PASS original nested world service retains its observed sofa and task through missing section, then sits at its native pose.");
+            }
+            finally
+            {
+                if (taskId != Guid.Empty) Call(host, "StopTask", profile.OwnerId, profile.Id, taskId);
+                body.sitting.SitUp(body, multiplayerBroadcast: false);
+                Main.sittingManager = oldSeats;
+                body.Bottom = before;
+                body.selectedItemState = oldHand.Selection;
+                body.itemAnimation = oldHand.Animation;
+                body.itemTime = oldHand.UseTime;
+                body.reuseDelay = oldHand.ReuseDelay;
+                body.pendingItemReuse = oldHand.Reuse;
+                body.channel = oldHand.Channel;
+                body.releaseUseItem = oldHand.Released;
+            }
+        }
+
+        private static void SendChat(object host, CompanionProfile profile, string message)
+        {
+            var args = new object[] { profile.OwnerId, profile.Id, message, null };
+            Require((bool)Call(host, "SendChat", args), "socket fixture chat admitted: " + args[3]);
+        }
+
+        private static byte[][] UseShellphone(object host, object actor, Player body, TcpClient peer,
+            NativeCompanionChatChecks.Transport transport, out Guid taskId, out Guid attemptId, string expectedRecovery = null)
+        {
+            const int slot = 35, otherModeSlot = 36;
+            const string message = "用背包里的贝壳手机传送到世界出生点，到达后等我。";
             var originalItem = body.inventory[slot];
+            var originalOtherMode = body.inventory[otherModeSlot];
             try
             {
                 body.inventory[slot] = new Item(ItemID.ShellphoneSpawn);
-                var id = ((CompanionProfile)Get(actor, "Profile")).Id;
-                Require((bool)Call(host, "UseItemOnce", id, CompanionInventoryArea.Inventory, slot),
+                body.inventory[otherModeSlot] = new Item(ItemID.ShellphoneOcean);
+                var profile = (CompanionProfile)Get(actor, "Profile");
+                Require((bool)Call(host, "CanUseItemOnce", new object[] { profile.Id, CompanionInventoryArea.Inventory, slot, null }),
                     "actual Shellphone accepts world-spawn mode in multiplayer: " + Get(host, "Feedback"));
+                object View() => Call(host, "GetChat", profile.OwnerId, profile.Id);
+                CompanionTaskSnapshot TaskView(Guid? id = null) =>
+                    (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, id);
+                NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return (bool)Get(View(), "CanSend"); });
+                Require((bool)Get(View(), "CanAct"), "the socket fixture actor accepts game actions: " + Get(View(), "ActionReason"));
+                Guid prior = TaskView()?.TaskId ?? Guid.Empty;
+                LlmToolCall PhoneCall(int form) => new LlmToolCall("native-use-phone", "start_local_task", "{}",
+                    new Dictionary<string, object>
+                    {
+                        ["steps"] = new object[]
+                        {
+                            new Dictionary<string, object>
+                            {
+                                ["operation"] = "return_to_spawn", ["arguments"] = new Dictionary<string, object>
+                                { ["destination"] = "world", ["item_type"] = form }
+                            },
+                            new Dictionary<string, object> { ["operation"] = "stand_by" }
+                        }
+                    });
+                LlmTurn Acknowledge() => new LlmTurn("等待原版传送结果。", Array.Empty<LlmToolCall>(), "{}");
+                void RejectPhone(string words, int proposedForm, string reason, string receiptText = null)
+                {
+                    LlmToolResult denied = null;
+                    transport.Reply = exchange =>
+                    {
+                        if (exchange.Tools.Any(tool => tool.Name == "interpret_player_request"))
+                            return Task.FromResult(NativeCompanionChatChecks.SemanticGrant(words, "return_to_spawn", "stand_by"));
+                        if (exchange.Messages.Last().Results?.Any(result => result.Id == "fixture-player-meaning") == true)
+                            return Task.FromResult(new LlmTurn("", new[] { PhoneCall(proposedForm) }, "{}"));
+                        denied = exchange.Messages.Last().Results.Single();
+                        return Task.FromResult(Acknowledge());
+                    };
+                    SendChat(host, profile, words);
+                    NativeQuickItemChecks.Until(() => { Call(host, "PumpChat"); return !(bool)Get(View(), "IsRunning"); });
+                    Require(denied?.IsError == true && (receiptText == null || denied.Output.Contains(receiptText)) &&
+                        (TaskView()?.TaskId ?? Guid.Empty) == prior &&
+                        GetOptional(Get(actor, "Supplies"), "Once") == null &&
+                        body.inventory[slot].type == ItemID.ShellphoneSpawn &&
+                        body.inventory[otherModeSlot].type == ItemID.ShellphoneOcean, reason);
+                    Console.WriteLine("PHONE " + reason);
+                }
+                if (expectedRecovery == null)
+                {
+                    RejectPhone(message, ItemID.ShellphoneOcean, "competing ocean form is refused before admission");
+                    RejectPhone("用我的背包里的贝壳手机传送到世界出生点，到达后等我。",
+                        ItemID.ShellphoneSpawn, "explicit player inventory is refused before admission", "你指定的是玩家自己的背包");
+                }
+                LlmToolResult receipt = null;
+                int replies = 0;
+                transport.Reply = exchange =>
+                {
+                    LlmToolCall call;
+                    switch (++replies)
+                    {
+                        case 1:
+                            Require(expectedRecovery == null || exchange.Messages.Last().Text.Contains(expectedRecovery),
+                                "next explicit player turn receives the first late arrival and confirmed stay");
+                            Require(exchange.Tools.Any(tool => tool.Name == "find_game") &&
+                                exchange.Tools.Any(tool => tool.Name == "interpret_player_request") &&
+                                !exchange.Tools.Any(tool => tool.Name == "start_local_task"), "initial exchange exposes only read and meaning tools");
+                            call = new LlmToolCall("native-find-phone", "find_game", "{}", new Dictionary<string, object>
+                            {
+                                ["kind"] = "tool", ["operation"] = "query_inventory",
+                                ["arguments"] = new Dictionary<string, object> { ["offset"] = slot }
+                            });
+                            return Task.FromResult(new LlmTurn("", NativeCompanionChatChecks.SemanticGrant(message, "return_to_spawn", "stand_by")
+                                .ToolCalls.Concat(new[] { call }).ToArray(), "{}"));
+                        case 2:
+                            Require(exchange.Tools.Any(tool => tool.Name == "start_local_task"), "the later exchange offers native submission");
+                            string row = exchange.Messages.Last().Results.Single(result => result.Id == "native-find-phone").Output.Split('\n')[0];
+                            Require(row.Contains("世界出生点") && row.Contains("source="), "original shellphone form was observed");
+                            call = PhoneCall(ItemID.ShellphoneSpawn);
+                            break;
+                        default:
+                            receipt = exchange.Messages.Last().Results.Single();
+                            return Task.FromResult(Acknowledge());
+                    }
+                    return Task.FromResult(new LlmTurn("", new[] { call }, "{}"));
+                };
+                SendChat(host, profile, message);
+                CompanionTaskSnapshot accepted = null;
+                NativeQuickItemChecks.Until(() =>
+                {
+                    Call(host, "PumpChat");
+                    accepted = TaskView();
+                    return !(bool)Get(View(), "IsRunning");
+                });
+                Require(accepted != null && accepted.TaskId != prior && accepted.State == "accepted",
+                    "the public tools admit this new commission: exchanges=" + replies + " receipt=" + receipt?.Output +
+                    " status=" + Get(View(), "Status"));
+                taskId = accepted.TaskId;
+                Require(accepted.StepCount == 2 && accepted.Attempts.Count == 0 &&
+                    GetOptional(Get(actor, "Supplies"), "Once") == null, "chat admission precedes native hand scheduling");
+                Console.WriteLine("PHONE accepted task=" + taskId.ToString("N") + " steps=2 handQueued=False");
                 for (int i = 0; i < 115; i++)
                 {
                     NativeQuickItemChecks.BeginWorldStep();
+                    Call(host, "PumpTask", actor);
                     Call(host, "Control", actor);
                     body.ItemCheck();
                 }
-                var request = NativeCompanionTeamChecks.ReadKind(peer.GetStream(), 73);
+                var stream = peer.GetStream();
+                var before = NativeCompanionTeamChecks.ReadKind(stream, 154);
+                var request = NativeCompanionTeamChecks.ReadKind(stream, 73);
+                var after = NativeCompanionTeamChecks.ReadKind(stream, 154);
                 Require(request.Length == 4 && request[3] == 3 && body.inventory[slot].type == ItemID.ShellphoneSpawn,
                     "the original current-mode phone requests only world spawn on the companion TCP connection");
-                return request;
+                // Retain the native frame at the server until the chat action
+                // has timed out locally. The real server then processes it.
+                for (int i = 0; i < 370; i++) NativeQuickItemChecks.BeginWorldStep();
+                Call(host, "Control", actor);
+                var pending = TaskView(taskId);
+                var nativeAttempt = pending.Attempts.Single(row => row.Operation == "return_to_spawn");
+                attemptId = nativeAttempt.AttemptId;
+                Require(receipt != null && !receipt.IsError && receipt.Output.Contains(taskId.ToString("N")) && replies == 3 &&
+                    nativeAttempt.Issued && nativeAttempt.State == "unconfirmed" &&
+                    pending.Attempts.All(row => row.Operation != "stand_by") &&
+                    (Guid)Get(actor, "TaskControlId") != taskId &&
+                    ((CompanionProfile)Get(actor, "Profile")).Behavior.Follow,
+                    "model admission finishes independently of the submitted native attempt awaiting its server: " + pending.Detail);
+                Console.WriteLine("PHONE late task=" + taskId.ToString("N") + " attempt=" + attemptId.ToString("N") +
+                    " state=" + nativeAttempt.State + " issued=True standby=False");
+                return new[] { before, request, after };
             }
-            finally { body.inventory[slot] = originalItem; }
+            finally
+            {
+                body.inventory[slot] = originalItem;
+                body.inventory[otherModeSlot] = originalOtherMode;
+            }
         }
 
         private static void VerifyShellphoneResponse(object host, object actor, Player[] primaryPlayers, Player body, Player human,
-            Player serverBody, TcpClient actorPeer, TcpClient humanPeer, TcpClient humanClient, byte[] request)
+            Player serverBody, TcpClient actorPeer, TcpClient humanPeer, TcpClient humanClient, byte[][] request,
+            bool activateClients = true)
         {
             int slot = body.whoAmI;
             var serverPlayers = Main.player;
@@ -309,14 +633,14 @@ namespace NativeWorldTextProbe
             foreach (var pair in new[] { Tuple.Create(slot, actorPeer), Tuple.Create(human.whoAmI, humanPeer) })
             {
                 var client = serverClients[pair.Item1];
-                client.Activate(new TcpSocket(pair.Item2));
+                if (activateClients) client.Activate(new TcpSocket(pair.Item2));
                 NetMessage.buffer[pair.Item1].broadcast = true;
                 for (int x = 0; x < client.TileSections.GetLength(0); x++)
                     for (int y = 0; y < client.TileSections.GetLength(1); y++)
                     { client.TileSections[x, y] = true; client.TileSectionsCheckTime[x, y] = Main.GameUpdateCount; }
             }
             serverBody.position = before;
-            Apply(request, slot);
+            foreach (byte[] frame in request) Apply(frame, slot);
             var destination = serverBody.position;
             Require(destination != before && serverBody.unacknowledgedTeleports == 1,
                 "actual server executes 73 on the socket owner and starts its original teleport acknowledgment");

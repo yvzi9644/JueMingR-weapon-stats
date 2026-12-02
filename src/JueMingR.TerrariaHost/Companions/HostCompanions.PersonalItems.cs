@@ -29,13 +29,19 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if(packet.Length<3)throw new System.IO.InvalidDataException("个人物品数据帧不完整。");
             int index=BitConverter.ToInt16(packet,1);if(index<0 || index>=Main.maxItems)throw new System.IO.InvalidDataException("个人物品槽位无效。");
-            WorldItem item;if(!actor.PersonalItems.TryGetValue(index,out item))actor.PersonalItems.Add(index,new WorldItem{whoAmI=index});
+            if (!actor.PersonalItems.TryGetValue(index, out var item))
+            {
+                item = new WorldItem { whoAmI = index };
+                actor.PersonalItems.Add(index, item);
+            }
+            bool birth = item.IsAir;
             using(CompanionHooks.EnterWithPersonalItems(actor))
             {
                 Buffer.BlockCopy(packet,0,decoder.readBuffer,0,packet.Length);decoder.ResetReader();var old=Decoding;Decoding=actor;
                 try{int type;decoder.GetData(0,packet.Length,out type);actor.PersonalItems[index]=Main.item[index];}
                 finally{Decoding=old;}
             }
+            if (birth && actor.PersonalItems.TryGetValue(index, out var decoded)) ObserveGuestWorldProductBirth(decoded, actor);
             PrunePersonalItems(actor);
         }
         private static void PrunePersonalItems(Actor actor)

@@ -1,3 +1,5 @@
+using Microsoft.Xna.Framework;
+
 namespace JueMingR.TerrariaHost.Companions
 {
     internal struct CompanionMobilityFrame
@@ -7,6 +9,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Jump, Drop, EmergencyHand, TemporaryGoal;
         internal CompanionMovementActivation Activation;
         internal float WorldX, WorldY;
+        internal Point? PylonSource;
         internal int ItemSlot, Sequence, MountTypePlusOne, DoorPass;
         internal CompanionDoorFamily DoorFamily;
         internal string Status;

@@ -238,7 +238,11 @@ namespace JueMingR.TerrariaHost.Companions
                 companionChanged |= !change.Owner;
                 backpackChanged |= !change.Owner && change.Area == CompanionInventoryArea.Inventory;
                 if (!change.Owner && change.Area == CompanionInventoryArea.Inventory)
+                {
                     FishingManualItemCommitted(actor, change.Slot, change.After);
+                    if (change.Slot < 50 && (change.Before?.fishingPole > 0 || change.After?.fishingPole > 0))
+                        actor.FishingLine.NextRodScan = 0;
+                }
                 if (!change.Owner && change.Area == CompanionInventoryArea.Armor)
                     InvalidateActorTileReach(actor.Body);
                 if (change.Owner && !change.OwnerTrash)
@@ -255,7 +259,7 @@ namespace JueMingR.TerrariaHost.Companions
                         catch (Exception) { failure = "装备已移动，原版成就通知未完成。"; }
                     }
                 }
-                if (Main.netMode == 1) QueueItemSync(change.Owner ? owner : actor.Body, change.Owner ? null : actor,
+                if (Main.netMode == 1 && (change.Owner || !actor.Closing)) QueueItemSync(change.Owner ? owner : actor.Body, change.Owner ? null : actor,
                     change.OwnerTrash ? PlayerItemSlotID.TrashItem : change.StoredLoadout >= 0 ?
                     StoredLoadoutNetworkSlot(change.Area, change.StoredLoadout, change.Slot) : NetworkSlot(change.Area, change.Slot));
             }

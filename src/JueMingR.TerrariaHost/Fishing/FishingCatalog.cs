@@ -61,10 +61,9 @@ namespace JueMingR.TerrariaHost.Fishing
         internal bool Keep(FishingOptions value,FishKey fish,Player p){return FishFilter.Keep(value,fish,Name(fish),Sonar(p),Crate(fish),Quest(fish));}
         internal void Clear(){if(player==null && bobber==null && !hasInputs)return;player=null;bobber=null;hasInputs=false;cached=FishingCandidates.Unknown("当前没有可用钓点。");}
 
-        internal FishKey[] Search(string query)
+        internal FishKey[] KnownProducts()
         {
-            if(string.IsNullOrWhiteSpace(query))return Array.Empty<FishKey>();
-            query=query.Trim();var rules=Rules();if(rules==null)return Array.Empty<FishKey>();
+            var rules=Rules();if (rules == null) return Array.Empty<FishKey>();
             ulong version=Version(rules);
             if(!ReferenceEquals(directoryOwner,Main.FishDropsDB) || directoryVersion!=version)
             {
@@ -72,9 +71,16 @@ namespace JueMingR.TerrariaHost.Fishing
                 foreach(int id in SearchNpcs)Add(FishKind.Npc,id);
                 directory=collected.ToArray();directoryOwner=Main.FishDropsDB;directoryVersion=version;CatalogBuilds++;
             }
+            return directory;
+        }
+
+        internal FishKey[] Search(string query)
+        {
+            if(string.IsNullOrWhiteSpace(query))return Array.Empty<FishKey>();
+            query=query.Trim();
             int idQuery;bool idOnly=query[0]=='#';bool numeric=int.TryParse(idOnly?query.Substring(1):query,NumberStyles.None,CultureInfo.InvariantCulture,out idQuery);
             var results=new List<FishKey>();
-            foreach(var fish in directory)
+            foreach(var fish in KnownProducts())
             {
                 if(numeric && fish.Id==idQuery){results.Add(fish);continue;}
                 if(idOnly)continue;

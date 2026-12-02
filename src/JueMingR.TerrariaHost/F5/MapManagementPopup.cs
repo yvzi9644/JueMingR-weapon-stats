@@ -63,8 +63,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         private bool SafeAction(Action action)
         {
-            TextInput.FinishComposition(false); if (TextInput.HasComposition) return false;
-            return host.Workspace.Request(() => { TextInput.Release(false); dirty = true; action?.Invoke(); });
+            return TextInput.Submit(() => host.Workspace.Request(() => { TextInput.Release(false); dirty = true; action?.Invoke(); }));
         }
         internal void CheckSession() { if (session != host.Session) { Suspend(); session = host.Session; page = 0; } }
         internal bool ContainsPointer(float x, float y) { return Visible && Panel.Contains(x, y); }

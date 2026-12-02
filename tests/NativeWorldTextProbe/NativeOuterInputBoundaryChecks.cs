@@ -109,6 +109,7 @@ internal static partial class NativeOuterInputBoundaryChecks
             InventoryMenuClose();
             RejectedCompanionOpen();
             CaptureAndText(patch,host);
+            NotesInputLifecycle(patch,host);
             UseGestureClaim();
         }
         finally{patch.UnpatchAll(patch.Id);worker.GetField("hookCommitted",F).SetValue(null,0);worker.GetField("postfixContext",F).SetValue(null,null);}

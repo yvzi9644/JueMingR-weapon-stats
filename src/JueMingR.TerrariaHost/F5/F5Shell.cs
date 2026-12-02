@@ -244,6 +244,7 @@ namespace JueMingR.TerrariaHost.F5
         internal Tools.MiningPanel MiningUi {get;private set;}
         internal MiscAutomationPanel MiscUi {get;private set;}
         private Companions.HostCompanions companions;
+        private readonly bool showCompanionAiPages;
         internal CompanionWindow CompanionUi {get;private set;}
         internal Companions.HostCompanions Companions
         {
@@ -251,7 +252,7 @@ namespace JueMingR.TerrariaHost.F5
             set
             {
                 CompanionUi?.Close();companions=value;
-                CompanionUi=value==null?null:new CompanionWindow(value,inputState,State.Layout.DynamicTextSize) { CreationShell=this };
+                CompanionUi=value==null?null:new CompanionWindow(value,inputState,State.Layout.DynamicTextSize,showCompanionAiPages) { CreationShell=this };
                 if (CompanionUi != null && hotkeys?.CompanionSettings != null)
                 {
                     CompanionUi.HotkeyClicked = OpenCompanionHotkey;
@@ -408,10 +409,11 @@ namespace JueMingR.TerrariaHost.F5
 
         internal F5Shell(Phase0TBiomeRuntime biome, HostPreferences preferences, HostNotes hostNotes)
             : this(biome, preferences, hostNotes, null) { }
-        internal F5Shell(Phase0TBiomeRuntime biome, HostPreferences preferences, HostNotes hostNotes, HostItems hostItems, Input.HostInputState inputState = null, HostHotkeys hotkeys = null, HostEntityLabels labels = null, WorldTargets.HostWorldTargets worldTargets = null, WorldObjectText.HostWorldObjectText worldObjects = null, Information.HostInformation information = null, Guidance.HostGuidance guidance = null, IDeathControls deaths = null, IMapControls maps = null, IFootprintControls footprints = null, IAnnouncementControls announcements = null, HiddenFeatureAccess hiddenAccess = null, Func<long> hiddenMilliseconds = null)
+        internal F5Shell(Phase0TBiomeRuntime biome, HostPreferences preferences, HostNotes hostNotes, HostItems hostItems, Input.HostInputState inputState = null, HostHotkeys hotkeys = null, HostEntityLabels labels = null, WorldTargets.HostWorldTargets worldTargets = null, WorldObjectText.HostWorldObjectText worldObjects = null, Information.HostInformation information = null, Guidance.HostGuidance guidance = null, IDeathControls deaths = null, IMapControls maps = null, IFootprintControls footprints = null, IAnnouncementControls announcements = null, HiddenFeatureAccess hiddenAccess = null, Func<long> hiddenMilliseconds = null, bool showCompanionAiPages = true)
         { this.biome = biome; this.preferences = preferences; this.hostItems = hostItems; notes = new NotesPresentation(hostNotes.Workspace); notes.Attach(State);
             this.inputState = inputState ?? new Input.HostInputState();
             this.hiddenAccess = hiddenAccess;
+            this.showCompanionAiPages = showCompanionAiPages;
             State.Layout.About.AttachHidden(hiddenAccess);
             State.TitleGestureCancelled = State.Layout.About.CancelGesture;
             if (hiddenMilliseconds != null) State.TitleMilliseconds = hiddenMilliseconds;

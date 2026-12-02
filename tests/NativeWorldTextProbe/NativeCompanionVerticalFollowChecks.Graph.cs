@@ -19,6 +19,77 @@ namespace NativeWorldTextProbe
         private static Type NavigationType(Assembly assembly, string name) =>
             assembly.GetType("JueMingR.TerrariaHost.Companions." + name, true);
 
+        private static void AcceptanceFollowsGoalKind(object host, object profiles, Player human)
+        {
+            Main.tile = new Tile[Width, Height];
+            for (int y = 0; y < Height; y++)
+                for (int x = 0; x < Width; x++) Main.tile[x, y] = new Tile();
+            PlaceFixtureStrip(48, 90, 80, TileID.Stone);
+            var assembly = host.GetType().Assembly;
+            var world = Make(NavigationType(assembly, "NavigationWorld"));
+            var traversal = Make(NavigationType(assembly, "NavigationTraversal"), world);
+            var caps = Make(NavigationType(assembly, "NavigationCapabilities"), 20, 42, 1, 80f, 112f,
+                0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
+            Call(traversal, "Begin", caps, Make(NavigationType(assembly, "NavigationBudget"), 1800, 72, 72), null);
+            var target = new Vector2(RoomX(72), 80 * 16);
+            var feet = target - new Vector2(25f, 0f);
+            var stance = Call(traversal, "Anchor", feet, true, true);
+            var goal = Call(traversal, "Anchor", target, true, false);
+            var goalKind = NavigationType(assembly, "NavigationGoalKind");
+            var acceptanceType = NavigationType(assembly, "NavigationAcceptance");
+            var follow = Make(acceptanceType, Enum.Parse(goalKind, "Follow"), 34f, 10f);
+            var fixedStand = Make(acceptanceType, Enum.Parse(goalKind, "FixedStand"), 20f, 10f);
+            Require((bool)Call(traversal, "GoalEndpoint", stance, goal, target, follow) &&
+                !(bool)Call(traversal, "GoalEndpoint", stance, goal, target, fixedStand) &&
+                !(bool)Call(fixedStand, "ObservesArrival", feet, target, Vector2.Zero, true) &&
+                (bool)Call(fixedStand, "ObservesArrival", target, target, Vector2.Zero, true),
+                "the 20px original body has an explicit fixed reception, even where the same contact can satisfy Follow");
+        }
+
+        private static void RetainRealOpenAcrossPages(object host, object profiles, Player human)
+        {
+            Main.tile = new Tile[Width, Height];
+            for (int y = 0; y < Height; y++)
+                for (int x = 0; x < Width; x++) Main.tile[x, y] = new Tile();
+            PlaceFixtureStrip(48, 85, 82, TileID.Stone);
+            PlaceFixtureStrip(48, 85, 77, TileID.Stone);
+            PlaceFixtureStrip(41, 85, 97, TileID.Stone);
+            for (int y = 78; y <= 97; y++) PlaceFixtureTile(85, y, TileID.Stone);
+            var assembly = host.GetType().Assembly;
+            var pageLimit = NavigationType(assembly, "NavigationQuery").GetField("NodePageOverride", ReflectionMembers);
+            if (pageLimit == null) return; // An explicit historical comparison has no page seam.
+            var budgetType = NavigationType(assembly, "NavigationBudget");
+            object Budget(int expansions) => Make(budgetType, 420, expansions, expansions);
+            var world = Make(NavigationType(assembly, "NavigationWorld"));
+            var route = Make(NavigationType(assembly, "NavigationRoute"), world);
+            var caps = Make(NavigationType(assembly, "NavigationCapabilities"), 20, 42, 1, 80f, 112f,
+                0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
+            var start = new Vector2(RoomX(78), 82 * 16);
+            var goal = new Vector2(RoomX(82), 97 * 16);
+            var transition = NavigationType(assembly, "NavigationTransition");
+            var selected = new object[] { start, Activator.CreateInstance(transition) };
+            int pageCount = 0, slice;
+            pageLimit.SetValue(null, 3);
+            try
+            {
+                for (slice = 0; slice < 450; slice++)
+                {
+                    var budget = Budget(28);
+                    Call(route, "Advance", start, goal, caps, budget);
+                    Require((int)Get(budget, "Tiles") <= 420 && (int)Get(budget, "Expansions") <= 28,
+                        "contact and path work respect the native route allowance");
+                    var query = GetOptional(route, "query");
+                    if (query != null) pageCount = Math.Max(pageCount, (int)Get(query, "CompletedNodePages"));
+                    if ((bool)Call(route, "TrySelect", selected)) break;
+                }
+            }
+            finally { pageLimit.SetValue(null, 0); }
+            int generation = (int)Get(route, "Generation");
+            Console.WriteLine($"R2 N-F realOpenPages={pageCount} generation={generation} slice={slice} head={Get(selected[1], "To")}");
+            Require(pageCount >= 2 && generation == 1 && slice < 450 && ((Vector2)Get(selected[1], "To")).X < start.X,
+                "the actual search crosses multiple capped pages without reopening its root and publishes retreat toward the only outlet");
+        }
+
         private static void RouteGraphContracts(object host, object profiles, Player human)
         {
             Main.tile = new Tile[Width, Height];
@@ -66,8 +137,10 @@ namespace NativeWorldTextProbe
             object caps = Make(NavigationType(assembly, "NavigationCapabilities"), 20, 42, 1, 80f, 112f,
                 0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
             Vector2 start = new Vector2(RoomX(52), 80 * 16);
-            Vector2 target = new Vector2(RoomX(72), 80 * 16);
+            Vector2 target = new Vector2(RoomX(72) + 4, 80 * 16);
             Vector2 initialTarget = new Vector2(RoomX(83), 80 * 16);
+            Require(!Collision.SolidCollision(target - new Vector2(10, 42), 20, 42),
+                "the exact retarget is clear of the neighboring half block");
             var tiny = NewBudget(4, 1);
             Call(route, "Advance", start, initialTarget, caps, tiny);
             Require(Get(route, "Status").ToString() == "PendingBudget", "an incomplete tiny slice remains pending");
@@ -83,7 +156,7 @@ namespace NativeWorldTextProbe
             }
             Require(offer != null && (int)Get(route, "Generation") > generation &&
                 ((Vector2)Get(offer, "To")).X > start.X,
-                "the same retained terrain answers a new goal through real intermediate edges after an earlier query");
+                $"the same retained terrain answers a new goal through real intermediate edges after an earlier query (gen={generation}->{Get(route, "Generation")}, offer={offer != null}, status={Get(route, "Status")}, goal={GetOptional(route, "QueryGoal")})");
             Call(route, "MarkIssued", offer);
             Vector2 outside = new Vector2(RoomX(48), 80 * 16);
             object reversed = null;
@@ -107,9 +180,96 @@ namespace NativeWorldTextProbe
                 "a rejected platform action does not block descent from a different entry");
             VerifyLateMovementReceipt(assembly, offer, start);
             ReopenKnownPassage(assembly, world, caps, transitionType);
+            LateSectionAfterEviction(assembly, caps, transitionType);
             EnumerateJumpLandings(assembly, caps, transitionType);
             CumulativeDropLife(assembly, transitionType, actionType);
             Console.WriteLine($"NAV GRAPH independentChunks=True generation={generation}->{Get(route, "Generation")} status={Get(route, "Status")} next={Get(offer, "Kind")}");
+        }
+
+        private static void LateSectionAfterEviction(Assembly assembly, object caps, Type transitionType)
+        {
+            Tile[,] tiles = Main.tile;
+            int width = Main.maxTilesX, height = Main.maxTilesY, mode = Main.netMode;
+            var sections = Main.sectionManager;
+            var map = Main.Map;
+            float right = Main.rightWorld, bottom = Main.bottomWorld;
+            try
+            {
+                Main.maxTilesX = 400;
+                Main.maxTilesY = 300;
+                Main.tile = new Tile[400, 300];
+                Main.Map = new Terraria.Map.WorldMap(400, 300);
+                Main.rightWorld = 400 * 16;
+                Main.bottomWorld = 300 * 16;
+                for (int x = 0; x < 400; x++)
+                    for (int y = 0; y < 300; y++)
+                        Main.tile[x, y] = new Tile();
+                const int upper = 80, lower = 94, column = 195;
+                // Install the source geometry before the guest acknowledges
+                // any section. The section manager owns its later visibility.
+                void Stone(int x, int y)
+                {
+                    Main.tile[x, y].active(true);
+                    Main.tile[x, y].type = TileID.Stone;
+                }
+                for (int x = 188; x <= 202; x++) Stone(x, upper);
+                for (int x = 188; x <= 220; x++) Stone(x, lower);
+                for (int y = 42; y <= lower; y++) Stone(188, y);
+                Main.netMode = 1;
+                Main.sectionManager = new WorldSections(2, 2);
+                Main.sectionManager.SetSectionLoaded(0, 0);
+                var start = new Vector2(RoomX(column), upper * 16);
+                var goal = new Vector2(RoomX(column), lower * 16);
+                var world = Make(NavigationType(assembly, "NavigationWorld"));
+                var route = Make(NavigationType(assembly, "NavigationRoute"), world);
+                Type budgetType = NavigationType(assembly, "NavigationBudget");
+                object Budget(int tileAllowance = 320) => Make(budgetType, tileAllowance, 32, 8);
+                for (int slice = 0; slice < 230 && GetOptional(route, "waitingReads") == null; slice++)
+                    Call(route, "Advance", start, goal, caps, Budget());
+                object recordedWait = Get(route, "waitingReads");
+                var frontier = (Point)Get(recordedWait, "UnknownCell");
+                Require(Get(route, "Status").ToString() == "AwaitingWorldData" && frontier.X >= 200 &&
+                    !Main.sectionManager.TileLoaded(frontier.X, frontier.Y),
+                    "the production query retains the unloaded section at the far outlet while both endpoints stay in known terrain");
+                int generation = (int)Get(route, "Generation");
+                for (int i = 0; i < 240; i++)
+                    Call(world, "Discover", new Point(i % 28 * 8, 144 + i / 28 * 8), Budget(1));
+                var lookup = new[] { (object)frontier, Point.Zero, 0 };
+                Require(!(bool)Call(world, "TryVersion", lookup),
+                    "another body-sized workload evicts the waiting query's cached frontier");
+                for (int slice = 0; slice < 5; slice++) Call(route, "Advance", start, goal, caps, Budget());
+                Require((int)Get(route, "Generation") == generation && GetOptional(route, "waitingReads") == recordedWait,
+                    "cache churn by itself leaves the original same-pose waiting query parked");
+                Main.sectionManager.SetSectionLoaded(Netplay.GetSectionX(frontier.X), Netplay.GetSectionY(frontier.Y));
+                var evictedProbe = new[] { (object)frontier, Budget(1), false };
+                Require((bool)Call(world, "TryVerify", evictedProbe) && !(bool)evictedProbe[2] &&
+                    !(bool)Call(world, "TryVersion", lookup),
+                    "a verifier restricted to cached geometry still sees no edit after the original section ack");
+                bool resumed = false;
+                for (int slice = 0; slice < 230 && !resumed; slice++)
+                {
+                    Call(route, "Advance", start, goal, caps, Budget());
+                    var candidate = new[] { (object)start, Activator.CreateInstance(transitionType) };
+                    if (!(bool)Call(route, "TrySelect", candidate)) continue;
+                    var routeEdges = (IList)Get(route, "corridor");
+                    foreach (var edge in routeEdges)
+                        resumed |= Get(edge, "Kind").ToString() == "Drop" && ((Vector2)Get(edge, "To")).Y >= lower * 16 - 2;
+                }
+                Require(resumed && (int)Get(route, "Generation") > generation,
+                    "original section acknowledgement wakes the same query and publishes the physical descent beyond the former seam");
+                Console.WriteLine($"NAV GRAPH late section frontier={frontier} generation={generation}->{Get(route, "Generation")} turn-to-descent={resumed}");
+            }
+            finally
+            {
+                Main.tile = tiles;
+                Main.maxTilesX = width;
+                Main.maxTilesY = height;
+                Main.netMode = mode;
+                Main.sectionManager = sections;
+                Main.Map = map;
+                Main.rightWorld = right;
+                Main.bottomWorld = bottom;
+            }
         }
 
         private static void EnumerateJumpLandings(Assembly assembly, object caps, Type transitionType)
@@ -141,7 +301,7 @@ namespace NativeWorldTextProbe
             var goal = (Vector2)Get(low, "To");
             // Bind the same body capabilities the ordinary rejection key records.
             Call(route, "Advance", start, goal, caps, Make(budget, 1, 0, 0));
-            Call(route, "Defer", high, false);
+            Call(route, "Defer", high, false, null);
             Require(!(bool)Call(route, "HasRejectedLaunchNearby", start), "temporary unavailability is not a geometric launch failure");
             var highFeet = (Vector2)Get(high, "To");
             var contact = new Player { width = 20, height = 42, gravDir = 1, Bottom = highFeet };

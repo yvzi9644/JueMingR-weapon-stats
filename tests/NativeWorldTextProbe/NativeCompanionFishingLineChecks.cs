@@ -47,7 +47,9 @@ namespace NativeWorldTextProbe
             return false;
         }
 
-        internal static void Run(object context)
+        internal static void Run(object context) => Run(context, false);
+
+        internal static void Run(object context, bool siteOnly)
         {
             NativeFishingChecks.InitializeNativeEnvironment();
             Terraria.UI.ItemSorting.SetupWhiteLists();
@@ -105,6 +107,19 @@ namespace NativeWorldTextProbe
                 var b = Create(host, context, "钓鱼原生乙", new FishingOptions());
                 var first = (Player)Call(host, "GetBody", a.Id);
                 var second = (Player)Call(host, "GetBody", b.Id);
+                string worldComparison = Environment.GetEnvironmentVariable("JUEMINGR_R6_WORLD_CASE");
+                if (worldComparison != null)
+                {
+                    Require(Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_SITE_COMPARISON") != null &&
+                        Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") == null,
+                        "the isolated diagnostic cannot qualify the formal whole task scope");
+                    if (worldComparison == "chest-death")
+                        NativeCompanionResourceTaskChecks.Run(host, human, first, () => Step(context, input, first, second), chestRevival: true);
+                    else
+                        NativeCompanionWorldRepairChecks.Run(context, host, human, first, second,
+                            () => Step(context, input, first, second), worldComparison);
+                    return;
+                }
                 first.Bottom = second.Bottom = human.Bottom;
                 first.velocity = second.velocity = Vector2.Zero;
                 int humanSlot = human.whoAmI;
@@ -208,6 +223,24 @@ namespace NativeWorldTextProbe
                     ReferenceEquals(first.armor[4], oldWear), "ordinary stop retires the native bobber and restores exact borrowed references");
                 Console.WriteLine("PASS AI fishing: two real wet casts, pause, one native pull/bait debit/fish, chest source, recast, separate quests, sonar and exact loadout return.");
                 NativeCompanionFishingOpeningChecks.Run(context, host, input, first, second, a, b);
+                if (siteOnly)
+                {
+                    NativeCompanionFieldSiteChecks.Run(context, host, human, first, second,
+                        () => Step(context, input, first, second), fieldChat: false);
+                    return;
+                }
+                NativeCompanionTasksChecks.Run(context, host, input, human, first, second, () => Step(context, input, first, second));
+                NativeCompanionDukeTaskChecks.Run(host, human, first, () => Step(context,input,first,second));
+                NativeCompanionGoalChecks.Run(host, a, first, () => Step(context, input, first, second));
+                NativeCompanionChatChecks.Run(host, human, first, a, () => Step(context, input, first, second));
+                NativeCompanionChatBudgetChecks.Run(host, first, a, () => Step(context, input, first, second));
+                NativeCompanionWorldMemoryRuntimeChecks.Run(host,human,first,a,() => Step(context,input,first,second));
+                NativeCompanionCommandSemanticsChecks.Run(host,human,first,a,() => Step(context,input,first,second));
+                NativeCompanionFieldSiteChecks.Run(context, host, human, first, second, () => Step(context, input, first, second));
+                NativeCompanionWorldRepairChecks.Run(context, host, human, first, second, () => Step(context, input, first, second));
+                // Real death changes native body controls. Keep that scenario after the other original first-body checks.
+                NativeCompanionGoalChecks.Run(host, a, first, () => Step(context, input, first, second), revivalOnly: true);
+                NativeCompanionResourceTaskChecks.Run(host, human, first, () => Step(context, input, first, second), chestRevival: true);
             }
             finally
             {
@@ -544,10 +577,13 @@ namespace NativeWorldTextProbe
             UpdateActorsAndProjectiles(first, second);
         }
 
+        internal static Action BeforeProjectileUpdates;
+
         internal static void UpdateActorsAndProjectiles(Player first, Player second = null)
         {
             first.Update(first.whoAmI);
             second?.Update(second.whoAmI);
+            BeforeProjectileUpdates?.Invoke();
             int previous = Main.ProjectileUpdateLoopIndex;
             try
             {

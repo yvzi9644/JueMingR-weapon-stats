@@ -12,10 +12,12 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly Item weapon;
         private readonly Projectile sample;
         private readonly AttackMotion motion;
+        private readonly AttackAmmoSnapshot flame;
         internal bool KnownFamily => sample != null;
         internal bool SameShot(CompanionShotGeometry other)
         {
-            return ReferenceEquals(weapon, other.weapon) && ReferenceEquals(sample, other.sample) && motion.Speed == other.motion.Speed;
+            return ReferenceEquals(weapon, other.weapon) && ReferenceEquals(sample, other.sample) &&
+                motion.Speed == other.motion.Speed && (flame?.Speed ?? 0) == (other.flame?.Speed ?? 0);
         }
 
         internal CompanionShotGeometry(Player body, Item weapon)
@@ -23,6 +25,14 @@ namespace JueMingR.TerrariaHost.Companions
             this.weapon = weapon;
             sample = null;
             motion = default;
+            flame = null;
+            if (weapon != null && HostFlameAttack.Handles(weapon.shoot))
+            {
+                flame = AttackAmmoSnapshot.Capture(body, weapon);
+                if (flame != null && HostFlameAttack.Handles(flame.Projectile))
+                    sample = ContentSamples.ProjectilesByType[flame.Projectile];
+                return;
+            }
             if (weapon == null || weapon.channel || ItemID.Sets.gunProj[weapon.type] ||
                 weapon.useAmmo != AmmoID.Arrow && weapon.useAmmo != AmmoID.Bullet ||
                 HostSkyAttack.Handles(weapon.type) || HostNativeArrowBirthAttack.Weapon(weapon.type) ||
@@ -47,9 +57,10 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var targetPosition = target.position + target.netOffset;
             var hitbox = new Rectangle((int)targetPosition.X, (int)targetPosition.Y, target.width, target.height);
-            var center = new Vector2(hitbox.Center.X, hitbox.Center.Y);
             point = target.Center + target.netOffset;
             Vector2 origin = HostAttackModels.LaunchOrigin(body, weapon) + displacement;
+            if (flame != null) return HostFlameAttack.DirectOpening(body, flame, origin, hitbox, terrain);
+            var center = new Vector2(hitbox.Center.X, hitbox.Center.Y);
             float flight = Vector2.Distance(origin, point) / motion.Speed;
             float falling = Math.Max(0, flight - motion.GravityStart + 1);
             // Seed the common ballistic correction. The real candidate

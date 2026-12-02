@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using JueMingR.Features.Text;
 using JueMingR.Features.Notes;
+using JueMingR.TerrariaHost.F5;
 using JueMingR.TerrariaHost.Notes;
 using Microsoft.Xna.Framework.Input;
 using ReLogic.OS;
@@ -22,6 +23,10 @@ namespace JueMingR.TerrariaHost.Input
         private TextEditBuffer bound;
         private TextEditBuffer prepared;
         private bool leased, priorBlock, previousComposition, enterTail, escapeTail, keyboardTail;
+        private bool chatEnterTaken;
+        private bool sampleAllowsEditing;
+        private int leaseVersion, suspendedLease;
+        private HostInputState editInput;
         private int repeatTicks;
         private Keys pendingNavigation;
         private long navigationRevision;
@@ -40,6 +45,10 @@ namespace JueMingR.TerrariaHost.Input
         // The native token is cleared by outer Updates that may skip input but
         // still Draw. Presentation may retain only this exact editor's lease.
         internal bool HasCurrentEditorLease { get { return leased && bound != null && ReferenceEquals(bound, workspace.Editor); } }
+        // A skipped input phase may leave a valid visual edit with a null native
+        // token. Only the input phase may claim that token or consume characters.
+        internal bool CanPresentEditor(HostInputState input, TextEditBuffer editor) =>
+            ReferenceEquals(editor, bound) && HasCurrentEditorLease && input.CanPrepareText && !OtherTextOwner;
         internal bool OwnsTextToken { get { return ReferenceEquals(Main.CurrentInputTextTakerOverride, owner); } }
         internal bool HasComposition { get { return leased && (Composition.Length != 0 || ime.Candidates || pendingHighSurrogate != 0); } }
         internal bool OtherTextOwner
@@ -49,22 +58,35 @@ namespace JueMingR.TerrariaHost.Input
         }
         internal void BeforeSample(bool active)
         {
-            if (active && workspace.Editor != null && !OtherTextOwner)
-            {
-                if (leased && !ReferenceEquals(bound, workspace.Editor))
-                {
-                    // Normal field switching can retain the outer input lease, but
-                    // pending code units/navigation belong to the old editor identity.
-                    pendingHighSurrogate = (char)0; pendingNavigation = Keys.None;
-                }
-                // Activation happens here, before this frame's mapping/zoom/UI keys.
-                // A double click merely arms the editor in the preceding postfix.
-                if (!leased) { priorBlock = Main.blockInput; leased = true; if (prepared != workspace.Editor) Main.clrInput(); }
-                bound = workspace.Editor; Main.CurrentInputTextTakerOverride = owner;
-                Main.blockInput = true; PlayerInput.WritingText = true; ime.Toggle(true);
-            }
-            else Release(false);
+            sampleAllowsEditing = active;
+            if (!active || !TryClaimEditor()) Release(false);
             if (keyboardTail && !OtherTextOwner) PlayerInput.WritingText = true;
+        }
+        internal void ActivateEditor(HostInputState input)
+        {
+            if (!input.CanUseInput || OtherTextOwner) return;
+            // The control has accepted its pointer edge. Clear stale characters
+            // before enabling IME so the next event can belong to this editor.
+            editInput = input;
+            sampleAllowsEditing = true;
+            PrepareEditor();
+            if (!HasCurrentEditorLease || !OwnsTextToken) TryClaimEditor();
+        }
+        private bool TryClaimEditor()
+        {
+            var editor = workspace.Editor;
+            if (editor == null || OtherTextOwner) return false;
+            if (leased && !ReferenceEquals(bound, editor))
+            {
+                // Normal field switching can retain the outer input lease, but
+                // pending code units/navigation belong to the old editor identity.
+                pendingHighSurrogate = (char)0; pendingNavigation = Keys.None;
+            }
+            if (!leased) { priorBlock = Main.blockInput; leased = true; if (prepared != editor) Main.clrInput(); }
+            if (!ReferenceEquals(bound, editor)) unchecked { leaseVersion++; }
+            bound = editor; Main.CurrentInputTextTakerOverride = owner;
+            Main.blockInput = true; PlayerInput.WritingText = true; ime.Toggle(true);
+            return true;
         }
         internal void PrepareEditor()
         {
@@ -88,13 +110,19 @@ namespace JueMingR.TerrariaHost.Input
         { ProcessSample(active, layout, physicalSample, focused, null); }
         internal void AfterSampleForImportName(bool active, KeyboardState physicalSample, bool focused, HostInputState input)
         { ProcessSample(active, null, physicalSample, focused, input); }
-        private void ProcessSample(bool active, NotesTextLayout layout, KeyboardState physicalSample, bool focused, HostInputState importNameInput)
+        internal void AfterSampleForCompanion(bool active, ChatDraftLayout layout, KeyboardState physicalSample, bool focused,
+            HostInputState input, bool sendOnEnter)
+        { ProcessSample(active, null, physicalSample, focused, input, sendOnEnter, layout); }
+        private void ProcessSample(bool active, NotesTextLayout layout, KeyboardState physicalSample, bool focused,
+            HostInputState textCommandInput, bool sendOnEnter = false, ChatDraftLayout chatLayout = null)
         {
             sample = physicalSample;
+            sampleAllowsEditing = active && focused;
             if (!focused) { Release(false); return; }
             if (!active || OtherTextOwner || !ReferenceEquals(bound, workspace.Editor)) Release(false);
             if (leased)
             {
+                int version = leaseVersion;
                 Main.CurrentInputTextTakerOverride = owner; Main.blockInput = true; PlayerInput.WritingText = true;
                 Composition = ime.Composition ?? "";
                 bool composing = Composition.Length != 0 || ime.Candidates;
@@ -103,23 +131,28 @@ namespace JueMingR.TerrariaHost.Input
                 if (imePriority && sample.IsKeyDown(Keys.Escape)) escapeTail = true;
                 if (sample.IsKeyUp(Keys.Enter)) enterTail = false;
                 if (sample.IsKeyUp(Keys.Escape)) escapeTail = false;
-                ProcessText(imePriority || enterTail, imePriority || escapeTail, importNameInput);
-                if (HasComposition) workspace.PreserveUncommittedInput(bound);
-                if (workspace.Editor != null && !imePriority) ProcessKeys(layout);
-                if (leased && workspace.Editor != null) PlayerInput.WritingText = true;
-                previousComposition = composing;
+                ProcessText(imePriority || enterTail, imePriority || escapeTail, textCommandInput, sendOnEnter);
+                if (HasCurrentEditorLease && leaseVersion == version)
+                {
+                    if (HasComposition) workspace.PreserveUncommittedInput(bound);
+                    if (!imePriority) ProcessKeys(layout, chatLayout);
+                    PlayerInput.WritingText = true;
+                    previousComposition = composing;
+                }
                 // Raw shortcuts earlier in the next Update consume this cached state.
                 // Never restore consumed keys after Update and replay them there.
-                Main.keyState = default(KeyboardState); keyboardTail = importNameInput == null && HostKeyboardActions.HasHeldOperationKey(sample);
+                Main.keyState = default(KeyboardState); keyboardTail = textCommandInput == null && HostKeyboardActions.HasHeldOperationKey(sample);
             }
             else if (keyboardTail && !OtherTextOwner)
             {
                 keyboardTail = HostKeyboardActions.HasHeldOperationKey(sample);
                 Main.keyState = default(KeyboardState);
             }
+            if (!leased && sample.IsKeyDown(Keys.Enter)) chatEnterTaken = true;
+            if (sample.IsKeyUp(Keys.Enter)) chatEnterTaken = false;
             previous = sample;
         }
-        private void ProcessText(bool suppressEnter, bool suppressEscape, HostInputState importNameInput)
+        private void ProcessText(bool suppressEnter, bool suppressEscape, HostInputState textCommandInput, bool sendOnEnter)
         {
             committed.Clear(); bool enter = false, escape = false;
             int count = Math.Min(Main.keyCount, Math.Min(Main.keyInt.Length, Main.keyString.Length));
@@ -138,16 +171,27 @@ namespace JueMingR.TerrariaHost.Input
             // A queued IME confirmation/cancel stays with the same text owner.
             if (escape)
             {
-                importNameInput?.ConsumeImportNameKey(Keys.Escape);
+                textCommandInput?.ConsumeTextCommandKey(Keys.Escape);
                 if (!suppressEscape) { Release(true); workspace.CancelEdit(); return; }
             }
             if (!enter) return;
-            importNameInput?.ConsumeImportNameKey(Keys.Enter);
+            textCommandInput?.ConsumeTextCommandKey(Keys.Enter);
+            // A held Enter may queue repeated characters, including after an
+            // IME confirmation. Admit at most one command until physical release.
+            if (sendOnEnter)
+            {
+                bool taken = chatEnterTaken;
+                chatEnterTaken = true;
+                if (suppressEnter || taken || previous.IsKeyDown(Keys.Enter) && !sample.IsKeyDown(Keys.Enter)) return;
+                if (sample.IsKeyDown(Keys.LeftShift) || sample.IsKeyDown(Keys.RightShift)) bound.Insert("\n");
+                else if (!HasComposition) workspace.RequestFinish();
+                return;
+            }
             if (suppressEnter) return;
-            if (bound.SingleLine) { FinishComposition(false); if (!HasComposition) workspace.RequestFinish(); }
+            if (bound.SingleLine) Submit(workspace.RequestFinish);
             else bound.Insert("\n");
         }
-        private void ProcessKeys(NotesTextLayout layout)
+        private void ProcessKeys(NotesTextLayout layout, ChatDraftLayout chatLayout)
         {
             TextEditBuffer editor = workspace.Editor; if (editor == null) return;
             bool control = sample.IsKeyDown(Keys.LeftControl) || sample.IsKeyDown(Keys.RightControl);
@@ -180,7 +224,7 @@ namespace JueMingR.TerrariaHost.Input
             { pendingNavigation = navigation; navigationRevision = editor.Revision; navigationCaret = editor.Caret; navigationSelection = editor.CaretRevision; navigationExtend = shift; }
             // Notes titles are single-line documents but may wrap visually;
             // only the map's unwrapped field has no Notes layout to navigate.
-            if (editor.SingleLine && layout == null && navigation != Keys.None)
+            if (editor.SingleLine && layout == null && chatLayout == null && navigation != Keys.None)
             {
                 if (navigation == Keys.Home) editor.MoveTo(0, shift);
                 else if (navigation == Keys.End) editor.MoveTo(editor.Text.Length, shift);
@@ -188,18 +232,52 @@ namespace JueMingR.TerrariaHost.Input
             }
             if (pendingNavigation == Keys.None) return;
             if (editor.Revision != navigationRevision || editor.Caret != navigationCaret || editor.CaretRevision != navigationSelection) { pendingNavigation = Keys.None; return; }
+            if (chatLayout != null)
+            {
+                if (!ReferenceEquals(chatLayout.Text, editor.Text)) return;
+                chatLayout.Navigate(editor, pendingNavigation, navigationExtend);
+                pendingNavigation = Keys.None;
+                return;
+            }
             if (layout == null || !ReferenceEquals(layout.Text, editor.Text) || !layout.CanLocate(editor.Caret)) return;
             int target = pendingNavigation == Keys.Up ? layout.Vertical(editor.Caret, -1) : pendingNavigation == Keys.Down ? layout.Vertical(editor.Caret, 1) :
                 pendingNavigation == Keys.Home ? layout.LineHome(editor.Caret) : layout.LineEnd(editor.Caret);
             if (target >= 0) { editor.MoveTo(target, navigationExtend); pendingNavigation = Keys.None; }
         }
         private bool Pressed(Keys key) { return sample.IsKeyDown(key) && previous.IsKeyUp(key); }
-        internal void FinishComposition(bool cancel)
+        internal bool Submit(Func<bool> submit, bool allowUnfinishedComposition = false)
         {
-            if (!leased || OtherTextOwner) return;
+            if (workspace.Editor == null) return submit();
+            if (OtherTextOwner) return false;
+            if (!HasCurrentEditorLease) return submit();
+            int version = leaseVersion;
+            if (suspendedLease == version) return submit();
+            suspendedLease = version;
+            try
+            {
+                FinishComposition(false);
+                return HasCurrentEditorLease && leaseVersion == version && !OtherTextOwner &&
+                    (allowUnfinishedComposition || !HasComposition) && submit();
+            }
+            finally
+            {
+                if (suspendedLease == version) suspendedLease = 0;
+                // Saving may reject, retain the draft for a receipt, or close
+                // or replace it synchronously. Only the surviving lease resumes.
+                if (HasCurrentEditorLease && leaseVersion == version && sampleAllowsEditing &&
+                    (editInput == null || editInput.CanPrepareText) && !OtherTextOwner)
+                    TryClaimEditor();
+            }
+        }
+
+        private void FinishComposition(bool cancel)
+        {
+            var editor = bound;
+            int version = leaseVersion;
             // Keep the old draft bound while Terraria finalizes IME. Synchronous
             // completion characters belong to it, before a save snapshot is frozen.
             PlayerInput.WritingText = false; ime.Toggle(false);
+            if (!leased || leaseVersion != version || !ReferenceEquals(editor, bound) || OtherTextOwner) return;
             if (!cancel) DrainFinalText();
             Main.clrInput(); Composition = ""; previousComposition = false;
         }
@@ -224,7 +302,7 @@ namespace JueMingR.TerrariaHost.Input
         {
             if (!leased) return;
             bool other = OtherTextOwner;
-            if (!other) FinishComposition(cancel);
+            if (!other && suspendedLease != leaseVersion) FinishComposition(cancel);
             if (ReferenceEquals(Main.CurrentInputTextTakerOverride, owner)) Main.CurrentInputTextTakerOverride = null;
             // Return our block lease even when chat/sign/chest takes over. Those
             // owners keep their own text/IME gates; leaving our bool set here
@@ -233,6 +311,7 @@ namespace JueMingR.TerrariaHost.Input
             if (!other) PlayerInput.WritingText = false;
             bound = null; leased = false; Composition = ""; previousComposition = false;
             pendingHighSurrogate = (char)0; pendingNavigation = Keys.None;
+            editInput = null;
         }
         private sealed class NativeIme : INotesIme
         {

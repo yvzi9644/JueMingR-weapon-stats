@@ -16,6 +16,7 @@ namespace NativeWorldTextProbe
         {
             var failures = new List<Exception>();
             Check("four-first-deposits", () => FirstDeposits(host), failures);
+            Check("piggy-priority-and-withdrawal", () => PiggyPriority(host), failures);
             Check("partial-static-remainder", () => Partial(host), failures);
             Check("nonpiggy-partial-native-payment", () => PartialPayment(host), failures);
             Check("full-first-continuous-income", () => Fallback(host), failures);
@@ -24,6 +25,35 @@ namespace NativeWorldTextProbe
             NativeCoinMatrix.Reset(Main.LocalPlayer, host);
             if (failures.Count != 0) throw new AggregateException("Coin continuation regressions failed", failures);
             Console.WriteLine("PASS: four real first deposits, static Partial continuation, bounded continuous-income fallback and exact conflict scope through Host.Update.");
+        }
+        private static void PiggyPriority(object host)
+        {
+            Player p = Main.LocalPlayer;
+            NativeCoinMatrix.Reset(p, host);
+            Main.tile[39, 40].type = 97;
+            Main.tile[40, 40].type = 29;
+            p.inventory[50] = Coin(73, 1);
+            p.bank.item[0].SetDefaults(8);
+            p.bank.item[0].stack = 7;
+            Item noncoin = p.bank.item[0], otherAccountSlot = p.bank2.item[0];
+            ulong tick = 0;
+            var transfer = Get(host, "Transfer");
+            long calls = (long)Get(transfer, "NativeCalls");
+            for (; tick < 180 && (long)Get(transfer, "NativeCalls") == calls; tick++) NativeCoinMatrix.Tick(host, tick, tick + 1);
+            Require(Total(p.bank.item, 40) == 10000 && Total(p.inventory, 58) == 0 && Total(p.bank2.item, 40) == 0,
+                "piggy bank discovered after safe is the first real MoveCoins target");
+            Require(ReferenceEquals(noncoin, p.bank.item[0]) && noncoin.stack == 7 && ReferenceEquals(otherAccountSlot, p.bank2.item[0]),
+                "preferred native commit leaves other accounts and target noncoin untouched");
+
+            p.chest = -2;
+            Terraria.UI.ItemSlot.PickupItemIntoMouse(p.bank.item, 4, 1, p);
+            p.inventory[50] = Main.mouseItem;
+            Main.mouseItem = new Item();
+            p.chest = -1;
+            Main.tile[40, 40].type = 0;
+            NativeCoinMatrix.Tick(host, tick, tick + 180);
+            Require(((CoinIntent)Get(host, "Intent")).Protected && Total(p.inventory, 58) == 10000 && Total(p.bank2.item, 40) == 0,
+                "withdrawing from piggy leaves global protection active while only the safe remains");
         }
         private static void Check(string name, Action action, List<Exception> failures)
         {
@@ -52,7 +82,7 @@ namespace NativeWorldTextProbe
         private static void Partial(object host)
         {
             Player p = Main.LocalPlayer; NativeCoinMatrix.Reset(p, host);
-            Main.tile[40, 40].type = 29; Main.tile[41, 40].type = 97;
+            Main.tile[41, 40].type = 29; Main.tile[40, 40].type = 97;
             p.inventory[50] = Coin(73, 2); p.inventory[51] = Coin(72, 3);
             object transfer = Get(host, "Transfer"), range = Get(host, "Range");
             long calls = (long)Get(transfer, "NativeCalls"), queries = (long)Get(range, "CompleteQueries");
@@ -73,7 +103,7 @@ namespace NativeWorldTextProbe
         private static void Fallback(object host)
         {
             Player p = Main.LocalPlayer; NativeCoinMatrix.Reset(p, host);
-            Main.tile[40, 40].type = 29; Main.tile[41, 40].type = 97;
+            Main.tile[41, 40].type = 29; Main.tile[40, 40].type = 97;
             for (int i = 0; i < 40; i++) p.bank.item[i] = Coin(74, 9999);
             p.bank2.item[0] = Coin(71, 1);
             long full = Total(p.bank.item, 40), income = 0;

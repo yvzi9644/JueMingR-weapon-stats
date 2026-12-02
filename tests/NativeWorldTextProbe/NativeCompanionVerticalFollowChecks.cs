@@ -49,10 +49,73 @@ namespace NativeWorldTextProbe
                 var existing = new Action<object, object, Player>[]
                     { Platform, Ledge, UnsafeLedge, StarboardFlight, Sequence, HoverTransitions, ChangedFallEquipment, ChangedShaftLiquid, ChangedLedgeWall };
                 var terrain = new Action<object, object, Player>[]
-                    { NativeCompanionDoorFollowChecks.HalfBrick, LowCeiling, DescendingDetour, RetainedPlan, LiquidEntry, NativeCompanionFacilityFollowChecks.PylonFollow };
+                    { NativeCompanionDoorFollowChecks.HalfBrick, LowCeiling, DescendingDetour, RetainedPlan, LiquidEntry,
+                        (h, p, owner) => BroomDoor(context, h, p, owner),
+                        NativeCompanionFacilityFollowChecks.PylonFollow, NativeCompanionFacilityFollowChecks.RequiredPylonTask };
                 var practicalFollow = new Action<object, object, Player>[]
-                    { AdjacentPlatforms, ControlledDrop, TolerableFalls, TrailFollow };
+                    { AdjacentPlatforms, ControlledDrop, TolerableFalls, TrailFollow, DelayedTrailFollow };
                 var longerFollow = new Action<object, object, Player>[] { (h, p, owner) => LongAutonomousDetour(context, h, p, owner), RouteGraphContracts };
+                var systemRepair = new Action<object, object, Player>[]
+                {
+                    (h, p, owner) => CausalNarrowDescent(context, h, p, owner),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Outbound),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Inbound),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Walking),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.WalkOut),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.InTrap),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Fixed),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Fixed, BaseEquipment.Wings),
+                    (h, p, owner) => CausalBase(context, h, p, owner, BaseTrip.Fixed, BaseEquipment.FlyingMount),
+                    (h, p, owner) => CausalActualBase(context, h, p, owner),
+                    CausalEvictedPassage,
+                    (h, p, owner) => CausalEvictedRoute(context, h, p, owner),
+                    (h, p, owner) => CausalAttachmentRecovery(context, h, p, owner),
+                    (h, p, owner) => MountedPlatformLanding(context, h, p, owner),
+                    (h, p, owner) => FollowWaterToWingFlight(context, h, p, owner),
+                    (h, p, owner) => FollowCentralOutlet(context, h, p, owner),
+                    (h, p, owner) => HardCappedDetour(context, h, p, owner),
+                    AcceptanceFollowsGoalKind,
+                    RetainRealOpenAcrossPages
+                };
+                var routeRecovery = new Action<object, object, Player>[]
+                {
+                    (h, p, owner) => MarkerFloorAndUfoDoorway(context, h, p, owner, mounted: false, markerDepth: 4f),
+                    (h, p, owner) => MarkerFloorAndUfoDoorway(context, h, p, owner, mounted: false, markerDepth: 4.375f),
+                    (h, p, owner) => MarkerFloorAndUfoDoorway(context, h, p, owner, mounted: true),
+                    (h, p, owner) => GroundAndCompactDestination(context, h, p, owner, compact: false),
+                    (h, p, owner) => GroundAndCompactDestination(context, h, p, owner, compact: true),
+                    (h, p, owner) => RepeatVerifiedMarker(context, h, p, owner),
+                    (h, p, owner) => OwnerAcrossOneWall(context, h, p, owner),
+                    (h, p, owner) => OwnerAcrossOneWall(context, h, p, owner, airborne: true),
+                    (h, p, owner) => MovingOwnerDestination(context, h, p, owner),
+                    (h, p, owner) => FixedPlatformAfterNativeDismount(context, h, p, owner),
+                    (h, p, owner) => FixedPlatformAfterNativeDismount(context, h, p, owner, startsMounted: false),
+                    (h, p, owner) => FixedPlatformAfterNativeDismount(context, h, p, owner, upperPlatform: false),
+                    (h, p, owner) => OwnerLandsAcrossSolidLip(context, h, p, owner),
+                    NativeCompanionFacilityFollowChecks.TallMountPylonTask,
+                    (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: true, mirror: false),
+                    (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: false, mirror: false),
+                    (h, p, owner) => R6NarrowMoveTo(context, h, p, owner, sealedRoom: false, mirror: true),
+                    (h, p, owner) => R6RestoreBlockedInlet(context, h, p, owner),
+                    (h, p, owner) => R5UTrap(context, h, p, owner, 1),
+                    (h, p, owner) => R5UTrap(context, h, p, owner, -1),
+                    (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: false, sealedPassage: false),
+                    (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: true, sealedPassage: false),
+                    (h, p, owner) => R5ReverseWall(context, h, p, owner, fixedGoal: true, sealedPassage: true),
+                    (h, p, owner) => R5OwnerContactSection(context, h, p, owner),
+                    NativeCompanionFacilityFollowChecks.DelayedPylonDuringEscape,
+                    (h, p, owner) => SimpleOriginalDescent(context, h, p, owner),
+                    (h, p, owner) => SimpleOriginalDescent(context, h, p, owner, bent: true),
+                    (h, p, owner) => R5OriginalBase(context, h, p, owner),
+                    (h, p, owner) => R5TerrainReceiptScenarios(context, h, p, owner)
+                };
+                var repairAdjacent = new Action<object, object, Player>[]
+                {
+                    DescendingDetour,
+                    NativeContactAndDescent,
+                    (h, p, owner) => NativeFollowAtEdge(context, h, p, owner, platform: true, stoneNeighbor: true, centered: true),
+                    (h, p, owner) => NativeLandedOwnerPlatform(context, h, p, owner)
+                };
                 var contact = new Action<object, object, Player>[] { NativeContactAndDescent, RunUpJumpAndHighExit };
                 var edgeTrials = new Action<object, object, Player>[]
                 {
@@ -145,12 +208,19 @@ namespace NativeWorldTextProbe
                         System.Linq.Enumerable.Concat(longerFollow, System.Linq.Enumerable.Concat(hoik, structure)))));
                 if (!historical) full = System.Linq.Enumerable.Concat(full,
                     System.Linq.Enumerable.Concat(edgeTrials, System.Linq.Enumerable.Concat(shaped,
-                        System.Linq.Enumerable.Concat(dashSources, warpReturn))));
-                var scenarios = comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
+                        System.Linq.Enumerable.Concat(dashSources, System.Linq.Enumerable.Concat(warpReturn,
+                            System.Linq.Enumerable.Concat(systemRepair, routeRecovery))))));
+                var scenarios = comparisonFocus == "flat-profile" ? new Action<object, object, Player>[]
+                    { (h, p, owner) => FlatFollowCost(context, h, p, owner) } :
+                    comparisonFocus == "terrain" ? terrain : comparisonFocus == "vertical" ? existing :
+                    comparisonFocus == "system-repair" ? System.Linq.Enumerable.Concat(systemRepair, repairAdjacent) :
+                    comparisonFocus == "r5-navigation" ? routeRecovery :
                     comparisonFocus == "wormhole-follow" ? practicalFollow :
                     comparisonFocus == "detour-descent" ? longerFollow : comparisonFocus == "contact-descent" ? contact :
                     comparisonFocus == "hoik-baseline" ? hoik : comparisonFocus == "movement-structure" ? structure :
                     comparisonFocus == "graph" ? new Action<object, object, Player>[] { RouteGraphContracts } :
+                    comparisonFocus == "deep-route" ? new Action<object, object, Player>[]
+                        { NativeCompanionFacilityFollowChecks.PylonFollow, NativeCompanionFacilityFollowChecks.RequiredPylonTask, DelayedTrailFollow } :
                     comparisonFocus == "timing" ? timing :
                     comparisonFocus == "warp-return" ? warpReturn :
                     comparisonFocus == "moving-room" ?
@@ -166,7 +236,7 @@ namespace NativeWorldTextProbe
                     }
                 }
                 firstFailure?.Throw();
-                Console.WriteLine("PASS production Follow: observed native exits, search handoff and continuous motion.");
+                Console.WriteLine("PASS executed production navigation scenarios. Original crop coverage is reported separately.");
             }
             finally
             {
@@ -768,12 +838,13 @@ namespace NativeWorldTextProbe
             internal readonly Player Body;
             internal readonly object Actor;
 
-            internal Scenario(object host, object profiles, Player human, string name, float x, int floor, Action terrain, int accessory = 0)
+            internal Scenario(object host, object profiles, Player human, string name, float x, int floor, Action terrain,
+                int accessory = 0, int tileColumns = Width)
             {
                 this.host = host; this.profiles = profiles; this.human = human;
-                Main.tile = new Tile[Width, Height];
+                Main.tile = new Tile[tileColumns, Height];
                 for (int row = 0; row < Height; row++)
-                    for (int column = 0; column < Width; column++) Main.tile[column, row] = new Tile();
+                    for (int column = 0; column < tileColumns; column++) Main.tile[column, row] = new Tile();
                 terrain();
                 Main.spawnTileX = (int)(x / 16); Main.spawnTileY = floor - 2;
                 human.Bottom = new Vector2(x, floor * 16);

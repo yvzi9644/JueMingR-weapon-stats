@@ -5,12 +5,11 @@ using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
-    // One observed trail per owner session. These points are hints; they
-    // cannot authorize controls or supply another body's movement resources.
+    // One observed trail per owner. Supported samples and contact changes
+    // stay in traversal order within the same native segment.
     internal sealed class CompanionOwnerTrail
     {
-        private const int Capacity = 256;
-        private const uint Lifetime = 1800;
+        private const int WitnessCapacity = 128;
         [Flags]
         internal enum Contact : byte
         { Air = 0, Supported = 1, Down = 2, Wet = 4, Rope = 8, Rail = 16, Mount = 32, Door = 64, Ledge = 128 }
@@ -24,53 +23,70 @@ namespace JueMingR.TerrariaHost.Companions
             internal float Gravity;
             internal Contact Mode;
             internal bool Landmark, SupportKnown;
+            internal Point? MissingSupportCell;
         }
 
-        private readonly Sample[] points = new Sample[Capacity];
+        private readonly Sample[] witnesses = new Sample[WitnessCapacity];
         private Sample previous, latest;
         private Player observedOwner;
         private bool hasObservation;
-        private long write, first = 1;
+        private long write;
+        private int witnessStart, witnessCount;
         internal int Segment { get; private set; }
-        internal long Latest => first <= write ? write : 0;
-        internal long First => first;
+        internal long Latest => hasObservation ? write : 0;
         internal bool TryGetCurrent(out Sample pose)
         {
             pose = previous;
             return hasObservation;
         }
 
+        // A supported owner contributes the contact plane; airborne and
+        // medium-specific poses use the same center-relative body target
+        // everywhere, including automatic return eligibility.
+        internal static Vector2 FollowFeet(Player body, Sample pose) =>
+            body.gravDir == pose.Gravity && (pose.Mode & Contact.Supported) != 0 ? pose.Feet :
+                pose.Center + new Vector2(0, body.height * .5f * body.gravDir);
+
+        internal static bool FollowInAir(Player body, Sample pose) => body.gravDir == pose.Gravity && pose.SupportKnown &&
+            (pose.Mode & (Contact.Supported | Contact.Wet | Contact.Rope | Contact.Rail)) == 0;
+
         internal void BreakSegment()
         {
-            if (!hasObservation && first > write) return;
+            if (!hasObservation) return;
             Segment++;
             hasObservation = false;
-            first = write + 1;
+            witnessStart = witnessCount = 0;
         }
 
-        internal bool TryRead(long sequence, uint tick, out Sample point)
+        internal bool TryConnection(Vector2 from, Vector2 goal, float gravity, long after,
+            bool departureOnly, uint now, Predicate<Sample> eligible, out Sample witness, bool recentDeparture = false,
+            bool approachBand = false)
         {
-            point = default;
-            if (sequence < first || sequence > write) return false;
-            point = points[(int)(sequence % Capacity)];
-            return unchecked(tick - point.Tick) <= Lifetime;
-        }
-
-        internal bool TryOutletHint(Vector2 from, Vector2 goal, uint tick, out Vector2 feet)
-        {
-            const Contact portalContact = Contact.Down | Contact.Rope | Contact.Rail | Contact.Door | Contact.Ledge;
-            long newest = Latest;
-            feet = default;
-            for (long sample = newest; sample >= first && sample > newest - 20; sample--)
+            const Contact usableContact = Contact.Supported | Contact.Wet | Contact.Rope | Contact.Rail | Contact.Door;
+            const Contact departure = Contact.Ledge | Contact.Rope | Contact.Rail | Contact.Door;
+            witness = default;
+            float closest = float.MaxValue;
+            for (int i = 0; i < witnessCount; i++)
             {
-                if (!TryRead(sample, tick, out var point) || unchecked(tick - point.Tick) > 150) break;
-                if (!point.Landmark || (point.Mode & portalContact) == 0 ||
-                    Vector2.DistanceSquared(from, point.Feet) > 320f * 320f ||
-                    Vector2.DistanceSquared(goal, point.Feet) > 256f * 256f) continue;
-                feet = point.Feet;
-                return true;
+                var point = witnesses[(witnessStart + i) % WitnessCapacity];
+                float ownerDistance = Vector2.DistanceSquared(point.Feet, goal);
+                if (point.Sequence <= after || point.Gravity != gravity ||
+                    (point.Mode & usableContact) == 0 ||
+                    !approachBand && !point.Landmark ||
+                    approachBand && after == 0 && Math.Abs(from.Y - point.Feet.Y) > 20f ||
+                    departureOnly && ((point.Mode & departure) == 0 || Math.Abs(from.Y - point.Feet.Y) > 22f ||
+                        (recentDeparture ? unchecked(now - point.Tick) > 120u :
+                            unchecked(now - point.Tick) < 150u || ownerDistance <= 256f * 256f)) ||
+                    ownerDistance <= 28f * 28f || !eligible(point)) continue;
+                float distance = Vector2.DistanceSquared(from, point.Feet);
+                // After the first attachment, preserve the witnessed
+                // order through corners. Local queries still prove passage.
+                if (distance > closest || (after == 0 && distance <= 14f * 14f)) continue;
+                witness = point;
+                closest = distance;
+                if (after != 0) break;
             }
-            return false;
+            return witness.Sequence != 0;
         }
 
         internal void Observe(Player owner, uint tick)
@@ -89,9 +105,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (hasObservation && previous.Tick == tick && previous.Center == center && previous.Feet == feet &&
                 previous.Velocity == velocity && previous.Gravity == gravity && previous.Width == owner.width &&
                 (previous.Mode & changingContact) == medium) return;
-            bool supportKnown = CompanionNativeContact.TryOwnerSupport(owner, out bool supported);
+            bool supportKnown = CompanionNativeContact.TryOwnerSupport(owner, out bool supported, out var missingCell);
             var sample = new Sample { Tick = tick, Center = center, Feet = feet, Velocity = velocity, Width = owner.width,
-                Gravity = gravity, Mode = ReadMode(owner, medium, supported), SupportKnown = supportKnown };
+                Gravity = gravity, Mode = ReadMode(owner, medium, supported), SupportKnown = supportKnown, MissingSupportCell = missingCell };
             if (hasObservation)
             {
                 uint elapsed = unchecked(tick - previous.Tick);
@@ -103,25 +119,17 @@ namespace JueMingR.TerrariaHost.Companions
             }
             bool newSegment = !hasObservation;
             bool leftLedge = !newSegment && supportKnown && (previous.Mode & Contact.Supported) != 0 && !supported &&
-                sample.Velocity.Y * owner.gravDir > .1f;
+                sample.Velocity.Y * owner.gravDir >= 0f;
             sample.Landmark = newSegment || sample.Mode != previous.Mode || supportKnown != previous.SupportKnown ||
                 DirectionChanged(previous.Velocity, sample.Velocity);
             if (!newSegment && sample.Landmark &&
-                Vector2.DistanceSquared(latest.Feet, previous.Feet) >= 6 * 6)
+                (leftLedge || Vector2.DistanceSquared(latest.Feet, previous.Feet) >= 6 * 6))
             {
                 // The last pose before a different support/medium/heading
                 // is useful, even if no full sample stride was travelled.
                 previous.Landmark = true;
                 if (leftLedge) previous.Mode |= Contact.Ledge;
                 Append(previous);
-            }
-            else if (leftLedge)
-            {
-                // Tag an already sampled nearby contact rather than append
-                // a duplicate. The real departure remains a route hint.
-                latest.Mode |= Contact.Ledge;
-                latest.Landmark = true;
-                points[(int)(latest.Sequence % Capacity)] = latest;
             }
             if (sample.Landmark || Vector2.DistanceSquared(latest.Feet, sample.Feet) >= 16 * 16) Append(sample);
             previous = sample;
@@ -132,8 +140,34 @@ namespace JueMingR.TerrariaHost.Companions
         private void Append(Sample point)
         {
             point.Sequence = ++write;
-            points[(int)(write % Capacity)] = latest = point;
-            if (write - first >= Capacity) first = write - Capacity + 1;
+            latest = point;
+            const Contact usable = Contact.Supported | Contact.Wet | Contact.Rope | Contact.Rail | Contact.Door;
+            if (point.Landmark || (point.Mode & usable) != 0) RememberWitness(point);
+        }
+
+        private void RememberWitness(Sample point)
+        {
+            if (!point.SupportKnown &&
+                (point.Mode & (Contact.Wet | Contact.Rope | Contact.Rail | Contact.Door)) == 0) return;
+            if (witnessCount != 0)
+            {
+                int last = (witnessStart + witnessCount - 1) % WitnessCapacity;
+                if (witnesses[last].Sequence == point.Sequence)
+                {
+                    witnesses[last] = point;
+                    return;
+                }
+                if (witnesses[last].Mode == point.Mode &&
+                    Vector2.DistanceSquared(witnesses[last].Feet, point.Feet) <= 12f * 12f)
+                {
+                    if (point.Landmark && !witnesses[last].Landmark) witnesses[last] = point;
+                    return;
+                }
+            }
+            int next = (witnessStart + witnessCount) % WitnessCapacity;
+            witnesses[next] = point;
+            if (witnessCount == WitnessCapacity) witnessStart = (witnessStart + 1) % WitnessCapacity;
+            else witnessCount++;
         }
 
         private static bool DirectionChanged(Vector2 before, Vector2 after) =>

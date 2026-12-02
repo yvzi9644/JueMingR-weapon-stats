@@ -19,6 +19,58 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Point[] Pending = new Point[CircuitLimit];
         }
 
+        // The shared world retains relevant switch positions independently
+        // of chunk eviction. A bounded circuit probe is independent of the
+        // body that found it and actual switch use always rereads the circuit.
+        internal sealed class Witnesses
+        {
+            private const int Capacity = 128;
+            private readonly List<Point> switches = new List<Point>();
+            private readonly HashSet<Point> known = new HashSet<Point>();
+            private readonly Dictionary<Point, (Point First, Point Second)> circuits =
+                new Dictionary<Point, (Point, Point)>();
+            private int replace, probe;
+
+            internal void Clear()
+            {
+                switches.Clear();
+                known.Clear();
+                circuits.Clear();
+                replace = probe = 0;
+            }
+
+            internal void Observe(Point point)
+            {
+                if (!known.Add(point)) return;
+                if (switches.Count < Capacity) switches.Add(point);
+                else
+                {
+                    known.Remove(switches[replace]);
+                    circuits.Remove(switches[replace]);
+                    switches[replace] = point;
+                    replace = (replace + 1) % Capacity;
+                }
+            }
+
+            internal void Probe(NavigationBudget budget)
+            {
+                if (switches.Count == 0 || !budget.TryTiles(CircuitLimit * 5 + 20)) return;
+                var trigger = switches[probe % switches.Count];
+                probe = (probe + 1) % switches.Count;
+                if (TryPads(trigger, out var first, out var second)) circuits[trigger] = (first, second);
+                else circuits.Remove(trigger);
+            }
+
+            internal void Read(Player body, List<NavigationTransition> links)
+            {
+                foreach (var entry in circuits)
+                {
+                    Offer(body, entry.Key, entry.Value.First, entry.Value.Second, links);
+                    Offer(body, entry.Key, entry.Value.Second, entry.Value.First, links);
+                }
+            }
+        }
+
         // This is the small, dedicated pressure-independent circuit that we
         // can prove from loaded vanilla tiles. Other devices may have arbitrary
         // effects, including triggering another net, and are not traversable.
@@ -113,27 +165,32 @@ namespace JueMingR.TerrariaHost.Companions
         private static int Wires(Tile tile) => (tile.wire() ? 1 : 0) | (tile.wire2() ? 2 : 0) |
             (tile.wire3() ? 4 : 0) | (tile.wire4() ? 8 : 0);
 
-        internal static void ReadLinks(Player body, Vector2 targetFeet, NavigationBudget budget, List<NavigationTransition> links)
+        internal static void ReadLinks(Player body, Vector2 targetFeet, NavigationWorld world,
+            NavigationBudget budget, List<NavigationTransition> links)
         {
             if (body.gravDir < 0 || body.mount.Cart) return;
             TileReachCheckSettings.Simple.GetTileRegion(body, out int left, out int top, out int right, out int bottom);
-            int candidates = 0;
-            for (int y = top - 2; y <= bottom + 2; y++)
-                for (int x = left - 6; x <= right + 6; x++)
+            var target = targetFeet.ToTileCoordinates();
+            int yLimit = bottom - top + 5, xLimit = right - left + 13;
+            for (int y = 0; y < yLimit; y++)
+                for (int x = 0; x < xLimit; x++)
                 {
-                    if (!budget.TryTiles()) return;
-                    if (!CompanionMobilityGeometry.Known(x, y)) continue;
-                    var tile = Main.tile[x, y];
-                    if (!tile.nactive() || tile.type != TileID.Switches) continue;
-                    if (++candidates > 2 || !budget.TryTiles(CircuitLimit * 5 + 20)) return;
-                    var trigger = new Point(x, y);
-                    if (!TryPads(trigger, out var first, out var second)) continue;
-                    Offer(body, targetFeet, trigger, first, second, links);
-                    Offer(body, targetFeet, trigger, second, first, links);
+                    if (!budget.TryTiles(2)) break;
+                    ObserveSwitch(world.Wiring, left - 6 + x, top - 2 + y);
+                    ObserveSwitch(world.Wiring, target.X - xLimit / 2 + x, target.Y - yLimit / 2 + y);
                 }
+            world.Wiring.Probe(budget);
+            world.Wiring.Read(body, links);
         }
 
-        private static void Offer(Player body, Vector2 targetFeet, Point trigger, Point source, Point destination,
+        private static void ObserveSwitch(Witnesses witnesses, int x, int y)
+        {
+            if (!CompanionMobilityGeometry.Known(x, y)) return;
+            var tile = Main.tile[x, y];
+            if (tile.nactive() && tile.type == TileID.Switches) witnesses.Observe(new Point(x, y));
+        }
+
+        private static void Offer(Player body, Point trigger, Point source, Point destination,
             List<NavigationTransition> links)
         {
             TileReachCheckSettings.Simple.GetRanges(out int horizontal, out int vertical);
@@ -141,9 +198,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Math.Abs(trigger.Y - source.Y + body.height / 32) > vertical) return;
             var from = new Vector2(source.X * 16f + 24f, source.Y * 16f);
             var to = new Vector2(destination.X * 16f + 24f, destination.Y * 16f);
-            if (Vector2.DistanceSquared(to, targetFeet) > 96f * 96f ||
-                Vector2.DistanceSquared(to, targetFeet) + 60f * 60f >= Vector2.DistanceSquared(from, targetFeet) ||
-                !CompanionMobilityGeometry.ClearBody(CompanionNativeContact.TopLeft(body, to), body.width, body.height)) return;
+            if (!CompanionMobilityGeometry.ClearBody(CompanionNativeContact.TopLeft(body, to), body.width, body.height)) return;
             links.Add(new NavigationTransition(NavigationAction.Facility, from, to, entryTile: trigger, exitTile: destination,
                 irreversible: true, detail: NavigationTraversalDetail.Teleporter));
         }

@@ -46,6 +46,8 @@ namespace NativeWorldTextProbe
             try
             {
                 var body = (Player)Call(host, "GetBody", list[0].Id);
+                NativeCompanionFlailAimChecks.Run(host, body);
+                NativeCombatReachability(host, body);
                 NativeBasicCombat(host, body, isolation);
                 NativeCombatAttachedShotChecks.CompanionOrdinary(context, host, body, list[1].Id);
                 NativeCompanionCoreNetworkChecks.RunObservationCombat(host, body, list[1].Id);
@@ -55,6 +57,226 @@ namespace NativeWorldTextProbe
                 isolation.UnpatchAll(isolation.Id);
                 Call(host, "OnSessionEnded");
             }
+        }
+
+        private static void NativeCombatReachability(object host, Player body)
+        {
+            NativeCompanionCoreLifecycleChecks.PrepareHuman();
+            var actor = Call(host, "Owned", body);
+            var profile = (CompanionProfile)Get(actor, "Profile");
+            var behavior = profile.Behavior.Clone();
+            behavior.Follow = false;
+            behavior.MainWeapons = new[] { new CompanionWeaponPreference(ItemID.Flamethrower, 0, 0) };
+            var items = (Item[])body.inventory.Clone();
+            var oldNpcs = Main.npc;
+            var oldShots = Main.projectile;
+            var oldSelection = body.selectedItemState;
+            var oldPosition = body.position;
+            var oldVelocity = body.velocity;
+            var oldOwner = Main.LocalPlayer.position;
+            var oldOwnerVelocity = Main.LocalPlayer.velocity;
+            var oldOwnerLeft = Main.LocalPlayer.controlLeft;
+            int oldOwnerLife = Main.LocalPlayer.statLife;
+            bool oldOwnerCreative = Main.LocalPlayer.creativeGodMode;
+            try
+            {
+                Main.npc = oldNpcs.Select((n, slot) => new NPC { whoAmI = slot }).ToArray();
+                Main.projectile = oldShots.Select((p, slot) => new Projectile { whoAmI = slot }).ToArray();
+                body.position = Main.LocalPlayer.position = new Vector2(740, 960 - body.height);
+                body.velocity = Vector2.Zero;
+                Main.LocalPlayer.statLife = Main.LocalPlayer.statLifeMax2;
+                Main.LocalPlayer.creativeGodMode = true;
+                body.inventory[0] = new Item(ItemID.Flamethrower);
+                body.inventory[1] = new Item(ItemID.VenusMagnum);
+                body.inventory[54] = new Item(ItemID.Gel) { stack = 100 };
+                body.inventory[55] = new Item(ItemID.MusketBall) { stack = 100 };
+                body.selectedItemState.Select(0);
+                Require((bool)Call(host, "SetBehavior", profile.Id, behavior), "commit main flame through the actual profile store");
+                var target = PutCombatTarget(0, NPCID.Zombie, body.position + new Vector2(850, 0));
+                target.damage = target.defense = 0;
+                target.life = target.lifeMax = 10000;
+                int generation = target.generation;
+                var flames = new HashSet<int>();
+                var bullets = new HashSet<int>();
+                void Tick()
+                {
+                    NativeQuickItemChecks.BeginWorldStep();
+                    Main.LocalPlayer.Update(Main.myPlayer);
+                    Call(host, "Update", (ulong)Main.GameUpdateCount);
+                    body.Update(body.whoAmI);
+                    foreach (var shot in Main.projectile)
+                    {
+                        if (!shot.active || shot.owner != body.whoAmI) continue;
+                        if (shot.type == 85) flames.Add((int)shot.key);
+                        else if (shot.friendly && shot.damage > 0) bullets.Add((int)shot.key);
+                    }
+                    NativeCompanionNavigationChecks.UpdateOwnedShots(body);
+                    Require(!(bool)Get(actor, "Faulted"), "native flame fallback body faulted: " + Get(actor, "Status"));
+                }
+                for (int i = 0; i < 115 && target.life == 10000; i++) Tick();
+                Console.WriteLine($"COMBAT far source: flame={flames.Count} bullet={bullets.Count} gel={body.inventory[54].stack} musket={body.inventory[55].stack} life={target.life}");
+                Require(flames.Count == 0 && body.inventory[54].stack == 100 && bullets.Count > 0 && target.life < 10000,
+                    "known unreachable main flame must preserve gel while a native owned backup round hits the same target");
+                var combat = Get(actor, "Combat");
+                bool Contact(Item item) => ((IEnumerable)Get(combat, "Uses")).Cast<object>().Any(use => use != null &&
+                    ReferenceEquals(Get(Get(use, "Choice"), "Weapon"), item) && ReferenceEquals(Get(Get(use, "Choice"), "Target"), target) &&
+                    Get(use, "Outcome").ToString() == "Contact");
+                Require(Contact(body.inventory[1]), "the actual backup projectile key owns the same-NPC native damage receipt");
+
+                // Isolate the new attacking opportunity from rounds that are
+                // still in flight or the last native use's committed burst.
+                // The target object and its main preference stay.
+                target.active = false;
+                for (int i = 0; i < 60 && (body.UsingOrReusingItem || body.itemTime > 0); i++) Tick();
+                foreach (var shot in Main.projectile) shot.active = false;
+                target.active = true;
+                Array.Clear(target.immune, 0, target.immune.Length);
+                target.Center = body.Center + new Vector2(102, 0);
+                int before = target.life;
+                int previousBullets = bullets.Count;
+                Require(((CompanionProfile)Get(actor, "Profile")).Behavior.MainWeapons.Single().Type == ItemID.Flamethrower,
+                    "ordinary use preserves the configured physical main weapon preference");
+                for (int i = 0; i < 85 && target.life == before; i++) Tick();
+                Console.WriteLine($"COMBAT near source: flame={flames.Count} bullet={bullets.Count - previousBullets} life={target.life} body={body.Center} target={target.Center} selected={body.selectedItem} choice={Get(Get(combat, "Choice"), "Slot")} status={Get(actor, "Status")}");
+                Require(flames.Count > 0 && bullets.Count == previousBullets && target.life < before && Contact(body.inventory[0]) && target.generation == generation &&
+                    ((CompanionProfile)Get(actor, "Profile")).Behavior.MainWeapons[0].Type == ItemID.Flamethrower,
+                    "the same preferred native flame returns and hits when the same target opens");
+                Console.WriteLine($"PASS native limited flame recovery: far bullet count={bullets.Count}; same NPC generation={generation}, close flame count={flames.Count}, damage={before - target.life}.");
+
+                foreach (var shot in Main.projectile) shot.active = false;
+                body.inventory[0] = new Item(ItemID.CopperBroadsword);
+                behavior.MainWeapons = new[] { new CompanionWeaponPreference(body.inventory[0].type, 0, 0) };
+                behavior.AttackEnabled = false;
+                Require((bool)Call(host, "SetBehavior", profile.Id, behavior), "commit the pure swing test preference before native observation");
+                body.selectedItemState.Select(0);
+                body.itemTime = body.itemAnimation = body.reuseDelay = body.attackCD = 0;
+                body.channel = false; body.releaseUseItem = true;
+                target.active = false;
+                // The actual idle Animate for this body supplies the same
+                // frame that native ItemCheck will use for its melee box.
+                Tick();
+                behavior.AttackEnabled = true;
+                Require((bool)Call(host, "SetBehavior", profile.Id, behavior), "enable auto attack for the same physical sword");
+                target.active = true;
+                target.width = target.height = 8;
+                target.Center = body.Center + new Vector2(38, -21);
+                Array.Clear(target.immune, 0, target.immune.Length);
+                previousBullets = bullets.Count; before = target.life;
+                var shape = Get(Get(actor, "Behavior"), "Swing");
+                var shapeBuild = GetOptional(shape, "ActorShapeBuilds");
+                var shapeSamples = GetOptional(shape, "ActorShapeSamples");
+                bool swung = false;
+                for (int i = 0; i < 35 && target.life == before; i++)
+                { Tick(); swung |= body.selectedItem == 0 && body.itemAnimation > 0; }
+                Console.WriteLine($"COMBAT swing miss: start={swung} backup={bullets.Count - previousBullets} damage={before - target.life} target={target.Center} body={body.Center}");
+                Require(!swung && bullets.Count > previousBullets && target.life < before,
+                    "within the old radius, the actor's own native swing misses above its forward box and a backup hits instead");
+                foreach (var shot in Main.projectile) shot.active = false;
+                body.attackCD = 0;
+                Array.Clear(target.immune, 0, target.immune.Length);
+                target.Center = body.Center + new Vector2(22, -6);
+                before = target.life; previousBullets = bullets.Count;
+                swung = false;
+                for (int i = 0; i < 55 && target.life == before; i++)
+                { Tick(); swung |= body.selectedItem == 0 && body.itemAnimation > 0; }
+                Require(swung && bullets.Count == previousBullets && target.life < before && Contact(body.inventory[0]) && target.generation == generation,
+                    "same NPC moved inside the actor's actual swing shape and took native melee damage");
+                Console.WriteLine($"PASS pure swing native re-entry: no start on first shape, same NPC generation={generation} then lost {before - target.life} to its melee use.");
+                if (shapeBuild is int initialBuilds && shapeSamples is int initialSamples)
+                {
+                    int builds = (int)Get(shape, "ActorShapeBuilds") - initialBuilds;
+                    int samples = (int)Get(shape, "ActorShapeSamples") - initialSamples;
+                    Require(builds > 0 && samples <= builds * 3, "ordinary sword testing reuses the three exact native rectangle stages per acquired body pose");
+                    Console.WriteLine($"PASS ordinary sword shape workload: builds={builds}, native rectangle samples={samples}.");
+                }
+
+                NativeControlledCombatRecovery(host, body, profile.Id, behavior, target, Tick);
+            }
+            finally
+            {
+                Main.npc = oldNpcs; Main.projectile = oldShots;
+                Array.Copy(items, body.inventory, items.Length);
+                body.position = oldPosition; body.velocity = oldVelocity; Main.LocalPlayer.position = oldOwner;
+                Main.LocalPlayer.velocity = oldOwnerVelocity; Main.LocalPlayer.controlLeft = oldOwnerLeft;
+                Main.LocalPlayer.statLife = oldOwnerLife; Main.LocalPlayer.creativeGodMode = oldOwnerCreative;
+                body.selectedItemState = oldSelection; body.itemAnimation = body.itemTime = 0; body.channel = false; body.releaseUseItem = true;
+                Call(host, "SetBehavior", profile.Id, profile.Behavior);
+                Call(Get(actor, "Combat"), "Reset");
+            }
+        }
+
+        private static void NativeControlledCombatRecovery(object host, Player body, Guid id, CompanionBehavior behavior,
+            NPC target, Action tick)
+        {
+            const int controllerType = 615;
+            var weapon = new Item(ItemID.VortexBeater);
+            Require(weapon.shoot == controllerType && weapon.channel, "locked original Vortex Beater starts its controlled parent");
+            target.active = false;
+            for (int i = 0; i < 65 && (body.UsingOrReusingItem || body.itemTime > 0); i++) tick();
+            body.inventory[0] = weapon;
+            body.inventory[1] = new Item();
+            body.inventory[55].stack = 100;
+            body.selectedItemState.Select(0);
+            behavior = behavior.Clone();
+            behavior.Follow = true;
+            behavior.MainWeapons = new[] { new CompanionWeaponPreference(weapon.type, weapon.prefix, 0) };
+            Main.LocalPlayer.position = body.position;
+            Require((bool)Call(host, "SetBehavior", id, behavior), "commit controlled weapon and follow");
+            target.active = true; target.width = 24; target.height = 38;
+            target.Center = body.Center + new Vector2(162, 0);
+            Array.Clear(target.immune, 0, target.immune.Length);
+            int before = target.life;
+            Projectile parent = null;
+            for (int i = 0; i < 70 && (parent == null || target.life == before); i++)
+            {
+                tick();
+                parent = Main.projectile.FirstOrDefault(p => p.active && p.owner == body.whoAmI && p.type == controllerType);
+            }
+            Require(parent != null && body.channel && target.life < before, "controlled parent starts and its actual child hits in clear space");
+            int key = (int)parent.key;
+            int wall = (int)(body.Center.X + 70) / 16;
+            var column = new Tile[10];
+            for (int i = 0; i < column.Length; i++)
+            {
+                column[i] = Main.tile[wall, 50 + i];
+                var tile = new Tile { type = TileID.Stone }; tile.active(true);
+                Main.tile[wall, 50 + i] = tile;
+            }
+            float start = body.position.X;
+            // Put the owner on the incoming side. Native player input then
+            // leads farther left while the wall stays fully closed.
+            Main.LocalPlayer.position -= new Vector2(110, 0);
+            Main.LocalPlayer.controlLeft = true;
+            var actor = Call(host, "Owned", body);
+            var combat = Get(actor, "Combat");
+            try
+            {
+                bool ParentActive() => parent.active && (int)parent.key == key;
+                for (int i = 0; i < 100 && (body.channel || ParentActive() || body.position.X > start - 38); i++) tick();
+                var outcomes = ((IEnumerable)Get(combat, "Uses")).Cast<object>().Where(use => use != null &&
+                    ReferenceEquals(Get(Get(use, "Choice"), "Weapon"), weapon)).Select(use => Get(use, "Outcome").ToString()).ToArray();
+                Console.WriteLine($"COMBAT controller wall: key={key} channel={body.channel} active={ParentActive()} followDelta={body.position.X - start} outcomes={String.Join(",", outcomes)}");
+                Require(!body.channel && !ParentActive() && body.position.X <= start - 38,
+                    "the actual controlled parent retires normally when obstructed and ordinary follow regains movement");
+            }
+            finally
+            {
+                Main.LocalPlayer.controlLeft = false;
+                for (int i = 0; i < column.Length; i++) Main.tile[wall, 50 + i] = column[i];
+            }
+            Main.LocalPlayer.position = body.position;
+            Main.LocalPlayer.velocity = Vector2.Zero;
+            target.Center = body.Center + new Vector2(148, 0);
+            Array.Clear(target.immune, 0, target.immune.Length);
+            before = target.life;
+            bool reopened = false;
+            for (int i = 0; i < 85 && target.life == before; i++)
+            {
+                tick();
+                reopened |= Main.projectile.Any(p => p.active && p.owner == body.whoAmI && p.type == controllerType && (int)p.key != key);
+            }
+            Require(reopened && target.life < before, "the same preferred controlled weapon reopens with another native parent and real damage");
+            Console.WriteLine($"PASS automatic controlled weapon: native parent {key} released at its actual wall, follow moved and a fresh parent restored damage.");
         }
 
         private static void NativeBasicCombat(object host, Player body, Harmony isolation)

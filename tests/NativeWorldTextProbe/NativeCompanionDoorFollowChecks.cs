@@ -247,4 +247,96 @@ namespace NativeWorldTextProbe
         }
 
     }
+
+    internal static partial class NativeCompanionVerticalFollowChecks
+    {
+        private static void BroomDoor(object context, object host, object profiles, Player human)
+        {
+            bool savedStairFall = human.stairFall;
+            var failures = new List<Exception>();
+            try
+            {
+                foreach (int direction in new[] { 1, -1 })
+                    foreach (bool companion in new[] { false, true })
+                        foreach (int scene in new[] { 0, 1, 2 })
+                            try { BroomDoorPassage(context, host, profiles, human, direction, companion, scene); }
+                            catch (Exception error) { failures.Add(error); }
+            }
+            finally
+            {
+                // Hovering over solid tiles sets the real owner's stair fall latch.
+                // The later pose-driven tests do not tick that shared native body.
+                human.stairFall = savedStairFall;
+            }
+            if (failures.Count != 0) throw new AggregateException(failures);
+        }
+
+        private static void BroomDoorPassage(object context, object host, object profiles, Player human,
+            int direction, bool companion, int scene)
+        {
+            const int door = 96, floor = 76;
+            int center = door * 16 + 8;
+            float height = floor * 16 - 3f;
+            Vector2 start = new Vector2(center - direction * 96, height);
+            Vector2 goal = new Vector2(center + direction * 150, height);
+            bool openAtStart = scene == 1, blocked = scene == 2;
+            using (var run = new NativeFollowWorld(context, host, profiles, human, $"r6-broom-{direction}-{companion}-{scene}",
+                start, companion ? goal : start, () =>
+                {
+                    for (int x = 76; x <= 116; x++)
+                    {
+                        BroomDoorTile(x, floor, TileID.Stone);
+                        BroomDoorTile(x, floor - 4, TileID.Stone);
+                    }
+                    for (int row = 0; row < 3; row++) BroomDoorTile(door, floor - 3 + row, TileID.ClosedDoor, row * 18);
+                    for (int i = 2; blocked && i <= 6; i++) BroomDoorTile(door + direction * i, floor - 3, TileID.Stone);
+                }))
+            {
+                if (!companion) run.Recall();
+                if (openAtStart) Require(WorldGen.OpenDoor(door, floor - 2, direction), "prepare the original open door");
+                human.mount.SetMount(MountID.WitchBroom, human);
+                human.Bottom = companion ? goal : start;
+                var body = companion ? run.Body : human;
+                if (companion)
+                {
+                    body.inventory[24] = new Item(ItemID.WitchBroom);
+                    body.mount.SetMount(MountID.WitchBroom, body);
+                    body.Bottom = start;
+                }
+                try
+                {
+                    Require(body.width == 20 && body.height == 42 && body.Size == human.Size,
+                        "both players use the same actual broom collision box");
+                    int opened = -1, crossed = -1, closed = -1, resumed = -1;
+                    bool mountedInAir = true;
+                    for (int frame = 0; frame < 320; frame++)
+                    {
+                        run.Step(companion ? 0 : direction);
+                        mountedInAir &= body.mount.Active && body.mount.Type == MountID.WitchBroom && body.Bottom.Y < floor * 16 - .25f;
+                        bool open = Main.tile[door, floor - 2].type == TileID.OpenDoor;
+                        if (opened < 0 && open) opened = frame;
+                        if (closed < 0 && opened >= 0 && !open) closed = frame;
+                        float trailing = direction > 0 ? body.Left.X : body.Right.X;
+                        if (crossed < 0 && (trailing - center) * direction >= 8f) crossed = frame;
+                        if (resumed < 0 && crossed >= 0 && (body.Bottom.X - goal.X) * direction >= -27f) resumed = frame;
+                        if (resumed >= 0 && (openAtStart || closed >= 0)) break;
+                    }
+                    Console.WriteLine($"R6 broom door dir={direction} companion={companion} openStart={openAtStart} blocked={blocked} " +
+                        $"open={opened} crossed={crossed} close={closed} continue={resumed} stillHovering={mountedInAir} " +
+                        $"feet={body.Bottom}/{body.velocity} action={(companion ? RouteStep(run.Actor) : "native")} relocations={run.NativeRelocations}");
+                    Require(mountedInAir && run.NativeRelocations == 0 && (blocked ? crossed < 0 && resumed < 0 :
+                        opened >= 0 && crossed > opened && resumed > crossed && (openAtStart || closed > crossed)),
+                        $"the actual broom body follows native clearance through the doorway, remains mounted and resumes on the other side: direction={direction} companion={companion} scene={scene}");
+                }
+                finally { human.mount.Dismount(human); }
+            }
+        }
+
+        private static void BroomDoorTile(int x, int y, ushort type, int frameY = 0)
+        {
+            var tile = new Tile { type = type, frameY = (short)frameY };
+            tile.active(true);
+            Main.tile[x, y] = tile;
+        }
+    }
 }

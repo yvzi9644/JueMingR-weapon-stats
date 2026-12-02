@@ -77,7 +77,8 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             TextInput = new TextEditInput(this, new NotesClipboard(() => Main.instance.Window.Handle), ime);
         }
         private static TextEditBuffer NewDraft(string text) { return new TextEditBuffer(text, true, 96, 512, "搜索文字最多 96 个字"); }
-        public bool RequestFinish() { TextInput.FinishComposition(false); if (TextInput.HasComposition) return false; if (editing == 1 && host.Workspace.Query != query.Text) { host.Workspace.Query = query.Text; host.Workspace.CatalogOffset = 0; } editing = 0; TextInput.Release(false); dirty = true; return true; }
+        public bool RequestFinish() => TextInput.Submit(CommitSearch);
+        private bool CommitSearch() { if (editing == 1 && host.Workspace.Query != query.Text) { host.Workspace.Query = query.Text; host.Workspace.CatalogOffset = 0; } editing = 0; TextInput.Release(false); dirty = true; return true; }
         public void CancelEdit() { editing = 0; TextInput.Release(false); dirty = true; }
         public void PreserveUncommittedInput(TextEditBuffer editor) { }
         public void BeforeInput(bool active) { TextInput.BeforeSample(active && shell.Visible && shell.Page == 3); }

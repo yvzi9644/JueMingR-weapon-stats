@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         private void BuildSelected(float row)
         {
+            if (page >= ChatPage) { BuildAiPage(row); return; }
             var body = host.GetBody(selected);
             RefreshAvailability(body);
             field = default(F5Rect); contentY = bodyView.Y - bodyOffset;
@@ -148,18 +149,22 @@ namespace JueMingR.TerrariaHost.F5
             int columns=Math.Max(1,Math.Min(10,(int)(width/40)));float gridWidth=columns*Math.Min(CellStep,width/columns)-1;
             float tabX=x+Math.Max(0,gridWidth-totalTabs-8);
             float loadoutY = y;
+            // Reserve the companion's wrapped selector row in both panes so
+            // the gear subtabs and grids keep a shared vertical origin.
             if (tabX-x < 3*(LoadoutButtonWidth+4))
             {
                 y += 26+4;
             }
-            for (int t=0;t<LoadoutTabs.Length;t++)
+            if (!owner)
             {
-                int target = t;
-                var r = new F5Rect(x + t*(LoadoutButtonWidth+4), loadoutY, LoadoutButtonWidth, 26);
-                if (!ActorVisible(r, view)) continue;
-                var control = Button("loadout:" + owner + ":" + t, LoadoutTabs[t], r,
-                    () => SwitchActorLoadout(owner, body, target));
-                control.Owner = owner; control.SwitchLoadout = t;
+                for (int t=0;t<LoadoutTabs.Length;t++)
+                {
+                    int target = t;
+                    var r = new F5Rect(x + t*(LoadoutButtonWidth+4), loadoutY, LoadoutButtonWidth, 26);
+                    if (!ActorVisible(r, view)) continue;
+                    var control = Button("loadout:False:" + t, LoadoutTabs[t], r, () => SwitchCompanionLoadout(body, target));
+                    control.SwitchLoadout = t;
+                }
             }
             for (int t=0;t<3;t++)
             {
@@ -205,14 +210,10 @@ namespace JueMingR.TerrariaHost.F5
             else { bodyMaximum=maximum; if(bodyOffset>maximum) { bodyOffset=maximum; bodyOffsetClamped=true; Invalidate(); } }
         }
 
-        private void SwitchActorLoadout(bool owner, Player body, int target)
+        private void SwitchCompanionLoadout(Player body, int target)
         {
             if (body == null || body.dead || Main.mouseItem?.IsAir == false || host.HasItemGesture) return;
-            if (owner)
-            {
-                if (ReferenceEquals(body, Main.LocalPlayer)) body.TrySwitchingLoadout(target);
-            }
-            else if (ReferenceEquals(body, host.GetBody(selected)))
+            if (ReferenceEquals(body, host.GetBody(selected)))
                 Command(() => host.TrySwitchCompanionLoadout(selected, target));
         }
         private void ActorSlots(Player body, bool owner, CompanionInventoryArea area, int start, int count, ref float y, F5Rect view)

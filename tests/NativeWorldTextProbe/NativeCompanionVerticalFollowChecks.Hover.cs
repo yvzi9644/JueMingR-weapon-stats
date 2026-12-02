@@ -8,6 +8,48 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeCompanionVerticalFollowChecks
     {
+        private static void MountedPlatformLanding(object context, object host, object profiles, Player human)
+        {
+            const int upper = 81, lower = 89, bottom = 97;
+            int x = (int)RoomX(65);
+            using (var run = new NativeFollowWorld(context, host, profiles, human, "pixie-platform",
+                new Vector2(x, upper * 16), new Vector2(x, lower * 16), () =>
+                {
+                    Fill(55, 83, upper, TileID.Platforms);
+                    Fill(52, 98, lower, TileID.Platforms);
+                    Fill(46, 104, bottom, TileID.Stone);
+                }))
+            {
+                var body = run.Body;
+                body.mount.SetMount(MountID.Pixie, body);
+                Require(body.mount.CanHover(), "original Pixie hover mount can receive ordinary platforms");
+                var nav = Navigator(run.Actor);
+                var mobility = Get(run.Actor, "Mobility");
+                int down = -1, released = -1, landed = -1, unmounted = -1, followed = -1;
+                for (int t = 0; t < 260; t++)
+                {
+                    int direction = unmounted >= 0 ? NativeAxisTo(human, x + 100) : 0;
+                    run.Step(direction);
+                    if (down < 0 && body.controlDown && body.Bottom.Y > upper * 16) down = t;
+                    if (down >= 0 && released < 0 && !body.controlDown && body.Bottom.Y < lower * 16 - .05f) released = t;
+                    if (released >= 0 && landed < 0 && OnFloor(body, lower)) landed = t;
+                    if (landed >= 0 && unmounted < 0 && !body.mount.Active) unmounted = t;
+                    if (unmounted >= 0 && body.Center.X > x + 42 && OnFloor(body, lower)) { followed = t; break; }
+                    if (t == landed || t == 55 || t == 259)
+                    {
+                        var observed = Get(mobility, "Observed");
+                        Console.WriteLine($"SYSTEM REPAIR Pixie t={t} owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} " +
+                            $"supported={Get(nav, "Supported")} airborneGoal={Get(nav, "targetAirborne")} goal={Get(nav, "Target")} " +
+                            $"nativeDismount={body.mount.Active && body.mount.CanDismount(body)} admitted={Get(observed, "CanDismount")} " +
+                            $"hands={Get(observed, "HandBusy")} native={Get(mobility, "Action")}/{Get(mobility, "Result")} {RouteStep(run.Actor)}");
+                    }
+                }
+                Console.WriteLine($"SYSTEM REPAIR Pixie down={down} released={released} landed={landed} unmounted={unmounted} followed={followed} body={body.Bottom} step={RouteStep(run.Actor)}");
+                Require(down >= 0 && released > down && landed >= released && unmounted >= landed && followed > unmounted &&
+                    run.NativeRelocations == 0, "Down release catches the next real platform, dismounts safely and resumes native ground follow");
+            }
+        }
+
         private static void HoverTransitions(object host, object profiles, Player human)
         {
             var previous = Player.Settings.HoverControl;

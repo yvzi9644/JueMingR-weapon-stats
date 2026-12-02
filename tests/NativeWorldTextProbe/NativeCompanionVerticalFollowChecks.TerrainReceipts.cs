@@ -1,0 +1,301 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using HarmonyLib;
+using JueMingR.Platform.Companions;
+using JueMingR.Testing;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+using Terraria.Net.Sockets;
+using static NativeWorldTextProbe.NativeInformationChecks;
+
+namespace NativeWorldTextProbe
+{
+    internal static partial class NativeCompanionVerticalFollowChecks
+    {
+        private static List<Point> r5TerrainRequests;
+
+        private static bool R5CaptureTerrainRequest(byte[] data)
+        {
+            if (data[2] == MessageID.SpawnTileData)
+                r5TerrainRequests.Add(new Point(BitConverter.ToInt32(data, 3), BitConverter.ToInt32(data, 7)));
+            return false;
+        }
+
+        private static void R5ReceiveTerrain(int section)
+        {
+            // Re-deliver the existing tiles through the original client
+            // decoder. A sent request alone never marks a section loaded.
+            var packet = new MessageBuffer { whoAmI = 256 };
+            using (var bytes = new MemoryStream(packet.readBuffer, writable: true))
+            {
+                bytes.WriteByte(MessageID.TileSection);
+                NetMessage.CompressTileBlock(section * Main.sectionWidth, 0, (short)Main.sectionWidth, (short)Main.sectionHeight, bytes);
+                packet.ResetReader();
+                packet.GetData(0, (int)bytes.Position, out int type);
+                Require(type == MessageID.TileSection && Main.sectionManager.TileLoaded(section * Main.sectionWidth, 95),
+                    "the original tile packet loads its own requested section");
+            }
+        }
+
+        private static void R5TerrainReceiptScenarios(object context, object host, object profiles, Player human)
+        {
+            var formerSections = Main.sectionManager;
+            var formerSocket = Netplay.Connection.Socket;
+            var formerBuffer = NetMessage.buffer[256];
+            int formerMode = Main.netMode, formerState = Netplay.Connection.State;
+            var relay = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
+            var patch = new Harmony("JueMingR.Tests.NavigationTerrainReceipts");
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            ExceptionDispatchInfo first = null;
+            listener.Start();
+            try
+            {
+                using (var client = new TcpClient())
+                {
+                    client.Connect(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+                    using (listener.AcceptTcpClient())
+                    {
+                        Netplay.Connection.Socket = new TcpSocket(client);
+                        Netplay.Connection.State = 10;
+                        NetMessage.buffer[256] = new MessageBuffer { whoAmI = 256 };
+                        r5TerrainRequests = new List<Point>();
+                        patch.Patch(AccessTools.Method(typeof(NetMessage), "SendPacketToServer"), prefix:
+                            new HarmonyMethod(typeof(NativeCompanionVerticalFollowChecks), nameof(R5CaptureTerrainRequest))
+                            { after = new[] { "JueMingR.Companions" } });
+                        // Complete the actual runtime's local-to-guest
+                        // session handoff before creating the test actors.
+                        // Otherwise that handoff recalls the first actor.
+                        Main.netMode = 1;
+                        Main.sectionManager = new WorldSections(5, 2);
+                        Main.sectionManager.SetSectionLoaded(0, 0);
+                        Call(context, "UpdateRuntime");
+                        Main.netMode = formerMode;
+                        foreach (string kind in new[] { "blocked", "distance", "ack" })
+                        {
+                            using (var run = new NativeFollowWorld(context, host, profiles, human, "r5-worm-" + kind,
+                                new Vector2(192 * 16 - 10, 95 * 16), new Vector2(200 * 16 - 2, 95 * 16), () =>
+                                {
+                                    Fill(181, 218, 95, TileID.Stone);
+                                    Fill(192, 192, 93, TileID.Stone);
+                                    Fill(192, 192, 94, TileID.Stone);
+                                }, worldWidth: 420))
+                                Guest(run, 3, packets => R5ContactWormhole(host, human, run, packets, kind));
+                        }
+                        using (var run = new NativeFollowWorld(context, host, profiles, human, "r5-two-sections",
+                            new Vector2(598 * 16 + 8, 95 * 16), new Vector2(200 * 16 - 2, 95 * 16),
+                            () => Fill(181, 640, 95, TileID.Stone), worldWidth: 820))
+                            Guest(run, 5, packets => R5OwnerAndEscapeSections(host, human, run));
+                        using (var run = new NativeFollowWorld(context, host, profiles, human, "r6-station-section",
+                            new Vector2(187 * 16 + 8, 95 * 16), new Vector2(200 * 16 - 2, 95 * 16),
+                            () => Fill(181, 218, 95, TileID.Stone), worldWidth: 420))
+                            Guest(run, 3, packets => R6FixedStandSection(host, human, run));
+                    }
+                }
+            }
+            finally
+            {
+                patch.UnpatchAll(patch.Id);
+                r5TerrainRequests = null;
+                listener.Stop();
+                Netplay.Connection.Socket = formerSocket;
+                Netplay.Connection.State = formerState;
+                NetMessage.buffer[256] = formerBuffer;
+                Main.sectionManager = formerSections;
+                Main.netMode = formerMode;
+                Call(context, "UpdateRuntime");
+            }
+            first?.Throw();
+
+            void Guest(NativeFollowWorld run, int sectionWidth, Action<List<byte[]>> scenario)
+            {
+                var packets = new List<byte[]>();
+                using (var connection = (IDisposable)Activator.CreateInstance(relay, BindingFlags.Instance | BindingFlags.NonPublic,
+                    null, new object[] { (Action<byte[]>)(bytes => packets.Add(bytes)), (Action)(() => { }) }, null))
+                {
+                    try
+                    {
+                        r5TerrainRequests.Clear();
+                        Main.netMode = 1;
+                        Main.sectionManager = new WorldSections(sectionWidth, 2);
+                        Main.sectionManager.SetSectionLoaded(0, 0);
+                        Set(run.Actor, "Connection", connection);
+                        scenario(packets);
+                    }
+                    catch (BusinessAssertionException failure)
+                    {
+                        Console.WriteLine("R5 terrain receipt failure " + failure);
+                        if (first == null) first = ExceptionDispatchInfo.Capture(failure);
+                    }
+                    finally
+                    {
+                        Call(host, "RetireWormholes", run.Actor);
+                        Set(run.Actor, "Connection", null);
+                        Main.netMode = formerMode;
+                        Main.sectionManager = formerSections;
+                    }
+                }
+            }
+        }
+
+        private static void R6FixedStandSection(object host, Player human, NativeFollowWorld run)
+        {
+            const int ack = 58, floor = 95, border = 200;
+            var body = run.Body;
+            Vector2 anchor = human.Bottom;
+            Vector2 start = body.Bottom;
+            var task = R5SubmitMove(host, run.Actor, human);
+            int missing = 0, firstFoot = -1, arrived = -1, stable = 0;
+            Vector2 chosen = default;
+            bool premature = false, wrong = false;
+            for (int frame = 0; frame < 380 && (stable < 12 || arrived < 0); frame++)
+            {
+                if (frame == ack) R5ReceiveTerrain(1);
+                run.Step(NativeAxisTo(human, anchor.X - 68f));
+                var travel = GetOptional(run.Actor, "TaskTravel");
+                if (firstFoot < 0 && travel != null)
+                {
+                    firstFoot = frame;
+                    chosen = (Vector2)Get(travel, "Feet");
+                }
+                if (travel == null && !Main.sectionManager.TileLoaded(border, floor)) missing++;
+                string state = R5MoveState(host, run.Actor, task);
+                bool contact = Math.Abs(body.Bottom.X - anchor.X) <= body.width && OnFloor(body, floor) &&
+                    Collision.TileCollision(body.position, new Vector2(0, 1), body.width, body.height, false, false).Y < .5f &&
+                    Math.Abs(body.velocity.X) <= .5f && Math.Abs(body.velocity.Y) <= .5f;
+                if (frame < ack && (state == "succeeded" || body.Right.X > border * 16f ||
+                    Math.Abs(body.Bottom.X - start.X) > 2f)) premature = true;
+                stable = contact ? Math.Min(12, stable + 1) : 0;
+                if (state == "succeeded" && arrived < 0)
+                {
+                    arrived = frame;
+                    wrong = stable < 12;
+                }
+            }
+            bool requested = r5TerrainRequests.Exists(point => Netplay.GetSectionX(point.X) == 1);
+            Console.WriteLine($"R6 fixed terrain anchor={anchor} knownFeet={Main.sectionManager.TileLoaded(border - 1, floor)} " +
+                $"owner={human.Bottom} missingFrames={missing} requested={requested} ack={ack} firstFoot={firstFoot}:{chosen} " +
+                $"arrived={arrived} stable={stable} premature={premature} wrongSide={wrong} relocations={run.NativeRelocations}");
+            Require(requested && missing == ack && firstFoot >= ack && chosen == anchor && arrived > firstFoot && stable == 12 &&
+                human.Bottom.X <= anchor.X - 35f && !premature && !wrong && run.NativeRelocations == 0,
+                "the genuine section decoder reopens exactly the frozen sub-tile stand after its shoulder data arrives");
+        }
+
+        private static void R5ContactWormhole(object host, Player human, NativeFollowWorld run, List<byte[]> packets, string kind)
+        {
+            const int slot = 44;
+            var body = run.Body;
+            var navigator = Navigator(run.Actor);
+            var profile = (CompanionProfile)Get(run.Actor, "Profile");
+            Vector2 start = body.Bottom;
+            bool receives = kind == "ack", distance = kind == "distance";
+            body.inventory[slot] = new Item(ItemID.WormholePotion);
+            Require((bool)Call(host, "SetBehavior", profile.Id, NativeCompanionAutoTeleportChecks.Preferences(blocked: !distance, distance: distance)),
+                "the genuine guest actor enables only the configured automatic recall branch");
+            var query = AccessTools.Method(host.GetType(), "QueryManualRecall");
+            var args = new object[] { profile.Id, null };
+            Require((bool)query.Invoke(host, args), "a known legal adjacent wormhole destination really exists: " + args[1]);
+            int debit = -1, waits = 0, settled = 0;
+            for (int frame = 0; frame < (receives ? 270 : 190) && debit < 0 && settled < 12; frame++)
+            {
+                if (receives && frame == 85) R5ReceiveTerrain(1);
+                run.Step();
+                if (frame < 3 || frame == 85 || frame % 60 == 59)
+                    Console.WriteLine($"R5 terrain {kind} t={frame} mode={Main.netMode} known={Main.sectionManager.TileLoaded(200, 95)} " +
+                        $"owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} contact={GetOptional(navigator, "AwaitingCell")} " +
+                        $"waiting={Get(navigator, "HasBoundedFollowWait")} band={Call(navigator, "WithinOwnerFollowBand", body)} " +
+                        $"controlled={Get(navigator, "controlWithheld")} ownerCell={GetOptional(navigator, "ownerContactUnknown")} " +
+                        $"route={Get(navigator, "QueryStatus")} status={Get(run.Actor, "Status")} action={RouteStep(run.Actor)}");
+                if (GetOptional(navigator, "AwaitingCell") is Point cell && cell.X == 200) waits++;
+                if (body.inventory[slot].IsAir) debit = frame;
+                bool near = receives && frame >= 85 && body.Bottom.X > start.X + 36f &&
+                    Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing;
+                settled = near ? settled + 1 : 0;
+            }
+            var submissions = packets.FindAll(bytes => bytes[2] == MessageID.TeleportEntity && bytes[3] == 2);
+            bool requested = r5TerrainRequests.Exists(p => Netplay.GetSectionX(p.X) == 1);
+            Console.WriteLine($"R5 wormhole owner-contact kind={kind} waits={waits} requested={requested} debit={debit} " +
+                $"submissions={submissions.Count} stable={settled} feet={body.Bottom}/{human.Bottom}");
+            if (!receives)
+            {
+                R5ReceiveTerrain(1);
+                Call(host, "RequestSharedTerrain");
+            }
+            Require((distance || requested) && waits >= 60 && (receives ? debit < 0 && submissions.Count == 0 && settled == 12 :
+                debit == (distance ? 119 : 179) && submissions.Count == 1),
+                "blocked-only grants the contact receipt a bounded wait, distance still uses its own timer, and the native payer is charged once only when due");
+            if (submissions.Count == 1)
+                Require(Math.Abs(BitConverter.ToSingle(submissions[0], 6) + body.width * .5f - (human.Bottom.X - 16f)) <= 1f,
+                    "the real paid style-3 request uses the known adjacent fallback while owner contact is still unknown");
+        }
+
+        private static void R5OwnerAndEscapeSections(object host, Player human, NativeFollowWorld run)
+        {
+            Main.sectionManager.SetSectionLoaded(2, 0);
+            var body = run.Body;
+            var navigation = Navigator(run.Actor);
+            // Guest body controls read the companion's native observation
+            // table, which is distinct from the foreground player's NPCs.
+            Call(host, "EnsureNpcObservation");
+            var observed = (NPC[])Get(host, "observedNpcs");
+            var saved = observed[0];
+            var threat = new NPC();
+            threat.SetDefaults(NPCID.Zombie);
+            threat.active = true;
+            threat.whoAmI = 0;
+            threat.damage = 1;
+            threat.Bottom = body.Bottom - new Vector2(12f, 0f);
+            observed[0] = threat;
+            try
+            {
+                int simultaneous = -1, requestedOwner = -1, requestedEscape = -1, afterEscape = -1, afterOwner = -1;
+                int ownerClaims = 0, escapeClaims = 0;
+                Vector2 start = body.Bottom;
+                var demands = (IDictionary)Get(host, "terrainRequested");
+                bool ClaimedThisUpdate(int section) => demands[section * 65536] is object demand &&
+                    (uint)Get(demand, "LastSeen") == Main.GameUpdateCount;
+                for (int frame = 0; frame < 230; frame++)
+                {
+                    if (frame == 35) R5ReceiveTerrain(3);
+                    if (frame == 95) { threat.active = false; R5ReceiveTerrain(1); }
+                    run.Step(betweenFollowers: () =>
+                    {
+                        if (!(bool)Get(navigation, "TemporaryControl") ||
+                            !(GetOptional(navigation, "AwaitingCell") is Point contact) || Netplay.GetSectionX(contact.X) != 1 ||
+                            !(GetOptional(Get(navigation, "route"), "AwaitingCell") is Point routeCell) || Netplay.GetSectionX(routeCell.X) != 3) return;
+                        if (simultaneous < 0) simultaneous = frame;
+                        // Read after Control submits dependencies and before
+                        // the update's separate environment observer runs.
+                        if (ClaimedThisUpdate(1)) ownerClaims++;
+                        if (ClaimedThisUpdate(3)) escapeClaims++;
+                    });
+                    if (requestedOwner < 0 && r5TerrainRequests.Exists(p => Netplay.GetSectionX(p.X) == 1)) requestedOwner = frame;
+                    if (requestedEscape < 0 && r5TerrainRequests.Exists(p => Netplay.GetSectionX(p.X) == 3)) requestedEscape = frame;
+                    if (frame < 4 || frame == 34 || frame == 36 || frame == 96)
+                        Console.WriteLine($"R5 terrain dual t={frame} known={Main.sectionManager.TileLoaded(200, 95)}/{Main.sectionManager.TileLoaded(600, 95)} " +
+                            $"temp={Get(navigation, "TemporaryControl")} contact={GetOptional(navigation, "AwaitingCell")} " +
+                            $"route={GetOptional(Get(navigation, "route"), "AwaitingCell")} body={body.Bottom}/{body.velocity} act={RouteStep(run.Actor)}");
+                    if (afterEscape < 0 && frame >= 35 && frame < 95 && GetOptional(navigation, "AwaitingCell") is Point awaiting &&
+                        Netplay.GetSectionX(awaiting.X) == 1 && GetOptional(Get(navigation, "route"), "AwaitingCell") == null && body.Bottom.X > start.X + 16f)
+                        afterEscape = frame;
+                    if (afterOwner < 0 && frame >= 95 && !(bool)Get(navigation, "TemporaryControl") &&
+                        GetOptional(navigation, "AwaitingCell") == null && body.controlLeft && body.velocity.X < -.5f) afterOwner = frame;
+                }
+                Console.WriteLine($"R5 dual terrain simultaneous={simultaneous} primaryRequests={requestedOwner}/{requestedEscape} " +
+                    $"controlClaims={ownerClaims}/{escapeClaims} escapeContinues={afterEscape} followContinues={afterOwner} owner={human.Bottom} body={body.Bottom}");
+                Require(simultaneous >= 0 && requestedOwner >= 0 && requestedEscape >= 0 && requestedOwner != requestedEscape &&
+                    requestedOwner < 35 && requestedEscape < 35 && ownerClaims > 0 && escapeClaims > 0 &&
+                    afterEscape >= 35 && afterOwner >= 95 && run.NativeRelocations == 0,
+                    "real escape and owner contact request different sections and each native acknowledgement permits its own movement");
+            }
+            finally { observed[0] = saved; }
+        }
+
+    }
+}

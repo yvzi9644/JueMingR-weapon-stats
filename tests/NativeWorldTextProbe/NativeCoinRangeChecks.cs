@@ -23,11 +23,14 @@ namespace NativeWorldTextProbe
                 Main.projectile[500].active = true; Main.projectile[500].type = 525; Main.projectile[500].position = p.position; Main.projectile[500].width = Main.projectile[500].height = 24;
                 // Copy native shared scratch immediately; the later world-chest
                 // lookup intentionally reuses it and must not alter R's result.
-                Chest[] expected = NearbyChests.GetBanksInRangeOf(p).Select(row => row.chest).ToArray();
+                Chest[] expected = PreferredNativeOrder(p);
                 Query(range, p, false); NearbyChests.GetChestsInRangeOf(p.Center);
-                Require(Banks(range).SequenceEqual(expected), "actual native projectile/tile order, account dedup and world edges: " + position);
+                Require(Banks(range).SequenceEqual(expected), "native account dedup and world edges followed by stable piggy-first order: " + position);
+                Call(range, "Clear");
+                for (int i = 0; i < 57; i++) Call(range, "Step", p, false);
+                Require(Banks(range).SequenceEqual(expected), "incremental publication and pre-transaction refresh share account order: " + position);
                 p.inventory[0].SetDefaults(5325); p.inventory[0].stack = 1;
-                expected = NearbyChests.GetBanksInRangeOf(p).Select(row => row.chest).ToArray(); Query(range, p, true);
+                expected = PreferredNativeOrder(p); Query(range, p, true);
                 Require(Banks(range).SequenceEqual(expected) && !expected.Contains(p.bank4), "closed void qualification matches actual native discovery");
             }
             NativeCoinMatrix.Reset(p, host); p.inventory[50] = Coin(73, 1); p.bank.item[0] = Coin(71, 1);
@@ -54,6 +57,8 @@ namespace NativeWorldTextProbe
             NativeCoinMatrix.Reset(p, host);
             Console.WriteLine("PASS: native range differential, edges/projectiles/void, scratch isolation, new furniture, unreadable capacity and replacement identities.");
         }
+        private static Chest[] PreferredNativeOrder(Player p) => NearbyChests.GetBanksInRangeOf(p)
+            .Select(row => row.chest).OrderBy(bank => !ReferenceEquals(bank, p.bank)).ToArray();
         private static void Query(object range, Player p, bool closed)
         { object[] args = { p, closed, false }; Require((bool)range.GetType().GetMethod("TryComplete", Flags).Invoke(range, args), "complete readable native range"); }
         private static Chest[] Banks(object range)

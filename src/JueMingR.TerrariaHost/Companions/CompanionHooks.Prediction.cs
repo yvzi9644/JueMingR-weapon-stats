@@ -12,12 +12,18 @@ namespace JueMingR.TerrariaHost.Companions
     internal static partial class CompanionHooks
     {
         [ThreadStatic] private static PredictionStep predictionStep;
+        [ThreadStatic] private static PredictionStep attackStrike;
         private sealed class PredictionStep
         {
             internal PredictionStep Previous;internal HostCompanions.Actor Actor;
-            internal readonly Dictionary<int,NPC> Originals=new Dictionary<int,NPC>();
+            internal Dictionary<int,NPC> Originals;
+            internal PredictionStep PreviousStrike;
+            internal Projectile Shot;
+            internal Item Melee;
             internal void Restore()
             {
+                if (Shot != null || Melee != null) attackStrike = PreviousStrike;
+                if (Originals == null) return;
                 foreach(var pair in Originals)
                 {
                     Main.npc[pair.Key]=pair.Value;
@@ -28,10 +34,25 @@ namespace JueMingR.TerrariaHost.Companions
         private static void PredictionBefore(ref PredictionStep __state)
         {
             if(Main.netMode!=1 || current==null || current.Actor.Connection==null)return;
-            __state=new PredictionStep{Previous=predictionStep,Actor=current.Actor};predictionStep=__state;
+            __state=new PredictionStep{Previous=predictionStep,Actor=current.Actor,Originals=new Dictionary<int,NPC>()};predictionStep=__state;
+        }
+        private static void BeginAttackStrike(HostCompanions.Actor actor, ref PredictionStep state, Projectile shot, Item melee)
+        {
+            if (state == null) state = new PredictionStep { Actor = actor };
+            state.PreviousStrike = attackStrike; state.Shot = shot; state.Melee = melee;
+            attackStrike = state;
+        }
+        private static void AttackStrikeAfter(NPC __instance, int __result, int owner, bool fromNet)
+        {
+            var source = attackStrike;
+            if (source != null && !fromNet && owner == source.Actor.Body.whoAmI)
+                host.ObserveAttackStrike(source.Actor, source.Shot, source.Melee, __instance, __result);
         }
         private static bool ProjectilePredictionBefore(Projectile __instance,ref NPC targetNPC,Rectangle projRectangle,ref PredictionStep __state)
         {
+            var actor = current?.Actor;
+            bool tracked = actor != null && host.HasTrackedAttack(actor, __instance, targetNPC);
+            if (tracked && Main.netMode != 1) BeginAttackStrike(actor, ref __state, __instance, null);
             if(Main.netMode!=1 || current==null || current.Actor.Connection==null)return true;
             if(!host.ObservedNpcCombatReady(targetNPC) || host.PredictionDead(current.Actor,targetNPC))return false;
             // A missing AI126 collision history cannot justify bypassing LOS.
@@ -40,15 +61,23 @@ namespace JueMingR.TerrariaHost.Companions
             if(!host.NpcTilePhysicsKnown(targetNPC) && targetNPC.noTileCollide && __instance.ownerHitCheck && !__instance.CanHitWithMeleeWeapon(targetNPC))return false;
             var rectangle=targetNPC.getRect();if(targetNPC.type==414)rectangle.Inflate(8,8);
             if(!__instance.Colliding(projRectangle,rectangle))return true;
-            PredictionBefore(ref __state);targetNPC=PredictionTargetNpc(targetNPC);return true;
+            PredictionBefore(ref __state);targetNPC=PredictionTargetNpc(targetNPC);
+            if (tracked) BeginAttackStrike(actor, ref __state, __instance, null);
+            return true;
         }
         private static bool DirectPredictionBefore(ref NPC npc,ref PredictionStep __state)
         {if(Main.netMode==1 && current!=null && (!host.ObservedNpcCombatReady(npc) || host.PredictionDead(current.Actor,npc)))return false;PredictionBefore(ref __state);if(__state!=null)npc=PredictionTargetNpc(npc);return true;}
-        private static bool MeleePredictionBefore(Player __instance,int npcIndex,ref PredictionStep __state)
+        private static bool MeleePredictionBefore(Player __instance,Item sItem,int npcIndex,ref PredictionStep __state)
         {
             if(Main.netMode==1 && current!=null)
             {var npc=Main.npc[npcIndex];if(!host.ObservedNpcCombatReady(npc) || host.PredictionDead(current.Actor,npc) || !host.NpcTilePhysicsKnown(npc) && npc.noTileCollide && !__instance.CanHit(npc))return false;}
-            PredictionBefore(ref __state);return true;
+            PredictionBefore(ref __state);
+            var actor = current?.Actor;
+            var hand = actor?.Combat.Armed.Weapon != null ? actor.Combat.Armed : actor?.Combat.ActiveUse?.Choice ?? default;
+            if (actor != null && ReferenceEquals(actor.Body, __instance) &&
+                ReferenceEquals(hand.Weapon, sItem) && hand.Target.whoAmI == npcIndex)
+                BeginAttackStrike(actor, ref __state, null, sItem);
+            return true;
         }
         private static Exception PredictionFinal(Exception __exception,PredictionStep __state)
         {__state?.Restore();return __exception;}

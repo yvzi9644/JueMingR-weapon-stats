@@ -220,7 +220,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                     triedIntent[kind] == Intent.Generation) continue;
                 if (!freshOrder)
                 {
-                    // A split sweep cannot certify current native order. Only
+                    // A split sweep cannot certify current account order. Only
                     // actual new work pays for the complete synchronous order
                     // check, coalesced to at most once per 60 active updates.
                     // No-progress states skip it entirely; per-coin pickups do
@@ -249,7 +249,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 else if (result == CoinOutcome.Completed || result == CoinOutcome.Partial) { operationError = null; operationFeedback = false; }
                 // Partial means more work, never a stable no-progress fact.
                 // It ends this round but must revisit current objects/amounts
-                // on the next normally throttled, natively ordered round.
+                // in the next normally throttled round with current priority.
                 if (result == CoinOutcome.Partial) triedWallet[kind] = triedBank[kind] = triedIntent[kind] = -1;
                 else if (observed && result != CoinOutcome.Rejected && result != CoinOutcome.Cancelled)
                 { triedWallet[kind] = wallet.Revision; triedBank[kind] = bank.Revision; triedIntent[kind] = Intent.Generation; }

@@ -116,7 +116,10 @@ namespace JueMingR.TerrariaHost.F5
         public bool RequestFinish()
         {
             if (editor == null) return true;
-            TextInput.FinishComposition(false); if (TextInput.HasComposition) return false;
+            return TextInput.Submit(CommitGap);
+        }
+        private bool CommitGap()
+        {
             int milliseconds = 0;
             if (editor.Text.Length != 0 && !int.TryParse(editor.Text, NumberStyles.None, CultureInfo.InvariantCulture, out milliseconds))
             { validation = "请输入 0 到 2147483647 之间的整数毫秒。"; dirty = true; return false; }

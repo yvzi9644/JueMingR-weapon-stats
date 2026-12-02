@@ -163,29 +163,36 @@ namespace JueMingR.TerrariaHost.Companions
         private const int Capacity = 192;
         private const uint VerifyInterval = 90;
         private readonly Dictionary<Point, NavigationChunk> chunks = new Dictionary<Point, NavigationChunk>();
+        private readonly Dictionary<Point, int> edits = new Dictionary<Point, int>();
+        internal readonly CompanionMobilityWiring.Witnesses Wiring = new CompanionMobilityWiring.Witnesses();
         private WorldTileSource source;
         private int clock;
 
         internal int Epoch { get; private set; }
         internal int Revision { get; private set; }
+        internal int EditRevision { get; private set; }
         internal int ChunkCount => chunks.Count;
 
         internal void Synchronize()
         {
             if (source.Current) return;
             chunks.Clear();
+            edits.Clear();
+            Wiring.Clear();
             source = WorldTileSource.Capture();
             Epoch++;
-            Revision++;
+            EditRevision = ++Revision;
         }
 
         internal void Reset()
         {
             source = default;
             chunks.Clear();
+            edits.Clear();
+            Wiring.Clear();
             clock = 0;
             Epoch++;
-            Revision++;
+            EditRevision = ++Revision;
         }
 
         internal NavigationChunk Discover(Point cell, NavigationBudget budget)
@@ -194,15 +201,20 @@ namespace JueMingR.TerrariaHost.Companions
             return Ensure(cell, budget);
         }
 
-        internal bool Read(Point point, NavigationBudget budget, out NavigationCell cell)
+        internal bool Read(Point point, NavigationBudget budget, out NavigationCell cell) =>
+            ReadWithObservation(point, budget, out cell, out _);
+
+        internal bool ReadWithObservation(Point point, NavigationBudget budget, out NavigationCell cell, out NavigationChunk observation)
         {
             cell = default;
+            observation = null;
             if (!InWorld(point))
             {
                 cell = new NavigationCell(NavigationCellKind.Solid, 0, 0, 0, 0, 0, 0);
                 return true;
             }
             var chunk = Ensure(point, budget);
+            if (chunk == null) return false;
             int index = (point.Y - chunk.Origin.Y) * ChunkSize + point.X - chunk.Origin.X;
             if (index >= chunk.ReadCount) return false;
             cell = chunk.Cells[index];
@@ -210,6 +222,7 @@ namespace JueMingR.TerrariaHost.Companions
             if ((age >= VerifyInterval || !cell.Known && age >= 4 && WorldTileKnowledge.CellKnown(point.X, point.Y)) &&
                 budget.TilesRemaining > 0 &&
                 TryVerify(point, budget, out bool changed) && changed) cell = chunk.Cells[index];
+            observation = chunk;
             return true;
         }
 
@@ -219,12 +232,20 @@ namespace JueMingR.TerrariaHost.Companions
             pending = false;
             if (!InWorld(point)) return false;
             var chunk = Ensure(point, budget);
-            if (chunk.ReadCount < (point.Y - chunk.Origin.Y + 1) * ChunkSize)
+            if (chunk == null || chunk.ReadCount < (point.Y - chunk.Origin.Y + 1) * ChunkSize)
             {
                 pending = true;
                 return false;
             }
             return chunk.FindSpan(point, air, out span);
+        }
+
+        internal bool TryKnownSpan(Point point, bool air, out NavigationSpan span)
+        {
+            span = default;
+            return chunks.TryGetValue(OriginOf(point), out var chunk) &&
+                chunk.ReadCount >= (point.Y - chunk.Origin.Y + 1) * ChunkSize &&
+                chunk.FindSpan(point, air, out span);
         }
 
         internal bool TryVerify(Point point, NavigationBudget budget, out bool changed)
@@ -235,21 +256,67 @@ namespace JueMingR.TerrariaHost.Companions
             if (!chunks.TryGetValue(OriginOf(point), out var chunk)) return true;
             int index = (point.Y - chunk.Origin.Y) * ChunkSize + point.X - chunk.Origin.X;
             if (index >= chunk.ReadCount) return true;
-            var previous = chunk.Cells[index];
             var current = ReadNative(point);
+            if (current.Active && !current.Actuated && current.Type == TileID.Switches) Wiring.Observe(point);
+            changed = ReplaceObservedCell(chunk, index, current);
+            if (changed) PublishEdit(chunk.Origin, chunk);
+            return true;
+        }
+
+        internal bool TryObservedCell(Point point, out NavigationCell cell)
+        {
+            cell = default;
+            if (!chunks.TryGetValue(OriginOf(point), out var chunk)) return false;
+            int index = (point.Y - chunk.Origin.Y) * ChunkSize + point.X - chunk.Origin.X;
+            if (index >= chunk.ReadCount) return false;
+            cell = chunk.Cells[index];
+            return true;
+        }
+
+        // Read-set verification compares with the original observation even
+        // when another body has evicted or already reloaded the shared block.
+        // It checks one native cell under the same budget and does not fill
+        // the cache or evict another body's active geometry.
+        internal bool TryVerifyObservedCell(Point point, NavigationCell expected, NavigationBudget budget, out bool changed)
+        {
+            changed = false;
+            if (!budget.TryTiles()) return false;
+            var origin = OriginOf(point);
+            var current = ReadNative(point);
+            bool changedResident = false;
+            if (chunks.TryGetValue(origin, out var chunk))
+            {
+                int index = (point.Y - origin.Y) * ChunkSize + point.X - origin.X;
+                if (index < chunk.ReadCount) changedResident = ReplaceObservedCell(chunk, index, current);
+            }
+            if (current.Active && !current.Actuated && current.Type == TileID.Switches) Wiring.Observe(point);
+            changed = !expected.Equals(current);
+            if (changed || changedResident) PublishEdit(origin, chunk);
+            return true;
+        }
+
+        private void PublishEdit(Point origin, NavigationChunk chunk)
+        {
+            edits[origin] = EditRevision = ++Revision;
+            if (chunk != null) chunk.Version = chunk.EditVersion = EditRevision;
+        }
+
+        private static bool ReplaceObservedCell(NavigationChunk chunk, int index, NavigationCell current)
+        {
+            var previous = chunk.Cells[index];
             chunk.VerifiedAt[index] = Main.GameUpdateCount;
-            if (previous.Equals(current)) return true;
+            if (previous.Equals(current)) return false;
             chunk.Cells[index] = current;
             chunk.UnknownCells += (current.Known ? 0 : 1) - (previous.Known ? 0 : 1);
-            chunk.Version = ++Revision;
-            chunk.EditVersion = chunk.Version;
             chunk.Reindex();
-            changed = true;
             return true;
         }
 
         internal static bool InWorld(Point point) =>
             point.X >= 0 && point.Y >= 0 && point.X < Main.maxTilesX && point.Y < Main.maxTilesY;
+
+        internal bool HasNativeCell(Point point) => source.Current &&
+            WorldTileKnowledge.CellKnown(point.X, point.Y) && Main.tile[point.X, point.Y] != null;
 
         internal bool TryVersion(Point point, out Point origin, out int version)
         {
@@ -260,24 +327,39 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
+        internal bool TryEditVersion(Point point, out Point origin, out int version)
+        {
+            origin = OriginOf(point);
+            version = 0;
+            if (!chunks.TryGetValue(origin, out var chunk)) return false;
+            version = chunk.EditVersion;
+            return true;
+        }
+
         // First discovery of neighboring terrain does not undo a physical
         // rejection already observed against that terrain.
-        internal int EditVersion(Point point) => chunks.TryGetValue(OriginOf(point), out var chunk) ? chunk.EditVersion : 0;
+        internal int EditVersion(Point point) => edits.TryGetValue(OriginOf(point), out int version) ? version : 0;
 
         private NavigationChunk Ensure(Point point, NavigationBudget budget)
         {
             var origin = OriginOf(point);
             if (!chunks.TryGetValue(origin, out var chunk))
             {
+                // No terrain observation can be made on this slice. A cold
+                // lookup must preserve the resident work of both actors.
+                if (budget.TilesRemaining == 0) return null;
                 if (chunks.Count == Capacity) Evict();
                 chunk = new NavigationChunk(origin, ++Revision);
+                if (edits.TryGetValue(origin, out int edit)) chunk.EditVersion = edit;
                 chunks.Add(origin, chunk);
             }
             chunk.LastUse = ++clock;
             while (!chunk.Complete && budget.TryTiles())
             {
                 int i = chunk.ReadCount++;
-                var cell = ReadNative(new Point(origin.X + i % ChunkSize, origin.Y + i / ChunkSize));
+                var cellPoint = new Point(origin.X + i % ChunkSize, origin.Y + i / ChunkSize);
+                var cell = ReadNative(cellPoint);
+                if (cell.Active && !cell.Actuated && cell.Type == TileID.Switches) Wiring.Observe(cellPoint);
                 chunk.Cells[i] = cell;
                 chunk.VerifiedAt[i] = Main.GameUpdateCount;
                 if (!cell.Known) chunk.UnknownCells++;
@@ -299,9 +381,10 @@ namespace JueMingR.TerrariaHost.Companions
             chunks.Remove(oldest);
         }
 
+        // ChunkSize is a power of two. Clearing these bits floors the
+        // coordinate to the containing chunk even at a negative world edge.
         private static Point OriginOf(Point cell) => new Point(
-            (int)Math.Floor(cell.X / (float)ChunkSize) * ChunkSize,
-            (int)Math.Floor(cell.Y / (float)ChunkSize) * ChunkSize);
+            cell.X & ~(ChunkSize - 1), cell.Y & ~(ChunkSize - 1));
 
         private static NavigationCell ReadNative(Point point)
         {

@@ -108,6 +108,7 @@ namespace NativeWorldTextProbe
             var ownership = (ItemOperationOwnership)Get(host, "OwnerOperations");
             try
             {
+                NativeCompanionLootReservationChecks.Run(companion);
                 BankAndBulk(host, id, human, companion);
                 Put(human.inventory, 10, ItemID.Wood, 20); Put(companion.inventory, 12, ItemID.Wood, 3);
                 Require(Gesture(host, id, true, CompanionInventoryArea.Inventory, 10, "Left"), "left takes full source into a projection");
@@ -643,7 +644,7 @@ namespace NativeWorldTextProbe
             var moved = human.inventory[36]; var untouched = human.inventory[37];
             var request = new StoreItemsRequest(ownership.Session, new[] { new ItemSlotObservation(36, new ItemIdentity(ItemID.Wood, 0), 5, moved.maxStack, 1, false) });
             var pendingType = storage.GetType().GetNestedType("Pending", Flags); var fragmentType = storage.GetType().GetNestedType("Fragment", Flags);
-            var pending = Activator.CreateInstance(pendingType, Flags, null, new object[] { request, human, 5, 0UL }, null);
+            var pending = Activator.CreateInstance(pendingType, Flags, null, new object[] { request, human, 5, 0, 0UL }, null);
             var fragments = Array.CreateInstance(fragmentType, 58);
             fragments.SetValue(Activator.CreateInstance(fragmentType, true), 36); fragments.SetValue(Activator.CreateInstance(fragmentType, true), 37);
             Set(pending, "Fragments", fragments); Set(storage, "pending", pending);

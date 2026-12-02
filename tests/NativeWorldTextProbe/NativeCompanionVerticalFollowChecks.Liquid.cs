@@ -9,6 +9,53 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeCompanionVerticalFollowChecks
     {
+        private static void FollowWaterToWingFlight(object context, object host, object profiles, Player human)
+        {
+            const int left = 66, right = 82, shelf = 82, bottom = 94;
+            var bodyStart = new Vector2(RoomX(62), shelf * 16);
+            var ownerStart = new Vector2(RoomX(65), shelf * 16);
+            var previousAccessory = human.armor[3];
+            try
+            {
+                using (var run = new NativeFollowWorld(context, host, profiles, human, "water-wing-shore", bodyStart, ownerStart, () =>
+                {
+                    Fill(46, left, shelf, TileID.Stone);
+                    Fill(right, 103, shelf - 1, TileID.Stone);
+                    Fill(46, 103, bottom, TileID.Stone);
+                    for (int y = shelf; y < bottom; y++)
+                    {
+                        Fill(left, left, y, TileID.Stone);
+                        Fill(right, right, y, TileID.Stone);
+                        for (int x = left + 1; x < right; x++) Main.tile[x, y].liquid = byte.MaxValue;
+                    }
+                }))
+                {
+                    human.armor[3] = new Item(Starboard);
+                    var body = run.Body;
+                    body.armor[3] = new Item(Starboard);
+                    int entering = -1, leaving = -1, usingWings = -1, landed = -1;
+                    bool overShore = false;
+                    for (int t = 0; t < 420; t++)
+                    {
+                        bool lift = t >= 120 && !overShore;
+                        float ownerTarget = RoomX(t < 120 ? 73 : lift && human.Bottom.Y > (shelf - 1) * 16 - 8 ? 79 : 89);
+                        float fuel = body.wingTime;
+                        run.Step(NativeAxisTo(human, ownerTarget), jump: lift);
+                        overShore |= human.Left.X >= right * 16 + 16 && human.Bottom.Y < (shelf - 1) * 16;
+                        if (entering < 0 && body.wet) entering = t;
+                        if (entering >= 0 && leaving < 0 && !body.wet && body.velocity.Y < 0) leaving = t;
+                        if (leaving >= 0 && usingWings < 0 && !body.wet && body.controlJump && body.velocity.Y < 0 && body.wingTime < fuel)
+                            usingWings = t;
+                        if (usingWings >= 0 && OnFloor(body, shelf - 1) && body.Center.X > right * 16 + 22) { landed = t; break; }
+                    }
+                    Console.WriteLine($"SYSTEM REPAIR water entered={entering} dry={leaving} wing={usingWings} landed={landed} body={body.Bottom} owner={human.Bottom} step={RouteStep(run.Actor)}");
+                    Require(entering >= 0 && leaving > entering && usingWings >= leaving && landed > usingWings &&
+                        run.NativeRelocations == 0, "ordinary Follow enters water, makes a native dry-to-wing handoff, then stands on the receiving shore");
+                }
+            }
+            finally { human.armor[3] = previousAccessory; }
+        }
+
         internal static void LiquidEntry(object host, object profiles, Player human)
         {
             ExceptionDispatchInfo first = null;
@@ -45,6 +92,9 @@ namespace NativeWorldTextProbe
                     bool nearOnBottom = ordinaryWet && OnFloor(body, bottom) && OnFloor(human, bottom) &&
                         Math.Abs(body.Center.X - human.Center.X) <= OrdinaryFollowSpacing + .01f && Math.Abs(body.velocity.X) < .5f;
                     stable = walked >= 0 && nearOnBottom ? stable + 1 : 0;
+                    if (tick == 110 || tick == 138 || tick == 168 || tick == 205 || tick == 239)
+                        Console.WriteLine($"FOLLOW wet-bottom tick={tick} owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} " +
+                            $"right={body.controlRight} route={RouteStep(run.Actor)} {RouteTrace(Navigator(run.Actor))}");
                 }
                 Console.WriteLine($"FOLLOW ordinary water down={down} wet={wet} landed={landed} walked={walked} stable={stable} distance={Math.Abs(run.Body.Center.X - human.Center.X):F2} body={run.Body.Bottom} status={Get(run.Actor, "Status")}");
                 Require(down >= 0 && wet > down && landed >= wet && walked >= 110 && stable >= 16,

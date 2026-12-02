@@ -35,6 +35,7 @@ namespace JueMingR.TerrariaHost.F5
             internal bool IsSlot, Owner;
             internal bool WeaponCandidate, ActiveWeapon;
             internal bool ActorOverlay,ActorState,ManualRecall;
+            internal bool ModelSelector, TextOnly;
             internal int TeamIcon=-1;
             internal CompanionInventoryArea Area;
             internal int Slot;
@@ -108,23 +109,23 @@ namespace JueMingR.TerrariaHost.F5
         private bool archiveRetry, archiveCreate;
         private int page, listOffset, bodyOffset, listMaximum, bodyMaximum, generation, armedGeneration, skin;
         private bool previousLeft, leftTail, rightTail, ready, confirmingReset;
-        public TextEditBuffer Editor => editor ?? autoTeleportPopup.Editor ?? fishingPane?.Editor;
+        public TextEditBuffer Editor => editor ?? aiInput.Editor ?? autoTeleportPopup.Editor ?? fishingPane?.Editor;
         // The shell sees any child editor. The password input adapter can
         // acquire only its own masked buffer.
         TextEditBuffer ITextEditSession.Editor => editor;
         internal bool Visible { get; private set; }
-        internal bool Captured => dragging || armedKey != null || leftTail || rightTail || fishingPane?.Captured == true;
+        internal bool Captured => dragging || armedKey != null || leftTail || rightTail || ModelDropdownOpen || fishingPane?.Captured == true;
         // A retired auto-teleport click is already filtered by physical source.
         // Retain its pointer tail without blanking co-bound keyboard actions.
         internal bool ClaimsMappedPointer => dragging || armedKey != null || leftTail && !autoTeleportLeftTail ||
-            rightTail && !autoTeleportRightTail || fishingPane?.Captured == true;
+            rightTail && !autoTeleportRightTail || ModelDropdownOpen || fishingPane?.Captured == true;
         internal bool Independent { get; private set; }
         internal bool Dragging { get { return dragging; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
         internal bool ConsumeRight { get; private set; }
         internal bool ConsumeWheel { get; private set; }
-        internal bool OwnsTextToken => textInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken || fishingPane?.OwnsTextToken == true;
+        internal bool OwnsTextToken => textInput.OwnsTextToken || aiInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken || fishingPane?.OwnsTextToken == true;
         internal int LayoutBuilds { get; private set; }
         internal int ItemPresentationUpdates { get; private set; }
         internal Action<string, F5Rect> HotkeyClicked;
@@ -145,10 +146,13 @@ namespace JueMingR.TerrariaHost.F5
             ReleaseTails(previousLeft, previousRight, input.SampleFocused);
             hint.Hide();
         }
-        internal CompanionWindow(HostCompanions host, HostInputState input, Func<string, float, F5Size> measure)
+        private readonly bool showCompanionAiPages;
+        internal CompanionWindow(HostCompanions host, HostInputState input, Func<string, float, F5Size> measure, bool showCompanionAiPages)
         {
             this.host = host; this.input = input; measureSource = measure; this.measure = MeasureCached;
+            this.showCompanionAiPages = showCompanionAiPages;
             textInput = new TextEditInput(this, new PasswordClipboard());
+            aiInput = new CompanionAiInput(this);
             autoTeleportPopup = new AutoTeleportPopup(this);
         }
         internal void Toggle(F5Rect anchor)
@@ -178,8 +182,9 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (!active && editor != null) Close();
             RetireInvalidPasswordOwner();
-            if (active && (!textInput.OtherTextOwner || autoTeleportPopup.OwnsTextToken)) SyncPasswordPrompt();
+            if (active && (!textInput.OtherTextOwner || aiInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken)) SyncPasswordPrompt();
             textInput.BeforeSample(active && Visible);
+            aiInput.BeforeSample(active && Visible && !PasswordPromptVisible);
             autoTeleportPopup.BeforeInput(active && Visible && !PasswordPromptVisible);
             fishingPane?.BeforeInput(active && FishingPageVisible);
         }
@@ -195,6 +200,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (!Visible && !ready && editor == null) return;
             CancelDrag();
+            CloseAiPresentation();
             RetireFishingPane();
             autoTeleportPopup.Close();
             Visible = false; ready = false; armedKey = null; confirmingReset = false; deletionTarget = null; CloseSupplyPopup();
@@ -210,6 +216,7 @@ namespace JueMingR.TerrariaHost.F5
         private void PrepareCore(Matrix transform, Vector2 physical, bool resources)
         {
             PrepareWindow(transform, physical, resources);
+            if (Visible && ready && !PasswordPromptVisible && page >= ChatPage) PrepareAiInput();
             if (SupplyPopupVisible) PrepareSupplyPopup(resources);
             autoTeleportPopup.Prepare();
             PrepareFishingPane(transform, physical, resources);
@@ -227,6 +234,7 @@ namespace JueMingR.TerrariaHost.F5
             UpdateOnceSelection();
             if(page==1&&ready&&(CurrentProfile()==null||(CurrentProfile()?.DataEpoch??0)!=viewDataEpoch))RetireConfigurationInput();
             if (resources && !renderer.Refresh() || transform.M11 <= 0 || transform.M22 <= 0) { Close(); return; }
+            if (page >= ChatPage) ObserveAiPage();
             Vector2 logical = physical / transform.M11;
             if (skin != renderer.Generation) { sizes70.Clear(); sizes65.Clear(); hint.Clear(); editRevision = -1; }
             if (skin != renderer.Generation || rowHeight == 0) rowHeight = Math.Max(34, measure("选择主要武器", .7f).Height + 14);
@@ -273,8 +281,7 @@ namespace JueMingR.TerrariaHost.F5
             BuildList(row);
             viewDataEpoch = CurrentProfile()?.DataEpoch ?? 0;
             Button("create", "＋", new F5Rect(listView.X, panel.Bottom - AvatarSize - 12, AvatarSize, AvatarSize), StartCreation, host.CanCreate);
-            Button("inventory", "背包", new F5Rect(panel.Right-198,panel.Y+4,72,row), () => SelectPage(0), true, page == 0);
-            Button("configuration", "配置", new F5Rect(panel.Right-120,panel.Y+4,72,row), () => SelectPage(1), true, page == 1);
+            DrawPageButtons(row);
             var retiredHeads=new List<Guid>();foreach(var id in railPreviews.Keys)if(!controls.Exists(c=>c.ProfileId==id))retiredHeads.Add(id);foreach(var id in retiredHeads)railPreviews.Remove(id);
             int bodyControlStart = controls.Count, bodyLabelStart = labels.Count;
             bodyOffsetClamped = false;
@@ -294,7 +301,7 @@ namespace JueMingR.TerrariaHost.F5
             {
                 const string retryText="重试读取";
                 float retryWidth=ConfigurationWidth(retryText);
-                var retry = Button("retry-archive",retryText,new F5Rect(panel.Right-204-retryWidth,panel.Y+4,retryWidth,row),
+                var retry = Button("retry-archive",retryText,new F5Rect(panel.X+102,panel.Y+4,retryWidth,row),
                     host.RetryArchive);
                 retry.Hint = host.ArchiveNotice;
             }
@@ -314,7 +321,7 @@ namespace JueMingR.TerrariaHost.F5
             {
                 if (pendingCreatedId == Guid.Empty && selected != Guid.Empty)
                 {
-                    RetireConfigurationInput(); CancelSelectionModes();
+                    RetireConfigurationInput(); CancelSelectionModes(); RetireChatTarget();
                     selected = Guid.Empty; SelectStorage(CompanionInventoryArea.Inventory, false);
                 }
                 return;
@@ -322,7 +329,7 @@ namespace JueMingR.TerrariaHost.F5
             bool found = false; for (int i = 0; i < profiles.Count; i++) if (profiles[i].Id == selected) found = true;
             if (!found && pendingCreatedId==Guid.Empty)
             {
-                RetireConfigurationInput(); CancelSelectionModes();
+                RetireConfigurationInput(); CancelSelectionModes(); RetireChatTarget();
                 selected = profiles[0].Id; SelectStorage(CompanionInventoryArea.Inventory, false);
             }
             for (int i = listOffset; i < Math.Min(profiles.Count, listOffset + visible); i++)
@@ -337,9 +344,14 @@ namespace JueMingR.TerrariaHost.F5
             }
         }
         private void SelectProfile(Guid id)
-        { host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); pendingCreatedId=Guid.Empty;pendingCreatedName=null; selected = id; SelectStorage(CompanionInventoryArea.Inventory, false); bodyOffset = 0; notice = null; Invalidate(); }
+        { host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); RetireChatTarget(); pendingCreatedId=Guid.Empty;pendingCreatedName=null; selected = id; SelectStorage(CompanionInventoryArea.Inventory, false); bodyOffset = 0; notice = null; Invalidate(); }
         private void SelectPage(int value)
-        { host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); page = value; bodyOffset = 0; notice = null; Invalidate(); }
+        {
+            // This also covers direct navigation from another view. Hidden
+            // pages must stay unreachable through the window's page selector.
+            if (value >= ChatPage && (!showCompanionAiPages || page == value)) return;
+            host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); LeaveAiPage(); page = value; bodyOffset = 0; notice = null; Invalidate();
+        }
         private void Invalidate() { armedKey = null; generation++; }
         private void Translate(float x, float y)
         {
@@ -350,6 +362,7 @@ namespace JueMingR.TerrariaHost.F5
             ownerShowcasePanel=ownerShowcasePanel.Offset(x,y);companionShowcasePanel=companionShowcasePanel.Offset(x,y);
             configurationViewport=configurationViewport.Offset(x,y);
             configurationNameRect=configurationNameRect.Offset(x,y);
+            if (page >= ChatPage) TranslateAiPage(x, y);
             ownerToolbarView=ownerToolbarView.Offset(x,y);companionToolbarView=companionToolbarView.Offset(x,y);
             for(int i=0;i<actorHeaders.Count;i++)actorHeaders[i]=actorHeaders[i].Offset(x,y);
             for(int i=0;i<groups.Count;i++) groups[i]=groups[i].Offset(x,y);
@@ -461,9 +474,11 @@ namespace JueMingR.TerrariaHost.F5
             pointer = point; OwnsPointer = ConsumeWheel = false;
             bool left = PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed, right = PlayerInput.MouseInfo.RightButton == ButtonState.Pressed;
             ConsumeLeft = leftTail; ConsumeRight = rightTail;
-            bool wasEditing = editor != null;
-            if ((!active || !focused) && wasEditing) CancelEdit();
+            bool wasEditing = editor != null || aiInput.Editor != null;
+            if (page == ChatPage) chatInputShift = keys.IsKeyDown(Keys.LeftShift) || keys.IsKeyDown(Keys.RightShift);
+            if ((!active || !focused) && editor != null) CancelEdit();
             textInput.AfterSample(active && Visible && focused, null, keys, focused);
+            aiInput.AfterSample(active && Visible && focused && !PasswordPromptVisible, keys, focused);
             if (!active || !focused)
             {
                 if (!focused) CancelForFocusLoss(); else Close();
@@ -485,10 +500,24 @@ namespace JueMingR.TerrariaHost.F5
             }
             host.ValidateItemGesture();
             if (!panel.Contains(point.X, point.Y)) host.CancelItemGesture();
+            bool hadModelDropdown = ModelDropdownOpen;
             if (!hadSupplyPopup) PrepareCore(transform, physical, resources);
             if (autoTeleportPopup.Process(keys, point, left, right, wheel)) return;
             if (ProcessFishingPane(keys, point, focused, wheel, left, right)) return;
-            if (!wasEditing && Editor == null && input.Hotkeys.IsNew((int)Keys.Escape)) { input.ConsumeCancellation((int)Keys.Escape); Close(); ReleaseTails(left, right, true); return; }
+            bool escape = !wasEditing && Editor == null && input.Hotkeys.IsNew((int)Keys.Escape);
+            if (ProcessModelDropdown(point, left, right, wheel, escape))
+            { if (Visible) PrepareCore(transform, physical, resources); return; }
+            if (hadModelDropdown)
+            {
+                // An invalidated anchor still owns the dismissal sample.
+                ConsumeWheel = wheel != 0;
+                OwnsPointer = true;
+                if (left) { leftTail = true; input.ClaimUiMousePress(256); }
+                if (right) { rightTail = true; input.ClaimUiMousePress(257); }
+                ReleaseTails(left, right, true); previousLeft = left; previousRight = right;
+                return;
+            }
+            if (escape) { input.ConsumeCancellation((int)Keys.Escape); Close(); ReleaseTails(left, right, true); return; }
             bool wasDragging = dragging;
             if (dragging)
             {
@@ -504,24 +533,31 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     if (listView.Contains(point.X, point.Y)) listOffset = Math.Max(0, Math.Min(listMaximum, listOffset - Math.Sign(wheel)));
                     else if (page == 0 && ownerView.Contains(point.X, point.Y)) ownerOffset = Math.Max(0, Math.Min(ownerMaximum, ownerOffset - Math.Sign(wheel) * 48));
+                    else if (page >= ChatPage) ScrollAiPage(point, wheel);
                     else if ((page==0?bodyView:ConfigurationScrollView).Contains(point.X, point.Y)) bodyOffset = Math.Max(0, Math.Min(bodyMaximum, bodyOffset - Math.Sign(wheel) * 48));
                 }
                 ConsumeWheel = true; Invalidate(); PrepareCore(transform, physical, resources);
             }
             Control hit = null;
             if (ready) foreach (var c in controls) if (c.Enabled && c.Rect.Contains(point.X, point.Y)) { hit = c; break; }
+            if (hit == null && ready && page == ChatPage) hit = HitChatProcess(point);
             ProcessItemInput(hit, keys, left, right, wasDragging,resources);
             if (left && !previousLeft && !wasDragging && !(hit?.IsSlot ?? false))
             {
                 if (hit != null && (ReferenceEquals(hit, autoTeleportAnchor) || hit.ManualRecall))
                     ClaimAutoTeleportClick(left, right);
+                if (hit?.ModelSelector == true) input.ClaimUiMousePress(256);
                 if (hit == null && ready && titleBar.Contains(point.X, point.Y))
                 {
                     dragStartPosition = requestedPosition; dragStartPositioned = userPositioned;
                     requestedPosition = new Vector2(panel.X, panel.Y); grabOffset = point - requestedPosition;
                     dragging = userPositioned = true; armedKey = null;
                 }
-                else { armedKey = hit?.Key; armedGeneration = generation; }
+                else
+                {
+                    armedKey = hit?.Key; armedGeneration = generation;
+                    if (hit == null && aiInput.Editor != null) BlurAiInput();
+                }
             }
             if (!wasDragging && !left && previousLeft && armedKey != null && armedGeneration == generation && hit?.Key == armedKey)
             {
@@ -540,7 +576,10 @@ namespace JueMingR.TerrariaHost.F5
         public bool RequestFinish()
         {
             if (editor == null) return true;
-            textInput.FinishComposition(false); if (textInput.HasComposition) return false;
+            return textInput.Submit(SubmitPassword);
+        }
+        private bool SubmitPassword()
+        {
             if (!host.SubmitPassword(passwordToken, editor.Text))
             { passwordError = host.Feedback; return false; }
             RetirePasswordPrompt();
@@ -571,7 +610,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         private void PrepareHint()
         {
-            if (SupplyPopupVisible && supplyPanel.Contains(pointer.X, pointer.Y) ||
+            if (ModelDropdownOpen || SupplyPopupVisible && supplyPanel.Contains(pointer.X, pointer.Y) ||
                 autoTeleportPopup.Contains(pointer.X, pointer.Y)) { hint.Hide(); return; }
             string hintText = null; F5Rect target = default(F5Rect);
             if (fishingPane?.Visible == true) hintText = fishingPane.Hint(pointer.X, pointer.Y, out target);
@@ -604,6 +643,11 @@ namespace JueMingR.TerrariaHost.F5
                     if(c.ActorOverlay)continue;
                     bool hover = c.Rect.Contains(pointer.X, pointer.Y);
                     if (c.HotkeyId != null) DrawKeyboard?.Invoke(c.Rect);
+                    else if (c.TextOnly)
+                    {
+                        if (hover) Fill(c.Rect, Color.White * .10f);
+                        renderer.Text(c.Text, c.Rect, Color.White, .75f);
+                    }
                     else if (c.Element != null) renderer.Button(c.Element, c.Selected, c.Enabled, c.Off, hover,hover&&armedKey==c.Key);
                     else if (c.IsSlot)
                     {
@@ -636,8 +680,9 @@ namespace JueMingR.TerrariaHost.F5
                 if (editor != null && field.Width > 0) DrawEditor();
                 ScrollIndicator(listView, listOffset, listMaximum);
                 if (page == 0) { ScrollIndicator(ownerView, ownerOffset, ownerMaximum); ScrollIndicator(companionView, bodyOffset, bodyMaximum); }
-                else ScrollIndicator(ConfigurationScrollView, bodyOffset, bodyMaximum);
+                else if (page == 1) ScrollIndicator(ConfigurationScrollView, bodyOffset, bodyMaximum);
             });
+            if (page >= ChatPage) DrawAiPage();
             if (page == 0)
             {
                 DrawHero(ownerView, ownerHero,ownerShowcase,ownerShowcasePanel, ownerPreview, Main.LocalPlayer);
@@ -659,6 +704,7 @@ namespace JueMingR.TerrariaHost.F5
             if (SupplyPopupVisible) DrawSupplyPopup();
             autoTeleportPopup.Draw();
             fishingPane?.DrawPopup(null);
+            if (page == ModelPage) DrawModelDropdown();
             if (hint.Visible && Editor == null && !Captured) renderer.Pass(matrix, hint.Panel, () => { renderer.Panel(hint.Panel); foreach (var line in hint.Lines) renderer.Label(new F5Element(F5ElementKind.Text,line.Rect.Offset(hint.Panel.X+8,hint.Panel.Y+8),line.Text,line.TextSize,line.TextScale,F5Command.None)); });
         }
         private void DrawEditor()

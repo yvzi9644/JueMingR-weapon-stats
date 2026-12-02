@@ -4,6 +4,7 @@ using JueMingR.Features.Combat;
 using JueMingR.Platform.Combat;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.GameContent;
 using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Combat
@@ -17,6 +18,15 @@ namespace JueMingR.TerrariaHost.Combat
         private static readonly MethodInfo copy=typeof(object).GetMethod("MemberwiseClone",BindingFlags.Instance|BindingFlags.NonPublic);
         private static readonly FieldInfo volcano=typeof(Player).GetField("_spawnVolcanoExplosion",BindingFlags.Instance|BindingFlags.NonPublic);
         private Item weapon;private Rectangle frame;private float mountOffset;
+        private readonly Rectangle[] actorBoxes = new Rectangle[120];
+        private uint actorFrameTick;
+        private long actorFrameRevision = -1;
+        private Vector2 actorFramePosition;
+        private float actorGravity, actorScale, actorOffset;
+        private int actorDirection, actorWidth, actorHeight, actorAnimationFrames, actorBoxCount;
+#if DEBUG
+        internal int ActorShapeBuilds, ActorShapeSamples;
+#endif
         internal long Revision {get;private set;}
         // The caller binds this immediately to the result of this invocation.
         // A subsequent candidate is allowed to replace it, never the already
@@ -33,7 +43,96 @@ namespace JueMingR.TerrariaHost.Combat
         internal static bool CapsuleOnly(Player player,Item item)
         {return item.type==121 && (player.itemAnimation<=0 || player.ItemAnimationJustStarted || (bool)volcano.GetValue(player));}
         internal void Observe(Item item,Rectangle actualFrame,float offset){if(!ReferenceEquals(weapon,item) || frame!=actualFrame || mountOffset!=offset)Revision++;weapon=item;frame=actualFrame;mountOffset=offset;}
-        internal void Clear(){weapon=null;frame=Rectangle.Empty;FamilyRoot=null;}
+        internal void Clear(){weapon=null;frame=Rectangle.Empty;FamilyRoot=null;actorFrameRevision=-1;}
+        internal bool HasActorFrame(Item item) => ReferenceEquals(weapon, item) && frame.Width > 0 && frame.Height > 0;
+
+        // This short opening query uses the companion's natural Animate
+        // frame on a private body. Real progression/immunity/hits remain in
+        // ItemCheck. Walking into reach is rechecked at the native hand edge.
+        internal HostAttackReachability ActorOpening(Player player, Item item, NPC npc, Vector2 position, PredictionTerrain terrain)
+        {
+            if (!HasActorFrame(item))
+            {
+                if (Main.dedServ || Main.instance == null || TextureAssets.Item[item.type]?.IsLoaded != true)
+                    return HostAttackReachability.Unknown;
+                Observe(item, Item.GetDrawHitbox(item.type, player), player.HeightOffsetHitboxCenter);
+                if (frame.Width <= 0 || frame.Height <= 0) return HostAttackReachability.Unknown;
+            }
+            var target = new Rectangle((int)(npc.position.X + npc.netOffset.X), (int)(npc.position.Y + npc.netOffset.Y), npc.width, npc.height);
+            int direction = target.Center.X < position.X + player.width * .5f ? -1 : 1;
+            var origin = new MotionRect(position.X, position.Y, player.width, player.height);
+            var receiver = new MotionRect(target.X, target.Y, target.Width, target.Height);
+            int frames = HostMeleeAttack.UsesMeleeSpeed(item) ? Math.Max(1, (int)(item.useAnimation * player.meleeSpeed)) : item.useAnimation;
+            if (item.type != 121)
+            {
+                var offset = player.HeightOffsetHitboxCenter;
+                var scale = player.GetAdjustedItemScale(item);
+                if (actorFrameTick != Main.GameUpdateCount || actorFrameRevision != Revision || actorFramePosition != position ||
+                    actorDirection != direction || actorGravity != player.gravDir || actorScale != scale || actorOffset != offset ||
+                    actorWidth != player.width || actorHeight != player.height || actorAnimationFrames != frames)
+                    PrepareActorBoxes(player, item, position, direction, frames, offset, scale);
+                for (int i = 0; i < actorBoxCount; i++)
+                    if (actorBoxes[i].Intersects(target)) return ActorSight(player, position, direction, npc, origin, receiver, terrain);
+                return HostAttackReachability.Blocked;
+            }
+            var body = HostMeleeAttack.PlayerCopy(player);
+            body.position = position;
+            body.direction = direction;
+            body.itemAnimationMax = frames;
+            for (int remaining = frames; remaining > 0 && frames - remaining < 120; remaining--)
+            {
+                body.itemAnimation = remaining;
+                body.itemLocation = Pose(body, item, frame, player.HeightOffsetHitboxCenter);
+                body.itemRotation = Rotation(body, item);
+                float scale = body.GetAdjustedItemScale(item);
+                body.GetPointOnSwungItemPath(70, 70, 0, scale, out Vector2 first, out _);
+                body.GetPointOnSwungItemPath(70, 70, .9f, scale, out Vector2 last, out _);
+                if (Utils.LineRectangleDistance(target, first, last) <= 16)
+                    return ActorSight(player, position, direction, npc, origin, receiver, terrain);
+            }
+            return HostAttackReachability.Blocked;
+        }
+
+        private void PrepareActorBoxes(Player player, Item item, Vector2 position, int direction, int frames, float offset, float scale)
+        {
+#if DEBUG
+            ActorShapeBuilds++;
+#endif
+            actorFrameTick = Main.GameUpdateCount; actorFrameRevision = Revision; actorFramePosition = position;
+            actorDirection = direction; actorGravity = player.gravDir; actorScale = scale; actorOffset = offset;
+            actorWidth = player.width; actorHeight = player.height; actorAnimationFrames = frames; actorBoxCount = 0;
+            var body = HostMeleeAttack.PlayerCopy(player);
+            body.position = position; body.direction = direction; body.itemAnimationMax = frames;
+            int middle = (int)Math.Ceiling(frames * .666) - 1;
+            int late = (int)Math.Ceiling(frames * .333) - 1;
+            // Ordinary style 1 uses three fixed rectangle poses. A thrust
+            // varies continuously inside its active phase, so retain the
+            // same bounded native sample window as the existing solver.
+            int remaining = item.useStyle == 1 ? frames : middle;
+            while (remaining > 0 && actorBoxCount < actorBoxes.Length)
+            {
+#if DEBUG
+                ActorShapeSamples++;
+#endif
+                body.itemAnimation = remaining;
+                body.itemLocation = Pose(body, item, frame, offset);
+                body.ItemCheck_GetMeleeHitbox(item, frame, out bool inactive, out var box);
+                if (!inactive) actorBoxes[actorBoxCount++] = box;
+                if (item.useStyle == 1) remaining = remaining > middle ? middle : remaining > late ? late : 0;
+                else remaining--;
+            }
+        }
+
+        private static HostAttackReachability ActorSight(Player player, Vector2 position, int direction, NPC npc,
+            MotionRect origin, MotionRect receiver, PredictionTerrain terrain)
+        {
+            if (npc.noTileCollide) return HostAttackReachability.Reachable;
+            if (!terrain.CanHit(origin, receiver, out bool clear, out _)) return HostAttackReachability.Unknown;
+            if (clear) return HostAttackReachability.Reachable;
+            var body = HostMeleeAttack.PlayerCopy(player);
+            body.position = position; body.direction = direction;
+            return Lines(body, receiver, terrain) ? HostAttackReachability.Reachable : HostAttackReachability.Blocked;
+        }
         // Idle Animate supplies the same native item frame as an attack. Only
         // the future animation clock is hypothesized on a private player; the
         // real player never uses the item or grants facing/input permission.

@@ -129,9 +129,9 @@ namespace JueMingR.TerrariaHost.Fishing
         private void BeginEdit(Edit mode,string text)
         {TextInput.Release(false);validation=null;editing=mode;draft=new TextEditBuffer(text??"",true,16384,65536,"输入内容过长。");TextInput.PrepareEditor();queryRevision=-1;dirty=true;}
         public void PreserveUncommittedInput(TextEditBuffer editor){if(ReferenceEquals(editor,pendingEditor))pendingClose=false;}
-        public bool RequestFinish()
+        public bool RequestFinish() => TextInput.Submit(CommitEdit);
+        private bool CommitEdit()
         {
-            TextInput.FinishComposition(false);if(TextInput.HasComposition)return false;
             if(editing==Edit.Search){RefreshSearch();TextInput.Release(false);editing=Edit.None;dirty=true;return true;}
             if(editing==Edit.Keyword)
             {

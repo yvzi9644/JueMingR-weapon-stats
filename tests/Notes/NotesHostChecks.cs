@@ -77,9 +77,12 @@ namespace Terraria
                 ime.Preview = "hao"; Frame(input, workspace, ""); ime.Preview = ""; Frame(input, workspace, "好\r", Keys.Enter);
                 Check(workspace.Editor.Text == "👩🏽‍💻好", "IME commit replaces selection once without body newline");
                 workspace.Editor.MoveTo(workspace.Editor.Text.Length);
-                ime.Final = "尾"; input.FinishComposition(false);
-                Check(workspace.Editor.Text.EndsWith("尾", StringComparison.Ordinal), "IME finalize chars precede save snapshot");
-                workspace.Request(new NotesAction(NotesActionKind.Save)); Drain(workspace);
+                ime.Final = "尾";
+                input.Submit(() =>
+                {
+                    Check(workspace.Editor.Text.EndsWith("尾", StringComparison.Ordinal), "IME finalize chars precede save snapshot");
+                    return workspace.Request(new NotesAction(NotesActionKind.Save));
+                }); Drain(workspace);
                 Check(workspace.Feature.Saved.Find(id).Body == "👩🏽‍💻好尾", "finalized text persisted");
                 Frame(input, workspace, "new"); Main.drawingPlayerChat = true;
                 input.BeforeSample(true); Check(!input.Owned && Main.drawingPlayerChat, "existing chat wins without being closed");
@@ -110,7 +113,7 @@ namespace Terraria
                     string id = workspace.Feature.Saved.Notes[0].Id;
                     var ime = new Ime(); var input = new NotesInput(workspace, new Clipboard(), ime);
                     workspace.Request(new NotesAction(NotesActionKind.BeginEdit, id, false, 0)); input.PrepareEditor(); Frame(input, workspace, "saved");
-                    input.FinishComposition(false); workspace.Request(new NotesAction(NotesActionKind.FinishEdit));
+                    input.Submit(() => workspace.Request(new NotesAction(NotesActionKind.FinishEdit)));
                     NoteEditor editor = workspace.Editor; long revision = editor.Revision;
                     if (pending == "composition") { ime.Preview = "ni"; Frame(input, workspace, ""); }
                     else Frame(input, workspace, "\ud83d");
@@ -128,7 +131,7 @@ namespace Terraria
                 var ime = new Ime(); var input = new NotesInput(workspace, new Clipboard(), ime);
                 workspace.Request(new NotesAction(NotesActionKind.BeginEdit, id, true, 0)); input.PrepareEditor();
                 workspace.Editor.SelectAll(); Frame(input, workspace, " "); workspace.Editor.SelectAll();
-                input.FinishComposition(false); workspace.Request(new NotesAction(NotesActionKind.FinishEdit));
+                input.Submit(() => workspace.Request(new NotesAction(NotesActionKind.FinishEdit)));
                 ime.Preview = "ni"; Frame(input, workspace, ""); Drain(workspace);
                 Check(workspace.Feature.Saved.Find(id).Title == "新笔记" && workspace.Editor != null && workspace.Editor.Text == " " && workspace.Editor.SelectedText == " ",
                     "acknowledged title fallback cannot change the active IME replacement range");

@@ -6,7 +6,7 @@ namespace JueMingR.TerrariaHost.Companions
 {
     // Ready admits the next action. A witness is present only when its
     // predicted endpoint can be used as a physical continuation.
-    internal enum CompanionRefinementResult { Pending, Ready, Failed, Unavailable, Unsafe, Unknown }
+    internal enum CompanionRefinementResult { Pending, Ready, Failed, Unavailable, Unsafe, Unknown, Alternate }
 
     internal readonly struct CompanionMotionWitness
     {
@@ -22,9 +22,9 @@ namespace JueMingR.TerrariaHost.Companions
     // launch velocity and native contact from sample to sample across slices.
     internal sealed class CompanionActionRefinement
     {
-        private int ticks, hookType, ledgeProbeOffset, runwaySteps, flightTicks, life, fallStart;
+        private int ticks, hookType, platformProbe, ledgeProbeOffset, runwaySteps, flightTicks, life, fallStart;
         private Vector2 position, velocity;
-        private bool grounded, dropPrepared, facilityPrepared, runwayReady, checkedFlightEnd, clearedFlightBank;
+        private bool grounded, dropPrepared, dropStairFall, facilityPrepared, runwayReady, checkedFlightEnd, clearedFlightBank;
         private CompanionFallRisk.ReleaseCorridor releaseCorridor;
         internal NavigationTransition Edge { get; private set; }
         internal bool Active { get; private set; }
@@ -35,6 +35,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool FlightLanding { get; private set; }
         internal CompanionFallRisk.ReleaseCorridor FallRelease => releaseCorridor;
         internal float FallOutletX { get; private set; }
+        internal Point? UnknownCell { get; private set; }
+        internal Vector2? HigherJumpContact { get; private set; }
 
         internal void Begin(Player body, NavigationTransition edge, bool supported)
         {
@@ -42,7 +44,7 @@ namespace JueMingR.TerrariaHost.Companions
             Entry = edge.From;
             Active = true;
             ticks = 0;
-            hookType = ledgeProbeOffset = runwaySteps = 0;
+            hookType = platformProbe = ledgeProbeOffset = runwaySteps = 0;
             flightTicks = -1;
             life = body.statLife;
             EntryProtection = CompanionFallRisk.ProtectionKey(body);
@@ -52,16 +54,26 @@ namespace JueMingR.TerrariaHost.Companions
             releaseCorridor = default;
             FallOutletX = edge.To.X;
             Witness = default;
+            UnknownCell = null;
+            HigherJumpContact = null;
             Vector2 actual = CompanionNativeContact.Feet(body);
             bool runningJump = edge.Detail == NavigationTraversalDetail.RunningJump;
             bool near = CompanionMotionAction.Near(actual, edge.From, runningJump ? 26f : 10f, 14f);
             position = near ? body.position : CompanionNativeContact.TopLeft(body, edge.From);
             velocity = near ? body.velocity : Vector2.Zero;
+            dropStairFall = near && body.stairFall;
             grounded = supported;
             fallStart = supported ? (int)(position.Y / 16f) : body.fallStart;
         }
 
         internal void Reset() => Active = false;
+
+        private CompanionRefinementResult BlockedSweep(Player body, Vector2 velocity, bool known)
+        {
+            if (known) return CompanionRefinementResult.Failed;
+            UnknownCell = CompanionNativeContact.FirstUnknownFootprint(body, position, velocity);
+            return CompanionRefinementResult.Unknown;
+        }
 
         internal CompanionRefinementResult Advance(Player body, CompanionMobilitySnapshot state, NavigationBudget budget)
         {
@@ -101,6 +113,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (Edge.Kind == NavigationAction.Door) return RefineDoor(body, state, budget);
             if (Edge.Kind == NavigationAction.Facility) return RefineFacility(body, state, budget);
             if (Edge.Kind == NavigationAction.Mount) return RefineMount(body, state, budget);
+            if (Edge.Kind == NavigationAction.Swim && state.Wet && (position.Y - CompanionNativeContact.TopLeft(body, Edge.To).Y) *
+                body.gravDir > 10f && (Math.Abs(Edge.To.X - Edge.From.X) < 8f || !grounded) &&
+                !CompanionMotionAction.CanClimbWater(state, grounded)) return CompanionRefinementResult.Unavailable;
             if (Edge.Kind != NavigationAction.Jump && Edge.Kind != NavigationAction.Flight)
             {
                 if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
@@ -116,7 +131,8 @@ namespace JueMingR.TerrariaHost.Companions
                 body.mount.Active && body.mount.Type != choice.Type) return CompanionRefinementResult.Unavailable;
             if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
             Vector2 resized = position + new Vector2((body.width - choice.Width) * .5f, body.height - choice.Height);
-            if (!CompanionMobilityGeometry.KnownBox(resized, resized + new Vector2(choice.Width, choice.Height)))
+            UnknownCell = CompanionMobilityGeometry.FirstUnknownTile(resized, resized + new Vector2(choice.Width, choice.Height));
+            if (UnknownCell.HasValue)
                 return CompanionRefinementResult.Unknown;
             if (!CompanionMobilityGeometry.BodyFits(resized, choice.Width, choice.Height) ||
                 CompanionFallRisk.OutsideModeledLiquid(body, resized, choice.Width, choice.Height))
@@ -133,6 +149,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!facilityPrepared)
             {
                 if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
+                UnknownCell = CompanionMobilityGeometry.FirstUnknownTile(arrival, arrival + body.Size);
+                if (UnknownCell.HasValue) return CompanionRefinementResult.Unknown;
                 if (!CompanionMobilityGeometry.ClearBody(arrival, body.width, body.height) || Hazard(body, arrival))
                     return CompanionRefinementResult.Failed;
                 position = arrival;
@@ -150,8 +168,9 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
                 var move = new Vector2(0, velocity.Y + gravity * Math.Max(.05f, body.gravity));
-                if (!CompanionNativeContact.TryMove(body, position, move, contact, false, out var step) || Hazard(body, step.Position))
-                    return CompanionRefinementResult.Failed;
+                if (!CompanionNativeContact.TryMove(body, position, move, contact, false, out var step))
+                    return BlockedSweep(body, move, step.Known);
+                if (Hazard(body, step.Position)) return CompanionRefinementResult.Failed;
                 position = step.Position;
                 velocity = step.Velocity;
                 ticks++;
@@ -253,7 +272,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var move = new Vector2(vx, vy * gravity);
                 bool clear = CompanionNativeContact.TryMove(body, position, move,
                     CompanionNativeContact.PlatformContact.Native(body, false, false), false, out var result, throughDoor);
-                if (!clear) return result.Known ? CompanionRefinementResult.Failed : CompanionRefinementResult.Unknown;
+                if (!clear) return BlockedSweep(body, move, result.Known);
                 if (!Hazard(body, result.Position))
                 {
                     position = result.Position;
@@ -269,7 +288,20 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 else return CompanionRefinementResult.Failed;
                 if (result.Ground && ticks > duration && !flight)
+                {
+                    if (!hatch && rise > 16f && Math.Abs(position.X - destination.X) <= 15f &&
+                        (destination.Y - position.Y) * gravity > 17f)
+                    {
+                        // Full native jump input may catch a higher platform
+                        // in the same column. The route decides whether this
+                        // proved support can replace the planned contact.
+                        HigherJumpContact = position + new Vector2(body.width * .5f, gravity > 0 ? body.height : 0f);
+                        var received = Ready(body, state, position, velocity, true,
+                            CompanionFallRisk.LandingFallLoss(body, position, fallStart));
+                        return received == CompanionRefinementResult.Ready ? CompanionRefinementResult.Alternate : received;
+                    }
                     return CompanionRefinementResult.Failed;
+                }
                 // A short vertical launch intentionally waits for its first
                 // clearing sample; a ceiling cannot be declared a new inlet.
                 if (Math.Abs(vy) > .4f && result.Velocity.Y == 0f && vy < 0 && Math.Abs(horizontal) <= 12f)
@@ -333,20 +365,23 @@ namespace JueMingR.TerrariaHost.Companions
             int direction = Math.Sign(Edge.To.X - Edge.From.X);
             if (direction == 0 || !door.Open && !door.SwingClear(direction) && !door.SwingClear(-direction))
                 return CompanionRefinementResult.Failed;
+            bool hovering = Edge.Detail == NavigationTraversalDetail.HoverDoor;
+            if (hovering && !CompanionMotionAction.CanHoldDoorHeight(body, state, door))
+                return CompanionRefinementResult.Unavailable;
             var exit = CompanionNativeContact.TopLeft(body, Edge.To);
             using (new CompanionDoorCollision.Fixture(door.Open ? Rectangle.Empty : door.Tiles))
             {
                 float remaining = (exit.X - position.X) * direction;
                 var contact = CompanionNativeContact.PlatformContact.Native(body, false, false);
-                while (remaining > .05f && ticks < 18)
+                while (remaining > .05f && ticks < (hovering ? 40 : 18))
                 {
                     if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
                     float stride = Math.Min(remaining, 4f);
-                    var velocity = new Vector2(direction * stride, Math.Max(.05f, body.gravity) * body.gravDir);
-                    if (!CompanionNativeContact.TryMove(body, position, velocity, contact, true, out var step, throughDoor: !door.Open) ||
+                    var velocity = new Vector2(direction * stride, hovering ? 0f : Math.Max(.05f, body.gravity) * body.gravDir);
+                    if (!CompanionNativeContact.TryMove(body, position, velocity, contact, !hovering, out var step, throughDoor: !door.Open) ||
                         step.Wall || Hazard(body, step.Position))
-                        return CompanionRefinementResult.Failed;
-                    if (!step.Ground && (!CompanionNativeContact.TryMove(body, step.Position,
+                        return hovering ? BlockedSweep(body, velocity, step.Known) : CompanionRefinementResult.Failed;
+                    if (!hovering && !step.Ground && (!CompanionNativeContact.TryMove(body, step.Position,
                             new Vector2(0f, body.gravDir * 2), contact, false, out var support, throughDoor: !door.Open) || !support.Ground))
                         return CompanionRefinementResult.Failed;
                     position = step.Position;
@@ -354,7 +389,7 @@ namespace JueMingR.TerrariaHost.Companions
                     ticks++;
                 }
                 return remaining <= .05f && Math.Abs(exit.Y - position.Y) <= 10f ?
-                    Ready(body, state, position, velocity, true) : CompanionRefinementResult.Failed;
+                    Ready(body, state, position, velocity, !hovering) : CompanionRefinementResult.Failed;
             }
         }
 
@@ -366,18 +401,23 @@ namespace JueMingR.TerrariaHost.Companions
         {
             int gravity = body.gravDir < 0 ? -1 : 1;
             bool platform = Edge.Kind == NavigationAction.PlatformDrop;
+            bool crossesIntermediate = Edge.Detail == NavigationTraversalDetail.PlatformThrough;
+            bool airborneExit = Edge.Detail == NavigationTraversalDetail.AirborneDescent;
+            if (airborneExit && !CompanionMotionProfile.CanContinueDescent(body, state)) return CompanionRefinementResult.Unsafe;
             var exit = CompanionNativeContact.TopLeft(body, Edge.To);
             if (!dropPrepared)
             {
                 if (platform)
                 {
-                    if (!budget.TryTiles(30)) return CompanionRefinementResult.Pending;
-                    if (!FindRelease(body, out var launch)) return CompanionRefinementResult.Failed;
-                    if (Math.Abs(launch.X - Entry.X) > .1f)
+                    var released = FindRelease(body, budget, out var launch);
+                    if (released != CompanionRefinementResult.Ready) return released;
+                    if (Math.Abs(launch.X - (position.X + body.width * .5f)) > .1f ||
+                        Math.Abs(launch.X - Entry.X) > .1f)
                     {
                         Entry = launch;
                         position = CompanionNativeContact.TopLeft(body, launch);
                         velocity = Vector2.Zero;
+                        dropStairFall = false;
                     }
                 }
                 else if (Edge.Kind == NavigationAction.Drop && grounded)
@@ -392,38 +432,56 @@ namespace JueMingR.TerrariaHost.Companions
             var dependency = releaseCorridor.Capture(budget);
             if (dependency != CompanionRefinementResult.Ready) return dependency;
             var source = CompanionNativeContact.TopLeft(body, Entry);
-            float pull = Math.Max(.05f, body.gravity);
-            var maxFall = Math.Max(4f, body.maxFallSpeed);
-            float run = CompanionMotionProfile.HorizontalSpeed(body, state, false, false);
-            float accelerate = CompanionMotionProfile.HorizontalAcceleration(body, state, false, false);
-            int ledgeDirection = Edge.Kind == NavigationAction.Drop && grounded ? Math.Sign(FallOutletX - Entry.X) : 0;
             while (ticks < 96)
             {
                 if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
-                bool released = (position.Y - source.Y) * gravity > 6f;
-                float aim = released ? exit.X : platform ? source.X : FallOutletX - body.width * .5f;
-                float dx = aim - position.X;
-                int heading = !released && ledgeDirection != 0 ? ledgeDirection : Math.Sign(dx);
-                float vx = MathHelper.Clamp(velocity.X + heading * accelerate, -run, run);
-                if ((released || ledgeDirection == 0) && Math.Abs(dx) < Math.Abs(vx) + 1f) vx = dx;
-                float vy = Math.Min(velocity.Y * gravity + pull, maxFall) * gravity;
-                bool pressDown = platform && !released && gravity > 0;
-                var contact = CompanionNativeContact.PlatformContact.Native(body, pressDown, pressDown);
-                if (!CompanionNativeContact.TryMove(body, position, new Vector2(vx, vy), contact, false, out var step, throughDoor))
-                    return step.Known ? CompanionRefinementResult.Failed : CompanionRefinementResult.Unknown;
+                float depth = (position.Y - source.Y) * gravity;
+                bool airborne = !grounded || depth > .125f;
+                int heading = CompanionMotionProfile.DropSteering(body, state, position.X + body.width * .5f,
+                    velocity.X, Entry.X, Edge.To.X, FallOutletX, platform, grounded, airborne, depth);
+                float run = CompanionMotionProfile.HorizontalSpeed(body, state, airborne, false);
+                float accelerate = CompanionMotionProfile.HorizontalAcceleration(body, state, airborne, false);
+                // Advance the same signed native input used by the action.
+                // Neutral air input retains inertia and slows at half the
+                // grounded rate; a subpixel target cannot snap velocity.
+                float drag = body.runSlowdown * (airborne ? .5f : 1f);
+                float vx = heading == 0 ? Math.Sign(velocity.X) * Math.Max(0f, Math.Abs(velocity.X) - drag) :
+                    MathHelper.Clamp(velocity.X + heading * accelerate, -run, run);
+                bool pressDown = CompanionNativeContact.DropDown(body, platform, depth, (exit.Y - position.Y) * gravity,
+                    velocity.Y * gravity, crossesIntermediate);
+                float vy = CompanionNativeContact.DropSpeed(body, velocity.Y * gravity, pressDown) * gravity;
+                var contact = CompanionNativeContact.PlatformContact.Native(body, pressDown, dropStairFall);
+                var move = new Vector2(vx, vy);
+                if (!CompanionNativeContact.TryMove(body, position, move, contact, false, out var step, throughDoor))
+                    return BlockedSweep(body, move, step.Known);
                 if (Hazard(body, step.Position)) return CompanionRefinementResult.Failed;
 
                 ticks++;
                 position = step.Position;
                 velocity = step.Velocity;
-                float depth = (position.Y - source.Y) * gravity;
+                dropStairFall = step.StairFall;
+                depth = (position.Y - source.Y) * gravity;
                 if (step.Ground && (depth > 6f || !grounded && !platform))
                 {
+                    // Down cannot skip every platform at full falling speed.
+                    // Its next native update can release that temporary
+                    // contact. An original solid catch still stops the edge.
+                    if (crossesIntermediate && pressDown && (exit.Y - position.Y) * gravity > 13f)
+                    {
+                        if (!budget.TryPredict()) return CompanionRefinementResult.Pending;
+                        if (CompanionNativeContact.CanReleasePlatform(body, position, Vector2.Zero, dropStairFall))
+                        {
+                            velocity.Y = 0f;
+                            continue;
+                        }
+                    }
                     releaseCorridor.SetLanding(position);
                     return position.Y > clearTop && CompanionMotionAction.Near(position, exit, 28f, 12f) ?
                         Ready(body, state, position, velocity, true,
                             CompanionFallRisk.LandingFallLoss(body, position, fallStart)) : CompanionRefinementResult.Failed;
                 }
+                if (airborneExit && !step.Ground && depth > 6f && CompanionMotionAction.Near(position, exit, 12f, 10f))
+                    return Ready(body, state, position, velocity, false);
                 if ((position.Y - exit.Y) * gravity > 13f || ticks >= 30 && depth <= 6f)
                     return CompanionRefinementResult.Failed;
             }
@@ -432,7 +490,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionRefinementResult FindLedgeOutlet(Player body, int gravity, NavigationBudget budget)
         {
-            int direction = Math.Sign(Edge.To.X - Edge.From.X);
+            int direction = Edge.DropReleaseDirection;
             if (direction == 0) return CompanionRefinementResult.Failed;
             Vector2 from = CompanionNativeContact.TopLeft(body, Entry);
             var contact = CompanionNativeContact.PlatformContact.Native(body, false, false);
@@ -452,35 +510,24 @@ namespace JueMingR.TerrariaHost.Companions
             return CompanionRefinementResult.Failed;
         }
 
-        private bool FindRelease(Player body, out Vector2 launch)
+        private CompanionRefinementResult FindRelease(Player body, NavigationBudget budget, out Vector2 launch)
         {
             launch = Edge.From;
-            if (body.gravDir < 0) return true;
-            int row = Edge.EntryTile.Y;
-            // A tile-center graph inlet can still straddle a neighboring
-            // solid slope. Shift only along this source platform until the
-            // body's entire release footprint clears that side.
-            for (int offset = 0; offset <= 8; offset += 2)
-                for (int sign = offset == 0 ? 1 : -1; sign <= 1; sign += 2)
-                {
-                    float center = Edge.From.X + offset * sign;
-                    int left = (int)Math.Floor((center - body.width * .5f + .1f) / 16f);
-                    int right = (int)Math.Floor((center + body.width * .5f - .1f) / 16f);
-                    bool clear = true;
-                    for (int x = left; x <= right; x++)
-                    {
-                        if (!CompanionNativeContact.Loaded(x, row) || !CompanionNativeContact.Loaded(x, row - 1)) { clear = false; break; }
-                        var tile = Main.tile[x, row];
-                        var above = Main.tile[x, row - 1];
-                        if (tile.nactive() && Main.tileSolid[tile.type] && !Main.tileSolidTop[tile.type] ||
-                            above.nactive() && Main.tileSolid[above.type] && !Main.tileSolidTop[above.type])
-                        { clear = false; break; }
-                    }
-                    if (!clear) continue;
-                    launch.X = center;
-                    return true;
-                }
-            return false;
+            if (body.gravDir < 0) return CompanionRefinementResult.Unavailable;
+            // Use the original collision shapes and Down phase for both a
+            // nominal and a shifted inlet. Full tiles would reject a valid
+            // toe-width release beside a real slope or half block.
+            for (; platformProbe < 9; platformProbe++)
+            {
+                if (!budget.TryTiles(30) || !budget.TryPredict()) return CompanionRefinementResult.Pending;
+                int offset = (platformProbe + 1) / 2 * (platformProbe % 2 == 0 ? 2 : -2);
+                var candidate = Edge.From + new Vector2(offset, 0);
+                var at = CompanionNativeContact.TopLeft(body, candidate);
+                if (!CompanionNativeContact.CanReleasePlatform(body, at, Vector2.Zero, false)) continue;
+                launch = candidate;
+                return CompanionRefinementResult.Ready;
+            }
+            return CompanionRefinementResult.Failed;
         }
     }
 }

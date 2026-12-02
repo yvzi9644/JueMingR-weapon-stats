@@ -148,7 +148,7 @@ function global:git {$global:LASTEXITCODE=0}
     [IO.Directory]::CreateDirectory((Join-Path $buildMini 'external'))|Out-Null
     foreach($name in @('build.ps1')){Copy-Item (Join-Path $repository ('scripts/'+$name)) (Join-Path $buildScripts $name)}
     foreach($file in Get-ChildItem (Join-Path $repository 'scripts/workload') -File){Copy-Item $file.FullName (Join-Path $buildScripts ('workload/'+$file.Name))}
-    foreach($name in @('TerrariaReferences.baseline.json','Harmony.baseline.json')){Copy-Item (Join-Path $repository ('eng/'+$name)) (Join-Path $buildMini ('eng/'+$name))}
+    foreach($name in @('TerrariaReferences.baseline.json','Harmony.baseline.json','Workload.NativeDispatch.tsv')){Copy-Item (Join-Path $repository ('eng/'+$name)) (Join-Path $buildMini ('eng/'+$name))}
     foreach($name in @('TerrariaRefs','Harmony')){New-Item -ItemType Junction -Path (Join-Path $buildMini ('external/'+$name)) -Target (Join-Path $repository ('external/'+$name))|Out-Null}
     [IO.File]::WriteAllText((Join-Path $buildMini 'JueMingR.sln'),'recorded compile input')
     # The real identity reader evaluates this inert project; build/structure

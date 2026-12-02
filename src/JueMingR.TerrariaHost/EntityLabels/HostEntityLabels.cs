@@ -94,7 +94,6 @@ namespace JueMingR.TerrariaHost.EntityLabels
             string capability = !Enabled && !Feature.HasFailed ? null : LayerStatus == Rendering.WorldLayerStatus.Unavailable ? LayerUnavailableMessage :
                 World.Failure != null || Feature.HasFailed ? "显名已停止，设置已保留。" :
                 Feature.UnavailableReason != null ? "暂时无法读取显名信息，设置已保留。" :
-                source.FailedObjects > 0 || Feature.UnresolvedGroups > 0 ? "部分对象暂时无法显名，其余正常显示。" :
                 World.FontUnavailable ? "显名字体暂不可用，设置已保留。" : null;
             // Keep the diagnostic cause in deduplication, not in player copy.
             // Different failures still notify once each; layer recovery retains its key.

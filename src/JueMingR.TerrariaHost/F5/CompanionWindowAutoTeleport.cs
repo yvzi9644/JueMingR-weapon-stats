@@ -259,8 +259,11 @@ namespace JueMingR.TerrariaHost.F5
             public bool RequestFinish()
             {
                 if (Editor == null) return true;
-                textInput.FinishComposition(false);
-                if (textInput.HasComposition) return false;
+                return textInput.Submit(CommitCondition);
+            }
+
+            private bool CommitCondition()
+            {
                 if (!int.TryParse(Editor.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) || value <= 0)
                 { validation = InvalidValue; return false; }
                 if (!Set(editing.ValueSetting, value))

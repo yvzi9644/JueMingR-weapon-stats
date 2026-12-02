@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
@@ -30,11 +31,24 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool issuingPrimaryBarrier;
         private readonly Dictionary<int,WorldLease> npcSources=new Dictionary<int,WorldLease>();
-        private readonly HashSet<int> terrainRequested=new HashSet<int>();
+        private sealed class TerrainDemand
+        {
+            internal Point Cell;
+            internal Actor Actor;
+            internal TaskExecution Attempt;
+            internal Guid Control;
+            internal long Generation;
+            internal uint LastSeen, NextAttempt;
+            internal int Attempts;
+        }
+
+        private readonly Dictionary<int, TerrainDemand> terrainRequested = new Dictionary<int, TerrainDemand>();
+        private readonly Queue<int> terrainTurn = new Queue<int>();
         private readonly Dictionary<int,WorldLease> projectileSources=new Dictionary<int,WorldLease>();
         private SourceFlow Flow(Actor a){return a==null?primarySource:a.WorldSource;}
         private void RetireObserver(Actor actor)
         {
+            RetireSiteQueries(actor);
             if(!HasActors)
             {
                 ClearNpcHitState();
@@ -62,33 +76,78 @@ namespace JueMingR.TerrariaHost.Companions
         private void RequestSharedTerrain()
         {
             if(Main.netMode!=1 || Main.sectionManager==null)return;
-            // The vanilla request loads a neighbourhood, including its framing.
-            // Coalesce all roles by section and issue at most one new region per
-            // outer update. Already decoded primary sections need no refresh.
-            foreach(var a in actors.Values)
+            foreach (var actor in actors.Values)
             {
-                if(!a.Ready || a.Closing || a.Connection==null)continue;
-                int x=Math.Max(10,Math.Min(Main.maxTilesX-11,(int)(a.Body.Center.X/16)));
-                int y=Math.Max(10,Math.Min(Main.maxTilesY-11,(int)(a.Body.Center.Y/16)));
-                if(TryRequestTerrain(x,y,a.Body.team))return;
+                if (actor.Closing || actor.Connection == null || !actor.Ready && !actor.ReservedBodySpawned || actor.Body.dead) continue;
+                var center = actor.Body.Center.ToTileCoordinates();
+                RegisterSharedTerrainDependency(actor, center, false);
+                RegisterEnvironmentTerrain(actor, center);
             }
-            if (RequestFishingTerrain()) return;
-            var pending=nurseTerrainRequest;
-            nurseTerrainRequest=null;
-            if(pending.HasValue && nurseTerrainSession==session && HasActors)
-                TryRequestTerrain(pending.Value.X,pending.Value.Y,nurseTerrainTeam);
+            // Primary-world ACK is authoritative. A sent request is not a
+            // terrain witness and cannot keep other sections behind it.
+            uint now = Main.GameUpdateCount;
+            bool sent = false;
+            for (int remaining = terrainTurn.Count; remaining > 0; remaining--)
+            {
+                int key = terrainTurn.Dequeue();
+                var demand = terrainRequested[key];
+                var actor = demand.Actor;
+                if (WorldTileKnowledge.CellKnown(demand.Cell.X, demand.Cell.Y) || now - demand.LastSeen > 180 ||
+                    actor.Closing || actor.Faulted || actor.Connection == null || actor.Generation != demand.Generation ||
+                    demand.Attempt != null && (!ReferenceEquals(demand.Attempt, actor.TaskWork?.Current) || actor.TaskWork.Paused) ||
+                    demand.Control != Guid.Empty && actor.TaskControlId != demand.Control)
+                {
+                    terrainRequested.Remove(key);
+                    continue;
+                }
+                if (!sent && demand.Attempts < 3 && (demand.Attempts == 0 || unchecked((int)(now - demand.NextAttempt)) >= 0))
+                {
+                    TryRequestTerrain(demand.Cell, actor.Body.team);
+                    demand.NextAttempt = now + 120u * (uint)++demand.Attempts;
+                    sent = true;
+                }
+                terrainTurn.Enqueue(key);
+                if (sent) break;
+            }
         }
         private static int TerrainKey(int sectionX,int sectionY)
         {
             return sectionX*65536+sectionY;
         }
-        private bool TryRequestTerrain(int tileX,int tileY,int team)
+
+        private bool TerrainDependencyExhausted(Point point) =>
+            terrainRequested.TryGetValue(TerrainKey(Netplay.GetSectionX(point.X), Netplay.GetSectionY(point.Y)), out var demand) &&
+            demand.Attempts >= 3 && unchecked((int)(Main.GameUpdateCount - demand.NextAttempt)) >= 0;
+        private void RegisterSharedTerrainDependency(Actor actor, Point point) =>
+            RegisterSharedTerrainDependency(actor, point, true);
+
+        private void RegisterSharedTerrainDependency(Actor actor, Point point, bool owned)
         {
-            int x=Netplay.GetSectionX(tileX),y=Netplay.GetSectionY(tileY);
-            if(Main.sectionManager.SectionLoaded(x,y) || !terrainRequested.Add(TerrainKey(x,y)))return false;
-            NetMessage.SendData(8,-1,-1,null,tileX,tileY,team);
-            return true;
+            if (Main.netMode != 1 || Main.sectionManager == null || actor.Connection == null ||
+                !WorldGen.InWorld(point.X, point.Y, 0) || WorldTileKnowledge.CellKnown(point.X, point.Y) ||
+                owned && actor.TaskWork?.Paused == true) return;
+            int x = Netplay.GetSectionX(point.X), y = Netplay.GetSectionY(point.Y);
+            int key = TerrainKey(x, y);
+            if (!terrainRequested.TryGetValue(key, out var demand))
+            {
+                demand = new TerrainDemand
+                {
+                    Cell = new Point(Math.Max(10, Math.Min(Main.maxTilesX - 11, x * Main.sectionWidth + Main.sectionWidth / 2)),
+                        Math.Max(10, Math.Min(Main.maxTilesY - 11, y * Main.sectionHeight + Main.sectionHeight / 2)))
+                };
+                terrainRequested.Add(key, demand);
+                terrainTurn.Enqueue(key);
+            }
+            // Several actors share a single underlying section request. The
+            // active claimant refreshes it without restoring the retry count.
+            demand.Actor = actor;
+            demand.Generation = actor.Generation;
+            demand.Attempt = owned ? actor.TaskWork?.Current : null;
+            demand.Control = owned ? actor.TaskControlId : Guid.Empty;
+            demand.LastSeen = Main.GameUpdateCount;
         }
+
+        private static void TryRequestTerrain(Point point, int team) => NetMessage.SendData(8, -1, -1, null, point.X, point.Y, team);
         private bool SourceAlive(Actor a){return a==null?owner!=null:a.Ready && !a.Closing && a.Connection!=null;}
         private bool Route(WorldLease lease,Actor received,Vector2 point,bool baseline=false)
         {
@@ -280,6 +339,6 @@ namespace JueMingR.TerrariaHost.Companions
             issuingPrimaryBarrier=true;try{NetMessage.SendData(154);}finally{issuingPrimaryBarrier=false;}
         }
         private void ClearWorldSources()
-        {ClearNpcHitState();npcSources.Clear();terrainRequested.Clear();projectileSources.Clear();observedNpcs=null;npcStates=null;npcDependencies.Clear();observedWallHead=-1;observationStep=UInt32.MaxValue;primarySource.Pings.Clear();primarySource.SeenNpc.Clear();primarySource.Sent=primarySource.Completed=0;primarySource.Snapshot=primarySource.Requested=primarySource.Outstanding=false;}
+        {ClearNpcHitState();RetireSiteQueries(null);npcSources.Clear();terrainRequested.Clear();terrainTurn.Clear();projectileSources.Clear();observedNpcs=null;npcStates=null;npcDependencies.Clear();observedWallHead=-1;observationStep=UInt32.MaxValue;primarySource.Pings.Clear();primarySource.SeenNpc.Clear();primarySource.Sent=primarySource.Completed=0;primarySource.Snapshot=primarySource.Requested=primarySource.Outstanding=false;}
     }
 }

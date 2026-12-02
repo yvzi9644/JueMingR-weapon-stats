@@ -528,8 +528,32 @@ namespace NativeWorldTextProbe
                     Require(newShots>0 && newShots<=12*4,"stable open and blocked native targets reuse bounded basic shot checks before the actual item consumer");
                 }
                 wallTarget.active=false;
-                openTarget.Center=body.Center+new Vector2(46,-4);
-                for(int tick=0;tick<100 && (body.selectedItem!=40 || body.itemAnimation<=0);tick++)NativeCombatStep(host,body);
+                openTarget.Center = body.Center + new Vector2(46, -4);
+                foreach (var shot in Main.projectile) if (shot.active && shot.owner == body.whoAmI) shot.active = false;
+                Array.Clear(openTarget.immune, 0, openTarget.immune.Length);
+                int bowStack = body.inventory[54].stack, beforeClose = openTarget.life;
+                for (int tick = 0; tick < 80 && openTarget.life == beforeClose; tick++)
+                {
+                    NativeCombatStep(host, body);
+                    Require(body.selectedItem != 40 || body.itemAnimation == 0, "native frame discovery does not start an out-of-shape swing");
+                }
+                Require(body.inventory[54].stack < bowStack && openTarget.life < beforeClose,
+                    "46px remains in the old coarse range but only the original bow reaches this target");
+                // The headless native item frame is 24px. Its late rectangle
+                // reaches this forward offset. The former 46px case only
+                // entered the old coarse radius and could swing at air.
+                openTarget.Center=body.Center+new Vector2(28,-4);
+                bool swordSelected = false;
+                for(int tick=0;tick<100 && (body.selectedItem!=40 || body.itemAnimation<=0);tick++)
+                { NativeCombatStep(host,body); swordSelected |= body.selectedItem == 40; }
+                if (body.selectedItem != 40 || body.itemAnimation <= 0)
+                {
+                    var swing = Get(Get(actor, "Behavior"), "Swing");
+                    var direct = Get(combat, "DirectTerrain");
+                    Call(direct, "Reset");
+                    Console.WriteLine($"NAV COLD SWORD inspected={swordSelected} cached={Call(swing, "HasActorFrame", body.inventory[40])} " +
+                        $"opening={Call(swing, "ActorOpening", body, body.inventory[40], openTarget, body.position, direct)} body={body.Center} receiver={openTarget.Center} status={Get(actor, "Status")}");
+                }
                 Require(body.selectedItem==40 && body.itemAnimation>0,"equally preferred sword becomes the actual native hand at close range");
                 var melee=preferred.Clone();melee.MainWeapons=new[]{new CompanionWeaponPreference(ItemID.WoodenSword,0,40)};
                 body.inventory[41]=new Item();body.inventory[42]=new Item();body.inventory[54]=new Item();
@@ -591,6 +615,27 @@ namespace NativeWorldTextProbe
                 Call(Get(actor,"Combat"),"Reset");
                 var select=preferences.Clone();select.MainWeapons=new[]{new CompanionWeaponPreference(ItemID.WoodenBow,0,41)};
                 Call(host,"SetBehavior",id,select);
+                int untouched = target.life;
+                // Establish the blocked outcome with a native reference use
+                // from this same body and shape before the auto policy can
+                // suppress the doomed shot. The bow, ammo and NPC are the
+                // actual instances used again after the native jump.
+                Set(actor, "Target", null); Set(actor, "Aim", target.Center);
+                body.controlUseItem = true;
+                body.ItemCheck();
+                var blockedShot = Main.projectile.FirstOrDefault(p => p.active && p.owner == body.whoAmI && p.type == ProjectileID.WoodenArrowFriendly);
+                Require(blockedShot != null, "native reference hand births a real ordinary arrow at the blocked pose");
+                int blockedKey = (int)blockedShot.key;
+                body.controlUseItem = false;
+                for (int step = 0; step < 32 && ((blockedShot.active && (int)blockedShot.key == blockedKey) || body.itemAnimation > 0 || body.itemTime > 0); step++)
+                {
+                    NativeQuickItemChecks.BeginWorldStep();
+                    body.ItemCheck();
+                    UpdateOwnedShots(body);
+                }
+                Require(!blockedShot.active && Math.Abs(blockedShot.Center.X - wall * 16) <= blockedShot.width + 8 && target.life == untouched,
+                    $"the native reference arrow retires at the low wall without touching the live receiver: {blockedShot.position}, active={blockedShot.active}, life={target.life}");
+                body.inventory[54].stack = 20;
                 NativeCombatStep(host,body);
                 Require(body.inventory[54].stack==20,"an initially blocked low-wall shot preserves real ammo");
                 float peak=body.position.Y;
@@ -605,7 +650,10 @@ namespace NativeWorldTextProbe
                     Main.projectile.Any(p=>p.active && p.owner==body.whoAmI && p.type==ProjectileID.WoodenArrowFriendly),
                     "the only target cannot spend ammo until a real local takeoff opens a native shot: position="+body.position+" peak="+peak+" start="+start+" status="+Get(actor,"Status")+
                     " action=" + Get(movement, "ActionKind") + " query=" + Get(movement, "QueryStatus"));
-                Console.WriteLine("PASS blocked low wall: actual native movement opened the only bow shot and paid ammo.");
+                for (int tick = 0; tick < 82 && target.life == untouched; tick++) NativeCombatStep(host, body);
+                Require(target.life < untouched && ReferenceEquals(Main.npc[target.whoAmI], target),
+                    "after changing stand, the owned native arrow damages the very same receiver that the reference arrow could not hit");
+                Console.WriteLine($"PASS blocked low wall: original arrow {blockedKey} died at wall; real jump delta={start.Y - peak}, same receiver lost {untouched - target.life}.");
             }
             finally
             {
@@ -659,6 +707,7 @@ namespace NativeWorldTextProbe
             body.inventory[41]=new Item(ItemID.QueenSpiderStaff);
             body.statMana=body.statManaMax=body.statManaMax2=200;
             target.Center=body.Center+new Vector2(135,-8);
+            int initialLife=target.life;
             var select=preferences.Clone();
             select.MainWeapons=new[]{new CompanionWeaponPreference(ItemID.SlimeStaff,0,40)};
             Call(host,"SetBehavior",id,select);
@@ -683,6 +732,8 @@ namespace NativeWorldTextProbe
             for(int tick=0;tick<150;tick++)NativeCombatStep(host,body);
             Require(count(ProjectileID.SpiderHiver)==2 && sentry.active && second.active,
                 "two full native slots cause no duplicate placement or replacement after cooldown");
+            Require(target.life<initialLife,"the real autonomous summons reach this receiver on their own update schedule");
+            Console.WriteLine($"PASS native summons: active minion={count(ProjectileID.BabySlime)} sentries={count(ProjectileID.SpiderHiver)} autonomous damage={initialLife-target.life}.");
             body.ClearBuff(BuffID.WarTable);
         }
 

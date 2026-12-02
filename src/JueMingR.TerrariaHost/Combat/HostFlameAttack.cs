@@ -12,7 +12,45 @@ namespace JueMingR.TerrariaHost.Combat
     // AI193 also serves an autonomous minion; that role is not a hand shot.
     internal static class HostFlameAttack
     {
+        private const int LastDamageSubstep = 53;
         internal static bool Handles(int type){return type==85;}
+
+        internal static float DamageEnvelope(AttackAmmoSnapshot ammo)
+        {
+            var sample = ContentSamples.ProjectilesByType[ammo.Projectile];
+            if (sample.ShouldUseWindPhysics()) return float.PositiveInfinity;
+            // Native birth can advance the muzzle by four velocities, plus
+            // a six-pixel offset. Water and walls can only shorten this dry
+            // bound. Enclose the final expanded rectangle in both axes.
+            var halfExtent = new Vector2(sample.width * .5f + 40, sample.height * .5f + 40);
+            return (LastDamageSubstep + 4) * ammo.Speed + 6 + halfExtent.Length();
+        }
+
+        internal static HostAttackReachability DirectOpening(Player player, AttackAmmoSnapshot ammo, Vector2 origin,
+            Rectangle receiver, PredictionTerrain terrain)
+        {
+            var sample = ContentSamples.ProjectilesByType[ammo.Projectile];
+            var point = receiver.Center.ToVector2();
+            var unit = (point - origin).SafeNormalize(Vector2.UnitX * player.direction);
+            var nearest = Vector2.Clamp(origin, new Vector2(receiver.Left, receiver.Top), new Vector2(receiver.Right, receiver.Bottom));
+            float reach = DamageEnvelope(ammo);
+            if (Vector2.DistanceSquared(origin, nearest) > reach * reach) return HostAttackReachability.Blocked;
+            var birth = BirthOrigin(player, origin, unit, ammo.Speed, terrain);
+            var half = new Vector2(sample.width, sample.height) * .5f;
+            if (!terrain.ProjectileWet(birth.X, birth.Y, sample.width, sample.height, out bool wet, out byte kind, true))
+                return HostAttackReachability.Unknown;
+            var state = new State(sample) { Position = birth - half, Velocity = unit * ammo.Speed, Clock = 0, Alive = true,
+                Wet = wet, Honey = wet && kind == 2, Shimmer = wet && kind == 3 };
+            var receiveBounds = new MotionRect(receiver.X, receiver.Y, receiver.Width, receiver.Height);
+            while (state.Alive && state.Clock < LastDamageSubstep)
+            {
+                if (!Step(sample, state, terrain)) return HostAttackReachability.Unknown;
+                if (!state.Alive) break;
+                if (!Collision(sample, state, terrain, receiveBounds, out bool hit)) return HostAttackReachability.Unknown;
+                if (hit) return HostAttackReachability.Reachable;
+            }
+            return HostAttackReachability.Blocked;
+        }
         internal sealed class State
         {
             internal Vector2 Position,Velocity;internal float Clock;internal int Left;
@@ -95,12 +133,12 @@ namespace JueMingR.TerrariaHost.Combat
                 bool wet;byte kind;if(!terrain.ProjectileWet(birth.X,birth.Y,sample.width,sample.height,out wet,out kind,true))return null;
                 s.Wet=wet;s.Honey=wet && kind==2;s.Shimmer=wet && kind==3;s.Lava=false;
                 var shape=new Shape{Shot=sample,State=s,Terrain=terrain};Func<MotionRect,bool> collision=shape.Test;obstacles.BeginCandidate();var aim=origin+unit*10000;int actions=0;
-                for(int outer=1;outer<=limit && s.Alive && s.Clock<53;outer++)for(int sub=0;sub<=sample.extraUpdates && s.Alive;sub++)
+                for(int outer=1;outer<=limit && s.Alive && s.Clock<LastDamageSubstep;outer++)for(int sub=0;sub<=sample.extraUpdates && s.Alive;sub++)
                 {
                     if(!Step(sample,s,terrain) || !s.Alive){s.Alive=false;break;}
                     // Damage rejects at clock54 although the visual flame can
                     // live to72. Stop the entire replay at this finite bound.
-                    if(s.Clock>=54){s.Alive=false;break;}
+                    if(s.Clock>LastDamageSubstep){s.Alive=false;break;}
                     actions++;int tick=age+outer;Vector2 center=s.Position+new Vector2(sample.width,sample.height)*.5f;
                     if(!obstacles.PassCustomOuter(actions,tick,delay+outer,center.X,center.Y,sample.width,sample.height,collision) || !shape.Known){s.Alive=false;break;}
                     bool hit;if(!Collision(sample,s,terrain,timeline[tick].ProjectileReceiveBounds,out hit)){s.Alive=false;break;}

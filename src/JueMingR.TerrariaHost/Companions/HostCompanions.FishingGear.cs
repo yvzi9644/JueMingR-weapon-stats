@@ -99,8 +99,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var gear = a.FishingLine.Gear;
             var p = a.Body;
-            var options = a.Preferences.Fishing;
-            int desired = wanted && liquid >= 0 ? options.Equipment ? 2 : options.Loadout ? 1 : 0 : 0;
+            int desired = wanted && liquid >= 0 ? FishingGearStrategy(a) : 0;
             if (gear.Active && (desired != gear.Strategy || liquid != gear.Liquid))
             {
                 if (p.UsingOrReusingItem || !RestoreFishingGear(a)) return false;
@@ -146,6 +145,21 @@ namespace JueMingR.TerrariaHost.Companions
                 if (move == null || !ApplyFishingGear(a, move)) break;
             }
             return !a.TileReachPending;
+        }
+
+        private static int FishingGearStrategy(Actor actor)
+        {
+            var options = actor.Preferences.Fishing;
+            return options.Equipment ? 2 : options.Loadout ? 1 : 0;
+        }
+
+        private static bool RankedFishingGearPending(Actor actor, FishingActivity activity)
+        {
+            if (activity.RankedAdmissionReceived) return false;
+            var line = actor.FishingLine;
+            int wanted = FishingGearStrategy(actor);
+            return actor.TileReachPending || line.RestoreGear || (wanted != 0 || line.Gear.Active) &&
+                (!activity.RankedGearReady || line.Gear.Strategy != wanted);
         }
 
         private static bool FishingGearSourceHeld(Actor a, Item[] array, int slot)

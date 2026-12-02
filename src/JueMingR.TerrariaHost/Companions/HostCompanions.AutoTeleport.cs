@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.Companions
 #endif
 
         private bool AutoTeleportFollowing(Actor a) =>
-            a.Preferences.AutoTeleportEnabled && FishingFollowsOwner(a) &&
+            a.Preferences.AutoTeleportEnabled && !WormholeForbiddenForGoal(a) && FishingFollowsOwner(a) &&
             a.Ready && !a.Closing && !a.Faulted && a.Body.active && !a.Body.dead && !a.Body.ghost &&
             !a.Profile.PermanentlyDead && !a.PermanentDeathPending && owner?.active == true && !owner.dead && !owner.ghost &&
             ReferenceEquals(owner, Main.ActivePlayerFileData?.Player) && ReferenceEquals(world, Main.ActiveWorldFileData) &&
@@ -48,9 +48,9 @@ namespace JueMingR.TerrariaHost.Companions
             var observer = AutoTeleportObservation(a);
             if (observer == null) return;
             var body = a.Body;
-            bool settled = a.Preferences.AutoTeleportBlockedEnabled && a.Behavior.Navigator.WithinOwnerFollowBand(body, owner);
+            bool settled = a.Preferences.AutoTeleportBlockedEnabled && a.Behavior.Navigator.WithinOwnerFollowBand(body);
             observer.Observe(Main.GameUpdateCount, owner.Center, body.Center, CompanionNativeContact.Feet(body), settled,
-                body.CCed || a.Mobility.Observed.Controlled);
+                body.CCed || a.Mobility.Observed.Controlled, a.Behavior.Navigator.HasBoundedFollowWait);
         }
 
         private void ConsumeAutoTeleport(Actor a)
@@ -61,7 +61,7 @@ namespace JueMingR.TerrariaHost.Companions
             // stopped native body or stale candidate can't spend inventory.
             if (observer?.HasCandidate != true || Main.GameUpdateCount - observer.ObservedAt > 1) return;
             if (wormholeWindows.ContainsKey(a) || RecalledThisUpdate(a)) return;
-            bool settled = a.Preferences.AutoTeleportBlockedEnabled && a.Behavior.Navigator.WithinOwnerFollowBand(a.Body, owner);
+            bool settled = a.Preferences.AutoTeleportBlockedEnabled && a.Behavior.Navigator.WithinOwnerFollowBand(a.Body);
             if (!observer.StillWants(owner.Center, a.Body.Center, settled)) return;
 #if DEBUG
             AutoTeleportAdmissions++;

@@ -10,7 +10,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
     internal sealed class CoinPanel
     {
         private static readonly F5RowDescription description = new F5RowDescription(HostCoinDeposit.ActionId,
-            "靠近存钱罐自动存钱");
+            "靠近个人银行时自动存钱，优先使用存钱罐");
         private readonly HostCoinDeposit host;
         private readonly List<F5Element> rows = new List<F5Element>();
         private long revision = -1;

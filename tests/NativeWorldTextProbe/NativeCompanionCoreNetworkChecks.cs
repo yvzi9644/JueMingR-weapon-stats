@@ -25,6 +25,65 @@ namespace NativeWorldTextProbe
         private const BindingFlags Flags=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
         private static List<byte[]> primary;
         private static string specialistLeaf;
+
+        private static void NativeAttackLocalReceipt(object host, Player body, object actor, object connection, List<byte[]> frames)
+        {
+            const int slot = 24;
+            var old = Main.npc[slot];
+            var items = (Item[])body.inventory.Clone();
+            var profile = (CompanionProfile)Get(actor, "Profile");
+            var position = body.position; var velocity = body.velocity; var selected = body.selectedItemState;
+            try
+            {
+                foreach (var shot in Main.projectile) if (shot.active && shot.owner == body.whoAmI) shot.active = false;
+                body.position = new Vector2(710, 960 - body.height); body.velocity = Vector2.Zero;
+                body.itemAnimation = body.itemTime = body.reuseDelay = 0; body.channel = false; body.releaseUseItem = true;
+                body.inventory[0] = new Item(ItemID.Flamethrower); body.inventory[54] = new Item(ItemID.Gel) { stack = 100 };
+                body.inventory[1] = new Item(ItemID.VenusMagnum); body.inventory[55] = new Item(ItemID.MusketBall) { stack = 100 };
+                body.selectedItemState.Select(0);
+                var behavior = new CompanionBehavior { Follow = false, MainWeapons = new[] { new CompanionWeaponPreference(ItemID.Flamethrower, 0, 0) } };
+                Require((bool)Call(host, "SetBehavior", profile.Id, behavior), "network actor sets an actual main weapon preference");
+                Call(Get(actor, "Combat"), "Reset");
+                var npc = (NPC)AccessTools.Method(typeof(NPC), "NewNPCInstanceInSlot").Invoke(null, new object[] { slot, (byte)81 });
+                npc.SetDefaults(NPCID.Zombie); npc.active = true; npc.damage = npc.defense = 0;
+                npc.position = body.position + new Vector2(820, 0); npc.life = npc.lifeMax = 950;
+                Apply(Native(23, slot));
+                var observed = ((NPC[])Get(host, "observedNpcs"))[slot];
+                Require(observed != null && observed.active && observed.generation == npc.generation, "the native NPC packet selects this generation");
+                frames.Clear();
+                var combat = Get(actor, "Combat");
+                object receipt = null;
+                int Pending() => (int)Get(Get(actor, "PendingStrikes"), "Count");
+                int before = Pending();
+                for (int i = 0; i < 140 && receipt == null; i++)
+                {
+                    NativeQuickItemChecks.BeginWorldStep(); Call(host, "Update", (ulong)Main.GameUpdateCount);
+                    body.Update(body.whoAmI); NativeCompanionNavigationChecks.UpdateOwnedShots(body);
+                    receipt = ((IEnumerable)Get(combat, "Uses")).Cast<object>().FirstOrDefault(use => use != null &&
+                        ReferenceEquals(Get(Get(use, "Choice"), "Target"), observed) && Get(use, "Outcome").ToString() == "LocalContact");
+                }
+                int awaiting = Pending();
+                Require(receipt != null && awaiting > before && frames.Any(frame => frame[2] == 28) && body.inventory[54].stack == 100 &&
+                    body.inventory[55].stack < 100 && ReferenceEquals(Main.npc[slot], npc) && npc.life == 950 &&
+                    ReferenceEquals(Get(Get(receipt, "Choice"), "Weapon"), body.inventory[1]),
+                    "the same observed target selects the alternate weapon and produces only an owned, unconfirmed native hit");
+                Queue(connection, Frame(162)); Call(host, "PumpConnection", actor);
+                Require(Pending() == awaiting - 1 && Get(receipt, "Outcome").ToString() == "LocalContact" && npc.life == 950,
+                    "processing response 162 neither changes canonical health nor upgrades the local receipt to confirmed damage");
+                Console.WriteLine($"PASS native network fallback: target generation={npc.generation}, local 28, pending={awaiting}->{Pending()}, canonical life={npc.life} after 162.");
+            }
+            finally
+            {
+                Main.npc[slot] = old;
+                body.position = position; body.velocity = velocity; body.selectedItemState = selected;
+                body.itemAnimation = body.itemTime = 0; body.channel = false; body.releaseUseItem = true;
+                foreach (var shot in Main.projectile) if (shot.active && shot.owner == body.whoAmI) shot.active = false;
+                Array.Copy(items, body.inventory, items.Length);
+                Call(host, "SetBehavior", profile.Id, profile.Behavior);
+                Call(Get(actor, "Combat"), "Reset");
+            }
+        }
+
         internal static void RunObservationCombat(object host, Player first, Guid other)
         {
             specialistLeaf = "npc observation combat consumers";
@@ -114,6 +173,7 @@ namespace NativeWorldTextProbe
                 {
                     NativeCompanionNpcPhysicsChecks.Run(host, first, second, a, b, slot => Apply(Native(23, slot)));
                     NativeCompanionNpcStateChecks.Geometry(host, first, second, a, b, slot => Apply(Native(23, slot)));
+                    NativeAttackLocalReceipt(host, first, a, ca, fa);
                 });
                 leaf("npc observation shared state",()=>NativeCompanionNpcStateChecks.Run(host,first,second,a,b,slot=>Apply(Native(23,slot)),slot=>{Queue(ca,Native(23,slot));Call(host,"PumpConnection",a);}));
                 leaf("npc observation slot isolation",()=>NativeCompanionNpcStateChecks.Run(host,first,second,a,b,slot=>Apply(Native(23,slot)),slot=>{Queue(ca,Native(23,slot));Call(host,"PumpConnection",a);},true));

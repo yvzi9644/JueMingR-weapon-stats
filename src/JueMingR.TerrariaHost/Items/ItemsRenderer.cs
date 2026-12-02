@@ -18,6 +18,7 @@ namespace JueMingR.TerrariaHost.Items
         private RasterizerState clipped;
         private SpriteBatch batch;
         private Matrix passMatrix;
+        private Rectangle passClip;
         internal float RowHeight { get; set; }
         internal bool ScaledTextOutline { get; set; }
         internal int Generation { get; private set; }
@@ -52,7 +53,8 @@ namespace JueMingR.TerrariaHost.Items
             bool began = false; target.End();
             try
             {
-                device.ScissorRectangle = F5ControlRenderer.ContentClip(clip, matrix, oldScissor);
+                passClip = F5ControlRenderer.ContentClip(clip, matrix, oldScissor);
+                device.ScissorRectangle = passClip;
                 target.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, clipped, null, matrix);
                 began = true; batch = target; passMatrix = matrix; draw();
             }
@@ -66,6 +68,16 @@ namespace JueMingR.TerrariaHost.Items
                     target.Begin(SpriteSortMode.Deferred, oldBlend, oldSampler, oldDepth, oldRasterizer, null, Main.UIScaleMatrix);
                 }
             }
+        }
+        internal void ImeCaret(F5Rect field, F5Rect caret, bool pinHorizontal = false)
+        {
+            if (Main.instance == null) return;
+            // Work against the scissor of this draw pass, including the caller's
+            // clip. The candidate and the caret use the same visible pixels.
+            if (!F5ControlRenderer.ProjectImeCaret(field, caret, passClip, passMatrix, Main.UIScaleMatrix,
+                pinHorizontal, out var visible, out var anchor)) return;
+            Fill(visible, Color.White);
+            Main.instance.SetIMEPanelAnchor(anchor, 0);
         }
         internal void Panel(F5Rect rect) { F5ControlRenderer.Panel(batch, pixel, surface, rect); }
         internal void PointImages(Action draw)
@@ -87,6 +99,7 @@ namespace JueMingR.TerrariaHost.Items
         }
         internal void Divider(F5Rect rect) { Fill(rect, Color.White * .35f); }
         internal void Label(F5Element element) { F5ControlRenderer.Text(batch, font, element, Color.White, ScaledTextOutline); }
+        internal void Label(F5Element element, float x, float y, Color? ink = null) { F5ControlRenderer.Text(batch, font, element, ink ?? Color.White, ScaledTextOutline, x, y); }
         internal void Label(F5Element element, Color ink) { F5ControlRenderer.Text(batch, font, element, ink, ScaledTextOutline); }
         internal void Button(F5Element element, bool selected, bool enabled, bool off, bool hovered, bool pressed = false)
         { F5ControlRenderer.Button(batch, pixel, surface, font, element, hovered, enabled, selected ? (Color?)(off ? Color.IndianRed : Color.LightGreen) : null, subduedWhenDisabled: true, pressed: pressed, transform: passMatrix, scaledOutline: ScaledTextOutline); }
@@ -112,14 +125,21 @@ namespace JueMingR.TerrariaHost.Items
             if (size.Width * scale > rect.Width - 2 * border)
             {
                 int low = 0, high = text.Length;
-                while (low < high) { int mid = (low + high + 1) / 2; if (Measure(text.Substring(0, mid) + "…").Width * scale <= rect.Width - 2 * border) low = mid; else high = mid - 1; }
-                text = text.Substring(0, low) + "…"; size = Measure(text);
+                while (low < high)
+                {
+                    int mid = (low + high + 1) / 2;
+                    if (Measure(text.Substring(0, SafeTextPrefix(text, mid)) + "…").Width * scale <= rect.Width - 2 * border) low = mid;
+                    else high = mid - 1;
+                }
+                text = text.Substring(0, SafeTextPrefix(text, low)) + "…";
+                size = Measure(text);
             }
             var origin = new Vector2(rect.X + border - size.OffsetX * scale,
                 rect.Y + (rect.Height - size.Height * scale) / 2 - size.OffsetY * scale);
             if (ScaledTextOutline) F5ControlRenderer.DrawScaledOutline(batch, font, text, origin, color, scale);
             else Utils.DrawBorderStringFourWay(batch, font, text, origin.X, origin.Y, color, Color.Black, Vector2.Zero, scale);
         }
+        private static int SafeTextPrefix(string text, int length) => length > 0 && Char.IsHighSurrogate(text[length - 1]) ? length - 1 : length;
         internal void Item(int type, F5Rect rect)
         {
             if (type <= 0 || type >= TextureAssets.Item.Length) return;

@@ -85,6 +85,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal long Generation;
         internal CompanionMovementActivation Action;
         internal Vector2 Target, Aim, ExpectedExit;
+        internal Point? PylonSource;
         internal CompanionDoor DoorOpened;
         internal CompanionDoorFamily DoorFamily;
         internal int DoorPass, DoorOpenedPass;

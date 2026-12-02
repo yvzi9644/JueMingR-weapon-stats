@@ -9,6 +9,7 @@ namespace JueMingR.TerrariaHost.Companions
     {
         private const int TicksPerSecond = 60;
         private const int DistanceHold = 2 * TicksPerSecond;
+        private const int NativeHandoffAllowance = 2 * TicksPerSecond;
         private const float PhysicalStep = 8f;
         private const float RecentRadiusSquared = 10f * 10f;
         private const int RecentCapacity = 24;
@@ -26,6 +27,7 @@ namespace JueMingR.TerrariaHost.Companions
         private int blockedSeconds, distanceTiles;
         private long blockedUpdates;
         private int distantUpdates;
+        private int waitingUpdates;
         private Vector2 before, offeredAxis, checkpoint, ownerCheckpoint, axis;
         private bool captured, temporary;
 
@@ -44,7 +46,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (enabled != active) ResetObservation();
             if (blocked != options.AutoTeleportBlockedEnabled || blockedSeconds != options.AutoTeleportBlockedSeconds)
             {
-                blockedUpdates = 0;
+                blockedUpdates = waitingUpdates = 0;
                 count = next = pairedPassages = 0;
                 captured = false;
                 axis = Vector2.Zero;
@@ -62,7 +64,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void ResetObservation()
         {
             following = captured = HasCandidate = false;
-            blockedUpdates = distantUpdates = count = next = pairedPassages = 0;
+            blockedUpdates = distantUpdates = waitingUpdates = count = next = pairedPassages = 0;
             axis = Vector2.Zero;
         }
 
@@ -74,7 +76,8 @@ namespace JueMingR.TerrariaHost.Companions
             captured = true;
         }
 
-        internal void Observe(uint tick, Vector2 ownerCenter, Vector2 center, Vector2 feet, bool settled, bool controlled)
+        internal void Observe(uint tick, Vector2 ownerCenter, Vector2 center, Vector2 feet, bool settled, bool controlled,
+            bool waitingForFollow)
         {
             if (following && ObservedAt == tick) return;
             following = true;
@@ -87,13 +90,16 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (settled)
                 {
-                    blockedUpdates = 0;
+                    blockedUpdates = waitingUpdates = 0;
                     next = count = pairedPassages = 0;
                     axis = Vector2.Zero;
                 }
                 else if (!controlled)
                 {
-                    if (captured && Advance(feet, ownerCenter + feet - center)) blockedUpdates = 0;
+                    if (captured && Advance(feet, ownerCenter + feet - center)) blockedUpdates = waitingUpdates = 0;
+                    // Give an admitted transition/section a finite window.
+                    // Changes of plan alone cannot renew this allowance.
+                    else if (waitingForFollow && waitingUpdates < NativeHandoffAllowance) waitingUpdates++;
                     else if (blockedUpdates < BlockedHold) blockedUpdates++;
                 }
             }

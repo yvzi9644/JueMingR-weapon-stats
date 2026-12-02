@@ -103,8 +103,8 @@ namespace NativeWorldTextProbe
                         measurement?.Capture(tick >= 45);
                         if (tick >= 45 && allocationCounter != null) allocated += allocationCounter() - allocationBefore;
                         int phase = driver.Phase;
-                        primaryWork.Read(phase, !run.Body.frozen);
-                        peerWork.Read(phase);
+                        primaryWork.Read(phase, NeedsSlice(run.Actor, !run.Body.frozen));
+                        peerWork.Read(phase, run.PeerActor != null && NeedsSlice(run.PeerActor, true));
                         maxTeamTiles = Math.Max(maxTeamTiles, primaryWork.StepTiles + peerWork.StepTiles);
                         maxTeamExpansions = Math.Max(maxTeamExpansions, primaryWork.StepExpansions + peerWork.StepExpansions);
                         maxTeamPredictions = Math.Max(maxTeamPredictions, primaryWork.StepPredictions + peerWork.StepPredictions);
@@ -227,7 +227,7 @@ namespace NativeWorldTextProbe
                         {
                             peerWork.AssertComplete(RoomDeadline);
                             Require(primaryWork.MaxServiceGap <= 4 && peerWork.MaxServiceGap <= 4,
-                                "the unchanged world-step scheduler gives both real active navigators regular planning service");
+                                "the shared world-step planner gives both real requesting navigators regular service");
                         }
                         Require(maxTeamTiles <= tiles && maxTeamExpansions <= expansion && maxTeamPredictions <= prediction &&
                             maxTeamShapes <= Math.Max(2048, tiles + expansion * 64),
@@ -237,6 +237,9 @@ namespace NativeWorldTextProbe
                 }
             }
         }
+
+        private static bool NeedsSlice(object actor, bool baseline) =>
+            GetOptional(actor, "LastNavigationRequestStep") is uint step ? step == Main.GameUpdateCount : baseline;
 
         private static string RoomTrace(NativeFollowWorld run, Player owner, object nav, int step, int phase)
         {
@@ -664,7 +667,12 @@ namespace NativeWorldTextProbe
                 Require(RetiringIntent(navigation), "the prior committed action owns the handoff");
                 Set(action, "Committed", false);
                 Set(navigation, "supported", false);
-                Call(navigation, "Decide", run.Body, mobility, right, Vector2.Zero, 34f, true, 0, false, true);
+                var hostAssembly = navigation.GetType().Assembly;
+                var goalKind = Enum.Parse(NavigationType(hostAssembly, "NavigationGoalKind"), "Follow");
+                var acceptance = Make(NavigationType(hostAssembly, "NavigationAcceptance"), goalKind, 34f, 10f);
+                var method = Enum.Parse(NavigationType(hostAssembly, "CompanionTravelMethod"), "Automatic");
+                Call(navigation, "Decide", run.Body, mobility, right, Vector2.Zero, acceptance, true, 0, false, true,
+                    method, null, null, Guid.Empty, false, null);
                 long cancelledId = (long)Get(navigation, "ActionId");
                 bool inheritedAfterCancel = RetiringIntent(navigation);
                 Require(OnFloor(run.Body, RoomLower), "the fixture retains the original floor for the next planner opportunity");
@@ -1267,12 +1275,20 @@ namespace NativeWorldTextProbe
             {
                 if (body.velocity.Y < -.02f) return false;
                 float feet = body.Bottom.Y;
-                int column = (int)(body.Bottom.X / 16);
                 int row = (int)((feet + 1) / 16);
-                if (column < 0 || column >= Width || row < 0 || row >= Height) return false;
-                Tile tile = Main.tile[column, row];
-                if (tile == null || !tile.nactive() || !Main.tileSolid[tile.type] && !Main.tileSolidTop[tile.type]) return false;
-                return Math.Abs(feet - (row * 16 + (tile.halfBrick() ? 8 : 0))) < 2;
+                if (row < 0 || row >= Height) return false;
+                // Native can refill wings while a trailing toe is still
+                // on the lower full block beside a higher half brick.
+                // The center column alone classifies that contact as air.
+                int left = Math.Max(0, (int)Math.Floor(body.Left.X / 16f));
+                int right = Math.Min(Width - 1, (int)Math.Ceiling(body.Right.X / 16f) - 1);
+                for (int column = left; column <= right; column++)
+                {
+                    Tile tile = Main.tile[column, row];
+                    if (tile != null && tile.nactive() && (Main.tileSolid[tile.type] || Main.tileSolidTop[tile.type]) &&
+                        Math.Abs(feet - (row * 16 + (tile.halfBrick() ? 8 : 0))) < 2) return true;
+                }
+                return false;
             }
 
             public override string ToString() => $"room={room} nativeWing={body.wingsLogic}/{body.wingTimeMax} " +

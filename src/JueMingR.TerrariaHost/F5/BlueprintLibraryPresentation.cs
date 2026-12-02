@@ -215,8 +215,13 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (editor == null) return true;
             if (!Editable) { if (mode == View.Capture && validation == null) { validation = GetDraftSaveEligibility(); dirty = true; } return false; }
-            TextInput.FinishComposition(false);
-            if (TextInput.HasComposition) { if (mode == View.Capture) { validation = GetDraftSaveEligibility(); dirty = true; } return false; }
+            bool submitted = TextInput.Submit(CommitName);
+            if (!submitted && mode == View.Capture && TextInput.HasComposition)
+            { validation = GetDraftSaveEligibility(); dirty = true; }
+            return submitted;
+        }
+        private bool CommitName()
+        {
             string error;
             if (!LibraryName.TryValidate(editor.Text, out error)) { validation = error; dirty = true; return false; }
             if (importNameRequest != Guid.Empty)
@@ -974,7 +979,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (!Visible || !ready) return;
             renderer.Draw(parts, view, matrix, shell.Scroll, hovered, armed, previews, editView,
-                !dirty && Editable && host.Input.CanPrepareText && TextInput.HasCurrentEditorLease && !TextInput.OtherTextOwner &&
+                !dirty && Editable && TextInput.CanPresentEditor(host.Input, Editor) &&
                 Same(view, shell.Layout.Viewport.Offset(shell.X, shell.Y)) && matrix == Main.UIScaleMatrix &&
                 scroll == shell.Scroll && layoutGeneration == shell.Layout.Generation, mode == View.Capture ? captureHeaderHeight + BlueprintLibraryLayout.HeaderGap : 0);
             if (mode == View.Capture)

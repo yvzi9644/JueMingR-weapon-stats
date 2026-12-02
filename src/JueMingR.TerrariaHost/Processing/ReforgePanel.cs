@@ -64,9 +64,9 @@ namespace JueMingR.TerrariaHost.Processing
         }
         private static TextEditBuffer NewDraft(string text=""){return new TextEditBuffer(text,true,128,512,ReforgeTargets.InvalidNameHint);}
         public void PreserveUncommittedInput(TextEditBuffer editor){}
-        public bool RequestFinish()
+        public bool RequestFinish() => TextInput.Submit(CommitAddition);
+        private bool CommitAddition()
         {
-            TextInput.FinishComposition(false);if(TextInput.HasComposition)return false;
             // Validation belongs to the current draft, never a sticky submit
             // message. Only an operation refused after validation is retained.
             RefreshAddition();if(!additionReady)return false;
@@ -113,7 +113,7 @@ namespace JueMingR.TerrariaHost.Processing
                 bool twice=clickPending && unchecked((uint)(now-lastClick))<=500;
                 lastClick=now;clickPending=!twice;
                 if(!twice || editing)return;
-                RetireEditFeedback();editing=true;TextInput.PrepareEditor();
+                RetireEditFeedback();editing=true;TextInput.ActivateEditor(host.Input);
             }
             else if(part.Command==7){clickPending=false;return;}
             else if(part.Command==2){clickPending=false;RequestFinish();}
@@ -277,10 +277,13 @@ namespace JueMingR.TerrariaHost.Processing
                     else if(p.Command==1)
                     {
                         renderer.ItemButton(e.Rect,p.Enabled,e.Rect.Contains(pointer.X,pointer.Y));
-                        if(editing && EditView.SelectionRight>EditView.SelectionLeft)Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value,new Rectangle((int)(e.Rect.X+6+EditView.SelectionLeft),(int)e.Rect.Y+4,(int)(EditView.SelectionRight-EditView.SelectionLeft),(int)e.Rect.Height-8),Color.CornflowerBlue);
-                        if(draft.Text.Length==0 && !editing)renderer.Label(p.Label);
-                        else renderer.Text(EditView.Text,new F5Rect(e.Rect.X+4,e.Rect.Y,e.Rect.Width-8,e.Rect.Height),Color.White,.7f);
-                        if(editing){Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value,new Rectangle((int)(e.Rect.X+6+EditView.Caret),(int)e.Rect.Y+5,1,(int)e.Rect.Height-10),Color.White);Main.instance.SetIMEPanelAnchor(new Vector2(e.Rect.X+6+EditView.Caret,e.Rect.Bottom+32),0);}
+                        bool showEdit = editing && TextInput.CanPresentEditor(host.Input, draft);
+                        if (showEdit && EditView.SelectionRight > EditView.SelectionLeft)
+                            Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value, new Rectangle((int)(e.Rect.X + 6 + EditView.SelectionLeft),
+                                (int)e.Rect.Y + 4, (int)(EditView.SelectionRight - EditView.SelectionLeft), (int)e.Rect.Height - 8), Color.CornflowerBlue);
+                        if (draft.Text.Length == 0 && !showEdit) renderer.Label(p.Label);
+                        else renderer.Text(showEdit ? EditView.Text : draft.Text, new F5Rect(e.Rect.X + 4, e.Rect.Y, e.Rect.Width - 8, e.Rect.Height), Color.White, .7f);
+                        if (showEdit) renderer.ImeCaret(e.Rect, new F5Rect(e.Rect.X + 6 + EditView.Caret, e.Rect.Y + 5, 1, e.Rect.Height - 10), pinHorizontal: true);
                     }
                     else if(e.Kind!=F5ElementKind.Button)renderer.Label(e);
                     else renderer.Button(e,p.Selected,p.Enabled,p.Command==5,e.Rect.Contains(pointer.X,pointer.Y));

@@ -187,12 +187,12 @@ namespace NativeWorldTextProbe
                 var current = new Vector2(tick % 2 == 0 ? 800 : 816, 700);
                 var direction = Vector2.Normalize(current - previous);
                 Call(trapped, "CaptureMovement", previous, direction, false);
-                Call(trapped, "Observe", tick, new Vector2(1040 + tick, 690), current, current, false, false);
+                Call(trapped, "Observe", tick, new Vector2(1040 + tick, 690), current, current, false, false, false);
                 float phase = tick % 12;
                 var retraced = new Vector2(800 + Math.Min(phase, 12 - phase) * 16, 700);
                 var returnDirection = Vector2.Normalize(retraced - previousReturn);
                 Call(returning, "CaptureMovement", previousReturn, returnDirection, false);
-                Call(returning, "Observe", tick, retraced + returnDirection * 50, retraced, retraced, false, false);
+                Call(returning, "Observe", tick, retraced + returnDirection * 50, retraced, retraced, false, false, false);
                 previous = current;
                 previousReturn = retraced;
             }
@@ -205,11 +205,22 @@ namespace NativeWorldTextProbe
                 var current = Orbit(tick);
                 var leadingOwner = Orbit(tick + 4);
                 Call(looping, "CaptureMovement", previous, Vector2.Normalize(current - previous), false);
-                Call(looping, "Observe", tick, leadingOwner, current, current, false, false);
+                Call(looping, "Observe", tick, leadingOwner, current, current, false, false, false);
                 Require(!(bool)Get(looping, "HasCandidate"), "following the same moving owner around a genuinely traversed loop stays useful outside the settle band");
                 previous = current;
             }
             Require((int)Get(looping, "count") < 20, "the moving loop actually reuses recent physical marks instead of continually evicting them");
+
+            var waiting = Activator.CreateInstance(stateType, true);
+            Call(waiting, "Configure", Preferences());
+            for (uint tick = 1; tick <= 240; tick++)
+            {
+                // Switching from one outstanding handoff to another cannot
+                // keep an actually stalled body exempt from blocked return.
+                Call(waiting, "Observe", tick, previous + new Vector2(120f, 0), previous, previous, false, false, true);
+                if (tick <= 60) Require(!(bool)Get(waiting, "HasCandidate"), "a real pending handoff gets a bounded wait");
+            }
+            Require((bool)Get(waiting, "HasCandidate"), "an unresolved handoff cannot block automatic return indefinitely");
 
             Vector2 Orbit(uint tick)
             {

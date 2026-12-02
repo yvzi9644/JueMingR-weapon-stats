@@ -1,3 +1,5 @@
+using System;
+using Microsoft.Xna.Framework;
 using Terraria;
 
 namespace JueMingR.TerrariaHost.World
@@ -24,6 +26,19 @@ namespace JueMingR.TerrariaHost.World
             for(int x=Netplay.GetSectionX(left);x<=lastX;x++)for(int y=Netplay.GetSectionY(top);y<=lastY;y++)if(!sections.SectionLoaded(x,y))return false;
             return true;
         }
+
+        internal static Point? FirstUnknownSection(Rectangle bounds)
+        {
+            if (Main.netMode != 1 || Main.tile == null) return null;
+            bounds = Rectangle.Intersect(bounds, new Rectangle(0, 0, Main.maxTilesX, Main.maxTilesY));
+            if (bounds.Width <= 0 || bounds.Height <= 0) return null;
+            for (int x = Netplay.GetSectionX(bounds.Left); x <= Netplay.GetSectionX(bounds.Right - 1); x++)
+                for (int y = Netplay.GetSectionY(bounds.Top); y <= Netplay.GetSectionY(bounds.Bottom - 1); y++)
+                    if (Main.sectionManager?.SectionLoaded(x, y) != true)
+                        return new Point(Math.Max(bounds.Left, x * Main.sectionWidth),
+                            Math.Max(bounds.Top, y * Main.sectionHeight));
+            return null;
+        }
     }
 
     // A bounded read lease belongs to this physical world/network source.
@@ -33,15 +48,16 @@ namespace JueMingR.TerrariaHost.World
     {
         private readonly object tiles,sections,connection,socket,world;
         private readonly int width,height,mode,worldId;
-        private WorldTileSource(object tiles,object sections,object connection,object socket,object world,int width,int height,int mode,int worldId)
-        {this.tiles=tiles;this.sections=sections;this.connection=connection;this.socket=socket;this.world=world;this.width=width;this.height=height;this.mode=mode;this.worldId=worldId;}
+        private readonly Guid uniqueId;
+        private WorldTileSource(object tiles,object sections,object connection,object socket,object world,int width,int height,int mode,int worldId,Guid uniqueId)
+        {this.tiles=tiles;this.sections=sections;this.connection=connection;this.socket=socket;this.world=world;this.width=width;this.height=height;this.mode=mode;this.worldId=worldId;this.uniqueId=uniqueId;}
         internal static WorldTileSource Capture()
         {
             var client=Main.netMode==1?Netplay.Connection:null;
             // The world owner can be cleared while the retiring tile array
             // remains installed. Native Main.worldID dereferences that owner.
             var world = Main.ActiveWorldFileData;
-            return new WorldTileSource(Main.tile,Main.netMode==1?Main.sectionManager:null,client,client?.Socket,world,Main.maxTilesX,Main.maxTilesY,Main.netMode,world?.WorldId ?? 0);
+            return new WorldTileSource(Main.tile,Main.netMode==1?Main.sectionManager:null,client,client?.Socket,world,Main.maxTilesX,Main.maxTilesY,Main.netMode,world?.WorldId ?? 0,world?.UniqueId ?? Guid.Empty);
         }
         internal bool Current
         {
@@ -49,7 +65,7 @@ namespace JueMingR.TerrariaHost.World
             {
                 var activeWorld = Main.ActiveWorldFileData;
                 return activeWorld != null && tiles != null && ReferenceEquals(tiles, Main.tile) && width == Main.maxTilesX && height == Main.maxTilesY &&
-                    mode == Main.netMode && ReferenceEquals(world, activeWorld) && worldId == activeWorld.WorldId &&
+                    mode == Main.netMode && ReferenceEquals(world, activeWorld) && worldId == activeWorld.WorldId && uniqueId == activeWorld.UniqueId &&
                     (mode != 1 || ReferenceEquals(sections, Main.sectionManager) && ReferenceEquals(connection, Netplay.Connection) && ReferenceEquals(socket, Netplay.Connection?.Socket));
             }
         }

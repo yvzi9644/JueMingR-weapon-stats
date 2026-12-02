@@ -75,6 +75,12 @@ namespace NativeWorldTextProbe
                 // Complete Journey still executes every obligation, including it.
                 if (args.Length == 4 && args[3] == "JourneyKillCheck") return NativeJourneyChecks.RunKillCheck(args[1], args[2]);
                 if(args.Length==4 && args[3]=="InputBoundary")PreloadInputCandidate();
+                if (args.Length == 4 && args[3] == "CompanionSpecialCold" &&
+                    Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_HOST") is string specialHost)
+                    VerifyCandidateAssemblies(specialHost, "SPECIAL");
+                if (args.Length == 4 && args[3] == "CompanionFullDataCold" &&
+                    Environment.GetEnvironmentVariable("JUEMINGR_FULL_PACKAGE_HOST") is string fullHost)
+                    VerifyCandidateAssemblies(fullHost, "FULL");
                 if(args.Length==4 && args[3]=="AimLightDiagnostics"){NativeAimLightChecks.Run(args[2]);return 0;}
                 if(args.Length==4 && args[3]=="PrismConsumerEvidence"){NativeCombatPrismDiagnosticChecks.ReadEvidence(args[1],args[2]);return 0;}
                 if(args.Length==4 && args[3]=="NpcPresentationOriginal")return NativeCombatPrivateImageChecks.PresentationOriginal(args[2]);
@@ -111,19 +117,24 @@ namespace NativeWorldTextProbe
             // adjacent old Features/Platform from binding this shared probe.
             string host=Environment.GetEnvironmentVariable("JUEMINGR_INPUT_BOUNDARY_CANDIDATE");
             if(String.IsNullOrEmpty(host))host=Path.Combine(Repository,"artifacts/build/Debug/work/bin/JueMingR.TerrariaHost/x86/Debug/net472/JueMingR.TerrariaHost.dll");
+            VerifyCandidateAssemblies(host, "INPUT");
+        }
+
+        private static void VerifyCandidateAssemblies(string host, string scope)
+        {
             string directory=Path.GetDirectoryName(Path.GetFullPath(host));
             foreach(string name in new[]{"JueMingR.Platform","JueMingR.Features","JueMingR.Infrastructure","JueMingR.TerrariaHost"})
             {
                 string path=Path.Combine(directory,name+".dll");
-                if(!File.Exists(path))throw new FileNotFoundException("Incomplete input candidate",path);
+                if(!File.Exists(path))throw new FileNotFoundException("Incomplete " + scope + " candidate",path);
                 // Probe's compile references bind in Default. Authenticate its
                 // ordinary adjacent copies against the candidate before Host
                 // LoadFrom, so Host reuses that same default type identity.
                 Assembly loaded=name=="JueMingR.TerrariaHost"?Assembly.LoadFrom(path):Assembly.Load(AssemblyName.GetAssemblyName(path));
                 Assembly disk=Assembly.ReflectionOnlyLoadFrom(path);
                 if(loaded.ManifestModule.ModuleVersionId!=disk.ManifestModule.ModuleVersionId || InputAssemblyHash(loaded.Location)!=InputAssemblyHash(path) ||
-                    name=="JueMingR.TerrariaHost" && !String.Equals(loaded.Location,path,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Input candidate identity mismatch: "+name+" at "+loaded.Location);
-                Console.WriteLine("INPUT-CANDIDATE "+name+" "+loaded.ManifestModule.ModuleVersionId+" "+loaded.Location);
+                    name=="JueMingR.TerrariaHost" && !String.Equals(loaded.Location,path,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException(scope + " candidate identity mismatch: "+name+" at "+loaded.Location);
+                Console.WriteLine(scope + "-CANDIDATE "+name+" "+loaded.ManifestModule.ModuleVersionId+" "+loaded.Location);
             }
         }
         private static string InputAssemblyHash(string path)

@@ -76,7 +76,7 @@ namespace JueMingR.TerrariaHost.Fishing
             // Native Give owns this scope and its identified bobber. Observe
             // the actual GetItem entrance, including an entirely overflowing
             // item; the small QuickSpawnItem wrappers can be inlined.
-            if(grant==null || !ReferenceEquals(grant.Actor.Body,player) || item==null ||
+            if(grant==null || grant.Produced || !ReferenceEquals(grant.Actor.Body,player) || item==null ||
                 item.type!=grant.Type || item.stack<=0)return null;
             grant.Prefix=item.prefix;
             return grant;

@@ -9,7 +9,8 @@ namespace JueMingR.TerrariaHost.Companions
         None = 0, Wing = 1, Rocket = 2, Carpet = 4, Hover = 8, Rope = 16,
         Track = 32, Swim = 64, Hook = 128, Mount = 256, Dash = 512,
         Gravity = 1024, Facility = 2048, Hoik = 4096, WaterWalk = 8192,
-        LavaImmune = 16384, GroundMount = 32768, FlightMount = 65536, WaterMount = 131072, NarrowMount = 262144
+        LavaImmune = 16384, GroundMount = 32768, FlightMount = 65536, WaterMount = 131072, NarrowMount = 262144,
+        ProtectedDescent = 524288, StableMountHover = 1048576
     }
 
     internal enum NavigationAction
@@ -21,7 +22,8 @@ namespace JueMingR.TerrariaHost.Companions
     internal enum NavigationTraversalDetail
     {
         None, MountGround, MountFlight, MountWater, Teleporter, Portal, Pylon, Rod, GravitySwitch, MountNarrow,
-        TrackBoard, TrackRide, CarpetGlide, RunningJump, FlightDash
+        TrackBoard, TrackRide, CarpetGlide, RunningJump, FlightDash, AirborneDescent, PlatformThrough, PlatformBridge,
+        HoverDoor
     }
 
     internal enum NavigationQueryStatus
@@ -174,6 +176,7 @@ namespace JueMingR.TerrariaHost.Companions
     // that the active Player can reach the predicted exit.
     internal readonly struct NavigationTransition
     {
+        internal const float FacilityCost = 12f, PreferredPylonCost = 1f;
         internal readonly NavigationAction Kind;
         internal readonly Vector2 From, To;
         internal readonly Point EntryTile, ExitTile;
@@ -183,6 +186,12 @@ namespace JueMingR.TerrariaHost.Companions
         internal readonly NavigationTraversalDetail Detail;
         internal readonly int RailDirection, RailFrame, RailEntryFrame;
         internal readonly CompanionMountChoice MountChoice;
+
+        // A supported foot can extend beyond its tile's center. A ledge
+        // can therefore release left even when the receiving pose lies a
+        // few pixels right of the actual takeoff pose.
+        internal int DropReleaseDirection => Kind == NavigationAction.Drop && EntryTile.X != ExitTile.X
+            ? Math.Sign(ExitTile.X - EntryTile.X) : Math.Sign(To.X - From.X);
 
         internal NavigationTransition(NavigationAction kind, Vector2 from, Vector2 to, Point entryTile = default,
             Point exitTile = default, int terrainVersion = 0, bool irreversible = false,

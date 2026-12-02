@@ -60,6 +60,7 @@ namespace NativeWorldTextProbe
                 // Its default 0 is the housing NPC cursor and suppresses even
                 // a vanilla backpack tooltip. The live game's idle value is -1.
                 Main.instance.SetMouseNPC(-1,-1);
+                LoadoutSelectors(window, graphics, output, matrix, screen);
                 EquipmentSlots(context, window, host, human, body, graphics, output, matrix, screen);
                 human.inventory[0]=new Item(ItemID.DirtBlock) { stack=20 }; human.inventory[1]=new Item();
                 body.inventory[0]=new Item(ItemID.DirtBlock) { stack=10 };
@@ -152,6 +153,39 @@ namespace NativeWorldTextProbe
                 Main.FavoriteKey=favoriteKey;body.dye[0]=oldDye;body.Loadouts[1].Dye[0]=savedStoredDye;
                 Frame(context,Vector2.Zero,false);Main.ClearHoverItem();
             }
+        }
+
+        private static void LoadoutSelectors(object window, ProbeGraphics graphics, string output, Matrix matrix, Vector2 screen)
+        {
+            object[] Loadouts() => ((IEnumerable)Get(window, "controls")).Cast<object>()
+                .Where(control => ((string)Get(control, "Key")).StartsWith("loadout:", StringComparison.Ordinal)).ToArray();
+            object Gear(bool owner) => ((IEnumerable)Get(window, "controls")).Cast<object>()
+                .Single(control => ((string)Get(control, "Key")).StartsWith("gear:" + owner + ":0/", StringComparison.Ordinal));
+            float Top(object control) => (float)Get(Get(control, "Rect"), "Y");
+            void CheckSelectors(object[] controls)
+            {
+                Require(controls.Select(c => (string)Get(c, "Text")).SequenceEqual(new[] { "I", "II", "III" }) &&
+                    controls.All(c => !(bool)Get(c, "Owner") && ((string)Get(c, "Key")).StartsWith("loadout:False:", StringComparison.Ordinal)),
+                    "only the companion has the three real loadout draw and hit controls");
+            }
+            Call(window, "Prepare", matrix, screen);
+            var wide = Loadouts(); CheckSelectors(wide);
+            Require(wide.All(c => Get(c, "Execute") is Action) && wide.Any(c => (bool)Get(c, "Enabled")),
+                "companion loadout selectors still have their executable controls");
+
+            var narrow = new Vector2(650, 760);
+            try
+            {
+                Call(window, "Prepare", Matrix.Identity, narrow);
+                var controls = Loadouts(); CheckSelectors(controls);
+                Require(Top(controls[0]) < Top(Gear(false)) && Top(Gear(true)) == Top(Gear(false)) &&
+                    Top(Slot(window, true, 0, "Armor")) == Top(Slot(window, false, 0, "Armor")),
+                    "the companion selector wraps at narrow width while both gear rows and native grids stay aligned");
+                graphics.Image(Path.Combine(output, "companion-loadouts-only-narrow.png"),
+                    () => Call(window, "Draw"), Matrix.Identity, (int)narrow.X, (int)narrow.Y);
+                Console.WriteLine("PASS player has no loadout selectors; companion controls are executable and narrow gear grids stay aligned.");
+            }
+            finally { Call(window, "Prepare", matrix, screen); }
         }
 
         private static void EquipmentSlots(object context, object window, object host, Player human, Player body,

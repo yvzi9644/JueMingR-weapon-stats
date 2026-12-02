@@ -66,16 +66,12 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             {
                 int valid = 0;
                 for (int i = 0; i < count; i++) if (building[i].Valid(p, closed)) building[valid++] = building[i];
-                bool changed = valid != Count;
-                for (int i = 0; !changed && i < valid; i++) changed = !Same(Banks[i], building[i]);
-                Count = valid; Array.Copy(building, Banks, valid);
-                for (int i = valid; i < 4; i++) Banks[i] = default(Entrance);
-                if (changed) Revision++;
+                Publish(p, valid);
             }
             cursor = count = 0; invalid = false; bounds = area; Array.Clear(building, 0, 4);
         }
         // Complete current discovery both for protection's final negative proof
-        // and native bank ordering before a real commit; the caller rate-limits
+        // and current account ordering before a real commit; the caller rate-limits
         // commits. All 7,241 entries are observed synchronously. Failure is not
         // proof of absence and cannot release protection.
         internal bool TryComplete(Player p, bool voidClosed, out bool any)
@@ -89,14 +85,31 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             {
                 for (int i = 0; i < 7241; i++) Read(p, i);
                 if (invalid) return false;
-                bool changed = Count != count;
-                for (int i = 0; !changed && i < count; i++) changed = !Same(Banks[i], building[i]);
-                Count = count; Array.Copy(building, Banks, count);
-                for (int i = count; i < 4; i++) Banks[i] = default(Entrance);
-                if (changed) Revision++; any = Count > 0; return true;
+                Publish(p, count);
+                any = Count > 0; return true;
             }
             catch { return false; }
             finally { cursor = count = 0; Array.Clear(building, 0, 4); }
+        }
+        private void Publish(Player player, int valid)
+        {
+            // Native discovery keeps the first legal entrance per account. Apply
+            // the piggy-bank preference to those same accounts for both consumers,
+            // including the complete discovery immediately before MoveCoins.
+            for (int i = 1; i < valid; i++)
+            {
+                if (!ReferenceEquals(building[i].Bank, player.bank)) continue;
+                var preferred = building[i];
+                Array.Copy(building, 0, building, 1, i);
+                building[0] = preferred;
+                break;
+            }
+            bool changed = valid != Count;
+            for (int i = 0; !changed && i < valid; i++) changed = !Same(Banks[i], building[i]);
+            Count = valid;
+            Array.Copy(building, Banks, valid);
+            Array.Clear(Banks, valid, Banks.Length - valid);
+            if (changed) Revision++;
         }
         private void Read(Player p, int index)
         {
