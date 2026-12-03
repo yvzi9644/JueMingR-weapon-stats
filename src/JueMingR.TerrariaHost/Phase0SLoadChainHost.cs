@@ -781,7 +781,7 @@ namespace JueMingR.TerrariaHost
                 var weaponStats = postfixContext?.WeaponStats;
                 if (weaponStats != null)
                 {
-                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); weaponStats.WhipConfigPanel.Draw(Terraria.Main.spriteBatch); }
+                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); weaponStats.WhipConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffHud.Draw(Terraria.Main.spriteBatch); }
                     catch { weaponStats.DisplayFailed(); }
                 }
             }
@@ -1065,7 +1065,7 @@ namespace JueMingR.TerrariaHost
                     runtime.SharedRuntime.AddFeature(View);
                 }
                 var hotkeys = hotkeyPackage ? new Hotkeys.HostHotkeys(gameDirectory, runtime, preferences, items, Labels, WorldTargets, WorldObjects,
-                    informationPackage ? Information : null, () => Shell != null && Shell.CanAdjustInformation, () => Shell?.RequestInformationAdjustment(), Guidance, DeathRecords, MapFeatures, Footprints, Browser == null ? (Func<bool>)null : Browser.CanAnnounce, Browser == null ? (Action<HotkeyChord>)null : Browser.Announce, Browser == null ? (Func<bool>)null : Browser.CanQuery, Browser == null ? (Action<HotkeyChord>)null : Browser.Query, Browser?.Announcements, QuickItems, CoinDeposit, Recovery, Processing, ShortFeedback, Tools, Fishing, Combat, CombatObservation, Journey, hiddenAccess, () => Shell?.ToggleJourneyFromHotkey(), Movement, Blueprint, View, CombatExperiments, Afk, Companions == null ? (Func<bool>)null : () => Shell != null && Shell.CanToggleCompanionsFromHotkey, Companions == null ? (Action<HotkeyChord>)null : chord => Shell?.ToggleCompanionsFromHotkey(chord)) : null;
+                    informationPackage ? Information : null, () => Shell != null && Shell.CanAdjustInformation, () => Shell?.RequestInformationAdjustment(), Guidance, DeathRecords, MapFeatures, Footprints, Browser == null ? (Func<bool>)null : Browser.CanAnnounce, Browser == null ? (Action<HotkeyChord>)null : Browser.Announce, Browser == null ? (Func<bool>)null : Browser.CanQuery, Browser == null ? (Action<HotkeyChord>)null : Browser.Query, Browser?.Announcements, QuickItems, CoinDeposit, Recovery, Processing, ShortFeedback, Tools, Fishing, Combat, CombatObservation, Journey, hiddenAccess, () => Shell?.ToggleJourneyFromHotkey(), Movement, Blueprint, View, CombatExperiments, Afk, Companions == null ? (Func<bool>)null : () => Shell != null && Shell.CanToggleCompanionsFromHotkey, Companions == null ? (Action<HotkeyChord>)null : chord => Shell?.ToggleCompanionsFromHotkey(chord), WeaponStats) : null;
                 hotkeyFeedback = hotkeys?.Feedback;
                 Shell = new F5Shell(runtime, preferences, notes, items, Input, hotkeys, Labels, WorldTargets, WorldObjects, Information, Guidance, DeathRecords, MapFeatures, Footprints, Browser?.Announcements, hiddenAccess, showCompanionAiPages: showCompanionAiPages)
                 { LayersReady = f5LayersReady, FailureReport = new F5FailureReport(gameDirectory) };
