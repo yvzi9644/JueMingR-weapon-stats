@@ -3,6 +3,7 @@ using System.Reflection;
 using JueMingR.Features.WeaponStats;
 using JueMingR.TerrariaHost.Combat;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.WeaponStats
@@ -19,7 +20,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static readonly FieldInfo PlayerSlotsMinionsField = typeof(Player).GetField("slotsMinions", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         private static readonly FieldInfo ProjMinionSlotsField = typeof(Projectile).GetField("minionSlots", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 
-        internal static bool TryRead(Player player, WeaponStatsTracker tracker, out WeaponObservationSnapshot snapshot)
+        internal static bool TryRead(Player player, WeaponStatsTracker tracker, out WeaponObservationSnapshot snapshot, int bossRefPresetIndex = 0, int bossRefFtwMode = 0)
         {
             snapshot = new WeaponObservationSnapshot();
             if (player == null || !player.active || Main.gameMenu || Main.dedServ)
@@ -32,6 +33,26 @@ namespace JueMingR.TerrariaHost.WeaponStats
             snapshot.IsNight = !Main.dayTime;
             snapshot.IsInWater = player.wet;
             snapshot.PlayerLuck = player.luck;
+            snapshot.StatMana = Math.Max(0, player.statMana);
+            snapshot.StatManaMax = Math.Max(0, player.statManaMax2);
+            snapshot.ManaRegenPerSecond = Math.Max(0f, player.manaRegen * 0.5f);
+            snapshot.ManaCostMultiplier = player.manaCost > 0.01f ? player.manaCost : 1f;
+            snapshot.PlayerMaxLife = Math.Max(1, player.statLifeMax2);
+            snapshot.PlayerDefense = Math.Max(0, player.statDefense);
+            snapshot.PlayerEndurance = Math.Max(0f, Math.Min(0.95f, player.endurance));
+            snapshot.PlayerLifeRegenPerSecond = Math.Max(0f, player.lifeRegen * 0.5f);
+            bool isMaster = Main.masterMode;
+            bool isExpert = Main.expertMode;
+            bool isWorldFtw = Main.getGoodWorld;
+            bool isWorldLegendary = Main.Difficulty >= GameDifficultyLevel.Legendary;
+            bool ftwActive = bossRefFtwMode == 1 ? true : (bossRefFtwMode == 2 ? false : isWorldFtw);
+            snapshot.IsMasterMode = isMaster;
+            snapshot.IsExpertMode = isExpert;
+            snapshot.IsWorldFtw = isWorldFtw;
+            snapshot.IsWorldLegendary = isWorldLegendary;
+            snapshot.BossRefFtwActive = ftwActive;
+            snapshot.DefenseEffectiveness = isMaster ? 1.0f : (isExpert ? 0.75f : 0.5f);
+            PopulateBossReference(snapshot, bossRefPresetIndex, isMaster, isExpert, isWorldFtw, isWorldLegendary, ftwActive);
             snapshot.IsVortexStealth = player.vortexStealthActive;
             snapshot.ShroomiteStealthFactor = player.shroomiteStealth && player.stealth < 1f ? Math.Max(0f, Math.Min(1f, 1f - player.stealth)) : 0f;
 
@@ -100,38 +121,45 @@ namespace JueMingR.TerrariaHost.WeaponStats
             snapshot.ScalesWithWhipSpeed = held.summon && held.type < ItemID.Sets.SummonerWeaponThatScalesWithAttackSpeed.Length &&
                 ItemID.Sets.SummonerWeaponThatScalesWithAttackSpeed[held.type];
 
-            // Vanilla Terraria stores player.meleeSpeed as the time multiplier (reciprocal of speed).
-            float rawMeleeSpeed = player.meleeSpeed > 0.05f ? player.meleeSpeed : 1f;
-            float cumulativeMeleeSpeed = 1f / rawMeleeSpeed;
+            // On the live Player after Player.Update finishes, vanilla Terraria 1.4.4+ has
+            // already converted player.meleeSpeed into the final use-time multiplier (< 1 = faster):
+            //   player.meleeSpeed = 1 / (1 + rawMeleeSpeedBonus * BonusMeleeSpeedMultiplier[held.type])
+            // (Confirmed by HostMeleeAttack: (int)(item.useAnimation * player.meleeSpeed).)
+            float liveEffectiveFromMelee = player.meleeSpeed > 0.05f ? (1f / player.meleeSpeed) : 1f;
 
             if (snapshot.ScalesWithWhipSpeed)
             {
+                // Confirmed by HostMeleeAttack: (int)(item.useAnimation * player.summonerWeaponSpeedBonus * player.whipUseTimeMultiplier)
+                // Vanilla Player.Update already folds melee speed (e.g. Feral Claws) into summonerWeaponSpeedBonus,
+                // so do NOT multiply by liveEffectiveFromMelee again.
                 float whipFactor = Math.Max(0.05f, player.summonerWeaponSpeedBonus * player.whipUseTimeMultiplier);
+                float totalWhipSpeed = 1f / whipFactor;
                 snapshot.WeaponAttackSpeedCoefficient = 1f;
-                snapshot.LiveCumulativeSpeedMultiplier = 1f / whipFactor;
-                snapshot.LiveEffectiveSpeedMultiplier = 1f / whipFactor;
-                snapshot.LiveWhipSpeedMultiplier = 1f / whipFactor;
+                snapshot.LiveCumulativeSpeedMultiplier = totalWhipSpeed;
+                snapshot.LiveEffectiveSpeedMultiplier = totalWhipSpeed;
+                snapshot.LiveWhipSpeedMultiplier = totalWhipSpeed;
             }
             else if (snapshot.UsesMeleeSpeed)
             {
                 float coeff = ResolveMeleeSpeedCoefficient(held.type);
                 snapshot.WeaponAttackSpeedCoefficient = coeff;
-                // In Terraria 1.4.4+, player.meleeSpeed on the player may already reflect the
-                // held item's BonusMeleeSpeedMultiplier or remain the raw meleeSpeed depending
-                // on version. Compute cumulative cleanly from rawMeleeSpeed and coeff.
-                snapshot.LiveCumulativeSpeedMultiplier = cumulativeMeleeSpeed;
-                snapshot.LiveEffectiveSpeedMultiplier = Math.Max(0.1f, 1f + (cumulativeMeleeSpeed - 1f) * coeff);
+                snapshot.LiveEffectiveSpeedMultiplier = liveEffectiveFromMelee;
+                snapshot.LiveCumulativeSpeedMultiplier = coeff > 0.01f
+                    ? Math.Max(0.1f, 1f + (liveEffectiveFromMelee - 1f) / coeff)
+                    : liveEffectiveFromMelee;
             }
             else
             {
                 snapshot.WeaponAttackSpeedCoefficient = 0f;
-                snapshot.LiveCumulativeSpeedMultiplier = cumulativeMeleeSpeed;
+                snapshot.LiveCumulativeSpeedMultiplier = liveEffectiveFromMelee;
                 snapshot.LiveEffectiveSpeedMultiplier = 1f;
             }
 
             snapshot.WeaponBaseCrit = hasPrototype ? prototype.crit : 0;
             snapshot.WeaponPrefixCrit = Math.Max(0, held.crit - snapshot.WeaponBaseCrit);
             snapshot.LiveTotalCritPercent = player.GetWeaponCrit(held);
+            snapshot.WeaponBaseMana = Math.Max(0, held.mana);
+            snapshot.WeaponLiveManaCost = held.mana > 0 ? Math.Max(0, (int)Math.Floor((held.mana * snapshot.ManaCostMultiplier) + 1e-4f)) : 0;
 
             // Read Armor (slots 0..2) and Accessories (slots 3..9)
             if (player.armor != null)
@@ -255,7 +283,179 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
         }
 
-        private static WeaponDamageClass ClassifyWeapon(Item item, bool isWhip)
+        private static void PopulateBossReference(WeaponObservationSnapshot snapshot, int bossRefPresetIndex, bool isMaster, bool isExpert, bool isWorldFtw, bool isWorldLegendary, bool ftwActive)
+        {
+            // Underlying base difficulty tier before FTW's +1 shift:
+            // In FTW worlds: Legendary(4.0)=Master+FTW, Master(3.0)=Expert+FTW, Expert(2.0)=Classic+FTW
+            int baseTier = isWorldFtw
+                ? (isWorldLegendary ? 3 : (isMaster ? 2 : (isExpert ? 1 : 0)))
+                : (isMaster ? 3 : (isExpert ? 2 : 1));
+            string diffPrefix = ftwActive
+                ? (baseTier >= 3 ? "传奇·" : (baseTier == 2 ? "FTW专家·" : (baseTier == 1 ? "FTW经典·" : "FTW旅途·")))
+                : (baseTier >= 3 ? "大师·" : (baseTier == 2 ? "专家·" : "经典·"));
+            BossDamagePreset[] presets = WeaponStatsCatalog.BossPresets;
+            snapshot.BossRefPresetCount = presets.Length;
+
+            // 1. Manual preset override (1..BossPresets.Length)
+            if (bossRefPresetIndex > 0 && bossRefPresetIndex <= presets.Length)
+            {
+                ApplyBossPreset(snapshot, presets[bossRefPresetIndex - 1], diffPrefix, isMaster, isExpert, false, false, "手动");
+                return;
+            }
+
+            // 2. Auto mode: detect an active live Boss in Main.npc first
+            if (Main.npc != null)
+            {
+                int limit = Math.Min(Main.maxNPCs, Main.npc.Length);
+                int liveFallbackDamage = 0;
+                string liveFallbackName = null;
+                for (int i = 0; i < limit; i++)
+                {
+                    NPC npc = Main.npc[i];
+                    if (npc == null || !npc.active) continue;
+                    int matchedPresetId = MapNpcTypeToBossPresetId(npc.type);
+                    if (matchedPresetId > 0 && matchedPresetId <= presets.Length)
+                    {
+                        ApplyBossPreset(snapshot, presets[matchedPresetId - 1], diffPrefix, isMaster, isExpert, true, true, "实战");
+                        return;
+                    }
+                    if (npc.boss && npc.damage > liveFallbackDamage)
+                    {
+                        liveFallbackDamage = npc.damage;
+                        liveFallbackName = !string.IsNullOrEmpty(npc.FullName) ? npc.FullName : "当前Boss";
+                    }
+                }
+
+                if (liveFallbackDamage > 0)
+                {
+                    string shortName = liveFallbackName.Length > 5 ? liveFallbackName.Substring(0, 5) : liveFallbackName;
+                    snapshot.BossRefPresetId = 0;
+                    snapshot.BossRefStageTag = "实战";
+                    snapshot.BossRefHitDamage = Math.Max(1, (int)Math.Round(liveFallbackDamage * 0.65f));
+                    snapshot.BossRefMedHitDamage = Math.Max(1, (int)Math.Round(liveFallbackDamage * 0.85f));
+                    snapshot.BossRefHeavyHitDamage = liveFallbackDamage;
+                    snapshot.BossRefShortName = shortName;
+                    snapshot.BossRefLabel = diffPrefix + shortName;
+                    snapshot.BossRefDisplayName = "实战 · " + liveFallbackName;
+                    snapshot.BossRefLightLabel = "弹幕/普攻";
+                    snapshot.BossRefMedLabel = "常规接触";
+                    snapshot.BossRefHeavyLabel = "重击/本体";
+                    snapshot.BossRefIsAuto = true;
+                    snapshot.BossRefIsLiveBoss = true;
+                    snapshot.BossRefFtwSummary = "当前为非预设实战Boss，伤害取自游戏实时面板。";
+                    return;
+                }
+            }
+
+            // 3. Auto mode fallback: select next progression Boss from world flags
+            int autoIdx;
+            if (NPC.downedMoonlord || NPC.downedAncientCultist) autoIdx = 18;
+            else if (NPC.downedGolemBoss) autoIdx = NPC.downedFishron ? 17 : 15;
+            else if (NPC.downedPlantBoss) autoIdx = 14;
+            else if (NPC.downedMechBoss1 && NPC.downedMechBoss2 && NPC.downedMechBoss3) autoIdx = 13;
+            else if (Main.hardMode)
+            {
+                if (!NPC.downedMechBoss1) autoIdx = 11;      // Destroyer
+                else if (!NPC.downedMechBoss2) autoIdx = 10; // Twins
+                else autoIdx = 12;                           // Skeletron Prime
+            }
+            else if (NPC.downedBoss3) autoIdx = 8;           // Wall of Flesh
+            else if (NPC.downedBoss2) autoIdx = NPC.downedQueenBee ? 7 : 5; // Queen Bee -> Skeletron
+            else if (NPC.downedBoss1) autoIdx = WorldGen.crimson ? 4 : 3;   // BoC or EoW
+            else if (NPC.downedSlimeKing) autoIdx = 2;       // Eye of Cthulhu
+            else autoIdx = 1;                                // King Slime
+
+            ApplyBossPreset(snapshot, presets[autoIdx - 1], diffPrefix, isMaster, isExpert, true, false, "自动");
+        }
+
+        private static void ApplyBossPreset(
+            WeaponObservationSnapshot snapshot,
+            BossDamagePreset preset,
+            string diffPrefix,
+            bool isMaster,
+            bool isExpert,
+            bool isAuto,
+            bool isLiveBoss,
+            string modeTag)
+        {
+            snapshot.BossRefPresetId = preset.Id;
+            snapshot.BossRefStageTag = preset.StageTag;
+            snapshot.BossRefHitDamage = isMaster ? preset.MasterLight : (isExpert ? preset.ExpertLight : preset.ClassicLight);
+            snapshot.BossRefMedHitDamage = isMaster ? preset.MasterMed : (isExpert ? preset.ExpertMed : preset.ClassicMed);
+            snapshot.BossRefHeavyHitDamage = isMaster ? preset.MasterHeavy : (isExpert ? preset.ExpertHeavy : preset.ClassicHeavy);
+            snapshot.BossRefShortName = preset.ShortName;
+            snapshot.BossRefLabel = diffPrefix + preset.ShortName;
+            snapshot.BossRefDisplayName = modeTag + " · " + preset.Name;
+            snapshot.BossRefLightLabel = preset.LightLabel;
+            snapshot.BossRefMedLabel = preset.MedLabel;
+            snapshot.BossRefHeavyLabel = preset.HeavyLabel;
+            snapshot.BossRefIsAuto = isAuto;
+            snapshot.BossRefIsLiveBoss = isLiveBoss;
+            snapshot.BossRefFtwSummary = preset.FtwSummary ?? string.Empty;
+        }
+
+        private static int MapNpcTypeToBossPresetId(int npcType)
+        {
+            switch (npcType)
+            {
+                case 50: // King Slime
+                    return 1;
+                case 4: // Eye of Cthulhu
+                    return 2;
+                case 13:
+                case 14:
+                case 15: // Eater of Worlds
+                    return 3;
+                case 266: // Brain of Cthulhu
+                    return 4;
+                case 222: // Queen Bee
+                    return 5;
+                case 668: // Deerclops
+                    return 6;
+                case 35:
+                case 36: // Skeletron
+                    return 7;
+                case 113:
+                case 114: // Wall of Flesh
+                    return 8;
+                case 657: // Queen Slime
+                    return 9;
+                case 125:
+                case 126: // The Twins
+                    return 10;
+                case 134:
+                case 135:
+                case 136: // The Destroyer
+                    return 11;
+                case 127:
+                case 128:
+                case 129:
+                case 130:
+                case 131: // Skeletron Prime
+                    return 12;
+                case 262: // Plantera
+                    return 13;
+                case 245:
+                case 246:
+                case 247:
+                case 248: // Golem
+                    return 14;
+                case 370: // Duke Fishron
+                    return 15;
+                case 636: // Empress of Light
+                    return 16;
+                case 439: // Lunatic Cultist
+                    return 17;
+                case 396:
+                case 397:
+                case 398: // Moon Lord
+                    return 18;
+                default:
+                    return 0;
+            }
+        }
+
+        internal static WeaponDamageClass ClassifyWeapon(Item item, bool isWhip)
         {
             if (isWhip) return WeaponDamageClass.Whip;
             if (item.melee) return WeaponDamageClass.Melee;
@@ -265,7 +465,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return WeaponDamageClass.Generic;
         }
 
-        private static float ResolveMeleeSpeedCoefficient(int itemType)
+        internal static float ResolveMeleeSpeedCoefficient(int itemType)
         {
             if (BonusMeleeSpeedSet != null && itemType >= 0 && itemType < BonusMeleeSpeedSet.Length)
             {
@@ -325,14 +525,20 @@ namespace JueMingR.TerrariaHost.WeaponStats
         // ApplyEquipFunctional / UpdateArmorSets on an isolated dummy Player so
         // 100% of vanilla armors, armor sets, and accessories (including 1.4.5/1.4.6.1
         // additions) are recognized automatically and cached per item type.
-        private static class NativeEquipmentStatProbe
+        internal static class NativeEquipmentStatProbe
         {
             private struct StatSnap
             {
                 internal float MeleeDmg, RangedDmg, MagicDmg, SummonDmg;
+                internal float ArrowMult, BulletMult, SpecialistMult;
                 internal float MeleeSpeed, WhipSpeed;
                 internal int MeleeCrit, RangedCrit, MagicCrit;
                 internal int MaxMinions;
+                internal float ManaCost;
+                internal int MaxMana;
+                internal int Defense;
+                internal float Endurance;
+                internal int LifeRegen;
             }
 
             private static readonly System.Collections.Generic.Dictionary<long, SourceBonusDefinition> ItemCache =
@@ -354,6 +560,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             private static Item dummyMelee;
             private static Item dummyRanged;
+            private static Item dummyArrow;
+            private static Item dummyBullet;
+            private static Item dummyRocket;
             private static Item dummyMagic;
             private static Item dummySummon;
 
@@ -433,6 +642,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (dummyMelee != null) return;
                 dummyMelee = new Item(); dummyMelee.damage = 100; dummyMelee.melee = true;
                 dummyRanged = new Item(); dummyRanged.damage = 100; dummyRanged.ranged = true;
+                dummyArrow = new Item(); dummyArrow.damage = 100; dummyArrow.ranged = true; dummyArrow.useAmmo = AmmoID.Arrow;
+                dummyBullet = new Item(); dummyBullet.damage = 100; dummyBullet.ranged = true; dummyBullet.useAmmo = AmmoID.Bullet;
+                dummyRocket = new Item(); dummyRocket.damage = 100; dummyRocket.ranged = true; dummyRocket.useAmmo = AmmoID.Rocket;
                 dummyMagic = new Item(); dummyMagic.damage = 100; dummyMagic.magic = true;
                 dummySummon = new Item(); dummySummon.damage = 100; dummySummon.summon = true;
             }
@@ -440,12 +652,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
             private static StatSnap Capture(Player p)
             {
                 EnsureDummies();
-                float ms = p.meleeSpeed > 0.05f ? (1f / p.meleeSpeed) : 1f;
+                float ms = p.meleeSpeed > 0.05f ? p.meleeSpeed : 1f;
                 float wf = Math.Max(0.05f, p.summonerWeaponSpeedBonus * p.whipUseTimeMultiplier);
+                float rangedDmg = p.GetWeaponDamageMultiplier(dummyRanged);
+                float safeRanged = Math.Max(0.01f, rangedDmg);
                 return new StatSnap
                 {
                     MeleeDmg = p.GetWeaponDamageMultiplier(dummyMelee),
-                    RangedDmg = p.GetWeaponDamageMultiplier(dummyRanged),
+                    RangedDmg = rangedDmg,
+                    ArrowMult = p.GetWeaponDamageMultiplier(dummyArrow) / safeRanged,
+                    BulletMult = p.GetWeaponDamageMultiplier(dummyBullet) / safeRanged,
+                    SpecialistMult = p.GetWeaponDamageMultiplier(dummyRocket) / safeRanged,
                     MagicDmg = p.GetWeaponDamageMultiplier(dummyMagic),
                     SummonDmg = p.GetWeaponDamageMultiplier(dummySummon),
                     MeleeSpeed = ms,
@@ -453,7 +670,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     MeleeCrit = p.GetWeaponCrit(dummyMelee),
                     RangedCrit = p.GetWeaponCrit(dummyRanged),
                     MagicCrit = p.GetWeaponCrit(dummyMagic),
-                    MaxMinions = p.maxMinions
+                    MaxMinions = p.maxMinions,
+                    ManaCost = p.manaCost,
+                    MaxMana = p.statManaMax2,
+                    Defense = p.statDefense,
+                    Endurance = p.endurance,
+                    LifeRegen = p.lifeRegen
                 };
             }
 
@@ -550,6 +772,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 float dMagic = after.MagicDmg - before.MagicDmg;
                 float dSummon = after.SummonDmg - before.SummonDmg;
 
+                float arrowMult = after.ArrowMult / Math.Max(0.01f, before.ArrowMult);
+                float bulletMult = after.BulletMult / Math.Max(0.01f, before.BulletMult);
+                float specMult = after.SpecialistMult / Math.Max(0.01f, before.SpecialistMult);
+
                 float dMeleeSpd = after.MeleeSpeed - before.MeleeSpeed;
                 float dWhipSpd = after.WhipSpeed - before.WhipSpeed;
 
@@ -557,6 +783,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 float dRangedCrit = after.RangedCrit - before.RangedCrit;
                 float dMagicCrit = after.MagicCrit - before.MagicCrit;
                 int dMinions = after.MaxMinions - before.MaxMinions;
+                float dManaCost = after.ManaCost - before.ManaCost;
+                int dMaxMana = after.MaxMana - before.MaxMana;
+                int dDefense = after.Defense - before.Defense;
+                float dEndurance = after.Endurance - before.Endurance;
+                float dLifeRegen = (after.LifeRegen - before.LifeRegen) * 0.5f;
 
                 // Separate shared "all" bonus vs class-specific bonus for clean display
                 float allDmg = 0f;
@@ -573,10 +804,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     dMeleeCrit = dRangedCrit = dMagicCrit = 0f;
                 }
 
+                bool hasAmmoMult = Math.Abs(arrowMult - 1f) > 0.004f ||
+                    Math.Abs(bulletMult - 1f) > 0.004f ||
+                    Math.Abs(specMult - 1f) > 0.004f;
+
                 bool any = Math.Abs(allDmg) > 0.004f || Math.Abs(dMelee) > 0.004f || Math.Abs(dRanged) > 0.004f ||
                     Math.Abs(dMagic) > 0.004f || Math.Abs(dSummon) > 0.004f || Math.Abs(dMeleeSpd) > 0.004f ||
                     Math.Abs(dWhipSpd) > 0.004f || Math.Abs(allCrit) >= 0.5f || Math.Abs(dMeleeCrit) >= 0.5f ||
-                    Math.Abs(dRangedCrit) >= 0.5f || Math.Abs(dMagicCrit) >= 0.5f || dMinions != 0;
+                    Math.Abs(dRangedCrit) >= 0.5f || Math.Abs(dMagicCrit) >= 0.5f || dMinions != 0 || hasAmmoMult || Math.Abs(dManaCost) > 0.004f || dMaxMana != 0 || dDefense != 0 || Math.Abs(dEndurance) > 0.004f || Math.Abs(dLifeRegen) >= 0.25f;
 
                 if (!any) return null;
 
@@ -593,7 +828,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     meleeCrit: Math.Abs(dMeleeCrit) >= 0.5f ? dMeleeCrit : 0f,
                     rangedCrit: Math.Abs(dRangedCrit) >= 0.5f ? dRangedCrit : 0f,
                     magicCrit: Math.Abs(dMagicCrit) >= 0.5f ? dMagicCrit : 0f,
-                    minionSlots: dMinions > 0 ? dMinions : 0);
+                    minionSlots: dMinions > 0 ? dMinions : 0,
+                    arrowDamageMultiplier: Math.Abs(arrowMult - 1f) > 0.004f ? arrowMult : 1f,
+                    bulletDamageMultiplier: Math.Abs(bulletMult - 1f) > 0.004f ? bulletMult : 1f,
+                    specialistDamageMultiplier: Math.Abs(specMult - 1f) > 0.004f ? specMult : 1f,
+                    manaCostDelta: Math.Abs(dManaCost) > 0.004f ? dManaCost : 0f,
+                    maxManaDelta: dMaxMana,
+                    defenseDelta: dDefense,
+                    enduranceDelta: Math.Abs(dEndurance) > 0.004f ? dEndurance : 0f,
+                    lifeRegenDelta: Math.Abs(dLifeRegen) >= 0.25f ? dLifeRegen : 0f);
             }
         }
     }

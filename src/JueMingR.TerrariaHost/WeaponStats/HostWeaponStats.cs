@@ -22,6 +22,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
         bool BossDebuffEnabled { get; }
         void SetBossDebuffEnabled(bool enabled);
         void OpenBossDebuffConfig();
+        bool HoverDpsPreviewEnabled { get; }
+        void SetHoverDpsPreviewEnabled(bool enabled);
+        bool BossRefHudEnabled { get; }
+        void SetBossRefHudEnabled(bool enabled);
+        bool SpawnZoneEnabled { get; }
+        void SetSpawnZoneEnabled(bool enabled);
         string UnavailableReason { get; }
     }
 
@@ -32,11 +38,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly PreferenceDocument<WeaponStatsPreferences> preferences;
         private readonly PreferenceDocument<WindowPosition> position;
         private readonly PreferenceDocument<WindowPosition> debuffPosition;
+        private readonly PreferenceDocument<WindowPosition> bossRefPosition;
+        private readonly PreferenceDocument<WindowPosition> spawnZonePosition;
         private readonly WeaponStatsTracker tracker = new WeaponStatsTracker();
         private readonly BossDebuffTracker debuffTracker = new BossDebuffTracker();
+        private readonly HoverDpsPreviewTracker hoverTracker = new HoverDpsPreviewTracker();
         private readonly Stopwatch startup = Stopwatch.StartNew();
         private WindowPosition draftPosition;
         private WindowPosition draftDebuffPosition;
+        private WindowPosition draftBossRefPosition;
+        private WindowPosition draftSpawnZonePosition;
         private int? draftUiScaleXPercent;
         private int? draftUiScaleYPercent;
         private bool stopping;
@@ -48,9 +59,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal readonly OffhandDebuffTrigger OffhandTrigger = new OffhandDebuffTrigger();
         internal readonly BossDebuffHud BossDebuffHud;
         internal readonly BossDebuffConfigPanel BossDebuffConfigPanel;
+        internal readonly HoverDpsPreviewHud HoverDpsPreviewHud;
+        internal readonly BossDamageRefHud BossDamageRefHud;
+        internal readonly SpawnZoneOverlayHud SpawnZoneHud;
 
         internal WeaponStatsViewModel CurrentViewModel { get; private set; }
         internal BossDebuffViewModel CurrentDebuffViewModel { get; private set; }
+        internal HoverDpsPreviewViewModel CurrentHoverPreview { get; private set; }
 
         internal HostWeaponStats(string gameDirectory)
         {
@@ -67,10 +82,22 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 new AtomicFileDocument(Path.Combine(config, "boss-debuff-window.json"), 65536, true),
                 new UiPreferenceCodec(),
                 null);
+            bossRefPosition = new PreferenceDocument<WindowPosition>(
+                new AtomicFileDocument(Path.Combine(config, "boss-damage-ref-window.json"), 65536, true),
+                new UiPreferenceCodec(),
+                null);
+            spawnZonePosition = new PreferenceDocument<WindowPosition>(
+                new AtomicFileDocument(Path.Combine(config, "spawn-zone-window.json"), 65536, true),
+                new UiPreferenceCodec(),
+                null);
             Hud = new WeaponStatsHud(this);
             WhipConfigPanel = new WhipSwitchConfigPanel(this);
             BossDebuffHud = new BossDebuffHud(this);
             BossDebuffConfigPanel = new BossDebuffConfigPanel(this);
+            HoverDpsPreviewHud = new HoverDpsPreviewHud(this);
+            BossDamageRefHud = new BossDamageRefHud(this);
+            SpawnZoneHud = new SpawnZoneOverlayHud(this);
+            OffhandTrigger.OnLocalBuffCast = debuffTracker.NotifyLocalOffhandCast;
             AppDomain.CurrentDomain.ProcessExit += OnExit;
         }
 
@@ -81,10 +108,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Action toggleStats = () => { if (CanConfigure) SetEnabled(!Enabled); };
             registry.Register(new HotkeyAction(
                 WeaponStatsControls.ActionId,
-                "伤害数值面板",
+                "数值统计",
                 HotkeyContext.Gameplay,
                 () => CanConfigure,
-                feedback == null ? toggleStats : feedback.Immediate(WeaponStatsControls.ActionId, "伤害数值面板", toggleStats, () => Enabled ? 1 : 0, () => CanConfigure)));
+                feedback == null ? toggleStats : feedback.Immediate(WeaponStatsControls.ActionId, "数值统计", toggleStats, () => Enabled ? 1 : 0, () => CanConfigure)));
 
             Action toggleWhip = () => { if (CanConfigure) SetWhipSwitchEnabled(!WhipSwitchEnabled); };
             registry.Register(new HotkeyAction(
@@ -100,6 +127,22 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 HotkeyContext.Gameplay,
                 () => CanConfigure,
                 TriggerOffhandDebuffFromHotkey));
+
+            Action toggleBossRef = () => { if (CanConfigure) SetBossRefHudEnabled(!BossRefHudEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.BossRefActionId,
+                "Boss承伤参考",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleBossRef : feedback.Immediate(WeaponStatsControls.BossRefActionId, "Boss承伤参考", toggleBossRef, () => BossRefHudEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action toggleSpawnZone = () => { if (CanConfigure) SetSpawnZoneEnabled(!SpawnZoneEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.SpawnZoneActionId,
+                "刷怪区/环境",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleSpawnZone : feedback.Immediate(WeaponStatsControls.SpawnZoneActionId, "刷怪区/环境", toggleSpawnZone, () => SpawnZoneEnabled ? 1 : 0, () => CanConfigure)));
         }
 
         internal void TriggerOffhandDebuffFromHotkey()
@@ -128,6 +171,66 @@ namespace JueMingR.TerrariaHost.WeaponStats
             get { return Preferences.Value.BossDebuffEnabled; }
         }
 
+        public bool HoverDpsPreviewEnabled
+        {
+            get { return Preferences.Value.HoverDpsPreviewEnabled; }
+        }
+
+        public bool BossRefHudEnabled
+        {
+            get { return Preferences.Value.BossRefHudEnabled; }
+        }
+
+        internal bool BossRefHudCollapsed
+        {
+            get { return Preferences.Value.BossRefHudCollapsed; }
+        }
+
+        internal WindowPosition CurrentBossRefPosition
+        {
+            get { return draftBossRefPosition ?? bossRefPosition.Snapshot.Value; }
+        }
+
+        public bool SpawnZoneEnabled
+        {
+            get { return Preferences.Value.SpawnZoneEnabled; }
+        }
+
+        internal WindowPosition CurrentSpawnZonePosition
+        {
+            get { return draftSpawnZonePosition ?? spawnZonePosition.Snapshot.Value; }
+        }
+
+        public void SetSpawnZoneEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithSpawnZoneEnabled(enabled));
+            if (!enabled)
+            {
+                SpawnZoneHud.Clear();
+            }
+        }
+
+        internal void ToggleSpawnZoneLayer(int layerBit)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.ToggleSpawnZoneLayer(layerBit));
+        }
+
+        internal void SetDraftSpawnZonePosition(WindowPosition draft)
+        {
+            draftSpawnZonePosition = draft;
+        }
+
+        internal void SaveSpawnZonePosition(WindowPosition saved)
+        {
+            draftSpawnZonePosition = null;
+            if (!stopping && spawnZonePosition.Snapshot.IsLoaded && saved != null)
+            {
+                spawnZonePosition.Set(saved);
+            }
+        }
+
         internal int WhipSwitchEveryHits
         {
             get { return Preferences.Value.WhipSwitchEveryHits; }
@@ -152,8 +255,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             get
             {
-                if (hudFailed) return "伤害数值面板发生显示异常，本次会话已停用。";
-                if (!Preferences.IsLoaded) return "正在加载伤害数值面板设置。";
+                if (hudFailed) return "数值统计发生显示异常，本次会话已停用。";
+                if (!Preferences.IsLoaded) return "正在加载数值统计设置。";
                 return null;
             }
         }
@@ -244,6 +347,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (!enabled)
             {
                 BossDebuffHud.Clear();
+            BossDamageRefHud.Clear();
+            SpawnZoneHud.Clear();
                 debuffTracker.Clear();
                 CurrentDebuffViewModel = null;
             }
@@ -305,6 +410,55 @@ namespace JueMingR.TerrariaHost.WeaponStats
             BossDebuffConfigPanel.Open();
         }
 
+        public void SetHoverDpsPreviewEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithHoverDpsPreviewEnabled(enabled));
+            if (!enabled)
+            {
+                hoverTracker.Clear();
+                CurrentHoverPreview = null;
+            }
+        }
+
+        public void SetBossRefHudEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithBossRefHudEnabled(enabled));
+            if (!enabled)
+            {
+                BossDamageRefHud.Clear();
+            SpawnZoneHud.Clear();
+            }
+        }
+
+        internal void ToggleBossRefHudCollapsed()
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithBossRefHudCollapsed(!Preferences.Value.BossRefHudCollapsed));
+        }
+
+        internal void SetBossRefPresetIndex(int index)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithBossRefPresetIndex(index));
+        }
+
+        internal void SetDraftBossRefPosition(WindowPosition value)
+        {
+            draftBossRefPosition = value;
+        }
+
+        internal void SaveBossRefPosition(WindowPosition value)
+        {
+            draftBossRefPosition = null;
+            draftSpawnZonePosition = null;
+            if (!stopping && bossRefPosition.Snapshot.IsLoaded && value != null)
+            {
+                bossRefPosition.Set(value);
+            }
+        }
+
         internal void ToggleCollapsed()
         {
             if (!CanConfigure) return;
@@ -315,6 +469,48 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             if (!CanConfigure) return;
             preferences.Set(Preferences.Value.WithSourcesExpanded(!Preferences.Value.SourcesExpanded));
+        }
+
+        internal void ToggleSectionCollapsed(int sectionBit)
+        {
+            if (!CanConfigure) return;
+            int next = Preferences.Value.CollapsedSectionsMask ^ sectionBit;
+            preferences.Set(Preferences.Value.WithCollapsedSectionsMask(next));
+        }
+
+        internal void CycleBossRefPreset(int delta)
+        {
+            if (!CanConfigure) return;
+            int total = WeaponStatsPreferences.MaxBossRefPresetIndex + 1;
+            int cur = Preferences.Value.BossRefPresetIndex;
+            int next = (cur + delta) % total;
+            if (next < 0) next += total;
+            preferences.Set(Preferences.Value.WithBossRefPresetIndex(next));
+        }
+
+        internal void ResetBossRefPresetAuto()
+        {
+            if (!CanConfigure) return;
+            if (Preferences.Value.BossRefPresetIndex != 0)
+            {
+                preferences.Set(Preferences.Value.WithBossRefPresetIndex(0));
+            }
+        }
+
+        internal void ToggleBossRefFtwMode(bool isWorldFtw)
+        {
+            if (!CanConfigure) return;
+            int cur = Preferences.Value.BossRefFtwMode;
+            int next;
+            if (isWorldFtw)
+            {
+                next = cur == 2 ? 0 : 2;
+            }
+            else
+            {
+                next = cur == 1 ? 0 : 1;
+            }
+            preferences.Set(Preferences.Value.WithBossRefFtwMode(next));
         }
 
         internal void SetDraftPosition(WindowPosition draft)
@@ -339,6 +535,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal void SaveDebuffPosition(WindowPosition saved)
         {
             draftDebuffPosition = null;
+            draftBossRefPosition = null;
+            draftSpawnZonePosition = null;
             if (!stopping && debuffPosition.Snapshot.IsLoaded && saved != null)
             {
                 debuffPosition.Set(saved);
@@ -352,6 +550,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (!Preferences.IsLoaded) preferences.AbandonSlowLoad();
                 if (!position.Snapshot.IsLoaded) position.AbandonSlowLoad();
                 if (!debuffPosition.Snapshot.IsLoaded) debuffPosition.AbandonSlowLoad();
+                if (!bossRefPosition.Snapshot.IsLoaded) bossRefPosition.AbandonSlowLoad();
+                if (!spawnZonePosition.Snapshot.IsLoaded) spawnZonePosition.AbandonSlowLoad();
             }
         }
 
@@ -360,14 +560,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
             hudFailed = false;
             draftPosition = null;
             draftDebuffPosition = null;
+            draftBossRefPosition = null;
+            draftSpawnZonePosition = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
             tracker.Clear();
             debuffTracker.Clear();
+            hoverTracker.Clear();
             CurrentViewModel = null;
             CurrentDebuffViewModel = null;
+            CurrentHoverPreview = null;
             Hud.Clear();
             BossDebuffHud.Clear();
+            BossDamageRefHud.Clear();
+            SpawnZoneHud.Clear();
+            SpawnZoneHud.ResetAnchor();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
             OffhandTrigger.Reset();
@@ -379,14 +586,20 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             draftPosition = null;
             draftDebuffPosition = null;
+            draftBossRefPosition = null;
+            draftSpawnZonePosition = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
             tracker.Clear();
             debuffTracker.Clear();
+            hoverTracker.Clear();
             CurrentViewModel = null;
             CurrentDebuffViewModel = null;
+            CurrentHoverPreview = null;
             Hud.Clear();
             BossDebuffHud.Clear();
+            BossDamageRefHud.Clear();
+            SpawnZoneHud.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
             OffhandTrigger.Reset();
@@ -400,6 +613,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 if (Hud.Visible) Hud.Clear();
                 if (BossDebuffHud.Visible) BossDebuffHud.Clear();
+                if (BossDamageRefHud.Visible) BossDamageRefHud.Clear();
+                if (SpawnZoneHud.Visible) SpawnZoneHud.Clear();
                 return;
             }
 
@@ -407,17 +622,26 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 ? Main.player[Main.myPlayer]
                 : null;
 
+            WeaponObservationSnapshot latestSnapshot = null;
             if (Enabled)
             {
                 tracker.EnsureHook();
                 tracker.SampleTick(player);
+            }
+            else if (Hud.Visible)
+            {
+                Hud.Clear();
+            }
 
-                // Recompute panel stats every 3 ticks (~20Hz) for crisp feedback with minimal overhead
+            if (Enabled || BossRefHudEnabled)
+            {
+                // Recompute stats every 3 ticks (~20Hz) for crisp feedback with minimal overhead
                 if (CurrentViewModel == null || tick % 3 == 0)
                 {
                     WeaponObservationSnapshot snapshot;
-                    if (WeaponStatsObservationReader.TryRead(player, tracker, out snapshot))
+                    if (WeaponStatsObservationReader.TryRead(player, tracker, out snapshot, Preferences.Value.BossRefPresetIndex, Preferences.Value.BossRefFtwMode))
                     {
+                        latestSnapshot = snapshot;
                         CurrentViewModel = WeaponStatsCalculator.Compute(snapshot);
                     }
                     else
@@ -426,9 +650,29 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     }
                 }
             }
-            else if (Hud.Visible)
+            else
             {
-                Hud.Clear();
+                CurrentViewModel = null;
+            }
+
+            if (!BossRefHudEnabled && BossDamageRefHud.Visible)
+            {
+                BossDamageRefHud.Clear();
+            SpawnZoneHud.Clear();
+            }
+
+            if (HoverDpsPreviewEnabled && Main.HoverItem != null && !Main.HoverItem.IsAir && Main.HoverItem.type > 0)
+            {
+                if (latestSnapshot == null)
+                {
+                    WeaponStatsObservationReader.TryRead(player, tracker, out latestSnapshot, Preferences.Value.BossRefPresetIndex, Preferences.Value.BossRefFtwMode);
+                }
+                CurrentHoverPreview = hoverTracker.Sample(player, latestSnapshot, tick);
+            }
+            else if (CurrentHoverPreview != null)
+            {
+                CurrentHoverPreview = null;
+                hoverTracker.Clear();
             }
 
             if (BossDebuffEnabled || BossDebuffConfigPanel.Visible)
@@ -448,14 +692,20 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             draftPosition = null;
             draftDebuffPosition = null;
+            draftBossRefPosition = null;
+            draftSpawnZonePosition = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
             tracker.Clear();
             debuffTracker.Clear();
+            hoverTracker.Clear();
             CurrentViewModel = null;
             CurrentDebuffViewModel = null;
+            CurrentHoverPreview = null;
             Hud.Clear();
             BossDebuffHud.Clear();
+            BossDamageRefHud.Clear();
+            SpawnZoneHud.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
             OffhandTrigger.Reset();
@@ -476,6 +726,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             preferences.Stop(500);
             position.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             debuffPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
+            bossRefPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
         }
     }
 }

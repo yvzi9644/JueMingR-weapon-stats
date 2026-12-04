@@ -246,7 +246,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             string slotText = vm.OffhandSlot >= 0
                 ? "副手[" + (vm.OffhandSlot == 9 ? "0" : (vm.OffhandSlot + 1).ToString(CultureInfo.InvariantCulture)) + "]: " + TrimName(vm.OffhandWeaponName, 9)
                 : "副手: 未检测到武器";
-            string modeText = vm.AutoRefreshEnabled ? "自动:" + vm.ThresholdSeconds + "s" : "手动快捷键";
+            string modeText = vm.AutoRefreshEnabled
+                ? ("自动:" + vm.ThresholdSeconds + "s" + (vm.IsMultiplayerEstimated && hasLiveTarget ? "·估算" : string.Empty))
+                : (vm.IsMultiplayerEstimated && hasLiveTarget ? "手动·估算" : "手动快捷键");
             DrawText(batch, font, slotText, x + PadX, curY, vm.OffhandSlot >= 0 ? new Color(210, 224, 245) : new Color(255, 165, 110), 0.68f);
             Vector2 mSz = font.MeasureString(modeText) * 0.68f;
             DrawText(batch, font, modeText, x + PanelWidth - PadX - mSz.X, curY, vm.AutoRefreshEnabled ? Color.LightGreen : new Color(185, 198, 220), 0.68f);
@@ -300,7 +302,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else
             {
-                rightText = entry.RemainingSeconds.ToString("0.0", CultureInfo.InvariantCulture) + "s";
+                string secText = entry.RemainingSeconds.ToString("0.0", CultureInfo.InvariantCulture) + "s";
+                rightText = entry.IsEstimated ? ("~" + secText) : secText;
                 rightColor = entry.IsLowWarning ? LowBarColor : Color.White;
             }
 

@@ -641,6 +641,7 @@ namespace JueMingR.TerrariaHost
             try { if(entityLayerStatus==Rendering.WorldLayerStatus.Ready)postfixContext?.Tools?.Mining.Draw(); } catch { postfixContext?.Tools?.Mining.DisplayFailed(); }
             try { if (entityLayerStatus == Rendering.WorldLayerStatus.Ready) postfixContext?.Browser?.Locator.Draw(); } catch { postfixContext?.Browser?.Locator.Clear(); }
             try { if (entityLayerStatus == Rendering.WorldLayerStatus.Ready) postfixContext?.Blueprint?.World.Draw(); } catch { postfixContext?.Blueprint?.State.Interrupt(); }
+            try { if (entityLayerStatus == Rendering.WorldLayerStatus.Ready) postfixContext?.WeaponStats?.SpawnZoneHud.DrawWorld(); } catch { postfixContext?.WeaponStats?.SpawnZoneHud.Clear(); }
             return true;
         }
 
@@ -679,7 +680,7 @@ namespace JueMingR.TerrariaHost
         }
 
         private static bool F5PointerBegin() { return postfixContext == null || postfixContext.RuntimeFailed || postfixContext.Shell == null || postfixContext.Shell.BeginPointerLayer(); }
-        private static bool F5Window() { if (postfixContext?.RuntimeFailed == true) return true; try { postfixContext?.Blueprint?.Toolbar.Draw(); } catch { postfixContext?.Blueprint?.Toolbar.Cancel(); } return postfixContext == null || postfixContext.Shell == null || postfixContext.Shell.DrawLayer(); }
+        private static bool F5Window() { if (postfixContext?.RuntimeFailed == true) return true; try { postfixContext?.Blueprint?.Toolbar.Draw(); } catch { postfixContext?.Blueprint?.Toolbar.Cancel(); } try { postfixContext?.WeaponStats?.HoverDpsPreviewHud.Draw(Terraria.Main.spriteBatch); } catch { } return postfixContext == null || postfixContext.Shell == null || postfixContext.Shell.DrawLayer(); }
         private static bool F5HoverGate() { return postfixContext == null || postfixContext.RuntimeFailed || postfixContext.Shell == null || postfixContext.Shell.HoverGateLayer(); }
         private static bool F5PointerEnd() { return postfixContext == null || postfixContext.Shell == null || postfixContext.Shell.EndPointerLayer(); }
 
@@ -781,7 +782,7 @@ namespace JueMingR.TerrariaHost
                 var weaponStats = postfixContext?.WeaponStats;
                 if (weaponStats != null)
                 {
-                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); weaponStats.WhipConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffHud.Draw(Terraria.Main.spriteBatch); }
+                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); weaponStats.WhipConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffHud.Draw(Terraria.Main.spriteBatch); weaponStats.BossDamageRefHud.Draw(Terraria.Main.spriteBatch); weaponStats.SpawnZoneHud.DrawUi(Terraria.Main.spriteBatch); }
                     catch { weaponStats.DisplayFailed(); }
                 }
             }

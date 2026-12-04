@@ -39,15 +39,55 @@ namespace JueMingR.TerrariaHost.WeaponStats
             { 4914, BossDebuffCatalog.BuffRainbowWhipTag }   // Kaleidoscope
         };
 
+        private sealed class MpBuffEstimate
+        {
+            public int NpcType;
+            public uint LastUpdateCount;
+            public int EstimatedTicks;
+            public int LastRawTicks;
+        }
+
+        private const int MpServerSentinelMaxTicks = 65;
+        private const uint MpPendingCastWindowTicks = 90;
+        private const uint MpStaleEstimateTicks = 600;
+
         private readonly Dictionary<int, int> maxTicksByBuff = new Dictionary<int, int>(16);
+        private readonly Dictionary<long, MpBuffEstimate> mpEstimates = new Dictionary<long, MpBuffEstimate>(32);
+        private readonly Dictionary<int, int> mpLastNpcLife = new Dictionary<int, int>(16);
+        private readonly Dictionary<int, uint> mpPendingOffhandCastTick = new Dictionary<int, uint>(8);
+        private readonly List<long> mpPruneKeys = new List<long>(16);
         private int lastTargetNpcIndex = -1;
         private int lastTargetNpcType = -1;
 
         internal void Clear()
         {
             maxTicksByBuff.Clear();
+            mpEstimates.Clear();
+            mpLastNpcLife.Clear();
+            mpPendingOffhandCastTick.Clear();
             lastTargetNpcIndex = -1;
             lastTargetNpcType = -1;
+        }
+
+        internal void NotifyLocalOffhandCast(int targetNpcIndex, int buffId)
+        {
+            if (buffId <= 0) return;
+            uint nowTick = Main.GameUpdateCount;
+            mpPendingOffhandCastTick[buffId] = nowTick;
+
+            if (Main.netMode != 1 || targetNpcIndex < 0) return;
+
+            long key = MakeNpcBuffKey(targetNpcIndex, buffId);
+            MpBuffEstimate est;
+            if (mpEstimates.TryGetValue(key, out est))
+            {
+                int defTicks = GetDefaultDurationTicks(buffId);
+                if (defTicks > est.EstimatedTicks)
+                {
+                    est.EstimatedTicks = defTicks;
+                }
+                est.LastUpdateCount = nowTick;
+            }
         }
 
         internal BossDebuffViewModel Sample(
@@ -145,6 +185,37 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 }
             }
 
+            bool isMpClient = Main.netMode == 1;
+            vm.IsMultiplayerEstimated = isMpClient;
+            uint nowTick = Main.GameUpdateCount;
+
+            int heldKnownBuffId = 0;
+            int flaskBuffId = 0;
+            bool localAttacking = false;
+            bool[] partDamaged = null;
+            if (isMpClient)
+            {
+                Item held = player.HeldItem;
+                TryGetKnownItemBuff(player, held, out heldKnownBuffId);
+                if (IsMeleeOrWhipItem(held))
+                {
+                    flaskBuffId = GetActiveMeleeFlaskBuffId(player);
+                }
+                localAttacking = player.itemAnimation > 0 || player.channel;
+
+                partDamaged = new bool[evalParts.Count];
+                for (int p = 0; p < evalParts.Count; p++)
+                {
+                    NPC part = evalParts[p];
+                    int prevLife;
+                    if (mpLastNpcLife.TryGetValue(part.whoAmI, out prevLife) && part.life < prevLife)
+                    {
+                        partDamaged[p] = true;
+                    }
+                    mpLastNpcLife[part.whoAmI] = part.life;
+                }
+            }
+
             var activeTicksByBuff = new Dictionary<int, int>(16);
             foreach (int buffId in seenBuffIds)
             {
@@ -159,6 +230,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 bool isWhipTag = (known && def.Category == BossDebuffCategory.WhipTag) || dynamicWhip;
                 if (isWhipTag && !prefs.BossDebuffTrackWhipTags) continue;
 
+                int defaultMaxTicks = known ? (int)Math.Round(def.DefaultDurationSeconds * 60f) : 240;
+
                 int minTicks = int.MaxValue;
                 int maxNpcTicks = 0;
                 bool anyNonImmune = false;
@@ -167,16 +240,30 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     NPC part = evalParts[p];
                     if (buffId > 0 && IsBuffImmune(part, buffId)) continue;
                     anyNonImmune = true;
-                    int partTicks = buffId > 0 ? GetNpcBuffTicks(part, buffId) : 0;
+                    int rawTicks = buffId > 0 ? GetNpcBuffTicks(part, buffId) : 0;
+                    int partTicks = isMpClient && buffId > 0 && !fromTagStack
+                        ? UpdateMultiplayerPartEstimate(
+                            part,
+                            buffId,
+                            rawTicks,
+                            defaultMaxTicks,
+                            partDamaged != null && partDamaged[p],
+                            localAttacking,
+                            heldKnownBuffId,
+                            flaskBuffId,
+                            nowTick)
+                        : rawTicks;
                     if (partTicks < minTicks) minTicks = partTicks;
                     if (partTicks > maxNpcTicks) maxNpcTicks = partTicks;
                 }
 
                 int stackTicks;
+                bool usedTagStack = false;
                 if (stackWhipTicks.TryGetValue(buffId, out stackTicks) && stackTicks > maxNpcTicks)
                 {
                     maxNpcTicks = stackTicks;
                     anyNonImmune = true;
+                    usedTagStack = true;
                 }
 
                 int effectiveTicks = isWhipTag ? maxNpcTicks : minTicks;
@@ -184,7 +271,6 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 activeTicksByBuff[buffId] = effectiveTicks;
                 minTicks = effectiveTicks;
 
-                int defaultMaxTicks = known ? (int)Math.Round(def.DefaultDurationSeconds * 60f) : 240;
                 int prevMax;
                 if (!maxTicksByBuff.TryGetValue(buffId, out prevMax) || minTicks > prevMax)
                 {
@@ -233,8 +319,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     IsLowWarning = minTicks <= vm.ThresholdSeconds * 60,
                     IsPrimaryTarget = selectedInMask,
                     IsImmune = false,
+                    IsEstimated = isMpClient && !usedTagStack && !fromTagStack,
                     Priority = priority
                 });
+            }
+
+            if (isMpClient)
+            {
+                PruneExpiredMultiplayerEstimates(evalParts, seenBuffIds, nowTick);
             }
 
             bool eligibleForAuto = vm.IsBoss || (prefs.BossDebuffTrackRegularMobs && vm.TargetLifeMax >= 200);
@@ -877,6 +969,176 @@ namespace JueMingR.TerrariaHost.WeaponStats
             int cmp = b.Priority.CompareTo(a.Priority);
             if (cmp != 0) return cmp;
             return a.RemainingTicks.CompareTo(b.RemainingTicks);
+        }
+
+
+        private int UpdateMultiplayerPartEstimate(
+            NPC part,
+            int buffId,
+            int rawTicks,
+            int defaultMaxTicks,
+            bool partDamaged,
+            bool localAttacking,
+            int heldKnownBuffId,
+            int flaskBuffId,
+            uint nowTick)
+        {
+            long key = MakeNpcBuffKey(part.whoAmI, buffId);
+            if (rawTicks <= 0)
+            {
+                mpEstimates.Remove(key);
+                return 0;
+            }
+
+            int fallbackTicks = defaultMaxTicks > 60 ? defaultMaxTicks : 360;
+            MpBuffEstimate est;
+            if (!mpEstimates.TryGetValue(key, out est) || est.NpcType != part.type)
+            {
+                int initTicks = rawTicks > MpServerSentinelMaxTicks ? rawTicks : fallbackTicks;
+                est = new MpBuffEstimate
+                {
+                    NpcType = part.type,
+                    LastUpdateCount = nowTick,
+                    EstimatedTicks = initTicks,
+                    LastRawTicks = rawTicks
+                };
+                mpEstimates[key] = est;
+                ConsumeRecentOffhandCast(buffId, nowTick);
+                return est.EstimatedTicks;
+            }
+
+            int elapsed = ComputeElapsedTicks(nowTick, est.LastUpdateCount);
+            est.LastUpdateCount = nowTick;
+            if (elapsed > 0)
+            {
+                est.EstimatedTicks -= elapsed;
+            }
+
+            // Signal 1: Local NPC.AddBuff wrote real remaining ticks before server packet 54 resets buffTime to sentinel 60
+            if (rawTicks > MpServerSentinelMaxTicks && rawTicks > est.LastRawTicks)
+            {
+                if (rawTicks > est.EstimatedTicks)
+                {
+                    est.EstimatedTicks = rawTicks;
+                }
+                ConsumeRecentOffhandCast(buffId, nowTick);
+            }
+            // Signal 2: Target took damage while local player is attacking with a weapon/ammo/flask that applies this debuff
+            else if (partDamaged && localAttacking && (heldKnownBuffId == buffId || flaskBuffId == buffId))
+            {
+                if (fallbackTicks > est.EstimatedTicks)
+                {
+                    est.EstimatedTicks = fallbackTicks;
+                }
+            }
+            // Signal 3: Target took damage shortly after local OffhandDebuffTrigger cast this debuff
+            else if (partDamaged && ConsumeRecentOffhandCast(buffId, nowTick))
+            {
+                if (fallbackTicks > est.EstimatedTicks)
+                {
+                    est.EstimatedTicks = fallbackTicks;
+                }
+            }
+
+            // While server still reports the buff is active in buffType, keep >= 1 tick so HUD shows ~0.0s low warning
+            // and OffhandDebuffTrigger triggers refresh instead of flickering to "Missing!".
+            if (est.EstimatedTicks < 1)
+            {
+                est.EstimatedTicks = 1;
+            }
+
+            est.LastRawTicks = rawTicks;
+            return est.EstimatedTicks;
+        }
+
+        private void PruneExpiredMultiplayerEstimates(List<NPC> evalParts, HashSet<int> seenBuffIds, uint nowTick)
+        {
+            if (mpEstimates.Count == 0) return;
+            mpPruneKeys.Clear();
+
+            foreach (KeyValuePair<long, MpBuffEstimate> kv in mpEstimates)
+            {
+                int npcIdx = (int)(kv.Key >> 32);
+                int buffId = (int)(kv.Key & 0xFFFFFFFFL);
+                bool stale = (nowTick - kv.Value.LastUpdateCount) > MpStaleEstimateTicks;
+                bool missingOnTrackedPart = false;
+                if (!stale && !seenBuffIds.Contains(buffId))
+                {
+                    for (int p = 0; p < evalParts.Count; p++)
+                    {
+                        if (evalParts[p].whoAmI == npcIdx)
+                        {
+                            missingOnTrackedPart = true;
+                            break;
+                        }
+                    }
+                }
+                if (stale || missingOnTrackedPart)
+                {
+                    mpPruneKeys.Add(kv.Key);
+                }
+            }
+
+            for (int i = 0; i < mpPruneKeys.Count; i++)
+            {
+                mpEstimates.Remove(mpPruneKeys[i]);
+            }
+        }
+
+        private bool ConsumeRecentOffhandCast(int buffId, uint nowTick)
+        {
+            uint castTick;
+            if (!mpPendingOffhandCastTick.TryGetValue(buffId, out castTick)) return false;
+            uint age = nowTick - castTick;
+            if (age <= MpPendingCastWindowTicks)
+            {
+                mpPendingOffhandCastTick.Remove(buffId);
+                return true;
+            }
+            mpPendingOffhandCastTick.Remove(buffId);
+            return false;
+        }
+
+        private static long MakeNpcBuffKey(int npcIndex, int buffId)
+        {
+            return ((long)npcIndex << 32) | (uint)buffId;
+        }
+
+        private static int ComputeElapsedTicks(uint nowTick, uint lastTick)
+        {
+            uint diff = nowTick - lastTick;
+            if (diff > 120u) return 120;
+            return (int)diff;
+        }
+
+        private static int GetDefaultDurationTicks(int buffId)
+        {
+            BossDebuffDefinition def;
+            if (BossDebuffCatalog.TryGetDebuff(buffId, out def))
+            {
+                return (int)Math.Round(def.DefaultDurationSeconds * 60f);
+            }
+            return 360;
+        }
+
+        private static bool IsMeleeOrWhipItem(Item item)
+        {
+            if (item == null || item.IsAir || item.type <= 0) return false;
+            return item.melee || (item.shoot > 0 && item.shoot < ProjectileID.Sets.IsAWhip.Length && ProjectileID.Sets.IsAWhip[item.shoot]);
+        }
+
+        private static int GetActiveMeleeFlaskBuffId(Player player)
+        {
+            if (player == null) return 0;
+            // Terraria meleeEnchant values: 1=Venom, 2=CursedFlames, 3=Fire, 5=Ichor, 6=Nanites, 7=Confetti, 8=Poison
+            switch (player.meleeEnchant)
+            {
+                case 1: return BossDebuffCatalog.BuffVenom;
+                case 2: return BossDebuffCatalog.BuffCursedInferno;
+                case 3: return BossDebuffCatalog.BuffOnFire;
+                case 5: return BossDebuffCatalog.BuffIchor;
+                default: return 0;
+            }
         }
 
         private static int CompareCandidates(OffhandRefreshCandidate a, OffhandRefreshCandidate b)

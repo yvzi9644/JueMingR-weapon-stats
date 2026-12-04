@@ -86,6 +86,7 @@ namespace JueMingR.Features.WeaponStats
         public bool IsLowWarning;
         public bool IsPrimaryTarget;
         public bool IsImmune;
+        public bool IsEstimated;
         public int Priority;
 
         public float RemainingSeconds
@@ -122,6 +123,7 @@ namespace JueMingR.Features.WeaponStats
         public bool NeedsRefresh;
         public bool AutoRefreshEnabled;
         public int ThresholdSeconds = 2;
+        public bool IsMultiplayerEstimated;
         public string TriggerStatusText = string.Empty;
         public readonly List<BossDebuffEntry> Entries = new List<BossDebuffEntry>(16);
         public readonly List<OffhandRefreshCandidate> Candidates = new List<OffhandRefreshCandidate>(4);

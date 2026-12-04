@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using JueMingR.Features.WeaponStats;
 using Terraria;
@@ -32,9 +33,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private int returnSlot = -1;
         private int offhandSlot = -1;
         private int activeBuffId;
+        private int targetNpcIndex = -1;
+        private bool castNotified;
         private int globalGapTicks;
         private bool manualQueued;
         private bool triggerWasManual;
+
+        internal Action<int, int> OnLocalBuffCast;
 
         internal bool IsBusy
         {
@@ -71,6 +76,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             returnSlot = -1;
             offhandSlot = -1;
             activeBuffId = 0;
+            targetNpcIndex = -1;
+            castNotified = false;
             manualQueued = false;
             triggerWasManual = false;
         }
@@ -129,6 +136,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     {
                         player.controlUseItem = true;
                         globalGapTicks = ManualCooldownTicks;
+                        NotifyCastOnce(vm != null && vm.HasTarget ? vm.TargetNpcIndex : -1, chosen.BuffId);
                     }
                     else
                     {
@@ -140,6 +148,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 returnSlot = currentSlot;
                 offhandSlot = chosen.HotbarSlot;
                 activeBuffId = chosen.BuffId;
+                targetNpcIndex = vm != null && vm.HasTarget ? vm.TargetNpcIndex : -1;
+                castNotified = false;
                 triggerWasManual = isManual;
                 phaseTicks = 0;
 
@@ -208,12 +218,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 // Wait until the offhand weapon actually starts an animation (itemAnimation > 0).
                 if (player.itemAnimation > 1)
                 {
+                    NotifyCastOnce(targetNpcIndex, activeBuffId);
                     phase = Phase.WaitingOffhandFinish;
                     phaseTicks = 0;
                 }
                 else if (player.itemAnimation == 1)
                 {
                     // Ultra-fast 1-tick offhand cast already on its final tick: restore main slot now
+                    NotifyCastOnce(targetNpcIndex, activeBuffId);
                     TryRestoreReturnSlot(player, false);
                 }
                 else
@@ -341,6 +353,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 }
             }
             Reset();
+        }
+
+        private void NotifyCastOnce(int npcIndex, int buffId)
+        {
+            if (castNotified || buffId <= 0) return;
+            castNotified = true;
+            Action<int, int> cb = OnLocalBuffCast;
+            if (cb != null)
+            {
+                cb(npcIndex, buffId);
+            }
         }
     }
 }

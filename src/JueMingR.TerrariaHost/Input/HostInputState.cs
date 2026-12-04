@@ -310,7 +310,7 @@ namespace JueMingR.TerrariaHost.Input
             // may have inlined it before patching. Mapping is independently
             // guarded below; this native field only distinguishes its synthetic
             // mouse sample from a focused physical sample for release proof.
-            nativePermission = FocusHelper.IsSelectedApplication;
+            nativePermission = FocusHelper.IsSelectedApplication || (Main.instance != null && Main.instance.IsActive);
             if (consumeInventoryOnNextMapping)
             {
                 consumeInventoryOnNextMapping = false;
@@ -382,14 +382,17 @@ namespace JueMingR.TerrariaHost.Input
             MouseState mouse = PlayerInput.MouseInfo;
             bool mouseNeutral = mouse.LeftButton == ButtonState.Released && mouse.RightButton == ButtonState.Released &&
                 mouse.MiddleButton == ButtonState.Released && mouse.XButton1 == ButtonState.Released && mouse.XButton2 == ButtonState.Released;
-            if (SampleFocused && mouseNeutral && ExternalModalState != ExternalModalPhase.ModalOwned)
+            if (SampleFocused && ExternalModalState != ExternalModalPhase.ModalOwned)
                 quarantineFocusedTicks++;
             else
                 quarantineFocusedTicks = 0;
-            // Release quarantine immediately on clean neutral sample, or after ~0.33s (20 ticks)
-            // of sustained focused mouse-neutral state so ghost Alt/Tab keys from Windows Alt+Tab
-            // never permanently lock out keyboard and mouse input.
-            if (SampleFocused && mouseNeutral && (!heldOperationKey || quarantineFocusedTicks >= 20) &&
+            // Release quarantine immediately on a clean neutral sample, or after a brief
+            // focused grace period (4 ticks, ~67ms) even if mouse buttons or ghost Alt/Tab
+            // keys are held, so clicking back into the game (especially in multiplayer)
+            // never locks out keyboard and mouse input.
+            bool cleanRelease = mouseNeutral && !heldOperationKey;
+            bool graceRelease = quarantineFocusedTicks >= 4;
+            if (SampleFocused && (cleanRelease || graceRelease) &&
                 ExternalModalState != ExternalModalPhase.ModalOwned)
             {
                 // The early mapping still ran inside the rearm barrier. This

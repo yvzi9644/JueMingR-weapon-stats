@@ -18,9 +18,10 @@ namespace JueMingR.Features.WeaponStats
                 model.WeaponHeaderText = "当前未手持武器";
                 model.WeaponPrefixEffectText = string.Empty;
                 model.AttackSpeed = new AttackSpeedResult();
-                model.Damage = new DamageResult();
+                model.Damage = snapshot != null ? ComputeDamage(snapshot, 1f) : new DamageResult();
                 model.Dot = new DotResult();
                 model.Summon = BuildSummonResult(snapshot);
+                if (snapshot != null) CollectDefenseSources(snapshot, model.DefenseSources);
                 return model;
             }
 
@@ -224,6 +225,7 @@ namespace JueMingR.Features.WeaponStats
                 AverageDps = Math.Max(0f, snapshot.DotAverageDps)
             };
             model.Summon = BuildSummonResult(snapshot);
+            CollectDefenseSources(snapshot, model.DefenseSources);
 
             // 6. Footer totals (independent of weapon's own crit)
             model.TotalNonWeaponDamagePercent = liveDamageBonus * 100f;
@@ -269,8 +271,8 @@ namespace JueMingR.Features.WeaponStats
 
             float rawUseTime = prefixedUseTime / effectiveMultiplier;
             float rawUseAnim = prefixedUseAnim / effectiveMultiplier;
-            int roundedUseTime = Math.Max(1, (int)Math.Floor(rawUseTime));
-            int roundedUseAnim = Math.Max(1, (int)Math.Floor(rawUseAnim));
+            int roundedUseTime = Math.Max(1, (int)Math.Floor(rawUseTime + 1e-4f));
+            int roundedUseAnim = Math.Max(1, (int)Math.Floor(rawUseAnim + 1e-4f));
 
             result.RawUseTimeFrames = rawUseTime;
             result.RoundedUseTimeFrames = roundedUseTime;
@@ -308,7 +310,7 @@ namespace JueMingR.Features.WeaponStats
                 float nextCumulativeBonus = cumulativeBonus + extraPercent / 100f;
                 float nextEffective = 1f + nextCumulativeBonus * coeff;
                 float nextRaw = prefixedUseTime / nextEffective;
-                int nextRounded = Math.Max(1, (int)Math.Floor(nextRaw));
+                int nextRounded = Math.Max(1, (int)Math.Floor(nextRaw + 1e-4f));
 
                 result.HasNextThreshold = true;
                 result.IsAtMinimumFrame = false;
@@ -354,8 +356,445 @@ namespace JueMingR.Features.WeaponStats
                 PlayerLuck = snapshot.PlayerLuck,
                 LuckDamageBonusPercent = 5f * clampedLuck,
                 LuckExpectedHitDamage = expectedHit,
-                LuckExpectedCritDamage = expectedWithCrit
+                LuckExpectedCritDamage = expectedWithCrit,
+                StatMana = snapshot.StatMana,
+                StatManaMax = snapshot.StatManaMax,
+                ManaRegenPerSecond = snapshot.ManaRegenPerSecond,
+                ManaCostPercent = snapshot.ManaCostMultiplier * 100f,
+                PlayerMaxLife = Math.Max(1, snapshot.PlayerMaxLife),
+                PlayerDefense = snapshot.PlayerDefense,
+                PlayerEndurancePercent = snapshot.PlayerEndurance * 100f,
+                PlayerLifeRegenPerSecond = snapshot.PlayerLifeRegenPerSecond,
+                DefenseEffectiveness = snapshot.DefenseEffectiveness > 0.1f ? snapshot.DefenseEffectiveness : 0.5f,
+                BossRefPresetId = snapshot.BossRefPresetId,
+                BossRefPresetCount = snapshot.BossRefPresetCount > 0 ? snapshot.BossRefPresetCount : WeaponStatsCatalog.BossPresets.Length,
+                BossRefStageTag = string.IsNullOrEmpty(snapshot.BossRefStageTag) ? "" : snapshot.BossRefStageTag,
+                BossRefLabel = string.IsNullOrEmpty(snapshot.BossRefLabel) ? "经典·Boss" : snapshot.BossRefLabel,
+                BossRefShortName = string.IsNullOrEmpty(snapshot.BossRefShortName) ? "Boss" : snapshot.BossRefShortName,
+                BossRefDisplayName = string.IsNullOrEmpty(snapshot.BossRefDisplayName) ? "自动 · Boss" : snapshot.BossRefDisplayName,
+                BossRefLightLabel = string.IsNullOrEmpty(snapshot.BossRefLightLabel) ? "弹幕" : snapshot.BossRefLightLabel,
+                BossRefMedLabel = string.IsNullOrEmpty(snapshot.BossRefMedLabel) ? "接触" : snapshot.BossRefMedLabel,
+                BossRefHeavyLabel = string.IsNullOrEmpty(snapshot.BossRefHeavyLabel) ? "重击" : snapshot.BossRefHeavyLabel,
+                BossRefIsAuto = snapshot.BossRefIsAuto,
+                BossRefIsLiveBoss = snapshot.BossRefIsLiveBoss,
+                IsWorldFtw = snapshot.IsWorldFtw,
+                IsWorldLegendary = snapshot.IsWorldLegendary,
+                BossRefFtwActive = snapshot.BossRefFtwActive,
+                BossRefFtwSummary = snapshot.BossRefFtwSummary ?? string.Empty,
+                BossAttackRows = BuildBossAttackRows(snapshot),
+                BossRefHitDamage = snapshot.BossRefHitDamage > 0 ? snapshot.BossRefHitDamage : 100,
+                BossRefMedHitDamage = snapshot.BossRefMedHitDamage > 0 ? snapshot.BossRefMedHitDamage : 120,
+                BossRefHeavyHitDamage = snapshot.BossRefHeavyHitDamage > 0 ? snapshot.BossRefHeavyHitDamage : 150,
+                CurrentBossDamageTaken = ComputeBossDamageTaken(snapshot, snapshot.BossRefHitDamage > 0 ? snapshot.BossRefHitDamage : 100, 1f),
+                CurrentBossDamageTakenMax = ComputeBossDamageTaken(snapshot, snapshot.BossRefHitDamage > 0 ? snapshot.BossRefHitDamage : 100, 1.15f),
+                CurrentBossMitigationPercent = ComputeBossMitigationPercent(snapshot, snapshot.BossRefHitDamage > 0 ? snapshot.BossRefHitDamage : 100),
+                CurrentHitsToDie = ComputeBossHitsToDie(snapshot, snapshot.BossRefHitDamage > 0 ? snapshot.BossRefHitDamage : 100, 1f),
+                CurrentSafeHitsToDie = ComputeBossHitsToDie(snapshot, snapshot.BossRefHitDamage > 0 ? snapshot.BossRefHitDamage : 100, 1.15f),
+                CurrentEhp = ComputeBossEhp(snapshot, snapshot.BossRefHitDamage > 0 ? snapshot.BossRefHitDamage : 100),
+                CurrentBossMedTaken = ComputeBossDamageTaken(snapshot, snapshot.BossRefMedHitDamage > 0 ? snapshot.BossRefMedHitDamage : 120, 1f),
+                CurrentBossMedTakenMax = ComputeBossDamageTaken(snapshot, snapshot.BossRefMedHitDamage > 0 ? snapshot.BossRefMedHitDamage : 120, 1.15f),
+                CurrentBossMedMitigationPercent = ComputeBossMitigationPercent(snapshot, snapshot.BossRefMedHitDamage > 0 ? snapshot.BossRefMedHitDamage : 120),
+                CurrentMedHitsToDie = ComputeBossHitsToDie(snapshot, snapshot.BossRefMedHitDamage > 0 ? snapshot.BossRefMedHitDamage : 120, 1f),
+                CurrentMedSafeHitsToDie = ComputeBossHitsToDie(snapshot, snapshot.BossRefMedHitDamage > 0 ? snapshot.BossRefMedHitDamage : 120, 1.15f),
+                CurrentMedEhp = ComputeBossEhp(snapshot, snapshot.BossRefMedHitDamage > 0 ? snapshot.BossRefMedHitDamage : 120),
+                CurrentBossHeavyTaken = ComputeBossDamageTaken(snapshot, snapshot.BossRefHeavyHitDamage > 0 ? snapshot.BossRefHeavyHitDamage : 150, 1f),
+                CurrentBossHeavyTakenMax = ComputeBossDamageTaken(snapshot, snapshot.BossRefHeavyHitDamage > 0 ? snapshot.BossRefHeavyHitDamage : 150, 1.15f),
+                CurrentBossHeavyMitigationPercent = ComputeBossMitigationPercent(snapshot, snapshot.BossRefHeavyHitDamage > 0 ? snapshot.BossRefHeavyHitDamage : 150),
+                CurrentHeavyHitsToDie = ComputeBossHitsToDie(snapshot, snapshot.BossRefHeavyHitDamage > 0 ? snapshot.BossRefHeavyHitDamage : 150, 1f),
+                CurrentHeavySafeHitsToDie = ComputeBossHitsToDie(snapshot, snapshot.BossRefHeavyHitDamage > 0 ? snapshot.BossRefHeavyHitDamage : 150, 1.15f),
+                CurrentHeavyEhp = ComputeBossEhp(snapshot, snapshot.BossRefHeavyHitDamage > 0 ? snapshot.BossRefHeavyHitDamage : 150)
             };
+        }
+
+        private static BossAttackDamageRow[] BuildBossAttackRows(WeaponObservationSnapshot snapshot)
+        {
+            BossDamagePreset[] presets = WeaponStatsCatalog.BossPresets;
+            BossDamagePreset preset = null;
+            if (snapshot.BossRefPresetId > 0 && snapshot.BossRefPresetId <= presets.Length)
+            {
+                preset = presets[snapshot.BossRefPresetId - 1];
+            }
+
+            if (preset == null || preset.Attacks == null || preset.Attacks.Length == 0)
+            {
+                int light = snapshot.BossRefHitDamage > 0 ? snapshot.BossRefHitDamage : 100;
+                int med = snapshot.BossRefMedHitDamage > 0 ? snapshot.BossRefMedHitDamage : 120;
+                int heavy = snapshot.BossRefHeavyHitDamage > 0 ? snapshot.BossRefHeavyHitDamage : 150;
+                return new BossAttackDamageRow[]
+                {
+                    BuildSingleAttackRow(snapshot, string.IsNullOrEmpty(snapshot.BossRefHeavyLabel) ? "重击/本体" : snapshot.BossRefHeavyLabel, "近战", heavy, false, false, false, ""),
+                    BuildSingleAttackRow(snapshot, string.IsNullOrEmpty(snapshot.BossRefMedLabel) ? "常规接触" : snapshot.BossRefMedLabel, "近战", med, false, false, false, ""),
+                    BuildSingleAttackRow(snapshot, string.IsNullOrEmpty(snapshot.BossRefLightLabel) ? "弹幕/普攻" : snapshot.BossRefLightLabel, "弹幕", light, false, false, false, "")
+                };
+            }
+
+            BossAttackSpec[] specs = preset.Attacks;
+            BossAttackDamageRow[] rows = new BossAttackDamageRow[specs.Length];
+            for (int i = 0; i < specs.Length; i++)
+            {
+                BossAttackSpec spec = specs[i];
+                int raw = ResolveAttackRawDamage(spec, snapshot.IsMasterMode, snapshot.IsExpertMode, snapshot.IsWorldFtw, snapshot.IsWorldLegendary, snapshot.BossRefFtwActive);
+                rows[i] = BuildSingleAttackRow(
+                    snapshot,
+                    spec.Name,
+                    spec.Category,
+                    raw,
+                    spec.IsInstantKill,
+                    spec.FtwDamageBoost,
+                    spec.FtwMechanicChanged,
+                    spec.FtwTag);
+            }
+            return rows;
+        }
+
+        private static int ResolveAttackRawDamage(BossAttackSpec spec, bool isMaster, bool isExpert, bool isWorldFtw, bool isWorldLegendary, bool ftwActive)
+        {
+            if (spec.IsInstantKill)
+            {
+                return spec.MasterDamage;
+            }
+
+            // Underlying pre-FTW world difficulty tier:
+            // 3 = Master (Master+FTW = Legendary 4.0)
+            // 2 = Expert (Expert+FTW = displayed as Master 3.0; projectiles stay 2x Expert, contact = 4x Classic = 2x Expert!)
+            // 1 = Classic (Classic+FTW = displayed as Expert 2.0; projectiles stay 1x Classic, contact = 2x Classic!)
+            // 0 = Journey 0.5x (Journey+FTW = displayed as Classic 1.0; projectiles 0.5x, contact 1.5x)
+            int baseTier = isWorldFtw
+                ? (isWorldLegendary ? 3 : (isMaster ? 2 : (isExpert ? 1 : 0)))
+                : (isMaster ? 3 : (isExpert ? 2 : 1));
+
+            int baseRaw;
+            if (baseTier >= 3)
+            {
+                baseRaw = spec.MasterDamage;
+            }
+            else if (baseTier == 2)
+            {
+                baseRaw = spec.ExpertDamage;
+            }
+            else if (baseTier == 1)
+            {
+                baseRaw = spec.ClassicDamage;
+            }
+            else
+            {
+                baseRaw = spec.ClassicDamage > 0 ? Math.Max(1, (int)Math.Round(spec.ClassicDamage * 0.5)) : 0;
+            }
+
+            if (!ftwActive)
+            {
+                return baseRaw;
+            }
+
+            // Classic+FTW enables Expert AI (Main.expertMode == true), so Expert-only attacks become active
+            if (baseTier == 1 && baseRaw <= 0 && spec.ExpertDamage > 0)
+            {
+                baseRaw = spec.ExpertDamage;
+            }
+
+            if (baseRaw <= 0)
+            {
+                return 0;
+            }
+
+            double scaled = baseRaw;
+            if (spec.FtwDamageBoost)
+            {
+                if (baseTier >= 3)
+                {
+                    // Master + FTW (Legendary): (3x + 1x) * 4/3 = 5.333x Classic = 16/9 (~1.7778x) Master
+                    scaled = spec.MasterDamage * (16.0 / 9.0);
+                }
+                else if (baseTier == 2)
+                {
+                    // Expert + FTW (displayed as Master): (2x + 1x) * 4/3 = 4.0x Classic = 2.0x Expert
+                    scaled = spec.ExpertDamage * 2.0;
+                }
+                else if (baseTier == 1)
+                {
+                    // Classic + FTW (displayed as Expert): (1x + 1x) = 2.0x Classic = Expert
+                    scaled = spec.ExpertDamage > 0 ? spec.ExpertDamage : spec.ClassicDamage * 2.0;
+                }
+                else
+                {
+                    // Journey 0.5x + FTW (displayed as Classic): (0.5x + 1x) = 1.5x Classic
+                    scaled = spec.ClassicDamage * 1.5;
+                }
+            }
+
+            if (Math.Abs(spec.FtwExtraMult - 1f) > 0.001f)
+            {
+                scaled = scaled * spec.FtwExtraMult;
+            }
+
+            return Math.Max(1, (int)Math.Round(scaled));
+        }
+
+        private static BossAttackDamageRow BuildSingleAttackRow(
+            WeaponObservationSnapshot snapshot,
+            string name,
+            string category,
+            int rawDamage,
+            bool isInstantKill,
+            bool ftwDamageBoost,
+            bool ftwMechanicChanged,
+            string ftwTag)
+        {
+            if (rawDamage <= 0 && !isInstantKill)
+            {
+                return new BossAttackDamageRow
+                {
+                    Name = name,
+                    Category = category,
+                    RawDamage = 0,
+                    IsUnavailableInDifficulty = true,
+                    FtwDamageBoost = ftwDamageBoost,
+                    FtwMechanicChanged = ftwMechanicChanged,
+                    FtwTag = ftwTag ?? string.Empty
+                };
+            }
+
+            if (isInstantKill)
+            {
+                return new BossAttackDamageRow
+                {
+                    Name = name,
+                    Category = category,
+                    RawDamage = rawDamage,
+                    DamageTakenMin = rawDamage,
+                    DamageTaken = rawDamage,
+                    DamageTakenMax = rawDamage,
+                    MitigationPercent = 0f,
+                    HitsToDie = 1,
+                    SafeHitsToDie = 1,
+                    IsOneShot = true,
+                    IsInstantKill = true,
+                    FtwDamageBoost = ftwDamageBoost,
+                    FtwMechanicChanged = ftwMechanicChanged,
+                    FtwTag = ftwTag ?? string.Empty
+                };
+            }
+
+            int takenMin = ComputeBossDamageTaken(snapshot, rawDamage, 0.85f);
+            int taken = ComputeBossDamageTaken(snapshot, rawDamage, 1f);
+            int takenMax = ComputeBossDamageTaken(snapshot, rawDamage, 1.15f);
+            float mit = ComputeBossMitigationPercent(snapshot, rawDamage);
+            int hits = ComputeBossHitsToDie(snapshot, rawDamage, 1f);
+            int safeHits = ComputeBossHitsToDie(snapshot, rawDamage, 1.15f);
+            bool oneShot = snapshot.PlayerMaxLife > 0 && takenMax >= snapshot.PlayerMaxLife;
+
+            return new BossAttackDamageRow
+            {
+                Name = name,
+                Category = category,
+                RawDamage = rawDamage,
+                DamageTakenMin = takenMin,
+                DamageTaken = taken,
+                DamageTakenMax = takenMax,
+                MitigationPercent = mit,
+                HitsToDie = hits,
+                SafeHitsToDie = safeHits,
+                IsOneShot = oneShot,
+                IsInstantKill = false,
+                FtwDamageBoost = ftwDamageBoost,
+                FtwMechanicChanged = ftwMechanicChanged,
+                FtwTag = ftwTag ?? string.Empty
+            };
+        }
+
+        private static float CalcRawBossDamageTaken(WeaponObservationSnapshot snapshot, int rawHit, float varianceMultiplier)
+        {
+            float varied = Math.Max(1f, rawHit * varianceMultiplier);
+            float coeff = snapshot.DefenseEffectiveness > 0.1f ? snapshot.DefenseEffectiveness : 0.5f;
+            float dr = Math.Max(0f, Math.Min(0.95f, snapshot.PlayerEndurance));
+            float afterDef = Math.Max(1f, varied - Math.Max(0, snapshot.PlayerDefense) * coeff);
+            return Math.Max(1f, afterDef * (1f - dr));
+        }
+
+        private static int ComputeBossDamageTaken(WeaponObservationSnapshot snapshot, int rawHit, float varianceMultiplier)
+        {
+            return (int)Math.Round(CalcRawBossDamageTaken(snapshot, rawHit, varianceMultiplier));
+        }
+
+        private static float ComputeBossMitigationPercent(WeaponObservationSnapshot snapshot, int rawHit)
+        {
+            float taken = CalcRawBossDamageTaken(snapshot, rawHit, 1f);
+            return rawHit > 0 ? Math.Max(0f, (1f - taken / rawHit) * 100f) : 0f;
+        }
+
+        private static int ComputeBossHitsToDie(WeaponObservationSnapshot snapshot, int rawHit, float varianceMultiplier)
+        {
+            int maxLife = Math.Max(1, snapshot.PlayerMaxLife);
+            float taken = CalcRawBossDamageTaken(snapshot, rawHit, varianceMultiplier);
+            return Math.Max(1, (int)Math.Ceiling(maxLife / taken));
+        }
+
+        private static int ComputeBossEhp(WeaponObservationSnapshot snapshot, int rawHit)
+        {
+            int maxLife = Math.Max(1, snapshot.PlayerMaxLife);
+            float taken = CalcRawBossDamageTaken(snapshot, rawHit, 1f);
+            return (int)Math.Round(maxLife * (rawHit / taken));
+        }
+
+        private static void CollectDefenseSources(WeaponObservationSnapshot snapshot, List<DefenseSourceEntry> output)
+        {
+            if (snapshot == null || output == null) return;
+
+            int accountedDef = 0;
+            float accountedEnd = 0f;
+
+            // 1. Equipped armor pieces
+            int headId = 0;
+            for (int i = 0; i < snapshot.Armor.Count; i++)
+            {
+                EquipmentItemObservation piece = snapshot.Armor[i];
+                if (piece == null || piece.ItemType <= 0) continue;
+                if (piece.Slot == 0) headId = piece.ItemType;
+                SourceBonusDefinition def = piece.ProbedBonus;
+                if (def == null) continue;
+                if (def.DefenseDelta != 0 || Math.Abs(def.EnduranceDelta) > 0.004f || Math.Abs(def.LifeRegenDelta) >= 0.25f)
+                {
+                    output.Add(new DefenseSourceEntry(
+                        StatSourceKind.Armor,
+                        piece.ItemType,
+                        false,
+                        piece.Name,
+                        1,
+                        def.DefenseDelta,
+                        def.EnduranceDelta * 100f,
+                        def.LifeRegenDelta));
+                    accountedDef += def.DefenseDelta;
+                    accountedEnd += def.EnduranceDelta;
+                }
+            }
+
+            // 2. Armor set bonus
+            if (snapshot.ProbedArmorSetBonus != null)
+            {
+                SourceBonusDefinition setDef = snapshot.ProbedArmorSetBonus;
+                if (setDef.DefenseDelta != 0 || Math.Abs(setDef.EnduranceDelta) > 0.004f || Math.Abs(setDef.LifeRegenDelta) >= 0.25f)
+                {
+                    string setName = string.IsNullOrEmpty(snapshot.ProbedArmorSetName) ? "套装奖励" : snapshot.ProbedArmorSetName;
+                    output.Add(new DefenseSourceEntry(
+                        StatSourceKind.ArmorSet,
+                        headId,
+                        false,
+                        setName,
+                        1,
+                        setDef.DefenseDelta,
+                        setDef.EnduranceDelta * 100f,
+                        setDef.LifeRegenDelta));
+                    accountedDef += setDef.DefenseDelta;
+                    accountedEnd += setDef.EnduranceDelta;
+                }
+            }
+
+            // 3. Equipped accessories (deduplicated by type) & grouped defense prefixes
+            var seenAcc = new HashSet<int>();
+            var prefixCounts = new Dictionary<int, int>();
+            var prefixNames = new Dictionary<int, string>();
+            for (int i = 0; i < snapshot.Accessories.Count; i++)
+            {
+                EquipmentItemObservation acc = snapshot.Accessories[i];
+                if (acc == null || acc.ItemType <= 0) continue;
+
+                if (acc.PrefixId > 0)
+                {
+                    SourceBonusDefinition pDef;
+                    string defaultName;
+                    if (WeaponStatsCatalog.TryGetAccessoryPrefix(acc.PrefixId, out pDef, out defaultName) &&
+                        pDef != null && pDef.DefenseDelta != 0)
+                    {
+                        int c;
+                        prefixCounts.TryGetValue(acc.PrefixId, out c);
+                        prefixCounts[acc.PrefixId] = c + 1;
+                        if (!prefixNames.ContainsKey(acc.PrefixId))
+                        {
+                            prefixNames[acc.PrefixId] = !string.IsNullOrEmpty(acc.PrefixName) ? acc.PrefixName : defaultName;
+                        }
+                    }
+                }
+
+                if (!seenAcc.Add(acc.ItemType)) continue;
+                SourceBonusDefinition def = acc.ProbedBonus;
+                if (def == null) continue;
+                if (def.DefenseDelta != 0 || Math.Abs(def.EnduranceDelta) > 0.004f || Math.Abs(def.LifeRegenDelta) >= 0.25f)
+                {
+                    output.Add(new DefenseSourceEntry(
+                        StatSourceKind.Accessory,
+                        acc.ItemType,
+                        false,
+                        acc.Name,
+                        1,
+                        def.DefenseDelta,
+                        def.EnduranceDelta * 100f,
+                        def.LifeRegenDelta));
+                    accountedDef += def.DefenseDelta;
+                    accountedEnd += def.EnduranceDelta;
+                }
+            }
+
+            foreach (KeyValuePair<int, int> kv in prefixCounts)
+            {
+                SourceBonusDefinition pDef;
+                string defaultName;
+                if (!WeaponStatsCatalog.TryGetAccessoryPrefix(kv.Key, out pDef, out defaultName) || pDef == null) continue;
+                int totalDef = pDef.DefenseDelta * kv.Value;
+                string pName = prefixNames[kv.Key];
+                string display = kv.Value > 1
+                    ? string.Format(CultureInfo.InvariantCulture, "饰品词缀: {0} ×{1}", pName, kv.Value)
+                    : string.Format(CultureInfo.InvariantCulture, "饰品词缀: {0}", pName);
+                output.Add(new DefenseSourceEntry(
+                    StatSourceKind.AccessoryPrefix,
+                    0,
+                    false,
+                    display,
+                    kv.Value,
+                    totalDef,
+                    0f,
+                    0f));
+                accountedDef += totalDef;
+            }
+
+            // 4. Active defensive / regen buffs
+            for (int i = 0; i < snapshot.Buffs.Count; i++)
+            {
+                ActiveBuffObservation buff = snapshot.Buffs[i];
+                if (buff == null || buff.BuffType <= 0) continue;
+                SourceBonusDefinition bDef;
+                if (!WeaponStatsCatalog.TryGetBuffBonus(buff.BuffType, out bDef) || bDef == null) continue;
+                if (bDef.DefenseDelta != 0 || Math.Abs(bDef.EnduranceDelta) > 0.004f || Math.Abs(bDef.LifeRegenDelta) >= 0.25f)
+                {
+                    output.Add(new DefenseSourceEntry(
+                        StatSourceKind.Buff,
+                        buff.BuffType,
+                        true,
+                        buff.Name,
+                        1,
+                        bDef.DefenseDelta,
+                        bDef.EnduranceDelta * 100f,
+                        bDef.LifeRegenDelta));
+                    accountedDef += bDef.DefenseDelta;
+                    accountedEnd += bDef.EnduranceDelta;
+                }
+            }
+
+            // 5. Reconcile any unaccounted defense / endurance (e.g. Aegis Fruit +4, Broken Armor /2, weapon defense)
+            int diffDef = snapshot.PlayerDefense - accountedDef;
+            float diffEnd = snapshot.PlayerEndurance - accountedEnd;
+            if (diffDef != 0 || Math.Abs(diffEnd) >= 0.008f)
+            {
+                string label = diffDef < 0 ? "其他防御/减益" : "其他防御/永久加成";
+                output.Add(new DefenseSourceEntry(
+                    StatSourceKind.Other,
+                    0,
+                    false,
+                    label,
+                    1,
+                    diffDef,
+                    Math.Abs(diffEnd) >= 0.008f ? diffEnd * 100f : 0f,
+                    0f));
+            }
         }
 
         private static SummonResult BuildSummonResult(WeaponObservationSnapshot snapshot)

@@ -161,6 +161,37 @@ namespace JueMingR.Features.WeaponStats
         public bool IsDay;
         public bool IsInWater;
         public float PlayerLuck;
+        public int StatMana;
+        public int StatManaMax;
+        public float ManaRegenPerSecond;
+        public float ManaCostMultiplier = 1f;
+        public int WeaponBaseMana;
+        public int WeaponLiveManaCost;
+        public int PlayerMaxLife = 100;
+        public int PlayerDefense;
+        public float PlayerEndurance;
+        public float PlayerLifeRegenPerSecond;
+        public float DefenseEffectiveness = 0.5f;
+        public int BossRefPresetId = 1;
+        public int BossRefPresetCount = 18;
+        public string BossRefStageTag = "肉前";
+        public int BossRefHitDamage = 100;
+        public int BossRefMedHitDamage = 120;
+        public int BossRefHeavyHitDamage = 150;
+        public string BossRefLabel = "经典·Boss";
+        public string BossRefShortName = "Boss";
+        public string BossRefDisplayName = "自动 · 血肉墙";
+        public string BossRefLightLabel = "弹幕";
+        public string BossRefMedLabel = "接触";
+        public string BossRefHeavyLabel = "重击";
+        public bool BossRefIsAuto = true;
+        public bool BossRefIsLiveBoss;
+        public bool IsMasterMode;
+        public bool IsExpertMode;
+        public bool IsWorldFtw;
+        public bool IsWorldLegendary;
+        public bool BossRefFtwActive;
+        public string BossRefFtwSummary = "";
         public bool IsVortexStealth;
         public float ShroomiteStealthFactor;
         public bool UsesArrowAmmo;
@@ -252,6 +283,25 @@ namespace JueMingR.Features.WeaponStats
         public float AttacksPerSecond;
     }
 
+    public sealed class BossAttackDamageRow
+    {
+        public string Name;
+        public string Category;
+        public int RawDamage;
+        public int DamageTakenMin;
+        public int DamageTaken;
+        public int DamageTakenMax;
+        public float MitigationPercent;
+        public int HitsToDie;
+        public int SafeHitsToDie;
+        public bool IsOneShot;
+        public bool IsInstantKill;
+        public bool IsUnavailableInDifficulty;
+        public bool FtwDamageBoost;
+        public bool FtwMechanicChanged;
+        public string FtwTag;
+    }
+
     public sealed class DamageResult
     {
         public float TotalDamageMultiplier;
@@ -266,6 +316,84 @@ namespace JueMingR.Features.WeaponStats
         public float LuckDamageBonusPercent;
         public float LuckExpectedHitDamage;
         public float LuckExpectedCritDamage;
+        public int StatMana;
+        public int StatManaMax;
+        public float ManaRegenPerSecond;
+        public float ManaCostPercent;
+        public int PlayerMaxLife;
+        public int PlayerDefense;
+        public float PlayerEndurancePercent;
+        public float PlayerLifeRegenPerSecond;
+        public float DefenseEffectiveness;
+        public int BossRefPresetId;
+        public int BossRefPresetCount;
+        public string BossRefStageTag;
+        public string BossRefLabel;
+        public string BossRefShortName;
+        public string BossRefDisplayName;
+        public string BossRefLightLabel;
+        public string BossRefMedLabel;
+        public string BossRefHeavyLabel;
+        public bool BossRefIsAuto;
+        public bool BossRefIsLiveBoss;
+        public bool IsWorldFtw;
+        public bool IsWorldLegendary;
+        public bool BossRefFtwActive;
+        public string BossRefFtwSummary;
+        public BossAttackDamageRow[] BossAttackRows;
+        public int BossRefHitDamage;
+        public int BossRefMedHitDamage;
+        public int BossRefHeavyHitDamage;
+        public int CurrentBossDamageTaken;
+        public int CurrentBossDamageTakenMax;
+        public float CurrentBossMitigationPercent;
+        public int CurrentHitsToDie;
+        public int CurrentSafeHitsToDie;
+        public int CurrentEhp;
+        public int CurrentBossMedTaken;
+        public int CurrentBossMedTakenMax;
+        public float CurrentBossMedMitigationPercent;
+        public int CurrentMedHitsToDie;
+        public int CurrentMedSafeHitsToDie;
+        public int CurrentMedEhp;
+        public int CurrentBossHeavyTaken;
+        public int CurrentBossHeavyTakenMax;
+        public float CurrentBossHeavyMitigationPercent;
+        public int CurrentHeavyHitsToDie;
+        public int CurrentHeavySafeHitsToDie;
+        public int CurrentHeavyEhp;
+    }
+
+    public sealed class DefenseSourceEntry
+    {
+        public readonly StatSourceKind Kind;
+        public readonly int IconId;
+        public readonly bool IsBuffIcon;
+        public readonly string DisplayName;
+        public readonly int StackCount;
+        public readonly int DefenseBonus;
+        public readonly float EnduranceBonusPercent;
+        public readonly float LifeRegenBonusPerSec;
+
+        public DefenseSourceEntry(
+            StatSourceKind kind,
+            int iconId,
+            bool isBuffIcon,
+            string displayName,
+            int stackCount,
+            int defenseBonus,
+            float enduranceBonusPercent,
+            float lifeRegenBonusPerSec)
+        {
+            Kind = kind;
+            IconId = iconId;
+            IsBuffIcon = isBuffIcon;
+            DisplayName = displayName ?? string.Empty;
+            StackCount = stackCount;
+            DefenseBonus = defenseBonus;
+            EnduranceBonusPercent = enduranceBonusPercent;
+            LifeRegenBonusPerSec = lifeRegenBonusPerSec;
+        }
     }
 
     public sealed class DotResult
@@ -336,6 +464,7 @@ namespace JueMingR.Features.WeaponStats
         public SummonResult Summon;
 
         public readonly List<StatSourceEntry> Sources = new List<StatSourceEntry>();
+        public readonly List<DefenseSourceEntry> DefenseSources = new List<DefenseSourceEntry>();
         public float TotalNonWeaponDamagePercent;
         public float TotalNonWeaponSpeedPercent;
         public float TotalNonWeaponCritPercent;

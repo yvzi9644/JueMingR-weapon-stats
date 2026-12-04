@@ -10,6 +10,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal const string ActionId = "combat.weapon-stats.toggle";
         internal const string WhipActionId = "combat.whip-switch.toggle";
         internal const string BossDebuffApplyActionId = "combat.boss-debuff.apply";
+        internal const string BossRefActionId = "combat.boss-damage-ref.toggle";
+        internal const string SpawnZoneActionId = "combat.spawn-zone.toggle";
 
         private static readonly F5RowDescription Description = new F5RowDescription(
             ActionId,
@@ -20,6 +22,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static readonly F5RowDescription BossDebuffDescription = new F5RowDescription(
             BossDebuffApplyActionId,
             "监控 Boss 灵液/贝特西/咒火及鞭子标记倒计时；右侧绑定快捷键可一键瞬切副手武器补挂一发并自动切回主武器（支持配置自动补挂）。");
+        private static readonly F5RowDescription HoverDpsDescription = new F5RowDescription(
+            "combat.hover-dps-preview",
+            "鼠标悬停在背包/箱子/商店/装备栏/重铸槽中的饰品、护甲或武器上时，实时预览相对当前手持武器的理论 DPS 差值、攻速帧数变化及险恶/幸运/暴力词缀重铸收益。");
+        private static readonly F5RowDescription BossRefDescription = new F5RowDescription(
+            BossRefActionId,
+            "独立的 Boss 承伤参考窗口：涵盖全部 18 个原版进度 Boss 的轻/中/重三档攻击承伤、±15% 上限波动、保底抗击次数与有效血量，支持实战自动锁定、分阶段跳转与手动切换（同步给悬停预览）。");
+        private static readonly F5RowDescription SpawnZoneDescription = new F5RowDescription(
+            SpawnZoneActionId,
+            "MiniHUD 风格刷怪场辅助叠加层：在世界空间实时绘制安全区(124×70)、刷怪区(168×94)、环境判定范围(169×124)与视野外卡怪定位箭头，支持锁定 AFK 中心点。");
 
         private readonly IWeaponStatsControls host;
 
@@ -35,7 +46,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 ref y,
                 0,
                 522,
-                "伤害数值面板",
+                "数值统计",
                 new[] { "开启", "关闭", "键" },
                 MapStatsCommand,
                 Description);
@@ -60,6 +71,35 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 MapBossDebuffCommand,
                 BossDebuffDescription);
             AttachHotkey(elements, BossDebuffApplyActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "悬停DPS预览",
+                new[] { "开启", "关闭" },
+                MapHoverDpsCommand,
+                HoverDpsDescription);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "Boss承伤参考",
+                new[] { "开启", "关闭", "键" },
+                MapBossRefCommand,
+                BossRefDescription);
+            AttachHotkey(elements, BossRefActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "刷怪区/环境",
+                new[] { "开启", "关闭", "键" },
+                MapSpawnZoneCommand,
+                SpawnZoneDescription);
+            AttachHotkey(elements, SpawnZoneActionId);
         }
 
         private static void AttachHotkey(List<F5Element> elements, string actionId)
@@ -98,6 +138,27 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return F5Command.None;
         }
 
+        private static F5Command MapHoverDpsCommand(string label)
+        {
+            if (label == "开启") return F5Command.HoverDpsPreviewOn;
+            if (label == "关闭") return F5Command.HoverDpsPreviewOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapBossRefCommand(string label)
+        {
+            if (label == "开启") return F5Command.BossRefDamageOn;
+            if (label == "关闭") return F5Command.BossRefDamageOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapSpawnZoneCommand(string label)
+        {
+            if (label == "开启") return F5Command.SpawnZoneOn;
+            if (label == "关闭") return F5Command.SpawnZoneOff;
+            return F5Command.None;
+        }
+
         internal static bool Owns(F5Command command)
         {
             return command == F5Command.WeaponStatsOn ||
@@ -107,7 +168,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 command == F5Command.WhipSwitchOff ||
                 command == F5Command.BossDebuffConfigure ||
                 command == F5Command.BossDebuffOn ||
-                command == F5Command.BossDebuffOff;
+                command == F5Command.BossDebuffOff ||
+                command == F5Command.HoverDpsPreviewOn ||
+                command == F5Command.HoverDpsPreviewOff ||
+                command == F5Command.BossRefDamageOn ||
+                command == F5Command.BossRefDamageOff ||
+                command == F5Command.SpawnZoneOn ||
+                command == F5Command.SpawnZoneOff;
         }
 
         internal bool Available(F5Command command)
@@ -132,6 +199,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 bool on = command == F5Command.BossDebuffOn;
                 return host.BossDebuffEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.HoverDpsPreviewOn || command == F5Command.HoverDpsPreviewOff)
+            {
+                bool on = command == F5Command.HoverDpsPreviewOn;
+                return host.HoverDpsPreviewEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.BossRefDamageOn || command == F5Command.BossRefDamageOff)
+            {
+                bool on = command == F5Command.BossRefDamageOn;
+                return host.BossRefHudEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.SpawnZoneOn || command == F5Command.SpawnZoneOff)
+            {
+                bool on = command == F5Command.SpawnZoneOn;
+                return host.SpawnZoneEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
             }
             return null;
         }
@@ -162,6 +244,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (command == F5Command.BossDebuffOn || command == F5Command.BossDebuffOff)
             {
                 host.SetBossDebuffEnabled(command == F5Command.BossDebuffOn);
+                return;
+            }
+            if (command == F5Command.HoverDpsPreviewOn || command == F5Command.HoverDpsPreviewOff)
+            {
+                host.SetHoverDpsPreviewEnabled(command == F5Command.HoverDpsPreviewOn);
+                return;
+            }
+            if (command == F5Command.BossRefDamageOn || command == F5Command.BossRefDamageOff)
+            {
+                host.SetBossRefHudEnabled(command == F5Command.BossRefDamageOn);
+                return;
+            }
+            if (command == F5Command.SpawnZoneOn || command == F5Command.SpawnZoneOff)
+            {
+                host.SetSpawnZoneEnabled(command == F5Command.SpawnZoneOn);
             }
         }
 
