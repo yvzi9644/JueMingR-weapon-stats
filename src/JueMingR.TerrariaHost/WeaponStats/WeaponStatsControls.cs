@@ -12,6 +12,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal const string BossDebuffApplyActionId = "combat.boss-debuff.apply";
         internal const string BossRefActionId = "combat.boss-damage-ref.toggle";
         internal const string SpawnZoneActionId = "combat.spawn-zone.toggle";
+        internal const string PlayerMicroBarsActionId = "combat.player-micro-bars.toggle";
+        internal const string FarmStatsActionId = "combat.farm-stats.toggle";
 
         private static readonly F5RowDescription Description = new F5RowDescription(
             ActionId,
@@ -30,7 +32,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             "独立的 Boss 承伤参考窗口：涵盖全部 18 个原版进度 Boss 的轻/中/重三档攻击承伤、±15% 上限波动、保底抗击次数与有效血量，支持实战自动锁定、分阶段跳转与手动切换（同步给悬停预览）。");
         private static readonly F5RowDescription SpawnZoneDescription = new F5RowDescription(
             SpawnZoneActionId,
-            "MiniHUD 风格刷怪场辅助叠加层：在世界空间实时绘制安全区(124×70)、刷怪区(168×94)、环境判定范围(169×124)与视野外卡怪定位箭头，支持锁定 AFK 中心点。");
+            "MiniHUD 风格世界叠加层：实时显示安全/刷怪区、环境判定与范围、卡怪定位、场地Buff、水体格数、NPC快乐、火把运气、树木净空、房屋诊断、改造枪射程、仓储范围、建筑触及与吸附范围，支持锁定中心点。");
+        private static readonly F5RowDescription PlayerMicroBarsDescription = new F5RowDescription(
+            PlayerMicroBarsActionId,
+            "在人物脚下显示极简实时状态条：翅膀剩余飞行时间、耐药性冷却、混沌状态倒计时、魔力病与仆从/哨兵已招数量，战斗时无需抬头看 Buff 栏。");
+        private static readonly F5RowDescription FarmStatsDescription = new F5RowDescription(
+            FarmStatsActionId,
+            "刷怪场实时效率与掉落预警面板：统计击杀数、实时/每小时击杀与钱币收益、地面活跃掉落物上限预警(400)与稀有掉落记录，支持一键重置统计。");
 
         private readonly IWeaponStatsControls host;
 
@@ -95,11 +103,31 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 ref y,
                 0,
                 522,
-                "刷怪区/环境",
+                "MiniHUD 视界",
                 new[] { "开启", "关闭", "键" },
                 MapSpawnZoneCommand,
                 SpawnZoneDescription);
             AttachHotkey(elements, SpawnZoneActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "人物微状态条",
+                new[] { "开启", "关闭", "键" },
+                MapPlayerMicroBarsCommand,
+                PlayerMicroBarsDescription);
+            AttachHotkey(elements, PlayerMicroBarsActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "刷怪场效率",
+                new[] { "开启", "关闭", "键" },
+                MapFarmStatsCommand,
+                FarmStatsDescription);
+            AttachHotkey(elements, FarmStatsActionId);
         }
 
         private static void AttachHotkey(List<F5Element> elements, string actionId)
@@ -159,6 +187,20 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return F5Command.None;
         }
 
+        private static F5Command MapPlayerMicroBarsCommand(string label)
+        {
+            if (label == "开启") return F5Command.PlayerMicroBarsOn;
+            if (label == "关闭") return F5Command.PlayerMicroBarsOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapFarmStatsCommand(string label)
+        {
+            if (label == "开启") return F5Command.FarmStatsOn;
+            if (label == "关闭") return F5Command.FarmStatsOff;
+            return F5Command.None;
+        }
+
         internal static bool Owns(F5Command command)
         {
             return command == F5Command.WeaponStatsOn ||
@@ -174,7 +216,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 command == F5Command.BossRefDamageOn ||
                 command == F5Command.BossRefDamageOff ||
                 command == F5Command.SpawnZoneOn ||
-                command == F5Command.SpawnZoneOff;
+                command == F5Command.SpawnZoneOff ||
+                command == F5Command.PlayerMicroBarsOn ||
+                command == F5Command.PlayerMicroBarsOff ||
+                command == F5Command.FarmStatsOn ||
+                command == F5Command.FarmStatsOff;
         }
 
         internal bool Available(F5Command command)
@@ -214,6 +260,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 bool on = command == F5Command.SpawnZoneOn;
                 return host.SpawnZoneEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.PlayerMicroBarsOn || command == F5Command.PlayerMicroBarsOff)
+            {
+                bool on = command == F5Command.PlayerMicroBarsOn;
+                return host.PlayerMicroBarsEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.FarmStatsOn || command == F5Command.FarmStatsOff)
+            {
+                bool on = command == F5Command.FarmStatsOn;
+                return host.FarmStatsEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
             }
             return null;
         }
@@ -259,6 +315,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (command == F5Command.SpawnZoneOn || command == F5Command.SpawnZoneOff)
             {
                 host.SetSpawnZoneEnabled(command == F5Command.SpawnZoneOn);
+                return;
+            }
+            if (command == F5Command.PlayerMicroBarsOn || command == F5Command.PlayerMicroBarsOff)
+            {
+                host.SetPlayerMicroBarsEnabled(command == F5Command.PlayerMicroBarsOn);
+                return;
+            }
+            if (command == F5Command.FarmStatsOn || command == F5Command.FarmStatsOff)
+            {
+                host.SetFarmStatsEnabled(command == F5Command.FarmStatsOn);
             }
         }
 

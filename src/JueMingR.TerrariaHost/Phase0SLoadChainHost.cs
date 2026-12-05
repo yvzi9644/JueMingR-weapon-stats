@@ -782,7 +782,7 @@ namespace JueMingR.TerrariaHost
                 var weaponStats = postfixContext?.WeaponStats;
                 if (weaponStats != null)
                 {
-                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); weaponStats.WhipConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffHud.Draw(Terraria.Main.spriteBatch); weaponStats.BossDamageRefHud.Draw(Terraria.Main.spriteBatch); weaponStats.SpawnZoneHud.DrawUi(Terraria.Main.spriteBatch); }
+                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); weaponStats.WhipConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffHud.Draw(Terraria.Main.spriteBatch); weaponStats.BossDamageRefHud.Draw(Terraria.Main.spriteBatch); weaponStats.SpawnZoneHud.DrawUi(Terraria.Main.spriteBatch); weaponStats.FarmStatsHud.DrawUi(Terraria.Main.spriteBatch); }
                     catch { weaponStats.DisplayFailed(); }
                 }
             }
