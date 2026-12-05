@@ -16,6 +16,7 @@ logs/
 # Local dependencies
 .local/
 external/TerrariaRefs/
+/external/.TerrariaRefs.stage.*/
 external/Harmony/
 external/Harmony.phase0s-stage-*/
 
@@ -25,3 +26,25 @@ external/Harmony.phase0s-stage-*/
 # Test packages and generated build outputs
 outputs/
 artifacts/
+
+# Local agent and user data
+/.zcode/
+/.superpowers/
+/JueMingRData/
+/.env
+/.env.local
+
+# Raw review artifacts belong in .local/
+/review-materials/**/*.png
+/review-materials/**/*.jpg
+/review-materials/**/*.jpeg
+/review-materials/**/*.gif
+/review-materials/**/*.webp
+/review-materials/**/*.mp4
+/review-materials/**/*.mov
+/review-materials/**/*.webm
+/review-materials/**/*.zip
+/review-materials/**/*.jsonl
+/review-materials/**/*.ndjson
+/review-materials/**/delivery-receipt.json
+/review-materials/**/raw-manifest.json

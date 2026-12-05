@@ -300,7 +300,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (job.Paused || actor.TaskWork != null && actor.TaskWork != job)
             {
-                RejectChatTool(command, "当前已受理工作暂不能改法。\n" + FormatTask(job.View), code: "goal_waiting");
+                RejectChatTool(command, "当前已受理工作暂不能改法。\n" + FormatTaskForChat(chat, job.View), code: "goal_waiting");
                 return;
             }
 
@@ -325,7 +325,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!route.Changed && future?.Changed != true)
             {
                 if (requirements == null)
-                    ReplyToGoal(command, "当前目标已采用该交通方案。\n" + FormatTask(job.View), repeated: true);
+                    ReplyToGoal(command, "当前目标已采用该交通方案。\n" + FormatTaskForChat(chat, job.View), repeated: true);
                 else RejectChatTool(command, "方案没有改变已登记的后续要求；原有任务继续。");
                 return;
             }
@@ -339,8 +339,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (route.Restart is GoalRouteRestart restart)
             {
                 var accounting = NativeAccountingOrdinals(goal, ProjectRemainderAccounting(goal, job, restart.Steps, restart.OutputSlots));
-                snapshot = SubmitGoalTaskCore(TaskIdentity(run.Boundary), job.Title, restart.Steps, job.StepAnchors[job.Cursor],
-                    Guid.NewGuid(), goal.Id, route.ForbidWormhole, job.Cursor == 0 ? job.ExactFirstItem : null,
+                snapshot = SubmitGoalTaskCore(TaskIdentity(run.Boundary), goal.HistoryTextRetired ? "原委托续办" : job.Title,
+                    restart.Steps, job.StepAnchors[job.Cursor], Guid.NewGuid(), goal.Id, route.ForbidWormhole,
+                    job.Cursor == 0 ? job.ExactFirstItem : null,
                     restart.PriorAdjacent, restart.Offset, restart.PriorReceipts, run.ProcessId, run.HistoryEpoch,
                     job.RequireWorldSpawn, job.PreferObservedShore, route.Method, route.Source, route.Destination,
                     restart.OutputSlots, replacement =>
@@ -373,7 +374,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             AddChatEntry(chat, "action", receipt, recover: true,
                 presentation: LlmHistoryPresentation.Result, processId: run.ProcessId);
-            ReplyToGoal(command, receipt + "\n" + FormatTask(snapshot), official: true);
+            ReplyToGoal(command, receipt + "\n" + FormatTaskForChat(chat, snapshot), official: true);
 
             void Install(TaskJob installed)
             {
@@ -446,7 +447,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (!route.ChangesMethod) return true;
             string unavailable = TravelChangeUnavailable(actor, job);
             if (unavailable != null)
-            { denial = unavailable + "\n" + FormatTask(job.View); code = "travel_finished"; return false; }
+            { denial = unavailable + "\n" + FormatTaskForChat(run.Conversation, job.View); code = "travel_finished"; return false; }
             var navigator = actor.Behavior.Navigator;
             if (navigator.HasTaskPylonPending(job.Id, actor.Mobility))
             {
@@ -464,7 +465,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return false;
             }
             if (!job.Active && !TryPrepareExhaustedRoute(run, actor, goal, job, out route.Restart))
-            { denial = "当前未留下可以继续的路线与作业条件。\n" + FormatTask(job.View); return false; }
+            { denial = "当前未留下可以继续的路线与作业条件。\n" + FormatTaskForChat(run.Conversation, job.View); return false; }
             return true;
         }
 

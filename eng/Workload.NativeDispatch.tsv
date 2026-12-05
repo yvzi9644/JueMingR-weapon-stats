@@ -182,6 +182,7 @@ override	JUEMINGR_COMBAT_GEOMETRY_CANDIDATE
 override	JUEMINGR_COMPANION_NAV_COMPARISON
 selector	JUEMINGR_COMPANION_NAV_FOCUS
 override	JUEMINGR_COMPANION_EXIT_COMPARISON
+override	JUEMINGR_COMPANION_CRAFT_QUIT_COMPARISON
 override	JUEMINGR_COMPANION_WORMHOLE_COMPARISON
 override	JUEMINGR_COMPANION_AI_UI_CANDIDATE
 selector	JUEMINGR_EYE_COMBO_ONLY
@@ -434,9 +435,21 @@ leaf	CompanionResourceBarsVisual	companions-resource-bars
 leaf	CompanionCreationInputVisual	companions-creation-input
 leaf	CompanionConfigVisual	companions-config
 leaf	CompanionChatUiCpu	companions-chat-ui
+leaf	CompanionChatClearCpu	companions-chat-clear
+leaf	CompanionOrdinaryColdCpu	companions-ordinary-cold
+leaf	CompanionSharedRosterCpu	companions-shared-roster
+leaf	CompanionCraftDeathCpu	companions-craft-death
+leaf	CompanionCraftQuitCpu	companions-craft-quit
+leaf	CompanionCountedMiningCpu	companions-counted-mining
+leaf	CompanionManualModelCpu	companions-manual-model
+leaf	CompanionSwitchCpu	companions-switch
+leaf	BlueprintAuthorityCpu	blueprint-authority
+leaf	CombatFoxsparksCpu	combat-foxsparks
 leaf	CompanionEnvironmentCpu	companions-environment
 override	JUEMINGR_COMPANION_ENVIRONMENT_CANDIDATE
 leaf	CompanionFishingUiCpu	companions-fishing-ui
+leaf	CompanionLocalFishingCpu	companions-local-fishing
+leaf	CompanionFishingEchoCpu	companions-fishing-echo
 leaf	CompanionFishingLineCpu	companions-fishing-line
 leaf	CompanionFishingWorldCpu	companions-fishing-world
 leaf	CompanionExitVisual	companions-exit

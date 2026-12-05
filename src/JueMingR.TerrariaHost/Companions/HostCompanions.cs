@@ -10,6 +10,7 @@ using JueMingR.TerrariaHost.Recovery;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
+using Terraria.IO;
 using JueMingR.TerrariaHost.Onboarding;
 
 namespace JueMingR.TerrariaHost.Companions
@@ -52,10 +53,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal ulong ResolvedDepositSlots;
             internal bool? CraftResultEvidenceUpdate;
             internal CompanionConnection ExpiredCraftConnection;
-            internal bool RecallAfterItemReceipt;
+            internal bool RecallAfterItemReceipt, RetiringForOwner;
             // A draining body still owns receipts and released native tails,
             // unlike Closing, but cannot originate another action.
-            internal bool DrainingActions => RecallAfterItemReceipt || Connection?.Finished == true;
+            internal bool DrainingActions => RetiringForOwner || RecallAfterItemReceipt || Connection?.Finished == true;
             internal CompanionProfile Profile;internal Player Body,Previous;
             private CompanionProfile preferencesSource;
             private CompanionBehavior preferences;
@@ -190,14 +191,38 @@ namespace JueMingR.TerrariaHost.Companions
         private uint aimSelectionStep=UInt32.MaxValue;
         private Actor aimSelected;
         private bool failed;private Guid savingCreation;
+        private PlayerFileData ownerArchiveFile;
         private string ownerArchivePath;
-        private bool ownerArchiveCloud;
+        private RemoteServer ownerArchivePrimary;
+        private object ownerArchiveSocket;
+        private bool ownerArchiveCloud, archiveRetiring;
         private static readonly IReadOnlyList<CompanionProfile> EmptyProfiles = Array.Empty<CompanionProfile>();
         internal string Feedback {get;private set;}="";
         internal IReadOnlyList<CompanionProfile> Profiles => ArchiveIdentityCurrent() ? profiles.Profiles : EmptyProfiles;
+        internal string ProfileLabel(CompanionProfile profile) => ProfileLabel(profile.Id, profile.Name);
+        internal string ProfileLabel(CompanionDeletion deletion) => ProfileLabel(deletion.ProfileId, deletion.Name);
+        private string ProfileLabel(Guid id, string name)
+        {
+            // Captions can disambiguate old names without changing the saved
+            // name or using a label as the key for a profile command.
+            string key = null;
+            int prefix = 6;
+            foreach (var other in profiles.Profiles) Disambiguate(other.Id, other.Name);
+            foreach (var other in profiles.Deletions) Disambiguate(other.ProfileId, other.Name);
+            return key == null ? name : name + " · " + key.Substring(0, prefix);
+
+            void Disambiguate(Guid other, string otherName)
+            {
+                if (other == id || !String.Equals(name, otherName, StringComparison.OrdinalIgnoreCase)) return;
+                if (key == null) key = id.ToString("N");
+                string candidate = other.ToString("N");
+                while (prefix < key.Length && String.CompareOrdinal(key, 0, candidate, 0, prefix) == 0) prefix++;
+            }
+        }
         internal bool CanCreate => ArchiveIdentityCurrent() && profiles.CanCreate;
         internal bool CanRetryArchive => ArchiveIdentityCurrent() && profiles.LoadError != null && !profiles.Loading;
         internal string ArchiveNotice => failed ? Feedback :
+            archiveRetiring ? "正在收回上一名角色的队友。" :
             !ArchiveIdentityCurrent() ? "当前角色没有可用的本地或云端档案身份。" :
             profiles.Loading ? "正在读取队友档案。" : profiles.Error;
         internal void RetryArchive()
@@ -420,8 +445,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Reset(Guid id)
         {
             if(Find(id)==null)return false;
+            if(actors.TryGetValue(id,out var actor) && actor.RetiringForOwner)
+                return Result(false,"这名队友尚未收回，请保存后再清空配置。");
             InvalidateChatAction(id, "队友数据正在清空，已撤回待执行的模型指令。");
-            if(actors.TryGetValue(id,out var actor))
+            if(actor!=null)
             {
                 resetAfterRecall.Add(id);
                 if(!actor.Closing) CloseActor(actor,null);
@@ -460,50 +487,136 @@ namespace JueMingR.TerrariaHost.Companions
             }
             catch (Exception e) { return Result(false, e.Message); }
         }
-        public void OnSessionStarted(){world=Main.ActiveWorldFileData;owner=Main.ActivePlayerFileData?.Player;session++;BeginPasswordSession();UpdateArchiveIdentity();}
+        public void OnSessionStarted()
+        {
+            // Runtime announces the new human immediately after the old end
+            // edge. Preserve the previous fields while that exact flow drains.
+            if(archiveRetiring)return;
+            world=Main.ActiveWorldFileData;owner=Main.ActivePlayerFileData?.Player;session++;BeginPasswordSession();UpdateArchiveIdentity();
+        }
         public void OnSessionEnded()
         {
-            RetireArchiveIdentity();
+            var next=Main.ActivePlayerFileData?.Player;
+            if(!failed && !Main.gameMenu && world!=null && ReferenceEquals(world,Main.ActiveWorldFileData) &&
+                ownerArchivePath!=null && next?.active==true && (archiveRetiring || !ReferenceEquals(owner,next)) &&
+                OwnerArchivePrimaryCurrent() && CharacterIdentity.Path(out _)!=null)
+            {
+                BeginArchiveRetirement();
+                return;
+            }
+            EndNativeWorld();
+        }
+        internal void EndNativeWorld(bool saveAndQuit = false)
+        {
+            // IngameOptions sets gameMenu before calling SaveAndQuit. The
+            // explicit hook still owns the old archive and socket here.
+            bool settleCraft = saveAndQuit && Main.netMode == 1 &&
+                (ArchiveIdentityMatchesActiveFiles() || archiveRetiring && OwnerArchivePrimaryCurrent());
+            RetireArchiveIdentity(settleCraft);
             PumpDukeFishing(retiring:true);
             SetFishingPage(Guid.Empty, Guid.Empty);
             navigationWorld.Reset();
             navigationActive=false;
             owner=null;world=null;taskNpcWitnesses.Clear();taskTalkItems.Clear();taskTalkItemOrder.Clear();EndPasswordSession();prediction.EndWorld();CompanionThreatField.Reset();EndRetiringConnectionSession();steam.Dispose();ClearWorldSources();
         }
-        private void RetireArchiveIdentity()
+        private void RetireArchiveIdentity(bool settleCraft)
         {
+            if (settleCraft) SealWorldExitCraftReceipts();
+            BeginArchiveRetirement();
+            foreach (var actor in actors.Values.ToArray())
+            {
+                if (actor.Closing) continue;
+                string failure = null;
+                try { if (settleCraft) DrainWorldExitCraftReceipt(actor); }
+                catch (Exception error) { failure = error.Message; }
+                CloseActor(actor, failure);
+            }
+            FinishArchiveRetirement();
+        }
+        private void BeginArchiveRetirement()
+        {
+            if (archiveRetiring) return;
+            // Hide current management immediately, without changing the old
+            // session or body activation underneath its in-flight receipts.
+            archiveRetiring=true;
             RetireChatIdentity();
             ownerTrail?.BreakSegment();
             ownerTrail=null;
             F5.CompanionCreationSession.DisposeFor(this);
             CancelItemGesture();
-            foreach(var actor in actors.Values.ToArray())if(!actor.Closing)CloseActor(actor,null);
-            ownerArchivePath=null;ownerArchiveCloud=false;
-            // The selected roster disappears immediately. Archive I/O and
-            // closing activations still own the bytes they already accepted.
-            profiles.SetOwner(null);
+            EndPasswordSession();
+            foreach(var actor in actors.Values)
+            {
+                actor.RetiringForOwner=true;
+                if(actor.Closing)continue;
+                RetireTaskForActor(actor,"玩家角色已切换，队友不再接收新的操作。");
+                DrainCompanionInput(actor);
+            }
+        }
+        private void FinishArchiveRetirement()
+        {
+            // Only publication changes. Accepted archive I/O and closing
+            // activations still own the exact profile and final revision.
+            profiles.SetPublicationAllowed(false);
+            ownerArchiveFile=null;ownerArchivePath=null;ownerArchiveCloud=false;archiveRetiring=false;
+            ownerArchivePrimary=null;ownerArchiveSocket=null;
             savingCreation=Guid.Empty;LastCreatedId=Guid.Empty;Result(true,"");
         }
-        internal bool ArchiveIdentityCurrent()
+        private bool OwnerArchivePrimaryCurrent() => Main.netMode==1 && ownerArchivePrimary!=null && ownerArchiveSocket!=null &&
+            ReferenceEquals(Netplay.Connection,ownerArchivePrimary) && ReferenceEquals(Netplay.Connection.Socket,ownerArchiveSocket) &&
+            ownerArchivePrimary.IsConnected();
+
+        private void RememberArchivePrimary(string path)
         {
-            if (ownerArchivePath==null || Main.gameMenu || owner==null || !ReferenceEquals(world,Main.ActiveWorldFileData) ||
-                !ReferenceEquals(owner,Main.ActivePlayerFileData?.Player)) return false;
+            ownerArchivePrimary=path!=null && Main.netMode==1?Netplay.Connection:null;
+            ownerArchiveSocket=ownerArchivePrimary?.Socket;
+        }
+        internal bool ArchiveIdentityCurrent() => !Main.gameMenu && ArchiveIdentityMatchesActiveFiles();
+
+        private bool ArchiveIdentityMatchesActiveFiles()
+        {
+            if (archiveRetiring || ownerArchivePath==null || owner==null ||
+                !ReferenceEquals(world,Main.ActiveWorldFileData) || !ReferenceEquals(ownerArchiveFile,Main.ActivePlayerFileData) ||
+                !ReferenceEquals(owner,ownerArchiveFile?.Player)) return false;
             string path=CharacterIdentity.Path(out bool cloud);
             return cloud==ownerArchiveCloud && String.Equals(path,ownerArchivePath,StringComparison.Ordinal);
         }
         private void UpdateArchiveIdentity()
         {
             if (failed || Main.gameMenu || world==null || !ReferenceEquals(world,Main.ActiveWorldFileData)) return;
-            Player nextOwner=Main.ActivePlayerFileData?.Player;
+            var nextFile=Main.ActivePlayerFileData;
+            Player nextOwner=nextFile?.Player;
             string path=CharacterIdentity.Path(out bool cloud);
-            if (ReferenceEquals(owner,nextOwner) && String.Equals(path,ownerArchivePath,StringComparison.Ordinal) && cloud==ownerArchiveCloud) return;
-            if (ownerArchivePath!=null || !ReferenceEquals(owner,nextOwner))
+            if (!archiveRetiring && ReferenceEquals(owner,nextOwner) && ReferenceEquals(ownerArchiveFile,nextFile) &&
+                String.Equals(path,ownerArchivePath,StringComparison.Ordinal) && cloud==ownerArchiveCloud)
             {
-                RetireArchiveIdentity();
-                EndPasswordSession();session++;BeginPasswordSession();
+                RememberArchivePrimary(path);
+                return;
             }
-            owner=nextOwner;ownerArchivePath=path;ownerArchiveCloud=cloud;
-            if(path!=null)profiles.SetOwner(CharacterIdentity.Key(path,cloud));
+            if (archiveRetiring || ownerArchivePath!=null || !ReferenceEquals(owner,nextOwner))
+            {
+                BeginArchiveRetirement();
+                bool readyToSwitch=true;
+                bool retainReceipts=path!=null && OwnerArchivePrimaryCurrent();
+                foreach(var actor in actors.Values.ToArray())
+                {
+                    if(actor.Closing)continue;
+                    // Only the original endpoint can close these receipts:
+                    // old actor FIFO for crafting/fish, primary for chest slots.
+                    try
+                    {
+                        if(retainReceipts && (!DrainOwnerSwitchReceipts(actor) || TaskChestCanStillReply(actor)))readyToSwitch=false;
+                        else CloseActor(actor,null);
+                    }
+                    catch(Exception error){CloseActor(actor,error.Message);}
+                }
+                if(!readyToSwitch)return;
+                FinishArchiveRetirement();
+                session++;BeginPasswordSession();
+            }
+            owner=nextOwner;ownerArchiveFile=nextFile;ownerArchivePath=path;ownerArchiveCloud=cloud;
+            RememberArchivePrimary(path);
+            profiles.SetPublicationAllowed(path!=null);
         }
         public void Update(ulong updateTick)
         {
@@ -631,7 +744,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (world != null && ReferenceEquals(world,Main.ActiveWorldFileData) &&
                 ReferenceEquals(player,Main.ActivePlayerFileData?.Player)) ownerWarpRevision++;
         }
-        public void FailClosed(){OnSessionEnded();failed=true;}
+        public void FailClosed(){failed=true;OnSessionEnded();}
         private void Exit(object sender,EventArgs args){DisposeChat(processExit:true);Dispose();}
         // CLR shutdown never reads native objects. Normal game-thread leaving
         // captures characters first; disposal only drains accepted bytes/locks.

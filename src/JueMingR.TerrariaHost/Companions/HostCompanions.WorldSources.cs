@@ -76,6 +76,11 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly Queue<int> terrainTurn = new Queue<int>();
         private readonly Dictionary<int,WorldLease> projectileSources=new Dictionary<int,WorldLease>();
         private SourceFlow Flow(Actor a){return a==null?primarySource:a.WorldSource;}
+        private static long RequestSourcePrefix(SourceFlow flow)
+        {
+            flow.Requested = true;
+            return flow.Sent + 1;
+        }
         private void RetireObserver(Actor actor)
         {
             RetireSiteQueries(actor);
@@ -384,6 +389,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void CompleteSource(Actor source,long marker)
         {
             var flow=Flow(source);flow.Completed=marker;flow.Outstanding=false;
+            AdvanceFishingEchoes(source, marker);
             bool refresh=false;
             foreach(var lease in npcSources.Values)if(lease.Waiting && ReferenceEquals(lease.Pending,source) && lease.Barrier<=marker)
             {lease.Source=source;lease.Waiting=false;lease.AwaitBaseline=true;refresh=true;}
@@ -437,6 +443,6 @@ namespace JueMingR.TerrariaHost.Companions
             issuingPrimaryBarrier=true;try{NetMessage.SendData(154);}finally{issuingPrimaryBarrier=false;}
         }
         private void ClearWorldSources()
-        {ClearNpcHitState();RetireSiteQueries(null);npcSources.Clear();terrainRequested.Clear();terrainTurn.Clear();projectileSources.Clear();observedNpcs=null;npcStates=null;npcDependencies.Clear();observedWallHead=-1;observationStep=UInt32.MaxValue;primarySource.Pings.Clear();primarySource.SeenNpc.Clear();primarySource.Sent=primarySource.Completed=0;primarySource.Snapshot=primarySource.Requested=primarySource.Outstanding=false;}
+        {fishingEchoes.Clear();ClearNpcHitState();RetireSiteQueries(null);npcSources.Clear();terrainRequested.Clear();terrainTurn.Clear();projectileSources.Clear();observedNpcs=null;npcStates=null;npcDependencies.Clear();observedWallHead=-1;observationStep=UInt32.MaxValue;primarySource.Pings.Clear();primarySource.SeenNpc.Clear();primarySource.Sent=primarySource.Completed=0;primarySource.Snapshot=primarySource.Requested=primarySource.Outstanding=false;}
     }
 }

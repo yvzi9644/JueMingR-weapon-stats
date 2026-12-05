@@ -39,6 +39,8 @@ namespace JueMingR.Infrastructure.Llm
         private readonly SemaphoreSlim historyWork = new SemaphoreSlim(1);
         private readonly HashSet<string> protectedHistories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> historyIdentities = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> historyBackupIdentities = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> unclearedHistoryBackups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private string settingsIdentity;
         private string settingsBackupIdentity;
         private string secretsIdentity;
@@ -64,8 +66,18 @@ namespace JueMingR.Infrastructure.Llm
 
         public Task<LlmStoredConfiguration> LoadAsync() => RunAsync(connectionWork, Load);
 
-        // Edition without model execution still honors an explicit character
-        // deletion. Edit only the binding document, leaving credentials unopened.
+        // A durable character deletion may clean its own legacy data even
+        // while model services are paused. A new install has nothing to open.
+        public async Task CleanupDeletedProfileWithoutCredentialsAsync(Guid owner, Guid profile)
+        {
+            try { File.GetAttributes(directory); }
+            catch (FileNotFoundException) { return; }
+            catch (DirectoryNotFoundException) { return; }
+            await ClearHistoryAsync(owner, profile).ConfigureAwait(false);
+            await ForgetBindingWithoutCredentialsAsync(owner, profile).ConfigureAwait(false);
+        }
+
+        // Edit only the public binding document, leaving credentials unopened.
         public Task ForgetBindingWithoutCredentialsAsync(Guid owner, Guid profile) => RunAsync(connectionWork, () =>
         {
             const string label = "模型连接配置";
@@ -327,10 +339,12 @@ namespace JueMingR.Infrastructure.Llm
             RunAsync(historyWork, () =>
             {
                 string path = HistoryPath(owner, profile);
+                if (unclearedHistoryBackups.ContainsKey(path)) throw Storage("聊天记录的恢复副本尚未确认清空。");
                 using (var file = new AtomicFileDocument(path, HistoryBytes, true))
                 {
                     var archive = ReadHistory(file, path, out string identity);
                     AcceptHistoryIdentity(path, identity);
+                    ObserveHistoryBackup(file, path);
                     return archive;
                 }
             });
@@ -351,26 +365,54 @@ namespace JueMingR.Infrastructure.Llm
         {
             string path = HistoryPath(owner, profile);
             if (protectedHistories.Contains(path)) throw Storage("聊天历史受保护，未覆盖原件。");
+            bool pendingBackup = unclearedHistoryBackups.TryGetValue(path, out string backupIdentity);
+            if (!clear && pendingBackup) throw Storage("聊天记录的恢复副本尚未确认清空。");
             using (var file = new AtomicFileDocument(path, HistoryBytes, true))
             {
                 var existing = ReadHistory(file, path, out string identity);
                 AcceptHistoryIdentity(path, identity);
                 if (clear && identity == "missing") return true;
                 byte[] bytes = EncodeHistory(entries, usage ?? existing.Usage);
-                try
+                if (!pendingBackup)
                 {
-                    string committed = Commit(file, identity, bytes, "聊天历史");
-                    // Replace a previous readable backup with the same empty history on an explicit clear.
-                    if (clear) committed = Commit(file, committed, bytes, "聊天历史备份");
-                    historyIdentities[path] = committed;
+                    ObserveHistoryBackup(file, path);
+                    if (!historyBackupIdentities.TryGetValue(path, out string expectedBackup) || expectedBackup == null)
+                        throw Storage("无法确认聊天记录的恢复副本，未覆盖原件。");
+                    var primary = file.WriteWithVerifiedBackup(identity, bytes, expectedBackup);
+                    if (primary.CommitUnconfirmed || primary.Status == PreferenceWriteStatus.Conflict)
+                        protectedHistories.Add(path);
+                    historyIdentities[path] = ConfirmCommit(primary, "聊天历史");
+                    historyBackupIdentities[path] = identity;
+                    if (!clear) return true;
+                    // The first verified replacement leaves its exact old
+                    // primary as .bak. Only clear can resume this half-commit.
+                    backupIdentity = identity;
+                    identity = historyIdentities[path];
+                    unclearedHistoryBackups.Add(path, backupIdentity);
                 }
-                catch (LlmException)
-                {
+                var written = file.WriteWithVerifiedBackup(identity, bytes, backupIdentity);
+                if (written.CommitUnconfirmed || written.Status == PreferenceWriteStatus.Conflict)
                     protectedHistories.Add(path);
-                    throw;
-                }
+                historyIdentities[path] = ConfirmCommit(written, "聊天历史备份");
+                historyBackupIdentities[path] = identity;
+                unclearedHistoryBackups.Remove(path);
+                return true;
             }
-            return true;
+        }
+
+        private void ObserveHistoryBackup(AtomicFileDocument file, string path)
+        {
+            if (historyBackupIdentities.ContainsKey(path)) return;
+            // An unreadable backup has no accepted identity yet. A later
+            // operation can retry access, but cannot overwrite it in the meantime.
+            var backup = file.ReadBackup();
+            if (backup.Status == PreferenceReadStatus.Busy || backup.Status == PreferenceReadStatus.IoFailure) return;
+            try
+            {
+                ReadHistory(file, path, out string identity, backup);
+                historyBackupIdentities[path] = identity;
+            }
+            catch (LlmException) { historyBackupIdentities[path] = null; }
         }
 
         private void AcceptHistoryIdentity(string path, string identity)
@@ -420,11 +462,15 @@ namespace JueMingR.Infrastructure.Llm
             return Bytes(envelope, HistoryBytes);
         }
 
-        private LlmChatArchive ReadHistory(AtomicFileDocument file, string path, out string identity)
+        private LlmChatArchive ReadHistory(AtomicFileDocument file, string path, out string identity, PreferenceReadResult backup = null)
         {
+            var read = backup ?? file.Read();
+            // Contention before opening the document does not discredit the
+            // accepted source. A later attempt must still match its identity.
+            if (read.Status == PreferenceReadStatus.Busy) throw Storage("聊天记录正被使用，本次未写入。");
             try
             {
-                object document = Read(file, HistoryFormat, "聊天历史", out identity, maximumVersion: 2);
+                object document = Read(read, HistoryFormat, "聊天历史", out identity, maximumVersion: 2);
                 if (document == null) return new LlmChatArchive(System.Array.Empty<LlmHistoryEntry>(), null);
                 bool legacy = Number(document, "version") == 1;
                 bool tracked = !legacy || Has(document, "usage");
@@ -467,8 +513,8 @@ namespace JueMingR.Infrastructure.Llm
             }
             catch (Exception exception) when (IsDocumentError(exception))
             {
-                protectedHistories.Add(path);
-                throw ForDocument(exception, "聊天历史");
+                if (backup == null) protectedHistories.Add(path);
+                throw ForDocument(exception, backup == null ? "聊天历史" : "聊天历史备份");
             }
         }
 

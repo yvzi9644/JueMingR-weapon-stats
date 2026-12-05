@@ -82,26 +82,41 @@ namespace JueMingR.Features.Llm
 
         public bool TryResolve(Guid owner, Guid profile, out LlmConnectionSnapshot snapshot, out string reason)
         {
+            lock (gate) return Resolve(owner, profile, out snapshot, out reason);
+        }
+
+        // Serialize the synchronous transport start with publication of the
+        // effective binding. Never hold the configuration lock for a reply.
+        public bool TryStartSend(Guid owner, Guid profile, string expectedIdentity, Action start)
+        {
             lock (gate)
             {
-                snapshot = null;
-                if (!ready) { reason = storageStatus; return false; }
-                if (!configuration.Enabled) { reason = "请先在模型页启用直连。"; return false; }
-                Guid id = configuration.Bindings.TryGetValue(Tuple.Create(owner, profile), out Guid bound)
-                    ? bound : configuration.DefaultId.GetValueOrDefault();
-                if (!configuration.Connections.ContainsKey(id))
-                {
-                    reason = "当前队友尚未配置模型连接。";
+                if (!Resolve(owner, profile, out var current, out _) || current.WireIdentity != expectedIdentity)
                     return false;
-                }
-                if (!runnable.TryGetValue(id, out snapshot))
-                {
-                    reason = "当前连接还不能使用。请在模型页检查配置和 API Key。";
-                    return false;
-                }
-                reason = "";
+                start();
                 return true;
             }
+        }
+
+        private bool Resolve(Guid owner, Guid profile, out LlmConnectionSnapshot snapshot, out string reason)
+        {
+            snapshot = null;
+            if (!ready) { reason = storageStatus; return false; }
+            if (!configuration.Enabled) { reason = "请先在模型页启用直连。"; return false; }
+            Guid id = configuration.Bindings.TryGetValue(Tuple.Create(owner, profile), out Guid bound)
+                ? bound : configuration.DefaultId.GetValueOrDefault();
+            if (!configuration.Connections.ContainsKey(id))
+            {
+                reason = "当前队友尚未配置模型连接。";
+                return false;
+            }
+            if (!runnable.TryGetValue(id, out snapshot))
+            {
+                reason = "当前连接还不能使用。请在模型页检查配置和 API Key。";
+                return false;
+            }
+            reason = "";
+            return true;
         }
 
         public LlmConnectionDraft Edit(Guid? id = null)

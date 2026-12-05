@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using JueMingR.Infrastructure.Llm;
 using JueMingR.Platform.Companions;
 
 namespace JueMingR.TerrariaHost.Companions
@@ -14,7 +15,8 @@ namespace JueMingR.TerrariaHost.Companions
         private string deletionRetirementWarning;
         private readonly Dictionary<(Guid Owner, Guid Profile), Task> deletingChatData =
             new Dictionary<(Guid Owner, Guid Profile), Task>();
-        internal Guid DeletionViewOwner => ArchiveIdentityCurrent() ? profiles.OwnerId : Guid.Empty;
+        internal Func<LlmFileStore> OpenDeletedChatStore { private get; set; }
+        internal long DeletionViewSession => ArchiveIdentityCurrent() ? session : 0;
         internal IReadOnlyList<CompanionDeletion> Deletions => profiles.Deletions;
 
         internal IReadOnlyList<CompanionDeletion> PollDeletionBindings()
@@ -35,8 +37,10 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool DeleteCompanion(Guid ownerId, Guid id, long confirmedSession)
         {
             if (Thread.CurrentThread.ManagedThreadId != itemThread || confirmedSession != session || ownerId == Guid.Empty ||
-                !ArchiveIdentityCurrent() || ownerId != profiles.OwnerId || !profiles.RequestDeletion(ownerId, id))
-                return Result(false, "人物或世界已变化，请重新确认删除。");
+                !ArchiveIdentityCurrent()) return Result(false, "人物或世界已变化，请重新确认删除。");
+            if (actors.TryGetValue(id, out var retiring) && retiring.RetiringForOwner)
+                return Result(false, "这名队友尚未收回，请保存后再删除。");
+            if (!profiles.RequestDeletion(ownerId, id)) return Result(false, "人物或世界已变化，请重新确认删除。");
 
             RetireDeletedChat(ownerId, id);
             string warning = null;
@@ -77,7 +81,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal void FinishDeletionBindings(CompanionDeletion deletion)
         {
             var key = (deletion.OwnerId, deletion.ProfileId);
-            if (chatStore == null || forgetChatBinding == null)
+            var openHistoricalStore = OpenDeletedChatStore;
+            if ((chatStore == null || forgetChatBinding == null) && openHistoricalStore == null)
             {
                 profiles.FinishDeletion(key.OwnerId, key.ProfileId);
                 return;
@@ -86,7 +91,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 chats.TryGetValue(key, out var chat);
                 var writer = chat?.Writer.Work;
-                var previousClear = chat?.Clearing;
+                var previousClear = chat?.Clearing?.Work;
                 var store = chatStore;
                 var forget = forgetChatBinding;
                 // This phase is reached again from the existing archive
@@ -101,8 +106,18 @@ namespace JueMingR.TerrariaHost.Companions
                         try { await previousClear.ConfigureAwait(false); }
                         catch (Exception) { /* The cleanup below retries the clear. */ }
                     }
-                    await store.ClearHistoryAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
-                    await forget(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                    if (store != null && forget != null)
+                    {
+                        await store.ClearHistoryAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                        await forget(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        // Only an accepted character deletion can open the old
+                        // data. A failed cleanup leaves its durable intent retryable.
+                        using (var historical = openHistoricalStore())
+                            await historical.CleanupDeletedProfileWithoutCredentialsAsync(key.OwnerId, key.ProfileId).ConfigureAwait(false);
+                    }
                 }));
                 return;
             }
@@ -122,7 +137,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void FailDeletionBindings(CompanionDeletion deletion) => profiles.FailDeletionBindings(deletion.OwnerId, deletion.ProfileId);
         internal void RetryCompanionDeletion(Guid ownerId, Guid id)
         {
-            if (ownerId != DeletionViewOwner || !profiles.RetryDeletion(ownerId, id)) return;
+            if (DeletionViewSession == 0 || !profiles.RetryDeletion(ownerId, id)) return;
             if (deletionFeedbackId != id) deletionRetirementWarning = null;
             DeletionProgress(id, "正在重试删除人物。");
         }

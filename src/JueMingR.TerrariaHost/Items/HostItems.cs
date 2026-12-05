@@ -101,10 +101,21 @@ namespace JueMingR.TerrariaHost.Items
         {
             if (!Preferences.IsLoaded && startup.ElapsedMilliseconds >= 2000) preferences.AbandonSlowLoad();
             PreferenceSnapshot<ItemAutomationSettings> snapshot = Preferences;
-            if (snapshot.IsLoaded && snapshot.Revision != appliedRevision)
-            { appliedRevision = snapshot.Revision; Feature.Configure(snapshot.Value); }
+            if (snapshot.IsLoaded && snapshot.Revision != appliedRevision) ApplyPreferences(snapshot);
         }
-        internal bool Change(ItemAutomationSettings value) { return !stopping && preferences.Set(value); }
+        internal bool Change(ItemAutomationSettings value)
+        {
+            if (stopping || !preferences.Set(value)) return false;
+            ApplyPreferences(Preferences);
+            return true;
+        }
+        private void ApplyPreferences(PreferenceSnapshot<ItemAutomationSettings> snapshot)
+        {
+            if (!snapshot.IsLoaded) return;
+            appliedRevision = snapshot.Revision;
+            Feature.Configure(snapshot.Value);
+            Storage.ConfigureConsolidation(snapshot.Value);
+        }
         internal bool ControlsEnabled { get { return !stopping && Available && !Feature.HasFailed && Preferences.IsLoaded && Runtime.IsSessionActive && World.Player != null; } }
         internal bool CompanionSlotProtected(Player player, Item[] array, int slot)
         {

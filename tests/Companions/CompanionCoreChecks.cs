@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -20,7 +21,17 @@ namespace JueMingR.ArchitectureTests
             string parent = Path.GetFullPath(Path.GetTempPath());
             string root = Path.GetFullPath(Path.Combine(parent, "JueMingR-companion-checks-" + Guid.NewGuid().ToString("N")));
             Directory.CreateDirectory(root);
-            try { ArchiveRoundTrip(root); PreferenceRoundTrip(root); FailedCreation(root); CoalescedReset(root); CorruptIsolation(root); RetryRead(root); RetireOwner(root); MenuMigration(root); TerminalArchive(root); LegacyArchive(root); DeletionOrdering(root); DeletionRecovery(root); DeletionAfterArchiveConflict(root); }
+            try
+            {
+                ArchiveRoundTrip(root); PreferenceRoundTrip(root); FailedCreation(root); CoalescedReset(root);
+                CorruptIsolation(root); RetryRead(root); RetireOwner(root); MenuMigration(root); TerminalArchive(root); LegacyArchive(root);
+                DeletionOrdering(root); DeletionRecovery(root); DeletionAfterArchiveConflict(root);
+                SharedRoster(root); CreationLease(root); DefaultOwnerRecovery(root); CollisionIsolation(root); ReparseIsolation(root);
+                BackupIdentityProtection(root);
+#if DEBUG
+                RetryBeforeCommit(root);
+#endif
+            }
             catch (Exception exception) { failures.Add("companion core: " + exception); }
             finally
             {
@@ -59,7 +70,14 @@ namespace JueMingR.ArchitectureTests
                 Wait(manager, () => manager.IsDeletionComplete(id));
             }
             using (var files = new FileCompanionArchive(game))
-                Require(files.LoadOwner(ownerKey).Profiles.Count == 0, "a new archive load has neither the old character nor a new recovery candidate");
+            {
+                Require(files.LoadShared().Profiles.Count == 0, "a new archive load has neither the old character nor a new recovery candidate");
+                Guid owner = files.LoadOwner(ownerKey).OwnerId;
+                RequireThrows<IOException>(() => files.SaveExisting(Fixture(id, owner, "排序目标", 3).Revise(new byte[] { 3 })),
+                    "the ordinary capture path cannot recreate a retired identity, even after marker cleanup and restart");
+                Require(!File.Exists(ProfileFile(game, owner, id)) && !File.Exists(ProfileFile(game, owner, id) + ".tmp"),
+                    "stale capture leaves the retired primary and candidate absent");
+            }
         }
 
         private static void DeletionRecovery(string root)
@@ -96,9 +114,12 @@ namespace JueMingR.ArchitectureTests
                     Wait(manager, () => manager.Deletions.Single().Error != null);
                     Require(!File.Exists(path) && File.Exists(path + ".bak") && File.Exists(path + ".tmp") && File.Exists(path + ".delete"),
                         "a real sharing failure leaves protected recovery material and a durable receipt after primary removal");
-                    manager.SetOwner("another-delete-owner");
-                    Wait(manager, () => manager.Ready);
-                    Require(!manager.RetryDeletion(owner, id) && manager.Profiles.Count == 0, "only the original owner may explicitly retry");
+                    manager.SetPublicationAllowed(false);
+                    Require(!manager.RetryDeletion(owner, id) && manager.Profiles.Count == 0,
+                        "no current player can request a retry while publication is revoked");
+                    manager.SetOwner("another-delete-player");
+                    Require(!manager.RetryDeletion(manager.OwnerId, id) && manager.Profiles.Single().Id == neighbor,
+                        "a different player can see the shared roster but the default ID cannot authorize another archive's deletion");
                 }
             }
             // Reconstruct the exact pre-Move cut with the real candidate bytes;
@@ -172,7 +193,7 @@ namespace JueMingR.ArchitectureTests
                 Wait(manager, () => manager.Deletions.Count == 0);
                 Require(!File.Exists(path + ".delete") && manager.Profiles.Single().Id == neighbor && !manager.NameInUse("删除对象"),
                     "confirmed persistent cleanup preserves the neighbor and releases the exact name");
-                var replacement = new CompanionProfile(Guid.NewGuid(), owner, "删除对象", 1, 1, new CompanionBehavior(), new byte[] { 55 });
+                var replacement = new CompanionProfile(Guid.NewGuid(), manager.OwnerId, "删除对象", 1, 1, new CompanionBehavior(), new byte[] { 55 });
                 manager.Add(replacement);
                 Wait(manager, () => manager.Profiles.Count == 2);
                 Require(manager.Find(id) == null && manager.Find(replacement.Id) != null, "same-name reconstruction owns a new identity");
@@ -219,13 +240,25 @@ namespace JueMingR.ArchitectureTests
                 manager.SetOwner(key);
                 Wait(manager, () => manager.Profiles.Count == 1);
                 var current = manager.Find(id);
+                Require(manager.TryReserve(id, out long activation), "the original body is active before external replacement");
                 File.WriteAllBytes(external, replacement);
                 File.Replace(external, path, null);
-                manager.Update(current.Revise(new byte[] { 52 }));
+                var latest = current.Revise(new byte[] { 52 });
+                manager.Update(latest, activation);
                 Wait(manager, () => manager.SaveFailed(id));
-                Require(manager.SaveError(id).Contains("external-document-change") && File.ReadAllBytes(path).SequenceEqual(replacement),
-                    "the real atomic save detected the outside replacement and released its cached document");
-
+                Require(manager.SaveError(id).Contains("external-document-change") && File.ReadAllBytes(path).SequenceEqual(replacement) &&
+                    ReferenceEquals(manager.FindActivated(id, activation), latest),
+                    "the real atomic save rejects the replacement while keeping the latest live body and original baseline");
+                using (var second = new CompanionProfileManager(new FileCompanionArchive(game)))
+                {
+                    second.SetPublicationAllowed(true);
+                    Wait(second, () => second.Ready);
+                    Require(second.LoadError.Contains(id.ToString("N")) && second.Find(id) == null && !second.TryReserve(id, out _),
+                        "another instance cannot activate the replaced disk body through the still-held operating-system lease");
+                }
+                manager.RetryActivatedSave(id, activation);
+                manager.Release(id, activation);
+                Require(!manager.TryReserve(id, out _), "releasing the actor cannot authorize joining with an unconfirmed capture");
                 Require(manager.RequestDeletion(owner, id), "the exact owned character can request deletion after its failed save");
                 Wait(manager, () => manager.Deletions.Single().Error != null);
                 Require(!manager.Deletions.Single().FilesRemoved && !File.Exists(path + ".delete") && File.ReadAllBytes(path).SequenceEqual(replacement),
@@ -436,7 +469,7 @@ namespace JueMingR.ArchitectureTests
             }
             using(var archive = new FileCompanionArchive(game))
             {
-                var profile=archive.LoadOwner("creator").Profiles.Single();
+                var profile=archive.LoadShared().Profiles.Single();
                 Require(profile.PermanentlyDead && profile.NativeData[0]==0,"terminal marker and final resources survive a fresh archive reader");
                 var behavior=profile.Revise(profile.NativeData,new CompanionBehavior());
                 Require(behavior.PermanentlyDead,"behavior restoration cannot revive terminal character");
@@ -487,7 +520,7 @@ namespace JueMingR.ArchitectureTests
             }
             using (var archive = new FileCompanionArchive(Path.Combine(root, "coalesced")))
             {
-                var latest = archive.LoadOwner("creator").Profiles.Single();
+                var latest = archive.LoadShared().Profiles.Single();
                 Require(latest.DataEpoch == 2 && latest.NativeData[0] == 7 && latest.Revision == 102, "ordered final commit survives reopening after reset");
                 RequireAutoTeleportDefaults(latest.Behavior);
             }
@@ -512,40 +545,43 @@ namespace JueMingR.ArchitectureTests
         }
         private static void MenuMigration(string root)
         {
-            const string local = "real-local-character-file", cloud = "real-cloud-character-file";
-            string game = Path.Combine(root, "menu-migration"); Guid owner, good = Guid.NewGuid(), bad = Guid.NewGuid();
+            const string local = "real-local-character-file", cloud = "real-cloud-character-file", other = "mapped-other-file";
+            string game = Path.Combine(root, "menu-migration");
+            Guid owner, good = Guid.NewGuid(), bad = Guid.NewGuid(), otherOwner;
             using (var archive = new FileCompanionArchive(game))
             {
                 owner = archive.LoadOwner(local).OwnerId;
-                archive.Save(new CompanionProfile(good, owner, "跨菜单迁移", 1, 1, new CompanionBehavior(), new byte[] { 200 }));
-                archive.Save(new CompanionProfile(bad, owner, "坏档", 1, 1, new CompanionBehavior(), new byte[] { 1 }));
+                otherOwner = archive.LoadOwner(other).OwnerId;
+                archive.Save(Fixture(good, owner, "跨菜单迁移", 200));
+                archive.Save(Fixture(bad, owner, "坏档", 1));
             }
-            string corrupt = Path.Combine(game, "JueMingRData", "companions", "characters", owner.ToString("N"), bad.ToString("N") + ".bin");
+            string corrupt = ProfileFile(game, owner, bad), cloudMapping = OwnerFile(game, cloud);
             File.WriteAllBytes(corrupt, new byte[] { 255, 255 });
-            using (var manager = new CompanionProfileManager(new FileCompanionArchive(game)))
+            var archiveGate = new GatedArchive(new FileCompanionArchive(game));
+            archiveGate.Allow.Set();
+            using (var manager = new CompanionProfileManager(archiveGate))
             {
-                // No SetOwner occurs before the native-menu migration completes.
-                manager.MigrateOwner(local, cloud); WaitMigration(manager, cloud);
+                manager.MigrateOwner(local, cloud);
+                Wait(manager, () => File.Exists(cloudMapping));
+                Require(!manager.Ready && archiveGate.Loads == 0 && File.ReadAllBytes(cloudMapping).SequenceEqual(owner.ToByteArray()) &&
+                    !File.Exists(Path.Combine(ArchiveRoot(game), "shared-owner.bin")),
+                    "a native menu move can add a legacy alias without publishing or allocating a shared roster");
+                manager.MigrateOwner("unmapped-file", "untouched-target");
                 manager.SetOwner(cloud);
-                Require(manager.Ready && manager.OwnerId == owner && manager.Profiles.Count == 1 && manager.Profiles[0].Id == good && manager.Profiles[0].NativeData[0] == 200,
-                    "fresh manager's completed menu migration publishes the existing character, not an empty owner alias");
-                Require(manager.Error != null && manager.Error.Contains(bad.ToString("N")), "menu migration retains the specific corrupt-character feedback");
+                Wait(manager, () => manager.Ready);
+                Require(!File.Exists(OwnerFile(game, "unmapped-file")) &&
+                    !File.Exists(OwnerFile(game, "untouched-target")) && manager.Profiles.Single().Id == good &&
+                    manager.Profiles[0].NativeData[0] == 200 && manager.LoadError.Contains(bad.ToString("N")),
+                    "unmapped role moves do not create mappings; an actual roster read reports the corrupt member beside the healthy one");
+
+                manager.MigrateOwner(local, other);
+                var updated = manager.Find(good).Revise(new byte[] { 150 });
+                manager.Update(updated);
                 manager.SetOwner(local);
-                Require(manager.Ready && manager.OwnerId == owner && manager.Profiles.Single().Id == good && manager.Profiles[0].NativeData[0] == 200 && manager.Error != null,
-                    "old and new aliases expose the same actual owner resources and load errors");
-            }
-            using (var archive = new PausedLoadArchive(new FileCompanionArchive(game)))
-            using (var manager = new CompanionProfileManager(archive))
-            {
-                manager.SetOwner(local); Wait(manager, () => manager.Ready);
-                archive.PauseNextLoad = true; manager.MigrateOwner(local, cloud);
-                Require(archive.Loaded.Wait(5000), "migration obtained an actual older disk snapshot");
-                var updated = manager.Find(good).Revise(new byte[] { 150 }); manager.Update(updated);
-                archive.Continue.Set(); WaitMigration(manager, cloud); manager.SetOwner(cloud);
-                Require(manager.Find(good).Revision == updated.Revision && manager.Find(good).NativeData[0] == 150,
-                    "late migration completion cannot replace a newer in-memory resource revision");
-                Wait(manager, () => manager.IsSaved(good));
-                Require(manager.Error != null && manager.Error.Contains(bad.ToString("N")), "saving a healthy migrated profile cannot erase its owner's corrupt-profile feedback");
+                Wait(manager, () => manager.IsSaved(good) && manager.Error.Contains("未覆盖人物关联"));
+                Require(archiveGate.Loads == 1 && manager.Find(good).NativeData[0] == 150 &&
+                    manager.LoadError.Contains(bad.ToString("N")) && File.ReadAllBytes(OwnerFile(game, other)).SequenceEqual(otherOwner.ToByteArray()),
+                    "alias conflicts preserve the other mapping; alias completion cannot rescan or overwrite the current resource revision");
             }
             Require(File.ReadAllBytes(corrupt).SequenceEqual(new byte[] { 255, 255 }), "migration and healthy saves preserve the corrupt source bytes");
         }
@@ -561,33 +597,54 @@ namespace JueMingR.ArchitectureTests
                 archive.Save(new CompanionProfile(healthy,owner,"可用",1,1,new CompanionBehavior(),new byte[]{1}));
                 archive.Save(new CompanionProfile(blocked,owner,"暂时占用",1,1,new CompanionBehavior(),new byte[]{2}));
             }
-            string ownerFile=Directory.GetFiles(Path.Combine(archiveRoot,"owners"),"*.bin").Single();
-            string memberFile=Path.Combine(archiveRoot,"characters",owner.ToString("N"),blocked.ToString("N")+".bin");
+            string defaultFile=Path.Combine(archiveRoot,"shared-owner.bin"), memberFile=ProfileFile(game,owner,blocked);
             byte[] memberBytes=File.ReadAllBytes(memberFile);
+            File.WriteAllBytes(memberFile,new byte[]{255});
             using(var manager=new CompanionProfileManager(new FileCompanionArchive(game)))
             {
-                using(var locked=new FileStream(ownerFile+".lock",FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+                using(var locked=new FileStream(defaultFile+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
                 {
-                    manager.SetOwner(key);Wait(manager,()=>manager.LoadError!=null);
-                    Require(!manager.Ready && !manager.Loading && manager.Profiles.Count==0,"unreadable owner is distinguishable from a loaded empty roster");
+                    manager.SetOwner(key);Wait(manager,()=>manager.Ready);
+                    Require(!manager.Loading && !manager.CanCreate && manager.OwnerId==Guid.Empty && !File.Exists(defaultFile) &&
+                        manager.Profiles.Single().Id==healthy && manager.LoadError.Contains(blocked.ToString("N")),
+                        "busy default identity and bad content are distinct from empty success, and neither hides the healthy member");
                 }
-                File.WriteAllBytes(memberFile,new byte[]{255});
-                manager.RetryLoad();Wait(manager,()=>manager.Ready && !manager.Loading);
-                Require(manager.OwnerId==owner && manager.Profiles.Single().Id==healthy && manager.LoadError.Contains(blocked.ToString("N")),
-                    "same owner retry restores the healthy member and isolates corrupt contents");
                 var newer=manager.Find(healthy).Revise(new byte[]{9});manager.Update(newer);Wait(manager,()=>manager.IsSaved(healthy));
-                // A failed semantic read had acquired the document lease.
+                // A failed semantic read had acquired the exact document lease.
                 // Repairing its source must become visible to explicit retry.
                 File.WriteAllBytes(memberFile,memberBytes);
                 using(var locked=new FileStream(memberFile+".lock",FileMode.Open,FileAccess.ReadWrite,FileShare.None))
                 {
                     manager.RetryLoad();Wait(manager,()=>!manager.Loading);
-                    Require(manager.LoadError!=null && manager.Profiles.Single().Id==healthy,"still-busy member keeps exact error and healthy roster");
+                    Require(manager.OwnerId!=Guid.Empty && manager.OwnerId!=owner && !manager.CanCreate && manager.LoadError.Contains(blocked.ToString("N")) &&
+                        manager.Profiles.Single().Id==healthy,"sharing failure after default first commit keeps the exact error and healthy roster");
                 }
-                manager.RetryLoad();Wait(manager,()=>!manager.Loading && manager.LoadError==null);
+                // The previous partial read exposes RetryLoad. Replace its
+                // leased healthy primary with a valid same-ID, same-length,
+                // same-revision body so existence or metadata is no proof.
+                string primary=ProfileFile(game,owner,healthy), outside=primary+".outside-retry";
+                byte[] original=File.ReadAllBytes(primary), changed=(byte[])original.Clone();
+                int digest=changed.Length-32;
+                Require(changed[digest-1]==9,"one-byte fixture body ends immediately before its digest");
+                changed[digest-1]=10;
+                using(var sha=System.Security.Cryptography.SHA256.Create())
+                    Buffer.BlockCopy(sha.ComputeHash(changed,0,digest),0,changed,digest,32);
+                File.WriteAllBytes(outside,changed); File.Replace(outside,primary,null);
+                manager.RetryLoad();Wait(manager,()=>!manager.Loading);
+                Require(!manager.CanCreate && manager.LoadError?.Contains(healthy.ToString("N"))==true &&
+                    manager.Profiles.Single().Id==blocked && manager.Find(healthy)==null && !manager.TryReserve(healthy,out _),
+                    "retry quarantines the changed primary instead of publishing the stale cached body, without hiding the repaired member");
+                using(var other=new FileCompanionArchive(game))
+                {
+                    var competing=other.LoadShared();
+                    Require(competing.UnavailableProfileIds.Contains(healthy) && !competing.Profiles.Any(profile=>profile.Id==healthy) &&
+                        File.ReadAllBytes(primary).SequenceEqual(changed), "quarantine retains the live document lease and does not alter the outside replacement");
+                }
+                File.WriteAllBytes(outside,original); File.Replace(outside,primary,null);
+                manager.RetryLoad();Wait(manager,()=>manager.CanCreate);
                 Require(manager.Profiles.Count==2 && manager.Find(blocked).NativeData[0]==2 &&
-                    manager.Find(healthy).Revision==newer.Revision && manager.Find(healthy).NativeData[0]==9,
-                    "same owner retry restores the complete roster while preserving the healthy newer save");
+                    ReferenceEquals(manager.Find(healthy),newer) && manager.Find(healthy).NativeData[0]==9,
+                    "restoring the actual accepted primary permits an explicit retry without adopting the replacement as a new baseline");
             }
         }
         private static void RetireOwner(string root)
@@ -599,30 +656,328 @@ namespace JueMingR.ArchitectureTests
                 Guid owner=manager.OwnerId,id=Guid.NewGuid();
                 manager.Add(new CompanionProfile(id,owner,"在途创建",1,1,new CompanionBehavior(),new byte[]{3}));
                 Require(gated.Entered.Wait(5000),"worker obtained first creation before the player leaves");
-                manager.SetOwner(null);
-                Require(!manager.Ready && manager.Profiles.Count==0 && manager.Find(id)==null,"leaving removes even a previously accepted draft from visible ownership");
-                manager.SetOwner("second");gated.Allow.Set();Wait(manager,()=>manager.Ready);
-                Require(manager.OwnerId!=owner && manager.Profiles.Count==0 && manager.Find(id)==null && manager.IsSaved(id),
-                    "first owner's committed creation never publishes into the second owner's roster");
-                manager.SetOwner("first");
-                Require(manager.Profiles.Single().Id==id,"returning owner gets the committed creation");
-                Require(manager.TryReserve(id,out long generation),"returning owner reserves its committed profile");
-                manager.SetOwner(null);
-                var captured=manager.FindActivated(id,generation).Revise(new byte[]{4});
-                manager.Update(captured,generation);Wait(manager,()=>manager.IsSaved(id));
+                manager.SetPublicationAllowed(false);
+                Require(!manager.Ready && manager.Profiles.Count==0 && manager.Find(id)==null,"leaving revokes publication even for a previously accepted creation");
+                manager.SetOwner("second");
+                Require(!manager.TryReserve(id,out _),"a different player cannot take a first creation before its save");
+                gated.Allow.Set();Wait(manager,()=>manager.IsSaved(id));
+                Require(manager.OwnerId==owner && manager.Profiles.Single().Id==id && manager.Find(id).OwnerId==owner && gated.Loads==1,
+                    "only the actual committed creation publishes in the shared roster, without reopening it for the second player");
+                Require(manager.TryReserve(id,out long generation),"the shared roster admits a saved profile");
+                manager.SetPublicationAllowed(false);
+                var before=manager.FindActivated(id,generation);
+                var captured=before.Revise(new byte[]{4});
+                manager.Update(captured,generation);
+                Require(!manager.IsSaved(id) && !manager.TryRenewActivation(before,generation,out _),"renewal rejects a stale body snapshot");
+                Require(manager.TryRenewActivation(captured,generation,out long renewed) && renewed!=generation,
+                    "same-body renewal uses its exact pending capture without requiring a published player or opening a fresh body");
                 manager.Release(id,generation);
-                Require(manager.Find(id)==null && manager.FindActivated(id,generation)==null,"retired activation can settle accepted bytes and releases narrow ownership");
+                Require(!manager.OwnsActivation(id,generation) && manager.OwnsActivation(id,renewed),"the old generation cannot release its continuation");
                 manager.SetOwner("first");
-                Require(manager.Find(id).NativeData[0]==4,"next same-owner entry sees the latest departed body bytes");
+                Require(!manager.TryReserve(id,out _),"the next player cannot reserve before the old body has retired");
+                Wait(manager,()=>manager.IsSaved(id));
+                manager.Release(id,renewed);
+                Require(manager.CanManage(owner,id) && manager.FindActivated(id,renewed)==null && manager.Find(id).NativeData[0]==4 && gated.Loads==1,
+                    "the original activation settled its latest bytes and released only its identity to the shared roster");
             }
         }
-        private static void WaitMigration(CompanionProfileManager manager, string key)
+        private static void SharedRoster(string root)
         {
-            // Migration intentionally has no gameplay readiness until SetOwner.
-            // Observe its existing completion marker only to control this menu
-            // ordering; all identity/resource/error assertions use public state.
-            var field = typeof(CompanionProfileManager).GetField("owners", BindingFlags.Instance | BindingFlags.NonPublic);
-            Wait(manager, () => ((Dictionary<string, Guid>)field.GetValue(manager)).ContainsKey(key));
+            const string local = "legacy-local-a", alias = "legacy-cloud-a", second = "legacy-local-b", name = "重名旅伴";
+            string game = Path.Combine(root, "shared-roster");
+            Guid a, b, creationOwner, one = Guid.NewGuid(), two = Guid.NewGuid(), created = Guid.NewGuid();
+            using (var files = new FileCompanionArchive(game))
+            {
+                a = files.LoadOwner(local).OwnerId;
+                b = files.LoadOwner(second).OwnerId;
+                files.LinkOwner(alias, a);
+                files.Save(Fixture(one, a, name, 11));
+                files.Save(Fixture(two, b, name, 22));
+            }
+            string firstPath = ProfileFile(game, a, one), secondPath = ProfileFile(game, b, two);
+            byte[] original = File.ReadAllBytes(firstPath), other = File.ReadAllBytes(secondPath);
+            var gate = new GatedArchive(new FileCompanionArchive(game));
+            gate.Allow.Set();
+            using (var manager = new CompanionProfileManager(gate))
+            {
+                manager.SetOwner(local); Wait(manager, () => manager.CanCreate);
+                creationOwner = manager.OwnerId;
+                Require(creationOwner != a && creationOwner != b && manager.Profiles.Count == 2 && manager.FindName(name) == null &&
+                    manager.NameInUse(name) && manager.CanManage(a, one) && manager.CanManage(b, two) && !manager.CanManage(b, one),
+                    "two real legacy archives share one roster, an alias is not a copy, and a name cannot authorize either target");
+                Require(File.ReadAllBytes(firstPath).SequenceEqual(original) && File.ReadAllBytes(secondPath).SequenceEqual(other),
+                    "initial publication leaves both legacy bodies untouched");
+                RequireThrows<InvalidOperationException>(() => manager.Add(Fixture(Guid.NewGuid(), creationOwner, name, 33)),
+                    "ambiguous names still prevent a first commit with that name");
+                Require(manager.TryReserve(one, out long activation), "the first player can reserve one exact legacy profile");
+                var captured = manager.FindActivated(one, activation).Revise(new byte[] { 31, 32, 33 },
+                    new CompanionBehavior { GrowthEnabled = false }, craftResultUnconfirmed: true);
+                manager.SetPublicationAllowed(false);
+                manager.Update(captured, activation);
+                manager.SetOwner(second);
+                Require(ReferenceEquals(manager.Find(one), captured) && !manager.TryReserve(one, out _) && manager.Find(two).NativeData[0] == 22,
+                    "another player sees the same resource snapshot but cannot join before the original lease closes");
+                Wait(manager, () => manager.IsSaved(one));
+                manager.Release(one, activation);
+                manager.Add(Fixture(created, creationOwner, "新旅伴", 44));
+                Wait(manager, () => manager.IsSaved(created));
+                for (int n = 0; n < 16; n++)
+                {
+                    manager.SetPublicationAllowed(false); manager.SetOwner(n % 2 == 0 ? local : alias);
+                    manager.RetryLoad();
+                }
+            }
+            Require(gate.Loads == 1 && gate.Writes == 2, "switching or polling a healthy roster does not schedule disk discovery or duplicate captures");
+            using (var reopened = new FileCompanionArchive(game))
+            {
+                var saved = reopened.LoadShared();
+                var first = saved.Profiles.Single(profile => profile.Id == one);
+                Require(saved.Error == null && saved.OwnerId == creationOwner && saved.Profiles.Count == 3 && first.OwnerId == a && first.Revision == 2 &&
+                    first.NativeData.SequenceEqual(new byte[] { 31, 32, 33 }) && first.CraftResultUnconfirmed && !first.Behavior.GrowthEnabled &&
+                    saved.Profiles.Single(profile => profile.Id == created).OwnerId == creationOwner,
+                    "restart returns one latest legacy body with its evidence and the single new installation-scoped archive");
+            }
+            Require(File.ReadAllBytes(firstPath + ".bak").SequenceEqual(original) && File.ReadAllBytes(secondPath).SequenceEqual(other) &&
+                File.ReadAllBytes(OwnerFile(game, local)).SequenceEqual(a.ToByteArray()) && File.ReadAllBytes(OwnerFile(game, alias)).SequenceEqual(a.ToByteArray()) &&
+                File.ReadAllBytes(OwnerFile(game, second)).SequenceEqual(b.ToByteArray()),
+                "only the changed file rotates its backup and no legacy owner association is remapped");
+        }
+
+        private static void CreationLease(string root)
+        {
+            string game = Path.Combine(root, "shared-creation-lease");
+            var gate = new GatedArchive(new FileCompanionArchive(game));
+            Guid owner, id = Guid.NewGuid();
+            using (var second = new CompanionProfileManager(new FileCompanionArchive(game)))
+            {
+                using (var first = new CompanionProfileManager(gate))
+                {
+                    first.SetPublicationAllowed(true); Wait(first, () => first.CanCreate);
+                    owner = first.OwnerId;
+                    first.Add(Fixture(id, owner, "并发取名", 61));
+                    try
+                    {
+                        Require(gate.Entered.Wait(5000), "first worker pauses before its actual Create");
+                        // A separate archive instance uses the same real .lock
+                        // file, not a process dictionary or a mocked Busy result.
+                        second.SetPublicationAllowed(true); Wait(second, () => second.Ready);
+                        Require(!second.CanCreate && second.LoadError != null && second.Profiles.Count == 0,
+                            "while the first name is reserved but not committed, a second writer does not acquire stale creation authority");
+                        RequireThrows<InvalidOperationException>(() => second.Add(Fixture(Guid.NewGuid(), owner, "并发取名", 62)),
+                            "the second worker cannot admit a duplicate draft from its empty snapshot");
+                    }
+                    finally { gate.Allow.Set(); }
+                    Wait(first, () => first.IsSaved(id));
+                }
+                second.SetPublicationAllowed(false); second.SetPublicationAllowed(true);
+                Require(!second.CanCreate, "releasing the first writer does not silently authorize stale publication");
+                second.RetryLoad(); Wait(second, () => second.CanCreate);
+                Require(second.OwnerId == owner && second.Profiles.Single().Id == id && second.Find(id).NativeData[0] == 61,
+                    "explicit fresh read under the lease learns the sole first commit and the same persistent default ID");
+                RequireThrows<InvalidOperationException>(() => second.Add(Fixture(Guid.NewGuid(), owner, "并发取名", 62)),
+                    "the full newly read roster still rejects the now-committed duplicate");
+            }
+        }
+
+        private static void DefaultOwnerRecovery(string root)
+        {
+            string game = Path.Combine(root, "shared-owner-recovery"), document = Path.Combine(ArchiveRoot(game), "shared-owner.bin");
+            Guid owner, healthy = Guid.NewGuid();
+            using (var files = new FileCompanionArchive(game))
+            {
+                owner = files.LoadOwner("recovery-local-file").OwnerId;
+                files.Save(Fixture(healthy, owner, "原有队友", 40));
+            }
+            byte[] interrupted = Guid.NewGuid().ToByteArray();
+            File.WriteAllBytes(document + ".tmp", interrupted);
+            using (var manager = new CompanionProfileManager(new FileCompanionArchive(game)))
+            {
+                manager.SetPublicationAllowed(true); Wait(manager, () => manager.Ready);
+                Require(!manager.CanCreate && manager.LoadError.Contains("missing-document-with-recovery-material") &&
+                    manager.CanManage(owner, healthy) && !File.Exists(document) && File.ReadAllBytes(document + ".tmp").SequenceEqual(interrupted),
+                    "an interrupted default first commit preserves the candidate and only blocks new creation");
+                File.Move(document + ".tmp", document + ".preserved-fixture");
+                manager.RetryLoad(); Wait(manager, () => manager.CanCreate);
+                Require(manager.OwnerId != owner && File.ReadAllBytes(document).SequenceEqual(manager.OwnerId.ToByteArray()) && manager.CanManage(owner, healthy),
+                    "only explicit retry after removing the interrupted material confirms a default without changing the legacy profile's owner");
+            }
+        }
+
+        private static void CollisionIsolation(string root)
+        {
+            string game = Path.Combine(root, "shared-collision");
+            Guid a, b, duplicate = Guid.NewGuid(), healthy = Guid.NewGuid(), wrongContents = Guid.NewGuid();
+            using (var files = new FileCompanionArchive(game))
+            {
+                a = files.LoadOwner("collision-local-a").OwnerId;
+                b = files.LoadOwner("collision-local-b").OwnerId;
+                files.Save(Fixture(duplicate, a, "档案甲", 71));
+                files.Save(Fixture(duplicate, b, "档案乙", 72));
+                files.Save(Fixture(healthy, a, "正常档案", 73));
+            }
+            string one = ProfileFile(game, a, duplicate), two = ProfileFile(game, b, duplicate), mismatch = ProfileFile(game, a, wrongContents);
+            byte[] originalA = File.ReadAllBytes(one), originalB = File.ReadAllBytes(two);
+            File.Copy(ProfileFile(game, a, healthy), mismatch); // Valid digest, wrong ProfileId for this path.
+            var copied = File.ReadAllBytes(mismatch);
+            using (var manager = new CompanionProfileManager(new FileCompanionArchive(game)))
+            {
+                manager.SetPublicationAllowed(true); Wait(manager, () => manager.Ready);
+                Require(!manager.CanCreate && manager.LoadError.Contains(duplicate.ToString("N")) && manager.LoadError.Contains(wrongContents.ToString("N")) &&
+                    manager.Profiles.Single().Id == healthy && manager.Find(duplicate) == null && manager.Deletions.Count == 0 &&
+                    !manager.TryReserve(duplicate, out _) && !manager.RequestDeletion(a, duplicate) && !manager.RequestDeletion(b, duplicate),
+                    "both physical claims and the misfiled payload are quarantined before the healthy member is published");
+                manager.Update(manager.Find(healthy).Revise(new byte[] { 74 }));
+                Wait(manager, () => manager.IsSaved(healthy));
+            }
+            Require(File.ReadAllBytes(one).SequenceEqual(originalA) && File.ReadAllBytes(two).SequenceEqual(originalB) && File.ReadAllBytes(mismatch).SequenceEqual(copied),
+                "neither conflict nor invalid identity was migrated, deleted, or overwritten");
+        }
+
+        private static void ReparseIsolation(string root)
+        {
+            string outside = Path.Combine(root, "archive-junction-target"), linkedGame = Path.Combine(root, "linked-game-parent");
+            Directory.CreateDirectory(outside);
+            Junction(linkedGame, outside);
+            try
+            {
+                using (var archive = new FileCompanionArchive(Path.Combine(linkedGame, "game")))
+                    RequireThrows<IOException>(() => archive.LoadShared(), "a junction above the game directory is not traversed");
+                Require(Directory.GetFileSystemEntries(outside).Length == 0, "the rejected ancestor did not create a data root or stable lock in its target");
+            }
+            finally { Directory.Delete(linkedGame); }
+
+            string game = Path.Combine(root, "reparse-members");
+            Guid diverted, regular, externalId = Guid.NewGuid(), auxiliary = Guid.NewGuid(), healthy = Guid.NewGuid();
+            using (var archive = new FileCompanionArchive(game))
+            {
+                diverted = archive.LoadOwner("redirected-owner").OwnerId;
+                regular = archive.LoadOwner("regular-owner").OwnerId;
+                archive.Save(Fixture(externalId, diverted, "外部队友", 81));
+                archive.Save(Fixture(auxiliary, regular, "链接副件", 82));
+                archive.Save(Fixture(healthy, regular, "普通队友", 83));
+            }
+            string externalMember = ProfileFile(game, diverted, externalId), ownerJunction = Path.GetDirectoryName(externalMember);
+            string target = Path.Combine(outside, "other-owner"), sidecar = ProfileFile(game, regular, auxiliary) + ".bak";
+            Directory.Move(ownerJunction, target);
+            File.Delete(Path.Combine(target, Path.GetFileName(externalMember) + ".lock"));
+            Junction(ownerJunction, target);
+            try
+            {
+                Junction(sidecar, outside);
+                try
+                {
+                    using (var manager = new CompanionProfileManager(new FileCompanionArchive(game)))
+                    {
+                        manager.SetPublicationAllowed(true); Wait(manager, () => manager.Ready);
+                        Require(manager.Profiles.Single().Id == healthy && manager.LoadError.Contains(diverted.ToString("N")) &&
+                            manager.LoadError.Contains(auxiliary.ToString("N")) && !manager.RequestDeletion(regular, auxiliary),
+                            "a valid-looking redirected owner and a reparse recovery path are rejected without hiding the regular body");
+                    }
+                    Require(Directory.GetFileSystemEntries(target).Length == 1 && Directory.GetFileSystemEntries(outside).Length == 1,
+                        "neither junction target received a write, lock, or recovery file");
+                }
+                finally { Directory.Delete(sidecar); }
+            }
+            finally { Directory.Delete(ownerJunction); }
+        }
+
+        private static void Junction(string path, string target)
+        {
+            Require((path + target).IndexOfAny(new[] { '%', '"' }) < 0, "fixture paths must be safe literal cmd arguments");
+            var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /v:off /c mklink /J \"" + path + "\" \"" + target + "\"")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            using (var process = Process.Start(info))
+            {
+                process.WaitForExit();
+                Require(process.ExitCode == 0 && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0, "create an actual isolated NTFS junction");
+            }
+        }
+
+        private static void BackupIdentityProtection(string root)
+        {
+            string game = Path.Combine(root, "backup-identity");
+            Guid owner, id = Guid.NewGuid(), healthy = Guid.NewGuid();
+            using (var seed = new FileCompanionArchive(game))
+            {
+                owner = seed.LoadOwner("backup-key").OwnerId;
+                seed.Save(Fixture(id, owner, "待保存", 51));
+                seed.Save(Fixture(healthy, owner, "可保存", 52));
+            }
+            string path = ProfileFile(game, owner, id), backup = path + ".bak";
+            byte[] original = File.ReadAllBytes(path), foreign = File.ReadAllBytes(ProfileFile(game, owner, healthy));
+            File.WriteAllBytes(backup, foreign); // A real supported format and digest, but the wrong profile.
+            using (var manager = new CompanionProfileManager(new FileCompanionArchive(game)))
+            {
+                manager.SetPublicationAllowed(true); Wait(manager, () => manager.Ready);
+                manager.Update(manager.Find(id).Revise(new byte[] { 53 }));
+                Wait(manager, () => manager.SaveFailed(id));
+                Require(File.ReadAllBytes(path).SequenceEqual(original) && File.ReadAllBytes(backup).SequenceEqual(foreign) && !File.Exists(path + ".tmp"),
+                    "first write must verify the existing backup's physical identity before rotating it");
+                manager.Update(manager.Find(healthy).Revise(new byte[] { 54 }));
+                Wait(manager, () => manager.IsSaved(healthy));
+                File.WriteAllBytes(backup, original);
+                manager.RetrySave(id); Wait(manager, () => manager.IsSaved(id));
+                byte[] confirmed = File.ReadAllBytes(path);
+                Require(!confirmed.SequenceEqual(original) && File.ReadAllBytes(backup).SequenceEqual(original),
+                    "repair permits the same in-memory capture to commit against the unchanged primary baseline");
+                File.WriteAllBytes(backup, foreign);
+                manager.Update(manager.Find(id).Revise(new byte[] { 55 }));
+                Wait(manager, () => manager.SaveFailed(id));
+                Require(manager.SaveError(id).Contains("external-backup-change") && File.ReadAllBytes(path).SequenceEqual(confirmed) && File.ReadAllBytes(backup).SequenceEqual(foreign),
+                    "subsequent saves check the previously confirmed backup identity without accepting replacement recovery material");
+            }
+        }
+
+#if DEBUG
+        private static void RetryBeforeCommit(string root)
+        {
+            string game = Path.Combine(root, "retry-precommit");
+            Guid owner, id = Guid.NewGuid();
+            using (var seed = new FileCompanionArchive(game))
+            {
+                owner = seed.LoadOwner("retry-precommit-key").OwnerId;
+                seed.Save(Fixture(id, owner, "重试原档", 91));
+            }
+            string path = ProfileFile(game, owner, id);
+            byte[] previous = File.ReadAllBytes(path);
+            var archive = new FileCompanionArchive(game);
+            using (var manager = new CompanionProfileManager(archive))
+            {
+                manager.SetPublicationAllowed(true); Wait(manager, () => manager.Ready);
+                const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
+                var documents = (System.Collections.IDictionary)typeof(FileCompanionArchive).GetField("documents", fields).GetValue(archive);
+                var document = documents[path];
+                var storage = document.GetType().GetField("Storage", fields).GetValue(document);
+                var fault = storage.GetType().GetProperty("DebugCandidateWriteFailure", fields);
+                fault.SetValue(storage, true, null);
+                manager.Update(manager.Find(id).Revise(new byte[] { 92 }));
+                Wait(manager, () => manager.SaveFailed(id));
+                Require(File.ReadAllBytes(path).SequenceEqual(previous) && !File.Exists(path + ".tmp") && !File.Exists(path + ".bak"),
+                    "a real failure while writing this worker's candidate leaves the original and safely retires only its temporary");
+                using (var second = new FileCompanionArchive(game))
+                    Require(second.LoadShared().Profiles.Count == 0, "the original lease remains held even across a known precommit failure");
+                fault.SetValue(storage, false, null);
+                manager.RetrySave(id); Wait(manager, () => manager.IsSaved(id));
+                Require(!manager.SaveFailed(id) && File.ReadAllBytes(path + ".bak").SequenceEqual(previous),
+                    "an explicit retry against the same accepted baseline can commit once without reopening the document");
+            }
+        }
+#endif
+
+        private static CompanionProfile Fixture(Guid id, Guid owner, string name, byte marker) =>
+            new CompanionProfile(id, owner, name, 1, 1, new CompanionBehavior(), new[] { marker });
+        private static string ArchiveRoot(string game) => Path.Combine(game, "JueMingRData", "companions");
+        private static string ProfileFile(string game, Guid owner, Guid id) => Path.Combine(ArchiveRoot(game), "characters", owner.ToString("N"), id.ToString("N") + ".bin");
+        private static string OwnerFile(string game, string key)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return Path.Combine(ArchiveRoot(game), "owners", BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(key))).Replace("-", "").ToLowerInvariant() + ".bin");
+        }
+        private static void RequireThrows<T>(Action action, string message) where T : Exception
+        {
+            try { action(); }
+            catch (T) { return; }
+            throw new InvalidOperationException(message);
         }
         private static void Wait(CompanionProfileManager manager, Func<bool> ready)
         {
@@ -635,45 +990,29 @@ namespace JueMingR.ArchitectureTests
         {
             private readonly ICompanionArchive inner; private bool failed;
             internal FailOnceArchive(ICompanionArchive inner) { this.inner = inner; }
-            public CompanionOwnerArchive LoadOwner(string key) { return inner.LoadOwner(key); }
-            public void LinkOwner(string key, Guid owner) { inner.LinkOwner(key, owner); }
-            public void DeleteFiles(CompanionDeletion deletion, long revision) { inner.DeleteFiles(deletion, revision); }
-            public void FinishDeletion(CompanionDeletion deletion) { inner.FinishDeletion(deletion); }
-            public void Save(CompanionProfile profile) { if (!failed) { failed = true; throw new IOException("isolated first save failure"); } inner.Save(profile); }
-            public void Dispose() { inner.Dispose(); }
+            public CompanionOwnerArchive LoadShared() => inner.LoadShared();
+            public void LinkExistingOwner(string oldKey, string newKey) => inner.LinkExistingOwner(oldKey, newKey);
+            public void DeleteFiles(CompanionDeletion deletion, long revision) => inner.DeleteFiles(deletion, revision);
+            public void FinishDeletion(CompanionDeletion deletion) => inner.FinishDeletion(deletion);
+            public void Create(CompanionProfile profile) { if (!failed) { failed = true; throw new IOException("isolated first save failure"); } inner.Create(profile); }
+            public void SaveExisting(CompanionProfile profile) => inner.SaveExisting(profile);
+            public void Dispose() => inner.Dispose();
         }
         private sealed class GatedArchive : ICompanionArchive
         {
             private readonly ICompanionArchive inner;
             internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim(), Allow = new ManualResetEventSlim();
-            internal int Writes;
+            internal int Writes, Loads;
             internal GatedArchive(ICompanionArchive inner) { this.inner = inner; }
-            public CompanionOwnerArchive LoadOwner(string key) { return inner.LoadOwner(key); }
-            public void LinkOwner(string key, Guid owner) { inner.LinkOwner(key, owner); }
-            public void DeleteFiles(CompanionDeletion deletion, long revision) { inner.DeleteFiles(deletion, revision); }
-            public void FinishDeletion(CompanionDeletion deletion) { inner.FinishDeletion(deletion); }
-            public void Save(CompanionProfile profile)
-            { if (Interlocked.Increment(ref Writes) == 1) { Entered.Set(); if (!Allow.Wait(5000)) throw new IOException("isolated write gate timed out"); } inner.Save(profile); }
+            public CompanionOwnerArchive LoadShared() { Interlocked.Increment(ref Loads); return inner.LoadShared(); }
+            public void LinkExistingOwner(string oldKey, string newKey) => inner.LinkExistingOwner(oldKey, newKey);
+            public void DeleteFiles(CompanionDeletion deletion, long revision) => inner.DeleteFiles(deletion, revision);
+            public void FinishDeletion(CompanionDeletion deletion) => inner.FinishDeletion(deletion);
+            public void Create(CompanionProfile profile) { BeforeWrite(); inner.Create(profile); }
+            public void SaveExisting(CompanionProfile profile) { BeforeWrite(); inner.SaveExisting(profile); }
+            private void BeforeWrite()
+            { if (Interlocked.Increment(ref Writes) == 1) { Entered.Set(); if (!Allow.Wait(5000)) throw new IOException("isolated write gate timed out"); } }
             public void Dispose() { Allow.Set(); inner.Dispose(); Entered.Dispose(); Allow.Dispose(); }
-        }
-        private sealed class PausedLoadArchive : ICompanionArchive
-        {
-            private readonly ICompanionArchive inner;
-            internal readonly ManualResetEventSlim Loaded = new ManualResetEventSlim(), Continue = new ManualResetEventSlim();
-            internal bool PauseNextLoad;
-            private bool disposed;
-            internal PausedLoadArchive(ICompanionArchive inner) { this.inner = inner; }
-            public CompanionOwnerArchive LoadOwner(string key)
-            {
-                var snapshot = inner.LoadOwner(key);
-                if (PauseNextLoad) { PauseNextLoad = false; Loaded.Set(); if (!Continue.Wait(5000)) throw new IOException("isolated migration load gate timed out"); }
-                return snapshot;
-            }
-            public void LinkOwner(string key, Guid owner) { inner.LinkOwner(key, owner); }
-            public void DeleteFiles(CompanionDeletion deletion, long revision) { inner.DeleteFiles(deletion, revision); }
-            public void FinishDeletion(CompanionDeletion deletion) { inner.FinishDeletion(deletion); }
-            public void Save(CompanionProfile profile) { inner.Save(profile); }
-            public void Dispose() { if (disposed) return; disposed = true; Continue.Set(); inner.Dispose(); Loaded.Dispose(); Continue.Dispose(); }
         }
     }
 }

@@ -48,8 +48,11 @@ namespace NativeWorldTextProbe
         }
 
         internal static void Run(object context) => Run(context, false);
+        internal static void Run(object context, bool siteOnly) => RunCore(context, siteOnly, false, false);
+        internal static void RunOrdinary(object context) => RunCore(context, false, true, false);
+        internal static void RunEchoes(object context) => RunCore(context, false, false, true);
 
-        internal static void Run(object context, bool siteOnly)
+        private static void RunCore(object context, bool siteOnly, bool ordinary, bool echoes)
         {
             NativeFishingChecks.InitializeNativeEnvironment();
             Terraria.UI.ItemSorting.SetupWhiteLists();
@@ -103,7 +106,7 @@ namespace NativeWorldTextProbe
                         if (y >= 44 && y < 60) tile.liquid = 255;
                         if (y == 60) NativeToolsChecks.Tile(x, y, TileID.Stone);
                     }
-                var a = Create(host, context, "钓鱼原生甲", new FishingOptions(equipment: true, storeMode: 1, filterMode: 2));
+                var a = Create(host, context, "钓鱼原生甲", new FishingOptions(equipment: true, storeMode: echoes ? 0 : 1, filterMode: 2));
                 var b = Create(host, context, "钓鱼原生乙", new FishingOptions());
                 var first = (Player)Call(host, "GetBody", a.Id);
                 var second = (Player)Call(host, "GetBody", b.Id);
@@ -145,6 +148,11 @@ namespace NativeWorldTextProbe
                 var chest = MakeChest();
                 for (int i = 0; i < 8; i++) Step(context, input, first, second);
                 MeasureStableLines(context, input, first, second, active: false);
+                if (echoes)
+                {
+                    VerifyFishingEchoes(context, host, input, first, second, a);
+                    return;
+                }
                 Require((bool)Call(host, "SetFishing", a.OwnerId, a.Id, true) &&
                     (bool)Call(host, "SetFishing", b.OwnerId, b.Id, true), "two public fishing commands admitted");
                 Projectile firstBobber = null, secondBobber = null;
@@ -206,6 +214,12 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < 240 && WetBobber(first) == null; i++) Step(context, input, first, second);
                 var replacement = WetBobber(first);
                 Require(replacement != null && (int)replacement.key != oldKey, "one native replacement cast reaches the retained pond");
+                if (ordinary)
+                {
+                    VerifyWaterAndStop(context, host, input, human, first, second, a, replacement, earring, oldWear);
+                    NativeCompanionFishingOpeningChecks.Run(context, host, input, first, second, a, b);
+                    return;
+                }
 
                 Main.anglerQuestFinished = true;
                 Main.anglerWhoFinishedToday.Clear();
@@ -251,6 +265,215 @@ namespace NativeWorldTextProbe
                 Main.anglerWhoFinishedToday.Clear();
                 Main.anglerWhoFinishedToday.AddRange(questNames);
                 audit.UnpatchAll(audit.Id);
+            }
+        }
+
+        private static void VerifyWaterAndStop(object context, object host, object input, Player human, Player first,
+            Player second, CompanionProfile profile, Projectile bobber, Item earring, Item originalWear)
+        {
+            var actor = Call(host, "Owned", first);
+            var activity = Get(actor, "Fishing");
+            var line = Get(actor, "FishingLine");
+            var memory = Get(host, "SharedWorldMemory");
+            int key = (int)bobber.key;
+            bool Live() => bobber.active && (int)bobber.key == key;
+            void StepFrame() => Step(context, input, first, second);
+            var oldPond = Get(activity, "Pond");
+            var proof = (Rectangle)Get(oldPond, "ProofBounds");
+            void NotifyLiquid(Point cell)
+            {
+                using (var stream = new System.IO.MemoryStream())
+                using (var writer = new System.IO.BinaryWriter(stream))
+                using (var reader = new System.IO.BinaryReader(stream))
+                {
+                    writer.Write((cell.X << 16) | cell.Y);
+                    writer.Write((ushort)Main.tile[cell.X, cell.Y].liquid);
+                    stream.Position = 0;
+                    Call(memory, "MarkLiquidPages", reader, 1);
+                }
+            }
+            NotifyLiquid(new Point(proof.Left - 1, proof.Top));
+            for (int i = 0; i < 10; i++) StepFrame();
+            Require(Live() && first.HeldItem.fishingPole > 0, "adjacent terrain notification does not cut the wet native line");
+            var source = (Point)Get(oldPond, "Start");
+            Main.tile[source.X, source.Y].liquid = 240;
+            NotifyLiquid(source);
+            for (int i = 0; i < 30; i++) StepFrame();
+            Require(Live() && first.HeldItem.fishingPole > 0 && !ReferenceEquals(oldPond, Get(activity, "Pond")),
+                "local liquid change remeasures original pond and keeps exact wet float");
+
+            // Keep the owner on the same legal runway, away from the old float.
+            human.position.X -= 112f;
+            first.itemAnimation = first.itemTime = 12;
+            Require((bool)Call(host, "SetFishing", profile.OwnerId, profile.Id, false), "public stop admits a busy native hand");
+            bool waited = false, moved = false;
+            for (int i = 0; i < 160 && !moved; i++)
+            {
+                bool pending = (bool)Get(line, "Ending");
+                StepFrame();
+                if (pending) Require(!first.controlLeft && !first.controlRight, "ordinary follow withheld before line/gear settlement");
+                waited |= Live() && first.HeldItem.fishingPole > 0;
+                moved = (first.controlLeft || first.controlRight) && !Live();
+            }
+            Require(waited && moved && !Live() && ReferenceEquals(first.inventory[12], earring) &&
+                ReferenceEquals(first.armor[4], originalWear), "busy stop waits, native selection retires exact float and gear returns before ordinary follow");
+            human.position.X += 112f;
+            first.Bottom = human.Bottom;
+            first.velocity = Vector2.Zero;
+            Require((bool)Call(host, "SetFishing", profile.OwnerId, profile.Id, true), "restart ordinary cast on original bank");
+            Projectile draining = null;
+            for (int i = 0; i < 420 && draining == null; i++) { StepFrame(); draining = WetBobber(first); }
+            Require(draining != null, "restart reaches real liquid before testing consumed stop");
+            var chest = Main.chest[0];
+            int BassTotal() => first.inventory.Where(i => i.type == ItemID.Bass).Sum(i => i.stack) +
+                chest.item.Where(i => i.type == ItemID.Bass).Sum(i => i.stack);
+            int before = BassTotal();
+            int consumedKey = (int)draining.key;
+            DefineBite(draining, ItemID.Bass);
+            bool stoppedConsumed = false;
+            BeforeProjectileUpdates = () =>
+            {
+                if (stoppedConsumed || !(bool)Get(line, "PullReceived")) return;
+                Require(draining.active && (int)draining.key == consumedKey && draining.ai[0] >= 1 && BassTotal() == before,
+                    "actual original ItemCheck consumed the reel, before any original fish grant");
+                Require((bool)Call(host, "SetFishing", profile.OwnerId, profile.Id, false), "stop accepted during the already consumed reel");
+                stoppedConsumed = true;
+            };
+            try
+            {
+                for (int i = 0; i < 180 && (!stoppedConsumed || (bool)Get(line, "Ending")); i++) StepFrame();
+            }
+            finally { BeforeProjectileUpdates = null; }
+            Require(stoppedConsumed && !draining.active && BassTotal() == before + 1,
+                "already consumed reel settles the same complete key and actual product exactly once after stop");
+            Require((bool)Call(host, "SetFishing", profile.OwnerId, profile.Id, true), "restart after consumed reel retires");
+            draining = null;
+            for (int i = 0; i < 420 && draining == null; i++) { StepFrame(); draining = WetBobber(first); }
+            Require(draining != null, "restart reaches real liquid before draining the pond");
+            int drainingKey = (int)draining.key;
+            for (int x = 44; x < 74; x++)
+                for (int y = 44; y < 60; y++) Main.tile[x, y].liquid = 0;
+            Call(memory, "Mark", new Rectangle(44, 44, 30, 16), true);
+            for (int i = 0; i < 180 && draining.active && (int)draining.key == drainingKey; i++) StepFrame();
+            Require((!draining.active || (int)draining.key != drainingKey) && first.HeldItem.fishingPole == 0,
+                "actual drained original pond orders a legal native selection rather than replacing a live float");
+            Call(host, "SetFishing", profile.OwnerId, profile.Id, false);
+            for (int x = 44; x < 74; x++)
+                for (int y = 44; y < 60; y++) Main.tile[x, y].liquid = 255;
+            Call(memory, "Mark", new Rectangle(44, 44, 30, 16), true);
+            Console.WriteLine("PASS AI fishing stop/pond: nearby invalidation, original pond re-read, real drain, busy hand, exact retirement, gear and ordinary move order.");
+        }
+
+        private static void VerifyFishingEchoes(object context, object host, object input, Player first, Player second, CompanionProfile profile)
+        {
+            var actor = Call(host, "Owned", first);
+            var other = Call(host, "Owned", second);
+            var connectionType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
+            var primary = new CombatSocket();
+            var oldPrimary = Netplay.Connection;
+            var previousBuffer = NetMessage.buffer[256];
+            var sections = Main.sectionManager;
+            var outgoing = new List<byte[]>();
+            var otherWire = new List<byte[]>();
+            var outlets = new Harmony("JueMingR.Tests.QuickItemOutlets");
+            outlets.Unpatch(AccessTools.Method(typeof(NetMessage), "SendPacket"), HarmonyPatchType.Prefix, outlets.Id);
+            IDisposable Relay(List<byte[]> packets) => (IDisposable)Activator.CreateInstance(connectionType,
+                BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { (Action<byte[]>)packets.Add, (Action)(() => { }) }, null);
+            using (var sender = Relay(outgoing))
+            using (var observer = Relay(otherWire))
+            try
+            {
+                Require((bool)Call(host, "SetFishing", profile.OwnerId, profile.Id, true), "start real cast on selected bank");
+                // Local fixture bodies use a private slot. Put them in the
+                // already-established client session without a live socket.
+                Set(actor, "Connection", sender);
+                Set(other, "Connection", observer);
+                Netplay.Connection = new RemoteServer { Socket = primary, State = 10 };
+                NetMessage.buffer[256] = new MessageBuffer { whoAmI = 256 };
+                Main.sectionManager = new WorldSections(1, 1);
+                Main.sectionManager.SetAllSectionsLoaded();
+                Main.netMode = 1;
+                Projectile WaitFloat()
+                {
+                    for (int i = 0; i < 420; i++)
+                    {
+                        Step(context, input, first, second);
+                        if (WetBobber(first) is Projectile shot) return shot;
+                    }
+                    throw new InvalidOperationException("expected original wet network cast: " + DescribeCast(host, first));
+                }
+                int Key(byte[] f) => BitConverter.ToInt32(f, 3);
+                void MainFrame(byte[] f) => CombatNetworkFixture.Receive(f);
+                void SideFrame(object body, object connection, byte[] f)
+                {
+                    Call(connection, "ReceiveRelay", f);
+                    Call(host, "PumpConnection", body);
+                }
+                var old = WaitFloat();
+                int oldKey = (int)old.key;
+                var birth = outgoing.First(f => f[2] == 27 && Key(f) == oldKey);
+                DefineBite(old, ItemID.Bass);
+                int Before() => first.inventory.Where(i => i.type == ItemID.Bass).Sum(i => i.stack);
+                int stock = Before();
+                for (int i = 0; i < 220 && !outgoing.Any(f => f[2] == 29 && Key(f) == oldKey); i++)
+                    Step(context, input, first, second);
+                var stop = outgoing.First(f => f[2] == 29 && Key(f) == oldKey);
+                Require(Before() == stock + 1 && !old.active, "native reel committed one actual fish and emitted exact 29");
+                MainFrame(stop);
+                MainFrame(birth);
+                SideFrame(other, observer, birth);
+                Require(!old.active && Before() == stock + 1, "old exact 27/29 before successor cannot revive or pay again");
+                var next = WaitFloat();
+                int nextKey = (int)next.key;
+                Require(next.key.Spawner == ((Terraria.DataStructures.ProjectileKey)oldKey).Spawner &&
+                    next.key.Index == ((Terraria.DataStructures.ProjectileKey)oldKey).Index && nextKey != oldKey,
+                    "the native allocator really reused the old index with a different full key");
+                MainFrame(birth);
+                MainFrame(stop);
+                SideFrame(other, observer, birth);
+                Require(next.active && (int)next.key == nextKey && Before() == stock + 1,
+                    "old exact 27/29 on either stream cannot replace the next native float");
+                var ping = new byte[] { 3, 0, 154 };
+                Require(outgoing.Any(f => f[2] == 154), "native 29 submitted before its originating FIFO ping");
+                SideFrame(actor, sender, ping);
+                Call(host, "FlushSourceRequests");
+                Require(primary.Packets.Any(f => f[2] == 154) && otherWire.Any(f => f[2] == 154),
+                    "sender drain requests a later prefix from both original receive streams");
+                MainFrame(ping);
+                SideFrame(other, observer, birth);
+                Require(next.active && (int)next.key == nextKey, "primary prefix alone cannot close the secondary prefix");
+                SideFrame(other, observer, ping);
+                var echoesMap = (IDictionary)Get(host, "fishingEchoes");
+                Require(!echoesMap.Contains(oldKey) && echoesMap.Contains(nextKey), "both ordered prefixes retire only the outgoing complete key");
+
+                var remote = (byte[])birth.Clone();
+                var remoteKey = new Terraria.DataStructures.ProjectileKey(77, 321, 8);
+                Buffer.BlockCopy(BitConverter.GetBytes((int)remoteKey), 0, remote, 3, 4);
+                MainFrame(remote);
+                Require(remoteKey.TryGetActive(out var remoteShot) && remoteShot.bobber,
+                    "unrelated remote complete key reaches original MessageBuffer consumer");
+                Call(host, "RetireFishingEchoReceiver", actor, sender);
+                Require(echoesMap.Contains(nextKey), "retiring only the sender is not evidence that other receive queues drained");
+                // Seed unresolved identities as fixture pressure, not phantom
+                // native bodies. The bound must not evict the real float key.
+                var unresolved = echoesMap[nextKey];
+                for (int key = 1; echoesMap.Count < Main.maxProjectiles; key++)
+                    if (!echoesMap.Contains(key)) echoesMap.Add(key, unresolved);
+                Require(!(bool)Call(host, "FishingEchoRoom", actor) && echoesMap.Contains(nextKey),
+                    "at the unresolved identity bound new automatic casts wait without evicting tracked keys");
+                Call(host, "ClearWorldSources");
+                Require(echoesMap.Count == 0 && (bool)Call(host, "FishingEchoRoom", actor),
+                    "world receiver session boundary forgets previous local keys and restores admission");
+                Console.WriteLine("PASS AI fishing echo: original 27/29, actual native reel and inventory, old/new full keys and ordinary remote admission.");
+            }
+            finally
+            {
+                Main.netMode = 0;
+                Main.sectionManager = sections;
+                Netplay.Connection = oldPrimary;
+                NetMessage.buffer[256] = previousBuffer;
+                Set(actor, "Connection", null);
+                Set(other, "Connection", null);
             }
         }
 

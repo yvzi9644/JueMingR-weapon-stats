@@ -118,7 +118,7 @@ namespace JueMingR.Infrastructure.Llm
                     {
                         if (settings.Stream) return await reader.ReadEventsAsync(protocol, Visible).ConfigureAwait(false);
                         return protocol.Decode(Parse(await reader.ReadBodyAsync().ConfigureAwait(false)));
-                    }, request.MarkSent, protocol.ReadResponseUsage)).ConfigureAwait(false);
+                    }, request, protocol.ReadResponseUsage)).ConfigureAwait(false);
             }
             finally
             {
@@ -268,7 +268,7 @@ namespace JueMingR.Infrastructure.Llm
 
         private static async Task<T> ExchangeAsync<T>(HttpClient client, LlmConnectionSnapshot connection,
             LlmConnectionSettings settings, LlmHttpOptions options, Uri uri, string body,
-            CancellationToken total, Func<LlmResponseReader, Task<T>> consume, Action sent = null, Action<object> errorUsage = null)
+            CancellationToken total, Func<LlmResponseReader, Task<T>> consume, LlmRequest inference = null, Action<object> errorUsage = null)
         {
             bool discovery = body == null;
             for (int attempt = 0; ; attempt++)
@@ -285,9 +285,14 @@ namespace JueMingR.Infrastructure.Llm
                             if (!discovery) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(
                                 !discovery && settings.Stream ? "text/event-stream" : "application/json"));
-                            deadline.Token.ThrowIfCancellationRequested();
-                            var responseTask = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-                            sent?.Invoke();
+                            Task<HttpResponseMessage> StartSend()
+                            {
+                                deadline.Token.ThrowIfCancellationRequested();
+                                var pending = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+                                inference?.MarkSent();
+                                return pending;
+                            }
+                            var responseTask = inference == null ? StartSend() : inference.StartSend(StartSend);
                             using (HttpResponseMessage response = await responseTask.ConfigureAwait(false))
                             {
                                 gotHeaders = true;

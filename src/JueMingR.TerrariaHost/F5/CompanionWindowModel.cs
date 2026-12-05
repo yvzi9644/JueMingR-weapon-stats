@@ -36,6 +36,7 @@ namespace JueMingR.TerrariaHost.F5
         private IReadOnlyList<LlmModelInfo> discoveredModels;
         private Task<ModelReadResult> modelRead;
         private Task<string> modelWrite;
+        private bool modelWriteRetired;
         private CancellationTokenSource modelCancellation;
         private Action modelWriteCompleted;
         private ModelPicker modelPicker;
@@ -59,8 +60,33 @@ namespace JueMingR.TerrariaHost.F5
         private ChatTextLayout modelRevealLines;
         private float modelRevealWidth;
 
+        private void RetireModelSession()
+        {
+            if (aiInput.Editor != null) aiInput.End(true);
+            RetireModelRead();
+            OpenModelPage(ModelPageView.Setup);
+            modelDraft = null;
+            modelPreset = null;
+            modelStatus = null;
+            modelFields.Clear();
+            modelParagraphs.Clear();
+
+            // An accepted write still owns its file result. Drop the old UI
+            // continuation, then load the committed settings when it settles.
+            modelWriteRetired = modelWrite != null;
+            modelWriteCompleted = null;
+            modelWriteSuccess = null;
+        }
+
         private void ObserveModel()
         {
+            if (modelWriteRetired)
+            {
+                if (!modelWrite.IsCompleted) return;
+                modelWrite = null;
+                modelWriteRetired = false;
+                contentInvalidated = true;
+            }
             var connections = host.ChatConnections;
             if (!ReferenceEquals(connections, modelConnections))
             {
@@ -150,7 +176,7 @@ namespace JueMingR.TerrariaHost.F5
             modelY = modelScrollView.Y + 2 - modelOffset;
             if (modelConnections == null || modelDraft == null)
             {
-                ModelParagraph("模型配置当前不可用。");
+                ModelParagraph(modelWriteRetired ? "正在保存模型设置…" : "模型配置当前不可用。");
                 return;
             }
             if (modelPicker != ModelPicker.None) { BuildModelPicker(); return; }
@@ -269,7 +295,7 @@ namespace JueMingR.TerrariaHost.F5
             BuildApiKey();
             BuildModelInput();
             var profile = CurrentProfile();
-            if (profile != null) ModelParagraph(profile.Name + " · " + ModelBindingLabel(profile.OwnerId, profile.Id));
+            if (profile != null) ModelParagraph(host.ProfileLabel(profile) + " · " + ModelBindingLabel(profile.OwnerId, profile.Id));
             else if (modelConnections.DefaultId.HasValue && modelConnections.DefaultId != Guid.Empty)
                 ModelParagraph("默认连接 · " + (modelList.FirstOrDefault(item => item.Id == modelConnections.DefaultId)?.DisplayName ?? "未配置"));
             if (modelPreset?.Policy == "interactive_tools_conditional" || modelPreset?.Policy == "personal_interactive_conditional")
@@ -332,7 +358,7 @@ namespace JueMingR.TerrariaHost.F5
             var profile = CurrentProfile();
             if (profile == null) return;
             Guid? binding = modelConnections.GetBinding(profile.OwnerId, profile.Id);
-            ModelParagraph(profile.Name + " · " + ModelBindingLabel(profile.OwnerId, profile.Id));
+            ModelParagraph(host.ProfileLabel(profile) + " · " + ModelBindingLabel(profile.OwnerId, profile.Id));
             ModelButtonRow(("bind", "绑定当前连接", () => StartModelWrite(() => modelConnections.SetBindingAsync(profile.OwnerId, profile.Id, stored.Id), "已为该队友设置连接。"), stored != null && !saving && binding != stored.Id),
                 ("inherit", "继承默认", () => StartModelWrite(() => modelConnections.SetBindingAsync(profile.OwnerId, profile.Id, null), "该队友现在继承默认连接。"), binding.HasValue && !saving),
                 ("unbind", "停止使用连接", () => StartModelWrite(() => modelConnections.SetBindingAsync(profile.OwnerId, profile.Id, Guid.Empty), "该队友暂时不使用模型连接。"), binding != Guid.Empty && !saving));

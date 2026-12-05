@@ -17,6 +17,7 @@ namespace JueMingR.TerrariaHost.Items
         {
             private MethodInfo transferBanks, restoreBankSources;
             private object playerSaveLock;
+            internal object PlayerSaveLock => playerSaveLock;
 
             private void BindPersonalBanks()
             {

@@ -26,7 +26,6 @@ namespace JueMingR.TerrariaHost.F5
         private CompanionProfile deletionTarget;
         private long deletionSession;
         private IReadOnlyList<CompanionDeletion> shownDeletions;
-        private Guid shownDeletionOwner;
         private readonly List<F5Element> rowElements = new List<F5Element>();
         private F5Rect ConfigurationScrollView => configurationViewport.Width > 0 ? configurationViewport : bodyView;
 
@@ -39,10 +38,10 @@ namespace JueMingR.TerrariaHost.F5
         private void BuildConfiguration(CompanionProfile profile, float row)
         {
             float x = bodyView.X + 8, width = bodyView.Width - 16, y = bodyView.Y;
-            float nameWidth = Math.Min(width * .45f, Math.Max(48, measure(profile.Name, .85f).Width + 8));
-            configurationName = profile.Name;
+            configurationName = host.ProfileLabel(profile);
+            float nameWidth = Math.Min(width * .45f, Math.Max(48, measure(configurationName, .85f).Width + 8));
             configurationNameRect = new F5Rect(x, y, nameWidth, row);
-            Text(profile.Name, configurationNameRect, .85f);
+            Text(configurationName, configurationNameRect, .85f);
             selectedStatusLabel = labels.Count;
             labels.Add(new F5Element(F5ElementKind.Text, new F5Rect(x + nameWidth + 8, y, width - nameWidth - 8, row),
                 host.Status(selected), default(F5Size), .65f, F5Command.None));
@@ -78,27 +77,35 @@ namespace JueMingR.TerrariaHost.F5
                 ConfigurationAction("request-reset", "清空配置", () => { RetireConfigurationInput(); confirmingReset = true; Invalidate(); }, row);
             else
             {
-                ConfigurationText("将清空物品、装备、成长和 AI 设置。", row);
+                ConfigurationText("将清空「" + configurationName + "」的物品、装备、成长和 AI 设置。", row);
                 ConfigurationText("保留名字、外观、难度和归属。", row);
-                ConfigurationAction("confirm-reset", "确认清空配置", () => { if (host.Reset(selected)) confirmingReset = false; ShowNotice(host.Feedback); Invalidate(); }, row);
+                long session = host.DeletionViewSession;
+                ConfigurationAction("confirm-reset", "确认清空配置", () =>
+                {
+                    if (!confirmingReset || selected != profile.Id || session == 0 || host.DeletionViewSession != session) return;
+                    if (host.Reset(profile.Id)) confirmingReset = false;
+                    ShowNotice(host.Feedback); Invalidate();
+                }, row);
                 ConfigurationAction("cancel-reset", "取消", () => { confirmingReset = false; Invalidate(); }, row);
             }
             if (deletionTarget == null)
                 ConfigurationAction("request-delete", "删除人物", () =>
                 {
+                    long session = host.DeletionViewSession;
+                    if (session == 0) return;
                     RetireConfigurationInput();
-                    deletionTarget = profile; deletionSession = host.CreationSessionToken;
+                    deletionTarget = profile; deletionSession = session;
                     Invalidate();
                 }, row);
             else
             {
                 var target = deletionTarget;
                 long session = deletionSession;
-                ConfigurationText("删除「" + target.Name + "」及其物品、成长和专属配置。", row);
+                ConfigurationText("删除「" + host.ProfileLabel(target) + "」及其物品、成长和专属配置。", row);
                 ConfigurationText("删除后无法通过重新加入恢复。", row);
                 ConfigurationAction("confirm-delete", "确认删除人物", () =>
                 {
-                    if (!ReferenceEquals(deletionTarget, target) || selected != target.Id) return;
+                    if (!ReferenceEquals(deletionTarget, target) || selected != target.Id || host.DeletionViewSession != session) return;
                     RetireConfigurationInput();
                     if (host.DeleteCompanion(target.OwnerId, target.Id, session))
                     {
@@ -114,18 +121,18 @@ namespace JueMingR.TerrariaHost.F5
 
         private void BuildDeletionReceipts(float row)
         {
-            Guid owner = host.DeletionViewOwner;
-            if (owner == Guid.Empty) return;
+            long session = host.DeletionViewSession;
+            if (session == 0) return;
             foreach (var deletion in host.Deletions)
             {
-                if (deletion.OwnerId != owner) continue;
+                string name = host.ProfileLabel(deletion);
                 string status = deletion.Error ?? (deletion.Finishing ? "正在确认删除结果。" : deletion.FilesRemoved ? "正在清理快捷键。" : "正在删除人物。");
-                string line = deletion.Name + " · " + status;
+                string line = name + " · " + status;
                 float width = configurationViewport.Width;
                 if (measure(line, .65f).Width <= width) ConfigurationText(line, row);
                 else
                 {
-                    ConfigurationText(deletion.Name, row);
+                    ConfigurationText(name, row);
                     if (deletion.Error != null)
                     {
                         var bounds = new F5Rect(configurationViewport.X, contentY, width, row);
@@ -136,12 +143,15 @@ namespace JueMingR.TerrariaHost.F5
                 }
                 if (deletion.Error != null)
                 {
-                    var retry = ConfigurationAction("retry-delete-" + deletion.ProfileId, "重试删除", () =>
+                    var retry = ConfigurationAction("retry-delete-" + deletion.ProfileId + "/" + deletion.OwnerId, "重试删除", () =>
                     {
+                        // The receipt belongs to the physical archive; only
+                        // this click belongs to the human who viewed it.
+                        if (host.DeletionViewSession != session) return;
                         host.RetryCompanionDeletion(deletion.OwnerId, deletion.ProfileId);
                         ShowNotice(host.Feedback); Invalidate();
                     }, row);
-                    if (retry != null) retry.Hint = deletion.Error;
+                    if (retry != null) retry.Hint = name + "\n" + deletion.Error;
                 }
             }
         }
@@ -249,9 +259,14 @@ namespace JueMingR.TerrariaHost.F5
         {
             var control = Button("binding-" + id, "", rect, null);
             control.HotkeyId = id;
-            // The shared popup uses the final visible control rectangle after
-            // moving and scrolling the window, including the one-shot action.
-            control.Execute = () => { CloseSupplyPopup(); autoTeleportPopup.Close(); HotkeyClicked(id, control.Rect); };
+            // Freeze the human context from the first click, not just the
+            // shared profile ID and the popup's final visible anchor.
+            control.Execute = () =>
+            {
+                hotkeyAnchorSession = host.DeletionViewSession;
+                if (hotkeyAnchorSession == 0) return;
+                CloseSupplyPopup(); autoTeleportPopup.Close(); HotkeyClicked(id, control.Rect);
+            };
             control.Hint = hint;
         }
 

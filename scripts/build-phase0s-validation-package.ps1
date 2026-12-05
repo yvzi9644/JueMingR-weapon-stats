@@ -7,7 +7,6 @@ param(
     [string] $WorkloadBaseline,
     [string] $ApprovedRetainedAssets,
     [string] $StageDevelopmentRecord,
-    [ValidateSet('Full','Special')][string] $Edition,
     [switch] $BlueprintDiagnostic,
     [switch] $TargetGestureDiagnostic,
     [switch] $Rebuild
@@ -22,12 +21,6 @@ $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).
 if($StageDevelopmentRecord -and ($Profile -cne 'ContinuousProcessing' -or $WorkloadBaseline)){throw 'This explicit stage uses the existing complete ContinuousProcessing profile without formal workload selectors.'}
 if($BlueprintDiagnostic -and ($Profile -cne 'ContinuousProcessing' -or -not $StageDevelopmentRecord)){throw 'BlueprintDiagnostic requires the existing complete ContinuousProcessing owner-test candidate record.'}
 if($TargetGestureDiagnostic -and ($Profile -cne 'ContinuousProcessing' -or -not $StageDevelopmentRecord -or $BlueprintDiagnostic)){throw 'TargetGestureDiagnostic requires its separate complete ContinuousProcessing owner-test candidate record.'}
-if($Edition -and ($Profile -cne 'ContinuousProcessing' -or -not $StageDevelopmentRecord -or $BlueprintDiagnostic -or $TargetGestureDiagnostic)){
-    throw 'An explicit owner edition requires the admitted ordinary ContinuousProcessing build.'
-}
-if ($Edition) {
-    $Edition = if ($Edition -ieq 'Special') { 'Special' } else { 'Full' }
-}
 function Test-PackageBuildAdmission($Record,[bool]$ExpectedBlueprintDiagnostic=$false,[bool]$ExpectedTargetGestureDiagnostic=$false) {
     $recordTargetDiagnostic=$null -ne $Record -and $null -ne $Record.PSObject.Properties['targetGestureDiagnostic'] -and [bool]$Record.targetGestureDiagnostic
     if($recordTargetDiagnostic -ne $ExpectedTargetGestureDiagnostic){return $false}
@@ -116,11 +109,6 @@ if ($sourceCommit -notmatch '^[0-9a-f]{40}$') {
 }
 $packageId = $(if ($Profile -eq 'ContinuousProcessing') { 'continuous-processing-' } elseif ($Profile -eq 'RecoveryBuffsServices') { 'recovery-buffs-services-' } elseif ($Profile -eq 'AboutHelpFeedback') { 'about-help-feedback-' } elseif ($Profile -eq 'CoinDeposit') { 'coin-deposit-' } elseif ($Profile -eq 'KeepFavoritedQuickItems') { 'favorite-quick-items-' } elseif ($Profile -eq 'ItemBrowser') { 'item-browser-' } elseif ($Profile -eq 'Footprints') { 'footprints-' } elseif ($Profile -eq 'MapMarkersExploration') { 'map-markers-exploration-' } elseif ($Profile -eq 'DeathHistory') { 'death-history-' } elseif ($Profile -eq 'DirectionEquipment') { 'direction-equipment-' } elseif ($Profile -eq 'InformationSummary') { 'information-summary-' } elseif ($Profile -eq 'WorldObjectText') { 'world-object-text-' } elseif ($Profile -eq 'WorldTargets') { 'world-targets-' } elseif ($Profile -eq 'EntityLabels') { 'entity-labels-' } elseif ($Profile -eq 'UnifiedHotkeys') { 'unified-hotkeys-' } elseif ($Profile -eq 'ItemAutomation') { 'item-automation-' } elseif ($Profile -eq 'Phase0WNotes') { 'phase0w-notes-' } elseif ($Profile -eq 'Phase0VSettings') { 'phase0v-settings-' } elseif ($Profile -eq 'Phase0UF5UI') { 'phase0u-f5-ui-' } elseif ($Profile -eq 'Phase0TBiome') { 'phase0t-biome-' } else { 'phase0s-' }) + $sourceCommit
 
-# The special manifest stays in the same feature family and within the
-# existing 64-character package ID. Only its immutable navigation differs.
-if ($Edition -ceq 'Special') {
-    $packageId = 'continuous-processing-s-' + $sourceCommit
-}
 $outputRoot = [System.IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\')
 if ([string]::IsNullOrWhiteSpace($outputRoot) -or (Get-Phase0SPathState -Path $outputRoot).exists) {
     throw 'OutputDirectory must name a new directory.'
@@ -203,12 +191,13 @@ if ($harmonyIdentity.fullName -cne '0Harmony, Version=2.4.2.0, Culture=neutral, 
 }
 
 $packageDirectoryName = $(if ($Profile -eq 'ContinuousProcessing') { 'JueMingR-Continuous-Processing-' } elseif ($Profile -eq 'RecoveryBuffsServices') { 'JueMingR-Recovery-Buffs-Services-' } elseif ($Profile -eq 'AboutHelpFeedback') { 'JueMingR-About-Help-Feedback-' } elseif ($Profile -eq 'CoinDeposit') { 'JueMingR-Coin-Deposit-' } elseif ($Profile -eq 'KeepFavoritedQuickItems') { 'JueMingR-Keep-Favorited-Quick-Items-' } elseif ($Profile -eq 'ItemBrowser') { 'JueMingR-Item-Browser-' } elseif ($Profile -eq 'Footprints') { 'JueMingR-Footprints-' } elseif ($Profile -eq 'MapMarkersExploration') { 'JueMingR-Map-Markers-Exploration-' } elseif ($Profile -eq 'DeathHistory') { 'JueMingR-Death-History-' } elseif ($Profile -eq 'DirectionEquipment') { 'JueMingR-Direction-Equipment-' } elseif ($Profile -eq 'InformationSummary') { 'JueMingR-Information-Summary-' } elseif ($Profile -eq 'WorldObjectText') { 'JueMingR-World-Object-Text-' } elseif ($Profile -eq 'WorldTargets') { 'JueMingR-World-Targets-' } elseif ($Profile -eq 'EntityLabels') { 'JueMingR-Entity-Labels-' } elseif ($Profile -eq 'UnifiedHotkeys') { 'JueMingR-Unified-Hotkeys-' } elseif ($Profile -eq 'ItemAutomation') { 'JueMingR-Item-Automation-' } elseif ($Profile -eq 'Phase0WNotes') { 'JueMingR-Phase0W-Notes-' } elseif ($Profile -eq 'Phase0VSettings') { 'JueMingR-Phase0V-Settings-' } elseif ($Profile -eq 'Phase0UF5UI') { 'JueMingR-Phase0U-F5UI-' } elseif ($Profile -eq 'Phase0TBiome') { 'JueMingR-Phase0T-Biome-' } else { 'JueMingR-Phase0S-' }) + $sourceCommit
-if ($Edition) {
+$productVersion = $null
+if ($Profile -eq 'ContinuousProcessing') {
     $hostProductVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($hostOutput).ProductVersion
     $version = [regex]::Match($hostProductVersion, '^(?<version>[0-9]+(?:\.[0-9]+){2,3})\+' + $sourceCommit + '$')
-    if (!$version.Success) { throw 'The locked Release Host product version does not identify the edition source.' }
+    if (!$version.Success) { throw 'The locked Release Host product version does not identify the package source.' }
     $productVersion = $version.Groups['version'].Value
-    $packageDirectoryName = 'JueMingR-' + $productVersion + '-' + $Edition + '-' + $sourceCommit
+    $packageDirectoryName = 'JueMingR-' + $productVersion + '-' + $sourceCommit
 }
 . (Join-Path $PSScriptRoot 'TwoFileBundle.Support.ps1')
 $stagingRoot=Join-Path $outputParent ((Split-Path -Leaf $outputRoot)+'.bundle-new-'+[Guid]::NewGuid().ToString('N'))
@@ -248,14 +237,13 @@ $externalBuildRecord=[ordered]@{
     setup=[ordered]@{fileName=$setupFileName;length=[long](Get-Item -LiteralPath $setupPath).Length;sha256=(Get-Phase0SFileSha256 $setupPath);resources=$setupResources};
     generatedAtUtc=[DateTime]::UtcNow.ToString('O',[Globalization.CultureInfo]::InvariantCulture)
 }
-if ($Edition) {
-    $externalBuildRecord['edition'] = $Edition
-    $externalBuildRecord['productVersion'] = $productVersion
-}
+if ($productVersion) { $externalBuildRecord['productVersion'] = $productVersion }
 $recordPath=Join-Path $stagingRoot 'phase-0-s-build-record.json'
 Write-Phase0SBuilderTextCreateNew $recordPath (($externalBuildRecord|ConvertTo-Json -Depth 12)+"`n")
 # The public consumer verifies both independently produced channels before promotion.
-& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-existing-package.ps1') -BuildRecordPath $recordPath -ZipPath $zipPath -SetupPath $setupPath -ExpectedSourceCommit $sourceCommit -ExpectedZipSha256 $externalBuildRecord.archive.sha256 -ApprovedRetainedAssets $ApprovedRetainedAssets
+$verificationArguments=@()
+if($productVersion){$verificationArguments+=@('-ExpectedProductVersion',$productVersion)}
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-existing-package.ps1') -BuildRecordPath $recordPath -ZipPath $zipPath -SetupPath $setupPath -ExpectedSourceCommit $sourceCommit -ExpectedZipSha256 $externalBuildRecord.archive.sha256 -ApprovedRetainedAssets $ApprovedRetainedAssets @verificationArguments
 if($LASTEXITCODE -ne 0){throw 'The two distribution channels failed their public consumer.'}
 Stop-WorkloadReadWindow
 Start-WorkloadReadWindow

@@ -21,8 +21,10 @@ namespace JueMingR.TerrariaHost.Hotkeys
         private readonly DynamicHotkeyOwner owner;
         private readonly HotkeyStateFeedback feedback;
         private IReadOnlyList<CompanionProfile> observedProfiles;
+        private IReadOnlyList<CompanionDeletion> observedDeletions;
         private IReadOnlyList<KeyValuePair<string, string>> observedEntries;
         private HostCompanions observedHost;
+        private long observedSession;
         private Guid selected;
         private CompanionDeletion removing;
         private long removalCommand;
@@ -86,8 +88,11 @@ namespace JueMingR.TerrariaHost.Hotkeys
         internal void Refresh(HostCompanions host, HotkeyBindings bindings, Guid selectedProfile)
         {
             var profiles = host?.Profiles;
+            var deletions = host?.Deletions;
             var entries = bindings.StoredEntries;
-            if (ReferenceEquals(host, observedHost) && ReferenceEquals(entries, observedEntries) &&
+            long session = host?.CreationSessionToken ?? 0;
+            bool sameSession = ReferenceEquals(host, observedHost) && session == observedSession;
+            if (sameSession && ReferenceEquals(entries, observedEntries) && ReferenceEquals(deletions, observedDeletions) &&
                 selectedProfile == selected && SameRoster(profiles, observedProfiles))
             {
                 // Body captures and ordinary preference saves replace profile
@@ -105,38 +110,48 @@ namespace JueMingR.TerrariaHost.Hotkeys
             if (profiles != null && (bound.Count > 0 || selectedProfile != Guid.Empty))
                 foreach (var profile in profiles)
                 {
+                    Guid ownerId = profile.OwnerId, profileId = profile.Id;
+                    string label = null;
                     for (int index = 0; index < Keys.Length; index++)
                     {
                         var setting = (CompanionSetting)index;
                         string id = Id(profile, setting);
-                        if (profile.Id != selectedProfile && !bound.Contains(id)) continue;
-                        string name = profile.Name + " · " + Name(setting);
-                        if (!ReferenceEquals(host, observedHost) || !actions.TryGetValue(id, out var action) || action.Name != name)
-                        {
-                            action = CreateAction(host, profile.OwnerId, profile.Id, profile.Name, setting, id, name);
-                        }
+                        if (profileId != selectedProfile && !bound.Contains(id)) continue;
+                        string name = (label ?? (label = host.ProfileLabel(profile))) + " · " + Name(setting);
+                        if (!sameSession || !actions.TryGetValue(id, out var action) || action.Name != name)
+                            action = CreateAction(host, ownerId, profileId, profile.Name, session, setting, id, name);
                         next.Add(id, action);
                         ordered.Add(action);
                     }
                     string recallId = RecallId(profile);
-                    if (profile.Id != selectedProfile && !bound.Contains(recallId)) continue;
-                    string recallName = profile.Name + " · " + RecallName;
-                    if (!ReferenceEquals(host, observedHost) || !actions.TryGetValue(recallId, out var recall) || recall.Name != recallName)
+                    if (profileId != selectedProfile && !bound.Contains(recallId)) continue;
+                    string recallName = (label ?? host.ProfileLabel(profile)) + " · " + RecallName;
+                    if (!sameSession || !actions.TryGetValue(recallId, out var recall) || recall.Name != recallName)
                         recall = new HotkeyAction(recallId, recallName, HotkeyContext.Gameplay,
-                            () => host.SettingProfile(profile.OwnerId, profile.Id) != null, () => host.TryManualRecall(profile.Id));
+                            () => host.CreationSessionToken == session && host.SettingProfile(ownerId, profileId) != null,
+                            () => host.TryManualRecall(profileId));
                     next.Add(recallId, recall);
                     ordered.Add(recall);
                 }
+            // Replace only the stale actions; the shared sampler still owns
+            // key history, including a new edge on the first eligible frame.
             if (!owner.TryReplace(ordered, out _)) return;
             actions = next;
-            observedHost = host; observedProfiles = profiles; observedEntries = entries; selected = selectedProfile;
+            observedHost = host; observedSession = session; observedProfiles = profiles; observedDeletions = deletions;
+            observedEntries = entries; selected = selectedProfile;
         }
 
         private HotkeyAction CreateAction(HostCompanions host, Guid ownerId, Guid profileId, string profileName,
-            CompanionSetting setting, string id, string name)
+            long session, CompanionSetting setting, string id, string name)
         {
-            Func<CompanionProfile> current = () => host.SettingProfile(ownerId, profileId);
-            Func<bool> currentIdentity = () => current()?.Name == profileName;
+            CompanionProfile Current()
+            {
+                if (host.CreationSessionToken != session) return null;
+                var profile = host.SettingProfile(ownerId, profileId);
+                return profile?.Name == profileName ? profile : null;
+            }
+
+            Func<bool> currentIdentity = () => Current() != null;
             Func<bool> available = () => currentIdentity() &&
                 (setting != CompanionSetting.Follow || !host.IsFishing(ownerId, profileId)) &&
                 (setting != CompanionSetting.FishingMode || host.CanStartFishing(ownerId, profileId) || host.IsFishing(ownerId, profileId));
@@ -148,12 +163,18 @@ namespace JueMingR.TerrariaHost.Hotkeys
             }
             if (feedback != null)
             {
-                // The writer may coalesce this character's inventory and other
-                // settings. Only the first persisted outcome for this switch
-                // change can acknowledge it, regardless of the selected panel.
-                command = feedback.Committed(id, name, command, () => current()?.SettingValue(setting) ?? 0, available,
-                    () => host.SettingRevision(profileId, setting), () => host.CompletedSettingSave(profileId, setting, out _),
-                    () => { host.CompletedSettingSave(profileId, setting, out bool succeeded); return succeeded; },
+                // A shared profile can keep both its ID and setting revision
+                // across a human change. Retire the old acknowledgement before
+                // it queries the new context; the actual save still settles.
+                command = feedback.Committed(id, name, command, () => Current()?.SettingValue(setting) ?? 0, available,
+                    () => Current() == null ? -1 : host.SettingRevision(profileId, setting),
+                    () => Current() == null ? -1 : host.CompletedSettingSave(profileId, setting, out _),
+                    () =>
+                    {
+                        if (Current() == null) return false;
+                        host.CompletedSettingSave(profileId, setting, out bool succeeded);
+                        return succeeded;
+                    },
                     setting == CompanionSetting.Life ? (Func<int, string>)(mode => mode == (int)CompanionHealthRecoveryMode.Smart ? "智能" : "快速") :
                     setting == CompanionSetting.FishingStorage ? (Func<int, string>)(mode => mode == 2 ? "任务鱼" : "所有") : null);
             }

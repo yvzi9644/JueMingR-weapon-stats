@@ -31,6 +31,9 @@ namespace JueMingR.TerrariaHost.Companions
         // EOF stops sends immediately. Frames completely received before EOF
         // still belong to this connection until the bounded host pump drains them.
         internal bool FinishedAndDrained { get { lock (gate) return finished && incoming.Count == 0; } }
+        // Capture the exact prefix already admitted when a game-thread receipt
+        // closes its acceptance window. New appends cannot extend that prefix.
+        internal int BufferedReceiveCount { get { lock (gate) return incoming.Count; } }
         internal string Error {get{return error;}}
         internal bool IsRelay {get{return relay!=null;}}
         internal bool DeathConfirmed {get{return deathConfirmed;}}

@@ -8,8 +8,9 @@ using Microsoft.Xna.Framework;
 
 namespace JueMingR.TerrariaHost.Combat
 {
-    // This is the single source-attack/role owner. Registration comes from a
-    // real Shoot receipt and real native birth, never current HeldItem alone.
+    // This is the single source-attack/role owner. Sources come from a real
+    // Shoot/birth or a native hand taking control of an existing body, never
+    // current HeldItem alone.
     // Native lifetime, release, damage, resource use and projectile fields have
     // no write path here. Source revocation retires only our input capability.
     internal sealed partial class HostAttackControl
@@ -130,6 +131,7 @@ namespace JueMingR.TerrariaHost.Combat
         // sources. No projectile-pool discovery or prediction runs while OFF.
         internal void PollSources()
         {
+            if(foxsparksHand.Body!=null && !FoxsparksHandCurrent())foxsparksHand=default(FoxsparksHand);
             if(shots.Count==0 || hasMaintenanceStep && maintenanceStep==Main.GameUpdateCount)return;
             hasMaintenanceStep=true;maintenanceStep=Main.GameUpdateCount;retired.Clear();
             foreach(var pair in shots)if(!Current(pair.Value) || !combat.Attack.AttackObservationDemand && !RetainedConsumer(pair.Value.Shot))retired.Add(pair.Key);
@@ -138,7 +140,10 @@ namespace JueMingR.TerrariaHost.Combat
         // Kill can reuse the same pool object before returning. Its receipt's
         // original full key must never retire that object's new generation.
         internal void Retired(Projectile shot,int key)
-        {Controlled entry;if(shots.TryGetValue(key,out entry) && ReferenceEquals(entry.Shot,shot))shots.Remove(key);}
+        {
+            if(ReferenceEquals(foxsparksHand.Body,shot) && foxsparksHand.Key==key)foxsparksHand=default(FoxsparksHand);
+            Controlled entry;if(shots.TryGetValue(key,out entry) && ReferenceEquals(entry.Shot,shot))shots.Remove(key);
+        }
         private static bool FiniteHeld(int type){return type==615 || type==630 || type==705;}
         internal bool HasFiniteHeldSources
         {get{foreach(var entry in shots.Values)if(FiniteHeld(entry.Type) && Valid(entry))return true;return false;}}
@@ -290,7 +295,7 @@ namespace JueMingR.TerrariaHost.Combat
         private void RejectDependencies(Controlled entry)
         {Retire(entry);if(ReferenceEquals(previewSource,entry))ClearPreview();}
         internal void ResetPreparation(){Clear();ClearPreview();foreach(var entry in shots.Values)entry.YoyoEnhanced=false;preparedTimeline=null;opening=null;hasFiniteHeldWorldStep=finiteHeldDemandRaised=false;}
-        internal void Reset(){ResetPreparation();shots.Clear();birthOrdinal=0;hasMaintenanceStep=false;}
+        internal void Reset(){ResetPreparation();shots.Clear();foxsparksHand=default(FoxsparksHand);birthOrdinal=0;hasMaintenanceStep=false;}
         internal void Prepare(NpcTrajectory timeline,HostAttackPhase phase)
         {
             Clear();retired.Clear();terrain.Reset();environmentState=new HostProjectileEnvironment.State(true);preparedTimeline=timeline;preparedPhase=phase;
@@ -523,7 +528,11 @@ namespace JueMingR.TerrariaHost.Combat
             return entry.ContactChild==null || entry.ContactChild.Valid(entry.Shot);
         }
         internal CombatCursorScope BeginAI(Projectile shot)
-        {Vector2 point;return TryPoint(shot,out point)?CombatCursorScope.Begin(point):null;}
+        {
+            if(shot.type==ProjectileID.PalworldMinionFoxsparks || shot.type==ProjectileID.PalworldMinionTrustyFoxsparks)
+                return BeginFoxsparksAI(shot);
+            Vector2 point;return TryPoint(shot,out point)?CombatCursorScope.Begin(point):null;
+        }
         // G11A can read this same prepared capability before entering its
         // outer cursor scope. Reading never advances cadence or solves a
         // future again; 633 applies only its O(1) live steering transform.

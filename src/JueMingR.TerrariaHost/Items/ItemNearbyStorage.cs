@@ -91,7 +91,8 @@ namespace JueMingR.TerrariaHost.Items
                 items[i] = item; slots[i] = new PlayerItemSlotID.SlotReference(player, PlayerItemSlotID.Inventory0 + source.Slot);
                 mask |= 1UL << source.Slot; originalQuantity = checked(originalQuantity + item.stack);
             }
-            if (!ownership.TryBeginStore(request.Session, mask)) return Result(ItemOperationState.Rejected, "storage-range-busy");
+            if (ConsolidationOverlaps(mask) || !ownership.TryBeginStore(request.Session, mask))
+                return Result(ItemOperationState.Rejected, "storage-range-busy");
             ItemOperationResult result;
             try
             {
@@ -143,7 +144,7 @@ namespace JueMingR.TerrariaHost.Items
                 List<Chest> targets = null; long beforeTarget = 0;
                 if (Main.netMode == 1)
                 {
-                    lock (receiptGate) pending = new Pending(worldRequest, player, originalQuantity - bankMoved, bankMoved, Tick);
+                    lock (receiptGate) pending = new Pending(worldRequest, player, originalQuantity - bankMoved, bankMoved, Tick, consolidationRevision);
                 }
                 else
                 {
@@ -250,6 +251,7 @@ namespace JueMingR.TerrariaHost.Items
                     foreach (ItemIdentity identity in expired) capacityWaits.Remove(identity);
                     if (expired.Count != 0) world.InvalidateObservation();
                 }
+                UpdateConsolidations();
                 Pending current = pending;
                 if (current == null) return;
                 if (current.Request.Session != world.SessionGeneration || !ReferenceEquals(world.SessionPlayer, current.Player)) { pending = null; return; }
@@ -276,7 +278,12 @@ namespace JueMingR.TerrariaHost.Items
                         // Seal the authoritative result and release Store before
                         // optional local consolidation changes any source count.
                         pending = null;
-                        Consolidate(current);
+                        if (current.Fragments != null && ConsolidationIsCurrent(current))
+                        {
+                            current.ConsolidationStarted = Tick;
+                            deferredConsolidations.Add(current);
+                            UpdateConsolidations();
+                        }
                         return;
                     }
                 }
@@ -289,7 +296,7 @@ namespace JueMingR.TerrariaHost.Items
                 }
             }
         }
-        internal void EndSession() { lock (receiptGate) { pending = null; capacityWaits.Clear(); } }
+        internal void EndSession() { lock (receiptGate) { pending = null; deferredConsolidations.Clear(); capacityWaits.Clear(); } }
         internal void InvalidateCapacity()
         { lock (receiptGate) { if (capacityWaits.Count == 0) return; capacityWaits.Clear(); world.InvalidateObservation(); } }
         private void RememberNoCapacity(ItemIdentity identity, Vector2 position)
@@ -335,14 +342,17 @@ namespace JueMingR.TerrariaHost.Items
             internal readonly int OriginalQuantity;
             internal readonly int BankQuantity;
             internal readonly ulong Started;
+            internal readonly long ConsolidationRevision;
             internal readonly Vector2 Position;
             internal readonly bool[] Received;
             internal readonly int[] Remaining;
             internal readonly Item[] RepliedItems;
             internal Fragment[] Fragments;
+            internal ulong ConsolidationStarted, NextConsolidation;
             internal bool Changed, Invalid, TimedOut;
-            internal Pending(StoreItemsRequest request, Player player, int originalQuantity, int bankQuantity, ulong started)
+            internal Pending(StoreItemsRequest request, Player player, int originalQuantity, int bankQuantity, ulong started, long consolidationRevision)
             { Request = request; Player = player; OriginalQuantity = originalQuantity; BankQuantity = bankQuantity; Started = started; Position = player.position;
+                ConsolidationRevision = consolidationRevision;
                 Received = new bool[request.Sources.Count]; Remaining = new int[request.Sources.Count]; RepliedItems = new Item[request.Sources.Count]; }
         }
     }

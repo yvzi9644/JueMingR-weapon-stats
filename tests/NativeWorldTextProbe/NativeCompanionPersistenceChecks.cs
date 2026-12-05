@@ -23,7 +23,7 @@ namespace NativeWorldTextProbe
         private const string ReceiptName = "companion-persistence-receipt.bin";
         private sealed class Request
         {
-            internal string Nonce, GameRelative, OwnerKey, ArchiveHash, NativeHash, HostHash, ProbeHash;
+            internal string Nonce, GameRelative, ArchiveHash, NativeHash, HostHash, ProbeHash;
             internal Guid Profile, Owner;
             internal long Revision;
             internal int Writer;
@@ -53,11 +53,10 @@ namespace NativeWorldTextProbe
             {
                 Nonce = Guid.NewGuid().ToString("N"), Writer = Process.GetCurrentProcess().Id,
                 GameRelative = game.Substring(output.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Length + 1),
-                OwnerKey = (string)Get(manager, "ownerKey"), Profile = profile.Id, Owner = profile.OwnerId, Revision = profile.Revision,
+                Profile = profile.Id, Owner = profile.OwnerId, Revision = profile.Revision,
                 ArchiveHash = HashFile(ProfilePath(game, profile.OwnerId, profile.Id)), NativeHash = Hash(profile.NativeData),
                 HostHash = HashFile(host.GetType().Assembly.Location), ProbeHash = HashFile(Assembly.GetExecutingAssembly().Location)
             };
-            Require(!String.IsNullOrWhiteSpace(request.OwnerKey), "writer retains the real creator file identity");
             WriteRequest(Path.Combine(output, RequestName), request);
             ((IDisposable)profiles).Dispose();
             var start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location)
@@ -125,7 +124,7 @@ namespace NativeWorldTextProbe
                     object profiles = Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { archive }, null);
                     try
                     {
-                        Call(profiles, "SetOwner", request.OwnerKey);
+                        Call(profiles, "SetPublicationAllowed", true);
                         NativeQuickItemChecks.Until(() =>
                         {
                             Call(profiles, "Pump"); bool ready = (bool)Get(profiles, "Ready");
@@ -165,8 +164,8 @@ namespace NativeWorldTextProbe
         {
             using (var writer = new BinaryWriter(File.Create(path), new UTF8Encoding(false, true)))
             {
-                writer.Write("JueMingR.CompanionNewProcess.v1"); writer.Write(request.Nonce); writer.Write(request.Writer); writer.Write(request.GameRelative);
-                writer.Write(request.OwnerKey); writer.Write(request.Profile.ToString("N")); writer.Write(request.Owner.ToString("N")); writer.Write(request.Revision);
+                writer.Write("JueMingR.CompanionNewProcess.v2"); writer.Write(request.Nonce); writer.Write(request.Writer); writer.Write(request.GameRelative);
+                writer.Write(request.Profile.ToString("N")); writer.Write(request.Owner.ToString("N")); writer.Write(request.Revision);
                 writer.Write(request.ArchiveHash); writer.Write(request.NativeHash); writer.Write(request.HostHash); writer.Write(request.ProbeHash);
             }
         }
@@ -174,8 +173,8 @@ namespace NativeWorldTextProbe
         {
             using (var reader = new BinaryReader(File.OpenRead(path), new UTF8Encoding(false, true)))
             {
-                Require(reader.BaseStream.Length <= 16384 && reader.ReadString() == "JueMingR.CompanionNewProcess.v1", "owned persistence request has the exact bounded format");
-                var result = new Request { Nonce = reader.ReadString(), Writer = reader.ReadInt32(), GameRelative = reader.ReadString(), OwnerKey = reader.ReadString(),
+                Require(reader.BaseStream.Length <= 16384 && reader.ReadString() == "JueMingR.CompanionNewProcess.v2", "owned persistence request has the exact bounded format");
+                var result = new Request { Nonce = reader.ReadString(), Writer = reader.ReadInt32(), GameRelative = reader.ReadString(),
                     Profile = Guid.ParseExact(reader.ReadString(), "N"), Owner = Guid.ParseExact(reader.ReadString(), "N"), Revision = reader.ReadInt64(),
                     ArchiveHash = reader.ReadString(), NativeHash = reader.ReadString(), HostHash = reader.ReadString(), ProbeHash = reader.ReadString() };
                 Require(reader.BaseStream.Position == reader.BaseStream.Length, "owned persistence request contains no inventory data or trailing payload"); return result;

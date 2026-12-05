@@ -6,6 +6,7 @@ using System.Reflection;
 using HarmonyLib;
 using Terraria;
 using Terraria.DataStructures;
+using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Tools
 {
@@ -82,6 +83,7 @@ namespace JueMingR.TerrariaHost.Tools
             if(selection==null)throw new MissingMemberException("SelectedItemState");
             Patch(selection,"Select",new[]{typeof(int)},nameof(Select));
             Patch(selection,"Update",Type.EmptyTypes,nameof(SelectionUpdate),nameof(SelectionAfter));
+            InstallFoxsparks();
         }
         private static void Patch(Type type,string name,Type[] args,string prefix=null,string postfix=null,string finalizer=null)
         {
@@ -109,6 +111,90 @@ namespace JueMingR.TerrariaHost.Tools
             // Keep native channel-cache effects and exceptions first. The
             // original factory's Owner==myPlayer branch alone reaches here.
             player.TryUpdateChannel(projectile);Companions.CompanionHooks.ProjectileBorn(player,projectile);ProjectileCreated(player,projectile);
+        }
+        internal static Exception FoxsparksSetupError {get;private set;}
+        private static void InstallFoxsparks()
+        {
+            FoxsparksSetupError=null;
+            try
+            {
+                var method=typeof(Player).GetMethod("TryUsingFoxsparksAbility",BindingFlags.Instance|BindingFlags.NonPublic,null,new[]{typeof(bool)},null);
+                var body=method?.GetMethodBody();
+                if(method==null || !method.IsPrivate || method.ReturnType!=typeof(bool) || body==null || body.ExceptionHandlingClauses.Count!=0)
+                    throw new MissingMethodException("tools-abi: Player.TryUsingFoxsparksAbility(bool)");
+                harmony.Patch(method,transpiler:Hook(nameof(FoxsparksHandOutlet)));
+            }
+            // This optional outlet cannot take down general Tools or ordinary
+            // summon placement. An unsupported body simply lends no cursor.
+            catch(Exception error){FoxsparksSetupError=error;}
+        }
+        private static IEnumerable<CodeInstruction> FoxsparksHandOutlet(IEnumerable<CodeInstruction> instructions,MethodBase __originalMethod)
+        {
+            var code=instructions.ToList();
+            var locals=__originalMethod.GetMethodBody().LocalVariables;
+            var ai=AccessTools.Field(typeof(Projectile),nameof(Projectile.ai));
+            var pool=AccessTools.Field(typeof(Main),nameof(Main.projectile));
+            var dummyTime=AccessTools.Method(typeof(Player),nameof(Player.SetDummyItemTime),new[]{typeof(int)});
+            int mode=-1,success=-1;
+            for(int i=0;i<code.Count-1;i++)
+            {
+                if(code[i].blocks.Count!=0)throw new InvalidOperationException("tools-abi: Foxsparks unexpected exception region");
+                if(code[i].LoadsConstant(1) && code[i+1].opcode==OpCodes.Ret)
+                {
+                    if(success>=0)throw new InvalidOperationException("tools-abi: Foxsparks success must be unique");
+                    success=i;
+                }
+                if(i+4<code.Count && code[i].IsLdloc() && code[i+1].LoadsField(ai) && code[i+2].LoadsConstant(0) &&
+                    code[i+3].opcode==OpCodes.Ldc_R4 && Equals(code[i+3].operand,1000f) && code[i+4].opcode==OpCodes.Stelem_R4)
+                {
+                    if(mode>=0)throw new InvalidOperationException("tools-abi: Foxsparks native hand write must be unique");
+                    mode=i;
+                }
+            }
+            int dummy=code.FindIndex(i=>i.Calls(dummyTime));
+            if(mode<4 || dummy<=mode || success<=dummy || dummy!=code.FindLastIndex(i=>i.Calls(dummyTime)) ||
+                code[dummy-2].opcode!=OpCodes.Ldarg_0 || !code[dummy-1].LoadsConstant(2) ||
+                code[success].labels.Count==0 || code[success+1].labels.Count!=0)
+                throw new InvalidOperationException("tools-abi: Foxsparks native hand success outlet");
+            int successBranches=0;
+            for(int i=0;i<code.Count;i++)
+            {
+                var branch=code[i];
+                if(!(branch.operand is Label label) || !code[success].labels.Contains(label))continue;
+                if(i<=dummy || i>=success || branch.opcode!=OpCodes.Bgt && branch.opcode!=OpCodes.Bgt_S)
+                    throw new InvalidOperationException("tools-abi: Foxsparks success can bypass the native hand");
+                successBranches++;
+            }
+            if(successBranches!=1)throw new InvalidOperationException("tools-abi: Foxsparks native success join");
+            int body=code[mode].LocalIndex(),stores=0;
+            for(int i=0;i+3<mode;i++)
+                if(code[i].LoadsField(pool) && code[i+1].IsLdloc() && code[i+2].opcode==OpCodes.Ldelem_Ref &&
+                    code[i+3].IsStloc() && code[i+3].LocalIndex()==body)stores++;
+            if(body<0 || body>=locals.Count || locals[body].LocalType!=typeof(Projectile) || stores!=1)
+                throw new InvalidOperationException("tools-abi: Foxsparks selected Projectile local");
+
+            var guard=code[mode-1];
+            var shotType=AccessTools.Field(typeof(Projectile),nameof(Projectile.type));
+            if(!code[mode-4].IsLdloc() || code[mode-4].LocalIndex()!=body || !code[mode-3].LoadsField(shotType) ||
+                !code[mode-2].LoadsConstant(ProjectileID.PalworldMinionTrustyFoxsparks) ||
+                guard.opcode!=OpCodes.Bne_Un_S && guard.opcode!=OpCodes.Bne_Un || !(guard.operand is Label skip) ||
+                code.FindIndex(i=>i.labels.Contains(skip))<=success+1)
+                throw new InvalidOperationException("tools-abi: Foxsparks native selection/failure branch");
+            // The trusty-type miss skips over the success outlet. Widen the
+            // original near-limit short branch before adding bytes in its span.
+            guard.opcode=OpCodes.Bne_Un;
+            // Both the sound branch and its fallthrough must report the same
+            // selected native body before returning true, with a clean stack.
+            var player=new CodeInstruction(OpCodes.Ldarg_0);
+            player.labels.AddRange(code[success].labels);code[success].labels.Clear();
+            code.InsertRange(success,new[]{player,new CodeInstruction(code[mode].opcode,code[mode].operand),
+                new CodeInstruction(OpCodes.Call,AccessTools.Method(typeof(ToolHooks),nameof(NativeFoxsparksStarted)))});
+            return code;
+        }
+        private static void NativeFoxsparksStarted(Player player,Projectile shot)
+        {
+            var attack=host?.Combat?.Attack;
+            try{attack?.Control.FoxsparksStarted(player,shot);}catch(Exception error){attack?.FailLocal(error);}
         }
         private static IEnumerable<CodeInstruction> ConstructionInputTail(IEnumerable<CodeInstruction> instructions)
         {

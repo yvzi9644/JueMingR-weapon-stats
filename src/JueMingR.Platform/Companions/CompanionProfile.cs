@@ -196,12 +196,21 @@ namespace JueMingR.Platform.Companions
     public sealed class CompanionOwnerArchive
     {
         public CompanionOwnerArchive(Guid ownerId, IReadOnlyList<CompanionProfile> profiles, string error = null,
-            IReadOnlyList<CompanionDeletion> deletions = null)
-        { OwnerId = ownerId; Profiles = profiles ?? throw new ArgumentNullException(nameof(profiles)); Error = error; Deletions = deletions ?? Array.Empty<CompanionDeletion>(); }
+            IReadOnlyList<CompanionDeletion> deletions = null, IReadOnlyList<Guid> unavailableProfileIds = null)
+        {
+            OwnerId = ownerId;
+            Profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
+            Error = error;
+            Deletions = deletions ?? Array.Empty<CompanionDeletion>();
+            UnavailableProfileIds = unavailableProfileIds ?? Array.Empty<Guid>();
+        }
+        // In the shared roster this ID is for new profiles only. Existing
+        // members and deletion receipts carry their own physical owner.
         public Guid OwnerId { get; }
         public IReadOnlyList<CompanionProfile> Profiles { get; }
         public string Error { get; }
         public IReadOnlyList<CompanionDeletion> Deletions { get; }
+        public IReadOnlyList<Guid> UnavailableProfileIds { get; }
     }
 
     public sealed class CompanionDeletion
@@ -220,9 +229,12 @@ namespace JueMingR.Platform.Companions
     // on the game thread; infrastructure never receives a live Player or Item.
     public interface ICompanionArchive : IDisposable
     {
-        CompanionOwnerArchive LoadOwner(string characterKey);
-        void LinkOwner(string characterKey, Guid ownerId);
-        void Save(CompanionProfile profile);
+        CompanionOwnerArchive LoadShared();
+        void LinkExistingOwner(string oldCharacterKey, string newCharacterKey);
+        // The installation lease begins before the complete name snapshot and
+        // covers the first commit. Ordinary captures may only update a known body.
+        void Create(CompanionProfile profile);
+        void SaveExisting(CompanionProfile profile);
         void DeleteFiles(CompanionDeletion deletion, long maximumRevision);
         void FinishDeletion(CompanionDeletion deletion);
     }

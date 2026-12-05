@@ -25,8 +25,19 @@ function Read-PackageMetadataAssembly([byte[]] $Bytes) {
     if(-not $script:PackageMetadataCache.ContainsKey($hash)){$script:PackageMetadataCache[$hash]=[Reflection.Assembly]::ReflectionOnlyLoad($Bytes)}
     return $script:PackageMetadataCache[$hash]
 }
+function Assert-PackagePeVersion([string] $Path,$Assembly,[string] $VersionIdentity,[string] $Component) {
+    if([Diagnostics.FileVersionInfo]::GetVersionInfo($Path).ProductVersion -cne $VersionIdentity){throw "$Component PE ProductVersion mismatch."}
+    $attributes=@($Assembly.GetCustomAttributesData() | Where-Object {$_.AttributeType.FullName -ceq 'System.Reflection.AssemblyInformationalVersionAttribute'})
+    if($attributes.Count -ne 1 -or $attributes[0].ConstructorArguments[0].Value -cne $VersionIdentity){throw "$Component AssemblyInformationalVersion mismatch."}
+}
+function Get-PackageInformationalVersion($Assembly,[string] $Component) {
+    $attributes=@($Assembly.GetCustomAttributesData() | Where-Object {$_.AttributeType.FullName -ceq 'System.Reflection.AssemblyInformationalVersionAttribute'})
+    if($attributes.Count -ne 1 -or $attributes[0].ConstructorArguments[0].Value -isnot [string]){throw "$Component AssemblyInformationalVersion is missing or ambiguous."}
+    return [string]$attributes[0].ConstructorArguments[0].Value
+}
+
 function Read-TwoFilePackage {
-    param([string] $PackageRoot,$Record,[string] $SetupPath)
+    param([string] $PackageRoot,$Record,[string] $SetupPath,[string] $ExpectedProductVersion)
     # Reflection-only metadata/resource reads never execute code supplied by an
     # archive. The standard pair, embedded config and indexed payload must agree.
     $dll=Join-Path $PackageRoot 'JueMingR.dll';$config=Join-Path $PackageRoot 'Terraria.exe.config'
@@ -59,14 +70,16 @@ function Read-TwoFilePackage {
     $payload=Read-PackageResource $assembly 'JueMingR.Bundle.payload.zip'
     $memory=New-Object IO.MemoryStream(,$payload);$zip=New-Object IO.Compression.ZipArchive($memory,[IO.Compression.ZipArchiveMode]::Read)
     $seen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-    $runtimeText=$null
+    $runtimeText=$null;$hostBytes=$null
     try {
         foreach($entry in $zip.Entries){
             if(-not $seen.Add($entry.FullName) -or -not $expected.ContainsKey($entry.FullName) -or $entry.Length -ne $expected[$entry.FullName].length){throw 'Container member set/length mismatch.'}
             $stream=$entry.Open();$bytes=New-Object IO.MemoryStream
             try {
-                $stream.CopyTo($bytes);if((Get-PackageBytesHash $bytes.ToArray()) -cne $expected[$entry.FullName].sha256){throw 'Container member hash mismatch.'}
-                if($entry.FullName -ceq 'phase-0-s-runtime.manifest'){$runtimeText=[Text.Encoding]::UTF8.GetString($bytes.ToArray())}
+                $stream.CopyTo($bytes);$memberBytes=$bytes.ToArray()
+                if((Get-PackageBytesHash $memberBytes) -cne $expected[$entry.FullName].sha256){throw 'Container member hash mismatch.'}
+                if($entry.FullName -ceq 'phase-0-s-runtime.manifest'){$runtimeText=[Text.Encoding]::UTF8.GetString($memberBytes)}
+                if($entry.FullName -ceq 'JueMingR.TerrariaHost.dll'){$hostBytes=$memberBytes}
             } finally {$bytes.Dispose();$stream.Dispose()}
         }
         if($seen.Count -ne $expected.Count){throw 'Container missing indexed members.'}
@@ -80,9 +93,34 @@ function Read-TwoFilePackage {
     $runtime=@{}
     foreach($line in $runtimeText.Split([char]10)){$pair=$line.TrimEnd([char]13).Split(@([char]'='),2);if($pair.Count -eq 2){if($runtime.ContainsKey($pair[0])){throw 'Duplicate runtime identity.'};$runtime[$pair[0]]=$pair[1]}}
     if($runtime.sourceCommit -cnotmatch '^[0-9a-f]{40}$' -or [string]::IsNullOrWhiteSpace($runtime.packageId)){throw 'Runtime source/package identity missing.'}
+    $productVersion=$null
     if($null -ne $Record){
         if($Record.distributionFormat -cne 'two-file-1' -or $Record.bundle.payloadId -cne $payloadId -or $Record.bundle.bootstrapAssemblyName -cne $assembly.FullName -or
            $Record.sourceCommit -cne $runtime.sourceCommit -or $Record.packageId -cne $runtime.packageId){throw 'Bundle build-record mismatch.'}
+        # Select the versioned contract from the embedded identity, not from the
+        # presence of a build-record field that could be omitted. The former
+        # Special variant and other profiles retain their existing contract.
+        $ordinary=$runtime.packageId.StartsWith('continuous-processing-',[StringComparison]::OrdinalIgnoreCase) -and
+            $runtime.packageId -cne ('continuous-processing-s-'+$runtime.sourceCommit)
+        if($ordinary){
+            if($runtime.packageId -cne ('continuous-processing-'+$runtime.sourceCommit)){throw 'Runtime packageId does not identify the versioned source commit.'}
+            $versionProperty=$Record.PSObject.Properties['productVersion']
+            if($null -eq $versionProperty){
+                if($ExpectedProductVersion){throw 'Build record productVersion is missing or invalid.'}
+                # The original 0.1.6 writer omitted productVersion; its Host still
+                # carries the commit-bound informational version from Directory.Build.props.
+                $legacyHost=Read-PackageMetadataAssembly $hostBytes
+                $legacyVersion=Get-PackageInformationalVersion $legacyHost 'Embedded Host'
+                if($legacyVersion -cnotmatch '\A(?<version>[0-9]+(?:\.[0-9]+){2,3})\+(?<commit>[0-9a-f]{40})\z' -or
+                    $Matches.commit -cne $runtime.sourceCommit -or
+                    [version]$Matches.version -ge [version]'0.2.1'){throw 'Build record productVersion is missing or invalid.'}
+            } elseif($versionProperty.Value -isnot [string] -or $versionProperty.Value -cnotmatch '\A[0-9]+(?:\.[0-9]+){2,3}\z'){
+                throw 'Build record productVersion is missing or invalid.'
+            } else {
+                $productVersion=$versionProperty.Value
+                if($ExpectedProductVersion -and $productVersion -cne $ExpectedProductVersion){throw 'Build record productVersion differs from the expected product version.'}
+            }
+        } elseif($ExpectedProductVersion){throw 'Expected product version requires the ordinary ContinuousProcessing package contract.'}
         if($Record.target.simpleName -cne $runtime.targetAssemblySimpleName -or $Record.target.version -cne $runtime.targetAssemblyVersion -or
            $Record.target.mvid -cne $runtime.targetAssemblyMvid -or $Record.target.sha256 -cne $runtime.targetAssemblySha256){throw 'Bundle target metadata differs from the build record.'}
         foreach($file in $Record.packageDirectory.files){$bytes=[IO.File]::ReadAllBytes((Join-Path $PackageRoot $file.path));if($bytes.Length -ne $file.length -or (Get-PackageBytesHash $bytes) -cne $file.sha256){throw 'Standard pair record mismatch.'}}
@@ -102,8 +140,27 @@ function Read-TwoFilePackage {
         foreach($name in @('JueMingR.dll','Terraria.exe.config')){
             if((Get-PackageBytesHash (Read-PackageResource $setup ('JueMingR.Setup.Payload.'+$name))) -cne (Get-PackageBytesHash ([IO.File]::ReadAllBytes((Join-Path $PackageRoot $name))))){throw 'Setup and manual channel carry different bytes.'}
         }
+        if($productVersion){
+            # Setup's embedded DLL is byte-identical to this container, so its
+            # product metadata and nested Host are covered by the same checks.
+            $versionIdentity=$productVersion+'+'+$runtime.sourceCommit
+            Assert-PackagePeVersion $dll $assembly $versionIdentity 'Container DLL'
+            $hostAssembly=Read-PackageMetadataAssembly $hostBytes
+            $hostName=$hostAssembly.GetName()
+            if($hostName.Name -cne 'JueMingR.TerrariaHost' -or $hostName.Name -cne $runtime['hostAssemblySimpleName'] -or
+                $hostName.Version.ToString() -cne $runtime['hostAssemblyVersion'] -or $hostAssembly.ManifestModule.ModuleVersionId.ToString('D') -cne $runtime['hostAssemblyMvid'] -or
+                $expected['JueMingR.TerrariaHost.dll'].sha256 -cne $runtime['hostAssemblySha256']){throw 'Embedded Host identity differs from the runtime manifest.'}
+            # FileVersionInfo needs a path. Inspect only these verified payload
+            # bytes in a private scratch file, never load them for execution.
+            $hostPath=[IO.Path]::Combine([IO.Path]::GetTempPath(),('JueMingR-verify-host-'+[Guid]::NewGuid().ToString('N')+'.dll'))
+            $hostFile=[IO.File]::Open($hostPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try {
+                try {$hostFile.Write($hostBytes,0,$hostBytes.Length)} finally {$hostFile.Dispose()}
+                Assert-PackagePeVersion $hostPath $hostAssembly $versionIdentity 'Embedded Host'
+            } finally {[IO.File]::Delete($hostPath)}
+        }
     }
-    return [pscustomobject]@{root=$PackageRoot;distributionFormat='two-file-1';packageId=$runtime.packageId;sourceCommit=$runtime.sourceCommit;payloadId=$payloadId;payload=@($expected.Values);assemblyName=$assembly.FullName;runtime=$runtime;runtimeRelativePath=('JueMingR.Runtime/'+$payloadId)}
+    return [pscustomobject]@{root=$PackageRoot;distributionFormat='two-file-1';packageId=$runtime.packageId;sourceCommit=$runtime.sourceCommit;productVersion=$productVersion;payloadId=$payloadId;payload=@($expected.Values);assemblyName=$assembly.FullName;runtime=$runtime;runtimeRelativePath=('JueMingR.Runtime/'+$payloadId)}
 }
 function Test-RecordedPackageArchive {
     param([string] $ZipPath, $Record)

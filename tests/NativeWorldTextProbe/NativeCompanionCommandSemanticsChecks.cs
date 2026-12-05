@@ -674,19 +674,15 @@ namespace NativeWorldTextProbe
                 // secondary snapshot path short for the native .NET Framework.
                 string readback=Path.Combine(Terraria.Program.SavePath,"rb");
                 string copyRoot=Path.Combine(readback,"JueMingRData","companions");
-                string ownerPath=Path.Combine("characters",profile.OwnerId.ToString("N"));
-                Directory.CreateDirectory(Path.Combine(copyRoot,"owners"));
-                Directory.CreateDirectory(Path.Combine(copyRoot,ownerPath));
-                foreach(string source in Directory.GetFiles(Path.Combine(archiveRoot,"owners"),"*.bin"))
-                    File.Copy(source,Path.Combine(copyRoot,"owners",Path.GetFileName(source)));
-                foreach(Guid id in new[]{profile.Id,other.Id})
+                foreach(var member in new[]{profile,other})
                 {
-                    string relative=Path.Combine(ownerPath,id.ToString("N")+".bin");
+                    string relative=Path.Combine("characters",member.OwnerId.ToString("N"),member.Id.ToString("N")+".bin");
+                    Directory.CreateDirectory(Path.Combine(copyRoot,Path.GetDirectoryName(relative)));
                     File.Copy(Path.Combine(archiveRoot,relative),Path.Combine(copyRoot,relative));
                 }
                 using (var reader=new FileCompanionArchive(readback))
                 {
-                    var reload=reader.LoadOwner((string)Get(manager,"ownerKey"));
+                    var reload=reader.LoadShared();
                     Require(!reload.Profiles.Single(value=>value.Id==profile.Id).Behavior.AttackEnabled && !Profile().Behavior.AttackEnabled &&
                         reload.Profiles.Single(value=>value.Id==other.Id).Behavior.AttackEnabled==other.Behavior.AttackEnabled &&
                         !reload.Profiles.Single(value=>value.Id==profile.Id).Behavior.Follow,

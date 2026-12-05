@@ -61,6 +61,7 @@ namespace JueMingR.TerrariaHost.F5
         private readonly List<Guid> visibleIds = new List<Guid>();
         private readonly List<string> visibleNames = new List<string>();
         private readonly List<Player> visibleBodies = new List<Player>();
+        private IReadOnlyList<CompanionProfile> shownNameProfiles;
         private int preparedGeneration = -1, previousProfileCount = -1, maximumLife, maximumMana;
         private long profileRevision;
         private bool editing,memberJoined,memberRetiring,selectedTransfer,saveFailed;
@@ -73,7 +74,9 @@ namespace JueMingR.TerrariaHost.F5
         private string presentedOwnerName;
         private Player selectedBody;
         private float rowHeight;
-        private long viewDataEpoch;
+        private long viewDataEpoch, viewSession, hotkeyAnchorSession;
+        private bool viewHasArchive;
+        private string selectedLabel;
         private long editRevision = -1, caretRevision = -1;
         private string editComposition;
         private float editWidth = -1;
@@ -134,6 +137,7 @@ namespace JueMingR.TerrariaHost.F5
         internal int HotkeyGeneration => generation;
         internal bool HasHotkeyAnchor(string id, F5Rect bounds) => Visible && ready && page == 1 && !PasswordPromptVisible && !SupplyPopupVisible &&
             !autoTeleportPopup.Visible && fishingPane?.Visible != true &&
+            hotkeyAnchorSession != 0 && hotkeyAnchorSession == host.DeletionViewSession &&
             (CurrentProfile()?.DataEpoch ?? 0) == viewDataEpoch &&
             controls.Exists(c => c.HotkeyId == id && c.Rect.Equals(bounds));
         internal void BlockForHotkeyPopup(Vector2 point, int wheel)
@@ -180,6 +184,7 @@ namespace JueMingR.TerrariaHost.F5
                 fishingPane?.Contains(x, y) == true);
         internal void BeforeInput(bool active)
         {
+            SyncViewSession();
             if (!active && editor != null) Close();
             RetireInvalidPasswordOwner();
             if (active && (!textInput.OtherTextOwner || aiInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken)) SyncPasswordPrompt();
@@ -188,6 +193,41 @@ namespace JueMingR.TerrariaHost.F5
             autoTeleportPopup.BeforeInput(active && Visible && !PasswordPromptVisible);
             fishingPane?.BeforeInput(active && FishingPageVisible);
         }
+
+        private void SyncViewSession()
+        {
+            long session = host.CreationSessionToken;
+            bool hasArchive = host.ArchiveIdentityCurrent();
+            if (viewSession == session && viewHasArchive == hasArchive) return;
+            viewSession = session;
+            viewHasArchive = hasArchive;
+
+            // The shared roster and its selection can survive this transition.
+            // Retire unsent UI work before sampling or dispatch, even before the
+            // Host advances its token after the native file identity has changed.
+            if (PasswordPromptVisible) RetirePasswordPrompt();
+            CancelDrag();
+            RetireConfigurationInput();
+            SelectStorage(CompanionInventoryArea.Inventory, false);
+            if (showCompanionAiPages)
+            {
+                RetireChatSession();
+                RetireModelSession();
+            }
+            if (!hasArchive || pendingCreationToken != session)
+            {
+                pendingCreatedId = Guid.Empty;
+                pendingCreatedName = null;
+            }
+            hotkeyAnchorSession = 0;
+            notice = displayedNotice = null;
+            observedFeedback = host.Feedback;
+            noticeClock.Reset();
+            hint.Hide();
+            // Cancel the old press without inventing a release or dropping its tails.
+            Invalidate();
+        }
+
         internal void CloseWithParent() { if (!Independent) Close(); }
         internal void CancelForFocusLoss() { Close(); }
         private void CancelDrag()
@@ -223,6 +263,8 @@ namespace JueMingR.TerrariaHost.F5
         }
         private void PrepareWindow(Matrix transform, Vector2 physical, bool resources)
         {
+            if (!Visible) return;
+            SyncViewSession();
             RetireInvalidPasswordOwner();
             if (!Visible) return;
             if (PasswordPromptVisible)
@@ -336,9 +378,10 @@ namespace JueMingR.TerrariaHost.F5
             {
                 var profile = profiles[i]; Guid id = profile.Id;
                 var rect = new F5Rect(listView.X, listView.Y + (i - listOffset) * AvatarStep, AvatarSize, AvatarSize);
-                var c = Button("profile:" + id, profile.Name, rect, () => SelectProfile(id), true, selected == id);
+                string label = host.ProfileLabel(profile);
+                var c = Button("profile:" + id, label, rect, () => SelectProfile(id), true, selected == id);
                 c.Portrait = host.GetBody(id); c.ProfileId=id; c.Joined=host.IsJoined(id);
-                c.Hint = profile.Name + "\n" + host.Status(id);
+                c.Hint = label + "\n" + host.Status(id);
                 c.Element = null;
 
             }
@@ -398,16 +441,23 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (contentInvalidated || preparedGeneration != generation || editing != (editor != null) || !ReferenceEquals(presentedOwner,Main.LocalPlayer) ||
                 presentedOwnerName != Main.LocalPlayer?.name || archiveRetry != host.CanRetryArchive || archiveCreate != host.CanCreate) return true;
-            if (page == 1 && (!ReferenceEquals(shownDeletions, host.Deletions) || shownDeletionOwner != host.DeletionViewOwner)) return true;
+            var deletions = host.Deletions;
+            bool deletionsChanged = !ReferenceEquals(shownDeletions, deletions);
+            if (page == 1 && deletionsChanged) return true;
             var profiles = host.Profiles;
             if (profiles.Count != previousProfileCount) return true;
+            // Labels depend on offscreen profiles and tombstones. Only a new
+            // snapshot can change these captions; never scan names on steady frames.
+            bool checkLabels = deletionsChanged || !ReferenceEquals(shownNameProfiles, profiles);
             for (int i = 0; i < visibleIds.Count; i++)
             {
                 int index = listOffset + i;
-                if (index >= profiles.Count || profiles[index].Id != visibleIds[i] || profiles[index].Name != visibleNames[i] ||
+                if (index >= profiles.Count || profiles[index].Id != visibleIds[i] ||
+                    checkLabels && host.ProfileLabel(profiles[index]) != visibleNames[i] ||
                     !ReferenceEquals(host.GetBody(profiles[index].Id), visibleBodies[i])) return true;
             }
             var profile = CurrentProfile(); var body = host.GetBody(selected);
+            if (checkLabels && (profile == null ? null : host.ProfileLabel(profile)) != selectedLabel) return true;
             if (page == 1 && profile != null &&
                 (shownFishing != host.IsFishing(profile.OwnerId, profile.Id) ||
                     fishingPage && shownFishingReady != host.CanStartFishing(profile.OwnerId, profile.Id))) return true;
@@ -417,6 +467,8 @@ namespace JueMingR.TerrariaHost.F5
                 !ReferenceEquals(body, selectedBody) || host.IsJoined(selected)!=memberJoined ||
                 host.ActivationGeneration(selected)!=memberActivation || selectedTransfer != host.CanTransfer(selected)) return true;
             if (resourceStyle != (Main.ResourceSetsManager?.ActiveSetKeyName??"Default") || ownerLifeMax != (Main.LocalPlayer?.statLifeMax2??0) || ownerManaMax != (Main.LocalPlayer?.statManaMax2??0) || body != null && (maximumLife != body.statLifeMax2 || maximumMana != body.statManaMax2)) return true;
+            shownNameProfiles = profiles;
+            shownDeletions = deletions;
             return false;
         }
         private void ShowNotice(string message)
@@ -440,16 +492,16 @@ namespace JueMingR.TerrariaHost.F5
             resourceStyle=Main.ResourceSetsManager?.ActiveSetKeyName??"Default"; ownerLifeMax=Main.LocalPlayer?.statLifeMax2??0; ownerManaMax=Main.LocalPlayer?.statManaMax2??0; presentedOwner=Main.LocalPlayer;presentedOwnerName=Main.LocalPlayer?.name; preparedGeneration = generation; editing = editor != null;
             archiveRetry=host.CanRetryArchive;archiveCreate=host.CanCreate;
             shownDeletions = host.Deletions;
-            shownDeletionOwner = page == 1 ? host.DeletionViewOwner : Guid.Empty;
-            var profiles = host.Profiles; previousProfileCount = profiles.Count;
+            var profiles = host.Profiles; shownNameProfiles = profiles; previousProfileCount = profiles.Count;
             visibleIds.Clear(); visibleNames.Clear(); visibleStatuses.Clear(); visibleBodies.Clear();
             int count = Math.Max(1, (int)(listView.Height / AvatarStep));
             for (int i = listOffset; i < Math.Min(profiles.Count, listOffset + count); i++)
-            { var p = profiles[i]; visibleIds.Add(p.Id); visibleNames.Add(p.Name); visibleStatuses.Add(host.Status(p.Id)); visibleBodies.Add(host.GetBody(p.Id)); }
-            profileRevision = CurrentProfile()?.Revision ?? 0; selectedBody = host.GetBody(selected); memberJoined=host.IsJoined(selected);
-            var profile = page == 1 ? CurrentProfile() : null;
-            shownFishing = profile != null && host.IsFishing(profile.OwnerId, profile.Id);
-            shownFishingReady = fishingPage && profile != null && host.CanStartFishing(profile.OwnerId, profile.Id);
+            { var p = profiles[i]; visibleIds.Add(p.Id); visibleNames.Add(host.ProfileLabel(p)); visibleStatuses.Add(host.Status(p.Id)); visibleBodies.Add(host.GetBody(p.Id)); }
+            var profile = CurrentProfile();
+            selectedLabel = profile == null ? null : host.ProfileLabel(profile);
+            profileRevision = profile?.Revision ?? 0; selectedBody = host.GetBody(selected); memberJoined=host.IsJoined(selected);
+            shownFishing = page == 1 && profile != null && host.IsFishing(profile.OwnerId, profile.Id);
+            shownFishingReady = page == 1 && fishingPage && profile != null && host.CanStartFishing(profile.OwnerId, profile.Id);
             memberRetiring=host.RecallPending(selected);memberActivation=host.ActivationGeneration(selected);saveFailed=host.SaveFailed(selected);
             if (selectedBody != null) { maximumLife = selectedBody.statLifeMax2; maximumMana = selectedBody.statManaMax2; }
         }
@@ -470,6 +522,7 @@ namespace JueMingR.TerrariaHost.F5
         { ProcessCore(active, keys, point, transform, physical, focused, wheel, false); }
         private void ProcessCore(bool active, KeyboardState keys, Vector2 point, Matrix transform, Vector2 physical, bool focused, int wheel, bool resources)
         {
+            SyncViewSession();
             RetireInvalidPasswordOwner();
             pointer = point; OwnsPointer = ConsumeWheel = false;
             bool left = PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed, right = PlayerInput.MouseInfo.RightButton == ButtonState.Pressed;

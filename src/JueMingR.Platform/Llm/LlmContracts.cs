@@ -79,6 +79,18 @@ namespace JueMingR.Platform.Llm
         public string ToolLimitReason { get; private set; }
         public int? AdvertisedToolCount { get; private set; }
         public bool WireToolsDisabled { get; private set; }
+        public Action<Action> SendAdmission { private get; set; }
+
+        // The caller's lease covers the synchronous start only. A provider
+        // can have its own queue after the chat runner's network lease.
+        public T StartSend<T>(Func<T> send)
+        {
+            if (SendAdmission == null) return send();
+            T result = default;
+            SendAdmission(() => result = send());
+            return result;
+        }
+
         public void MarkSent() => WasSent = true;
         public void ReportUsage(LlmUsageSample usage) => ReportedUsage = usage;
         public void MarkModelWindowExceeded(bool exceeded) => ExceedsModelWindow = exceeded;

@@ -30,7 +30,8 @@ namespace JueMingR.Features.Llm
             Func<bool> recoverActionFormat = null,
             Func<IReadOnlyList<LlmToolDefinition>, IReadOnlyList<LlmToolDefinition>> selectTools = null,
             Func<bool> recoverPendingAction = null, Guid processId = default, Func<bool> hostAdmitted = null,
-            bool trustedRuntimeEvent = false, SemaphoreSlim network = null, int? providerBudgetSeconds = null)
+            bool trustedRuntimeEvent = false, SemaphoreSlim network = null, int? providerBudgetSeconds = null,
+            Action<Action> sendAdmission = null)
         {
             int remaining = Math.Max(0, connection.MaxToolCalls);
             int maxTurns = connection.MaxModelTurns;
@@ -170,8 +171,16 @@ namespace JueMingR.Features.Llm
                             if (network != null) await network.WaitAsync(requestToken).ConfigureAwait(false);
                             try
                             {
-                                if (!(transport is ILlmRequestMeter)) request.MarkSent();
-                                turn = await transport.CompleteAsync(connection, request, text, requestToken).ConfigureAwait(false);
+                                requestToken.ThrowIfCancellationRequested();
+                                request.SendAdmission = sendAdmission;
+                                var exchange = transport is ILlmRequestMeter
+                                    ? transport.CompleteAsync(connection, request, text, requestToken)
+                                    : request.StartSend(() =>
+                                    {
+                                        request.MarkSent();
+                                        return transport.CompleteAsync(connection, request, text, requestToken);
+                                    });
+                                turn = await exchange.ConfigureAwait(false);
                             }
                             finally { network?.Release(); }
                         }
@@ -418,6 +427,17 @@ namespace JueMingR.Features.Llm
         }
 
         public static bool CanOfferGameTools(LlmConnectionSnapshot connection) => GameToolsUnavailable(connection) == null;
+
+        public static bool CanStartAutomatically(LlmConnectionSnapshot connection)
+        {
+            switch (connection.Preset.Policy)
+            {
+                case "reference_only":
+                case "interactive_tools_conditional":
+                case "personal_interactive_conditional": return false;
+                default: return true;
+            }
+        }
 
         public static string GameToolsUnavailable(LlmConnectionSnapshot connection)
         {

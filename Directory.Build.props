@@ -9,7 +9,7 @@
     <CodePage>65001</CodePage>
     <PathMap>$(MSBuildProjectDirectory)=/_/$(MSBuildProjectName)</PathMap>
     <SourceRevisionId Condition="'$(SourceRevisionId)' == ''">unidentified</SourceRevisionId>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
     <AssemblyVersion>0.0.0.0</AssemblyVersion>
     <FileVersion>$(Version).0</FileVersion>
     <InformationalVersion>$(Version)+$(SourceRevisionId)</InformationalVersion>

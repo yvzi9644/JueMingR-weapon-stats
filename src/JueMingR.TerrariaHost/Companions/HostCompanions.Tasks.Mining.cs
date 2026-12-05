@@ -73,7 +73,10 @@ namespace JueMingR.TerrariaHost.Companions
             int quota=execution.Number("amount"), tileType=execution.Number("tile_type"), radius=execution.Number("radius",8);
             bool collect=execution.Text("mode")=="collect";
             bool all=execution.Text("extent")=="all";
-            bool feetOnly=all && !execution.Arguments.ContainsKey("radius");
+            bool fixedScope = !collect || execution.Anchor.CountedCollections?.Contains(
+                ChatAuthority.CountedCollectionScope(tileType, execution.Arguments)) == true;
+            bool feetOnly=all ? !execution.Arguments.ContainsKey("radius") :
+                fixedScope && ChatAuthority.CountedMiningFootprint(execution.Arguments);
             if (all ? quota != 0 || collect || !execution.Anchor.WorkPoint.HasValue : quota == 0)
                 return TaskOutcome("failed","需要明确选择挖掘数量，或确认一个局部范围内的同类方块全挖。");
             int product=execution.Number("product_type");
@@ -124,7 +127,10 @@ namespace JueMingR.TerrariaHost.Companions
                 var journey=TravelTask(work.Travel,execution);
                 if (journey.State!="succeeded") return journey;
                 var location=(ArrivalSearch)work.Travel.State;
-                work.Center=new Point(location.X,location.Y);
+                // Normal travel still supplies a reachable stand. For a
+                // counted break it must not move the authorized search area.
+                work.Center=fixedScope && execution.Anchor.WorkPoint is Point authorized ?
+                    authorized : new Point(location.X,location.Y);
                 work.Located=true;
             }
             if (work.Result!=null)
@@ -138,11 +144,13 @@ namespace JueMingR.TerrariaHost.Companions
                 return MineProgress(work,!collect || work.Obtained>=quota ? "succeeded" : "partial","本次原版采矿已结算。",collect);
             if (work.Work!=null) return AdvanceMineHand(execution,work,collect?product:0);
             if (all) return RunWholeMineArea(execution, work, tileType, radius, feetOnly);
-            int span=radius*2+1,limit=Math.Min(span*span,work.Scan+32);
+            int span=feetOnly ? 5 : radius*2+1;
+            int cells=feetOnly ? span*4 : span*span;
+            int limit=Math.Min(cells,work.Scan+32);
             for (;work.Scan<limit;work.Scan++)
             {
-                int dx=AlternatingOffset(work.Scan%span),dy=AlternatingOffset(work.Scan/span);
-                if (dx*dx+dy*dy>radius*radius) continue;
+                int dx=AlternatingOffset(work.Scan%span),dy=feetOnly ? work.Scan/span : AlternatingOffset(work.Scan/span);
+                if (!feetOnly && dx*dx+dy*dy>radius*radius) continue;
                 var point=new Point(work.Center.X+dx,work.Center.Y+dy);
                 if (!WorldGen.InWorld(point.X,point.Y,5)) continue;
                 if (!CompanionNativeContact.Loaded(point.X,point.Y)) { work.Unknown=true; continue; }
@@ -153,7 +161,7 @@ namespace JueMingR.TerrariaHost.Companions
                 work.Work=new WorldUse { Point=point,Before=fact,Operation="mine" };
                 return AdvanceMineHand(execution,work,collect?product:0);
             }
-            if (work.Scan<span*span) return MineProgress(work,"running","正在重新观察矿点周围的实地。",collect);
+            if (work.Scan<cells) return MineProgress(work,"running","正在重新观察矿点周围的实地。",collect);
             return MineProgress(work,work.Broken==0 ? "failed" : "partial",work.Unknown ? "还有未同步地形。" :
                 work.MissingTool ? "剩余目标没有可用的原版镐或钻头。" : "已知范围内没有更多同类前景。",collect);
         }

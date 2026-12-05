@@ -9,8 +9,6 @@ using System.Text;
 using System.Threading;
 using HarmonyLib;
 using JueMingR.Features.Biomes;
-using JueMingR.Features.Llm;
-using JueMingR.Infrastructure.Llm;
 using JueMingR.TerrariaHost.F5;
 using JueMingR.TerrariaHost.Settings;
 using Microsoft.Xna.Framework;
@@ -979,36 +977,27 @@ namespace JueMingR.TerrariaHost
                     }
                 }
                 nativeNpcs = new Npcs.NativeNpcObservation();
-                // The immutable payload identity governs composition as well as page access.
-                bool showCompanionAiPages = !PackageId.StartsWith("continuous-processing-s-", StringComparison.Ordinal);
+                // Model services and pages are paused for every payload identity.
+                // Ordinary companions keep their own tools, archive and runtime.
                 if(PackageId.StartsWith("continuous-processing-",StringComparison.Ordinal))
                 {
                     Tools=new Tools.HostTools(gameDirectory,runtime.SharedRuntime,items,Input,nativeNpcs);runtime.SharedRuntime.AddFeature(Tools);
+                    if (Tools.SetupError == null && JueMingR.TerrariaHost.Tools.ToolHooks.FoxsparksSetupError is Exception foxsparksError)
+                        RecordBiomeFailure("COMBAT_FOXSPARKS_ABI", foxsparksError);
                     Fishing=new Fishing.HostFishing(gameDirectory,Tools,KeepFavorited);runtime.SharedRuntime.AddFeature(Fishing);
                     Combat=new Combat.HostCombat(gameDirectory,Tools);runtime.SharedRuntime.AddFeature(Combat);
                     Combat.Handoff.Attach(Processing,QuickItems);
                     Afk=new AfkMode.HostAfkMode(gameDirectory,Tools);Afk.Attach(QuickItems,Processing);runtime.SharedRuntime.AddFeature(Afk);
                     var worldMemory = new World.WorldMemory(gameDirectory);
                     runtime.SharedRuntime.AddFeature(worldMemory);
-                    Companions=new Companions.HostCompanions(gameDirectory, showCompanionAiPages){OwnerOperations=items.Ownership,OwnerItems=items,SharedWorldMemory=worldMemory};runtime.SharedRuntime.AddFeature(Companions);
-                    try
+                    Companions = new Companions.HostCompanions(gameDirectory, modelChatAvailable: false)
                     {
-                        var store = new LlmFileStore(gameDirectory);
-                        Companions.ConfigureChatStorage(store, store.ForgetBindingWithoutCredentialsAsync);
-                        if (showCompanionAiPages)
-                        {
-                            var presets = LlmPresetCatalog.Load();
-                            var transport = new LlmHttpTransport();
-                            var connections = new LlmConnections(presets, store, transport,
-                                (connection, token) => CompanionChat.TestToolsAsync(transport, connection, token));
-                            Companions.ConfigureChat(connections, transport, store);
-                        }
-                    }
-                    catch (Exception)
-                    {
-                        // Model configuration is optional. A local model
-                        // dependency failure must leave manual companions available.
-                    }
+                        OwnerOperations = items.Ownership,
+                        OwnerItems = items,
+                        SharedWorldMemory = worldMemory,
+                        OpenDeletedChatStore = () => new Infrastructure.Llm.LlmFileStore(gameDirectory)
+                    };
+                    runtime.SharedRuntime.AddFeature(Companions);
                     var humanFishingBackground = Tools.FishingBackgroundDemand;
                     Tools.FishingBackgroundDemand = () => humanFishingBackground?.Invoke() == true || Companions.WantsFishingBackground;
                     CombatObservation=new Combat.HostCombatObservation(gameDirectory,runtime.SharedRuntime,Input,nativeNpcs,predictionHostHash==null?null:new Combat.Prediction.PredictionLaunchIdentity(predictionHostHash,gameDirectory),PackageId,exactPredictionComparison,hiddenAccess){LayerStatus=entityLayerStatus};runtime.SharedRuntime.AddFeature(CombatObservation);
@@ -1068,7 +1057,7 @@ namespace JueMingR.TerrariaHost
                 var hotkeys = hotkeyPackage ? new Hotkeys.HostHotkeys(gameDirectory, runtime, preferences, items, Labels, WorldTargets, WorldObjects,
                     informationPackage ? Information : null, () => Shell != null && Shell.CanAdjustInformation, () => Shell?.RequestInformationAdjustment(), Guidance, DeathRecords, MapFeatures, Footprints, Browser == null ? (Func<bool>)null : Browser.CanAnnounce, Browser == null ? (Action<HotkeyChord>)null : Browser.Announce, Browser == null ? (Func<bool>)null : Browser.CanQuery, Browser == null ? (Action<HotkeyChord>)null : Browser.Query, Browser?.Announcements, QuickItems, CoinDeposit, Recovery, Processing, ShortFeedback, Tools, Fishing, Combat, CombatObservation, Journey, hiddenAccess, () => Shell?.ToggleJourneyFromHotkey(), Movement, Blueprint, View, CombatExperiments, Afk, Companions == null ? (Func<bool>)null : () => Shell != null && Shell.CanToggleCompanionsFromHotkey, Companions == null ? (Action<HotkeyChord>)null : chord => Shell?.ToggleCompanionsFromHotkey(chord), WeaponStats) : null;
                 hotkeyFeedback = hotkeys?.Feedback;
-                Shell = new F5Shell(runtime, preferences, notes, items, Input, hotkeys, Labels, WorldTargets, WorldObjects, Information, Guidance, DeathRecords, MapFeatures, Footprints, Browser?.Announcements, hiddenAccess, showCompanionAiPages: showCompanionAiPages)
+                Shell = new F5Shell(runtime, preferences, notes, items, Input, hotkeys, Labels, WorldTargets, WorldObjects, Information, Guidance, DeathRecords, MapFeatures, Footprints, Browser?.Announcements, hiddenAccess, showCompanionAiPages: false)
                 { LayersReady = f5LayersReady, FailureReport = new F5FailureReport(gameDirectory) };
                 if (WeaponStats != null) Shell.AttachWeaponStats(WeaponStats);
                 if (Blueprint != null) { Blueprint.Shell = Shell; Shell.AttachBlueprint(Blueprint); }

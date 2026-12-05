@@ -142,7 +142,7 @@ namespace JueMingR.TerrariaHost.Companions
                             CompleteChatQuery(command, "已取消，还未出发。");
                             return true;
                         }
-                        CompleteChatQuery(command, FormatTask(stopped), FormatTaskPublic(stopped), error: stopped == null || stopped.State == "rejected");
+                        CompleteChatTaskQuery(command, stopped, error: stopped == null || stopped.State == "rejected");
                     }
                     return true;
                 case "observe_game":
@@ -182,7 +182,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (run.SubmittedPlans.TryGetValue(appendKey, out _))
                     {
                         var saved = GetTask(run.Boundary.Owner, run.Boundary.Profile, existing);
-                        CompleteChatQuery(command, FormatTask(saved), FormatTaskPublic(saved), show: false, readback: true);
+                        CompleteChatTaskQuery(command, saved, show: false, readback: true);
                     }
                     else
                     {
@@ -196,7 +196,7 @@ namespace JueMingR.TerrariaHost.Companions
                             run.Authority.Commit(cost);
                             MarkChatEffectAccepted(run);
                         }
-                        CompleteChatQuery(command, FormatTask(updated), FormatTaskPublic(updated), error: updated == null || updated.State == "rejected");
+                        CompleteChatTaskQuery(command, updated, error: updated == null || updated.State == "rejected");
                     }
                     return true;
                 case "set_task_paused":
@@ -208,7 +208,7 @@ namespace JueMingR.TerrariaHost.Companions
                     bool changed = SetChatTaskPaused(run.Boundary.Owner, run.Boundary.Profile, boundPause.Value, paused.Value);
                     if (changed) MarkChatEffectAccepted(run);
                     var state = CurrentGoalTask(run.Conversation, GetTask(run.Boundary.Owner, run.Boundary.Profile, pauseId));
-                    CompleteChatQuery(command, FormatTask(state), FormatTaskPublic(state), error: !changed);
+                    CompleteChatTaskQuery(command, state, error: !changed);
                     return true;
                 default: return false;
             }
@@ -271,7 +271,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (run.RevisedGoal)
             {
                 var snapshot = CurrentGoalTask(chat);
-                CompleteChatQuery(command, FormatTask(snapshot), FormatTaskPublic(snapshot), show: false);
+                CompleteChatTaskQuery(command, snapshot, show: false);
                 return;
             }
             if (!BindChatFishingEffects(run, steps, out var bound, out string siteDenial))
@@ -315,7 +315,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return;
                 }
                 var existing = GetTask(chat.Owner, chat.Profile, priorAdmission);
-                CompleteChatQuery(command, FormatTask(existing), FormatTaskPublic(existing), show: false, readback: true);
+                CompleteChatTaskQuery(command, existing, show: false, readback: true);
                 return;
             }
             if (run.ResumeGoal != null)
@@ -396,7 +396,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (chat.PendingGoal == goal) chat.PendingGoal = null;
                     run.SubmittedPlans[key] = prior.TaskId;
                     MarkChatEffectAccepted(run);
-                    CompleteChatQuery(command, FormatTask(view), FormatTaskPublic(view), show: false);
+                    CompleteChatTaskQuery(command, view, show: false);
                     return;
                 }
             }
@@ -466,8 +466,13 @@ namespace JueMingR.TerrariaHost.Companions
                 MarkChatEffectAccepted(run);
             }
             else if (run.OnsiteRequested) run.OnsiteRejection = FormatTaskPublic(result);
-            string receipt = FormatTask(result);
-            CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result.TaskId == Guid.Empty, show: false, privateFact: receipt);
+            if (goal.HistoryTextRetired)
+                CompleteChatTaskQuery(command, result, error: result.TaskId == Guid.Empty, show: false);
+            else
+            {
+                string receipt = FormatTask(result);
+                CompleteChatQuery(command, receipt, FormatTaskPublic(result), error: result.TaskId == Guid.Empty, show: false, privateFact: receipt);
+            }
         }
 
         private static HashSet<string> FixedGoalSiteReferences(ChatGoal goal, IReadOnlyList<CompanionTaskStep> steps)
@@ -725,14 +730,52 @@ namespace JueMingR.TerrariaHost.Companions
                         (String.IsNullOrEmpty(attempt.Value) ? "" : " · 结果引用 " + attempt.Value)));
         }
 
+        private bool TaskHistoryTextCurrent(ChatSession chat, CompanionTaskSnapshot task) =>
+            task == null || !taskLedger.TryGetValue(task.TaskId, out var job) ||
+            !job.ChatProcess.HasValue || job.ChatHistoryEpoch == chat.HistoryEpoch && !job.ChatHistoryTextRetired;
+
+        private bool ModelTaskTextCurrent(ChatRun run, CompanionTaskSnapshot task) =>
+            TaskHistoryTextCurrent(run.Conversation, task) && ModelTaskOriginCurrent(run, task);
+
+        private bool ModelTaskOriginCurrent(ChatRun run, CompanionTaskSnapshot task)
+        {
+            var chat = run.Conversation;
+            if (task == null || !taskLedger.TryGetValue(task.TaskId, out var job) || !job.ChatProcess.HasValue) return true;
+            var goal = chat.Goal;
+            if (goal != null && task.GoalId == goal.Id) return SameModelGoal(goal.Boundary, run.Boundary);
+            string origin = ProcessReplayConnection(chat, job.ChatProcess);
+            return origin == null ? !chat.RequireReplayOrigin : origin == run.Boundary.Connection;
+        }
+
+        private static string FormatRetainedTaskStatus(CompanionTaskSnapshot task) =>
+            "任务 " + task.TaskId.ToString("N") + " · " + task.State + " · 步骤 " + task.StepIndex + "/" + task.StepCount +
+            String.Concat(task.Attempts.Skip(Math.Max(0, task.Attempts.Count - 6))
+                .Select(attempt => "\n" + attempt.Operation + " " + attempt.State + " · 完成 " + attempt.Completed));
+
+        private string FormatTaskForChat(ChatSession chat, CompanionTaskSnapshot task) =>
+            TaskHistoryTextCurrent(chat, task) ? FormatTask(task) : FormatRetainedTaskStatus(task);
+
+        private void CompleteChatTaskQuery(ChatCommand command, CompanionTaskSnapshot task, bool error = false,
+            bool show = true, bool readback = false)
+        {
+            bool sameOrigin = ModelTaskOriginCurrent(command.Run, task);
+            bool includeText = sameOrigin && TaskHistoryTextCurrent(command.Run.Conversation, task);
+            string summary = FormatTaskPublic(task, includeText);
+            CompleteChatQuery(command, includeText ? FormatTask(task) : sameOrigin ? FormatRetainedTaskStatus(task) : summary,
+                summary, error: error, show: show, readback: readback);
+        }
+
         private void ReadChatTaskStatus(ChatCommand command, CompanionTaskSnapshot task)
         {
-            string status = FormatTask(task);
-            CompleteChatQuery(command, status, FormatTaskPublic(task), show: false, privateFact: status,
+            bool sameOrigin = ModelTaskOriginCurrent(command.Run, task);
+            bool includeText = sameOrigin && TaskHistoryTextCurrent(command.Run.Conversation, task);
+            string summary = FormatTaskPublic(task, includeText);
+            string status = includeText ? FormatTask(task) : sameOrigin ? FormatRetainedTaskStatus(task) : summary;
+            CompleteChatQuery(command, status, summary, show: false, privateFact: status,
                 evidence: ObservationEvidence("native-task-status", status));
         }
 
-        private static string FormatTaskPublic(CompanionTaskSnapshot task)
+        private static string FormatTaskPublic(CompanionTaskSnapshot task, bool includeText = true)
         {
             if (task == null) return "目前没有可查看的队友任务。";
             string state;
@@ -751,7 +794,8 @@ namespace JueMingR.TerrariaHost.Companions
                 case "rejected": state = "未受理"; break;
                 default: state = "未完成"; break;
             }
-            return PlayerChatFact(task.Title) + " · " + state + "。" + PlayerChatFact(task.Detail);
+            return includeText ? PlayerChatFact(task.Title) + " · " + state + "。" + PlayerChatFact(task.Detail) :
+                "队友任务 · " + state + "。步骤 " + task.StepIndex + "/" + task.StepCount + "。";
         }
 
         partial void PublishChatTaskFact(Guid ownerId, Guid profileId, string fact)
@@ -763,10 +807,11 @@ namespace JueMingR.TerrariaHost.Companions
         private void PublishTaskChatState(TaskJob job, string lateReceipt = null, Guid? attempt = null)
         {
             if (!chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) ||
-                chat.HistoryEpoch != job.ChatHistoryEpoch) return;
+                job.ChatProcess.HasValue && chat.HistoryEpoch != job.ChatHistoryEpoch) return;
             if (lateReceipt != null)
             {
-                AddChatEntry(chat, "action", PlayerChatFact(lateReceipt), attempt, recover: true,
+                AddChatEntry(chat, "action", TaskHistoryTextCurrent(chat, job.View) ? PlayerChatFact(lateReceipt) :
+                    FormatTaskPublic(job.View, includeText: false), attempt, recover: true,
                     presentation: LlmHistoryPresentation.Result, processId: job.ChatProcess);
                 return;
             }
@@ -782,7 +827,8 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (chats.TryGetValue((job.Identity.OwnerId, job.Identity.ProfileId), out var chat) &&
                 chat.HistoryEpoch == job.ChatHistoryEpoch)
-                AddChatEntry(chat, "action", PlayerChatFact(job.Title + " · " + detail), recover: true,
+                AddChatEntry(chat, "action", TaskHistoryTextCurrent(chat, job.View) ? PlayerChatFact(job.Title + " · " + detail) :
+                    FormatTaskPublic(job.View, includeText: false), recover: true,
                     presentation: LlmHistoryPresentation.Process, processId: job.ChatProcess);
         }
 
@@ -794,7 +840,7 @@ namespace JueMingR.TerrariaHost.Companions
             var state = (view.Revision, sameGoal ? goal.Version : 0, sameGoal ? goal.NextStage : 0, view.State, view.Detail);
             if (job.PublishedChatState is var prior && prior.HasValue && prior.Value == state) return;
             job.PublishedChatState = state;
-            AddChatEntry(chat, "action", FormatTaskPublic(view), recover: true,
+            AddChatEntry(chat, "action", FormatTaskPublic(view, TaskHistoryTextCurrent(chat, view)), recover: true,
                 presentation: view.State == "accepted" ? LlmHistoryPresentation.Process : LlmHistoryPresentation.Result,
                 processId: job.ChatProcess);
         }

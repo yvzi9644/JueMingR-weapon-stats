@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 
 namespace JueMingR.TerrariaHost.Companions
 {
@@ -12,6 +13,104 @@ namespace JueMingR.TerrariaHost.Companions
         // Indexed by the native pool slot, with its actual key and activation.
         // Reusing a pool or player slot can never inherit this control lease.
         private readonly Dictionary<int,ProjectileLease> projectiles=new Dictionary<int,ProjectileLease>();
+
+        private sealed class FishingEchoLease
+        {
+            internal CompanionConnection Sender;
+            internal SourceFlow SenderFlow;
+            internal long Activation, StopBarrier;
+            internal Dictionary<SourceFlow, (CompanionConnection Connection, long Marker)> Prefixes;
+        }
+
+        // Unlike the pool-slot lease, a float's exact wire key survives Kill
+        // and same-index reuse. The table cannot add a second entry for an
+        // indistinguishable wrapped key. No elapsed-time eviction is safe.
+        private readonly Dictionary<int, FishingEchoLease> fishingEchoes = new Dictionary<int, FishingEchoLease>();
+        // ClearWorldSources is the shared-world/primary receive boundary.
+        // Selecting another character can advance the avatar session while
+        // the same primary stream still has an old body's packets queued.
+
+        private void OwnFishingEcho(Actor actor, Projectile shot)
+        {
+            if (Main.netMode != 1 || actor.Connection == null) return;
+            int key = (int)shot.key;
+            // Native wrap can produce the same wire value. Keep filtering
+            // that exact ambiguous value; never apply the old drain to it.
+            fishingEchoes[key] = new FishingEchoLease { Sender = actor.Connection, SenderFlow = actor.WorldSource, Activation = actor.Generation };
+        }
+
+        // A server allocation is an explicit native instruction to assign a
+        // fresh receiver-owned key, not an ordinary relay of the given key.
+        private static bool ServerAllocatesProjectile(byte[] packet, int start, int length) =>
+            packet[start] == 27 && length >= 25 && (packet[start + 23] & 4) != 0 && (packet[start + 24] & 4) != 0;
+
+        private bool IsLocalProjectileEcho(ProjectileKey key)
+        {
+            return fishingEchoes.ContainsKey((int)key) || key.TryGetActive(out var projectile) && ProjectileActor(projectile) != null;
+        }
+
+        // Each supported vanilla rod issues one native birth per ItemCheck.
+        // One native pool of outstanding complete keys bounds recovery state;
+        // never drop an unproved key to make another launch appear safe.
+        private bool FishingEchoRoom(Actor actor) => Main.netMode != 1 || actor.Connection == null ||
+            fishingEchoes.Count < Main.maxProjectiles;
+
+        private void RecordFishingEchoStop(Actor actor, int key)
+        {
+            if (!fishingEchoes.TryGetValue(key, out var lease) || lease.Activation != actor.Generation ||
+                !ReferenceEquals(lease.Sender, actor.Connection) || !ReferenceEquals(lease.SenderFlow, actor.WorldSource)) return;
+            lease.Prefixes = null;
+            lease.StopBarrier = RequestSourcePrefix(actor.WorldSource);
+        }
+
+        private void RetireFishingEchoReceiver(Actor actor, CompanionConnection endpoint)
+        {
+            // Closing this receiver prevents further GetData on its old
+            // queue. It is not proof that other streams drained its sends.
+            foreach (var lease in fishingEchoes.Values)
+            {
+                if (ReferenceEquals(lease.Sender, endpoint))
+                {
+                    lease.Sender = null;
+                    lease.SenderFlow = null;
+                }
+                if (lease.Prefixes != null && lease.Prefixes.TryGetValue(actor.WorldSource, out var prefix) &&
+                    ReferenceEquals(prefix.Connection, endpoint)) lease.Prefixes.Remove(actor.WorldSource);
+            }
+            AdvanceFishingEchoes(null, 0);
+        }
+
+        private void AdvanceFishingEchoes(Actor source, long marker)
+        {
+            if (fishingEchoes.Count == 0) return;
+            List<int> complete = null;
+            foreach (var pair in fishingEchoes)
+            {
+                var lease = pair.Value;
+                if (lease.Prefixes == null && source != null && ReferenceEquals(lease.Sender, source.Connection) &&
+                    ReferenceEquals(lease.SenderFlow, source.WorldSource) && lease.Activation == source.Generation &&
+                    lease.StopBarrier != 0 && marker >= lease.StopBarrier)
+                {
+                    // The originating FIFO has actually consumed 29. Only
+                    // now can another stream's ping certify its queued prefix.
+                    lease.Prefixes = new Dictionary<SourceFlow, (CompanionConnection, long)>
+                        { [primarySource] = (null, RequestSourcePrefix(primarySource)) };
+                    foreach (var receiver in actors.Values)
+                    {
+                        var connection = receiver.Connection;
+                        if (connection == null || connection.FinishedAndDrained || receiver.Closing || receiver == source) continue;
+                        lease.Prefixes[receiver.WorldSource] = (connection, RequestSourcePrefix(receiver.WorldSource));
+                    }
+                }
+                if (lease.Prefixes == null) continue;
+                bool drained = true;
+                foreach (var entry in lease.Prefixes)
+                    if (entry.Key.Completed < entry.Value.Marker && entry.Value.Connection?.FinishedAndDrained != true)
+                    { drained = false; break; }
+                if (drained) (complete ?? (complete = new List<int>())).Add(pair.Key);
+            }
+            if (complete != null) foreach (int key in complete) fishingEchoes.Remove(key);
+        }
         internal void ProjectileBorn(Player player,Projectile projectile)
         {
             var a=Owned(player);if(a==null || !a.Ready || a.Closing || player.dead || projectile.owner!=player.whoAmI || projectile.key.Spawner!=player.whoAmI)return;

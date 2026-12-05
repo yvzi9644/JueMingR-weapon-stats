@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{40}$')][string] $ExpectedSourceCommit,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9A-Fa-f]{64}$')][string] $ExpectedZipSha256,
     [string] $ApprovedRetainedAssets,
-    [string] $SetupPath
+    [string] $SetupPath,
+    [ValidatePattern('\A[0-9]+(?:\.[0-9]+){2,3}\z')][string] $ExpectedProductVersion
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
@@ -40,8 +41,9 @@ try {
     if($twoFile){
         $packageRoot=$temporary
         if(-not $SetupPath){$SetupPath=Join-Path ([IO.Path]::GetDirectoryName($recordPath)) $record.setup.fileName}
-        $package=Read-TwoFilePackage -PackageRoot $packageRoot -Record $record -SetupPath $SetupPath
+        $package=Read-TwoFilePackage -PackageRoot $packageRoot -Record $record -SetupPath $SetupPath -ExpectedProductVersion $ExpectedProductVersion
     } else {
+        if($ExpectedProductVersion){throw 'Expected product version requires the ordinary ContinuousProcessing package contract.'}
         # Historical archives remain readable; no installer or old package code
         # is executed. New builds can only emit the standard two-file format.
         $packageRoot=Join-Path $temporary $record.packageDirectory.name
@@ -63,7 +65,7 @@ try {
         taskAcceptance=$(if($stage -and $null -ne $record.workload.PSObject.Properties['taskAcceptance']){$record.workload.taskAcceptance}else{$null});
         regressionObservations=$(if($stage -and $null -ne $record.workload.PSObject.Properties['regressionObservations']){@($record.workload.regressionObservations)}else{@()});
         distributionFormat=$(if($twoFile){'two-file-1'}else{'historical-phase0s'});
-        setupVerified=$twoFile;realGameLoad='NOT_EXECUTED';productChecks='NOT_RERUN'} | ConvertTo-Json -Depth 5
+        productVersion=$(if($twoFile){$package.productVersion});setupVerified=$twoFile;realGameLoad='NOT_EXECUTED';productChecks='NOT_RERUN'} | ConvertTo-Json -Depth 5
 } catch {
     [Console]::Out.WriteLine(([ordered]@{status='FAIL';scope='archive-and-package-identity';error=$_.Exception.Message;milliseconds=$watch.ElapsedMilliseconds}|ConvertTo-Json -Compress))
     exit 1

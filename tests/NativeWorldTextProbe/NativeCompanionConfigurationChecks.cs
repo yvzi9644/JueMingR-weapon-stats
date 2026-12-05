@@ -563,27 +563,27 @@ namespace NativeWorldTextProbe
             }
             finally { System.Threading.Interlocked.Exchange(ref failDeletionHotkey,0); patch.UnpatchAll(patch.Id); }
             var originalOwner=Main.ActivePlayerFileData;
-            try
-            {
-                Main.ActivePlayerFileData=new Terraria.IO.PlayerFileData(Path.Combine(Terraria.Program.SavePath,"delete-another-owner.plr"),false)
-                { Player=originalOwner.Player };
-                rest();
-                Require((Guid)Get(host,"DeletionViewOwner")!=profile.OwnerId,"an actual different character file cannot display or resume the original deletion");
-                Call(host,"RetryCompanionDeletion",profile.OwnerId,id);
-                Require(((IEnumerable)Get(host,"Deletions")).Cast<CompanionDeletion>().Single().Error!=null,
-                    "switching owners preserves the original failure without retargeting it");
-            }
-            finally { Main.ActivePlayerFileData=originalOwner; rest(); }
-            Call(shell,"OpenCompanions",Get(Get(Get(shell,"State"),"Layout"),"Viewport")); rest();
-            click("configuration/"); scroll("retry-delete-"+id); image("companion-config-delete-retry"); click("retry-delete-"+id);
-            Call(window,"Close");
+            long originalSession=(long)Get(host,"DeletionViewSession");
             bool menu=Main.gameMenu;
             try
             {
+                var otherFile=new Terraria.IO.PlayerFileData(Path.Combine(Terraria.Program.SavePath,"delete-another-owner.plr"),false)
+                { Player=originalOwner.Player };
+                otherFile.SetAsActive(); rest();
+                var receipt=((IEnumerable)Get(host,"Deletions")).Cast<CompanionDeletion>().Single();
+                long newSession=(long)Get(host,"DeletionViewSession");
+                Require(newSession!=0 && newSession!=originalSession && receipt.OwnerId==profile.OwnerId && receipt.ProfileId==id && receipt.Error!=null,
+                    "another eligible character sees the same failed shared deletion with its original physical identity");
+                Call(host,"RetryCompanionDeletion",Guid.NewGuid(),id);
+                Require(((IEnumerable)Get(host,"Deletions")).Cast<CompanionDeletion>().Single().Error!=null,
+                    "a wrong physical owner cannot start a retry even with the correct profile ID");
+                Call(shell,"OpenCompanions",Get(Get(Get(shell,"State"),"Layout"),"Viewport")); rest();
+                click("configuration/"); scroll("retry-delete-"+id); image("companion-config-delete-retry"); click("retry-delete-"+id);
+                Call(window,"Close");
                 Main.gameMenu=true;
                 NativeQuickItemChecks.Until(() => { rest(); return !((IEnumerable)Get(host,"Deletions")).Cast<CompanionDeletion>().Any(); });
             }
-            finally { Main.gameMenu=menu; rest(); }
+            finally { Main.gameMenu=menu; originalOwner.SetAsActive(); rest(); }
             string savedHotkeys=File.ReadAllText(hotkeysPath);
             Require(!savedHotkeys.Contains(deletedKeys) && retainedRows.SequenceEqual(bindings.StoredEntries) && !File.Exists(deletedPath+".delete"),
                 "actual document retry removes the ten toggle rows and the one-shot recall including empty mappings, preserving other bindings");

@@ -144,7 +144,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (active && a.Preferences.Fishing.StoreMode == 2 && line.Storage == null)
                 line.Storage = new CompanionFishStorage();
             if (line.Storage != null) AdvanceFishStorage(a);
-            if (!preempt && line.Gear.ManualLoadout >= 0 && TryManualFishingLoadout(a)) return true;
+            if (!preempt && !line.Ending && line.Gear.ManualLoadout >= 0 && TryManualFishingLoadout(a)) return true;
             if (!active && !line.Ending && !line.RestoreGear && line.Bobbers.Count == 0 && !line.Gear.Active) return false;
             if (a.Body.dead || a.Closing) return false;
             ObserveFishingLine(a);
@@ -158,10 +158,16 @@ namespace JueMingR.TerrariaHost.Companions
                 if (returnGear)
                 {
                     if (active) a.Fishing.RankedGearReady = false;
-                    if (UpdateFishingGear(a, false, liquid)) line.RestoreGear = false;
+                    // Keep the original reel's equipment/hand intact until
+                    // its exact native projectiles have settled.
+                    if (!line.PullReceived && UpdateFishingGear(a, false, liquid)) line.RestoreGear = false;
                 }
                 if ((!active || line.Ending) && !preempt && line.Bobbers.Count != 0 && !line.PullReceived) return CutFishingLine(a);
-                if (line.Bobbers.Count == 0 && line.Issued == FishingHand.None) line.Ending = false;
+                if (line.Ending && line.Bobbers.Count == 0 && line.Issued == FishingHand.None && !line.RestoreGear)
+                {
+                    line.Ending = false;
+                    a.Behavior.Navigator.IntentChanged(a.Mobility);
+                }
                 return false;
             }
             if (preempt || !ready || TaskFishingCapacityBlocked(a) || Main.GameUpdateCount < line.RetryAt) return false;
@@ -169,7 +175,9 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (line.PullReceived || line.Cutting || !FishingHandFree(p)) return false;
                 if (!RodCurrent(a)) return CutFishingLine(a);
-                if (liquid < 0 || !UpdateFishingGear(a, true, liquid)) return false;
+                // Stale read evidence is neither a dry float nor a failed
+                // cast. Keep the native hand while the original pond is checked.
+                if (!FishingLinePondReady(a.Fishing) || liquid < 0 || !UpdateFishingGear(a, true, liquid)) return false;
                 if (!line.Confirmed && (line.SawWet && Main.GameUpdateCount - line.IssuedAt >= 90 ||
                     Main.GameUpdateCount - line.IssuedAt >= 240)) return CutFishingLine(a);
                 if (line.Confirmed && Main.GameUpdateCount - line.LastWet >= 60) return CutFishingLine(a);
@@ -210,6 +218,11 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (line.Issued == FishingHand.Cast || line.Cutting) return false;
             var activity = a.Fishing;
+            if (!FishingEchoRoom(a))
+            {
+                activity.Status = "等待确认旧浮漂已结束";
+                return false;
+            }
             // Gear effects become authoritative after the next native body
             // update. Prepare them on a supported bank before taking a ranked
             // trajectory, including when the local water cursor is empty.
@@ -255,6 +268,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (line.Staged == FishingHand.None) return false;
             bool current = FishingActive(a) && !line.Ending && p.controlUseItem && FishingHandFree(p) &&
                 RodCurrent(a) && p.selectedItem == line.RodSlot;
+            if (current && line.Staged == FishingHand.Cast) current = FishingEchoRoom(a);
             if (current && line.Staged == FishingHand.Cast)
             {
                 int liquid = FishingLiquid(a);
@@ -274,8 +288,8 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (current) a.Aim = line.Aim;
             }
-            if (current && line.Staged == FishingHand.Pull && a.Fishing.RequiredSiteWater.HasValue)
-                current = CurrentFishingPondEvidence(a.Fishing);
+            if (current && line.Staged == FishingHand.Pull)
+                current = FishingLinePondReady(a.Fishing);
             if (current)
             {
                 line.Issued = line.Staged;
@@ -324,8 +338,9 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!line.Confirmed && line.IssuedCast?.Ranked == true) TraceFishingFlight(line, b.Body.Projectile);
                 if (!b.Body.InLiquid) continue;
                 line.SawWet = true;
-                // Pool edits or a newly selected target invalidate the last
-                // wet observation. Retire through the actual selection edge.
+                // Unknown geometry suspends admission, not the last valid
+                // observation. Check the same native float after rereading.
+                if (!FishingLinePondReady(a.Fishing)) continue;
                 b.Qualified = (b.Qualified || RefreshActorEnvironment(a)) && FishingEnteredLiquid(a, b.Body.Projectile);
                 if (b.Qualified)
                 {
@@ -382,8 +397,18 @@ namespace JueMingR.TerrariaHost.Companions
         private void StopFishingLine(Actor a, bool retire = false)
         {
             var line = a.FishingLine;
-            line.Ending = true;
-            line.RestoreGear |= !FishingActive(a);
+            line.RestoreGear |= !FishingActive(a) && (line.Gear.Active || a.TileReachPending);
+            line.Ending |= line.Bobbers.Count != 0 || line.Issued != FishingHand.None || line.RestoreGear;
+            if (line.Staged != FishingHand.None || line.Issued == FishingHand.Cast ||
+                line.Issued == FishingHand.Pull && !line.PullReceived)
+                a.Body.controlUseItem = false;
+            // The synchronous native reel owns its result once consumed.
+            // Conversely, an unconsumed reel cannot claim an outgoing float.
+            if (line.Issued == FishingHand.Pull && !line.PullReceived)
+            {
+                line.Issued = FishingHand.None;
+                ReleaseFishingPull(line);
+            }
             line.Staged = FishingHand.None;
             line.Catalog?.Clear();
             if (retire || !FishingActive(a)) line.Storage?.ManualSources?.Clear();
@@ -432,6 +457,7 @@ namespace JueMingR.TerrariaHost.Companions
                     TraceFishingFlight(line, b);
                 }
             }
+            OwnFishingEcho(a, b);
             line.Bobbers.Add(new CompanionBobber { Body = new FishingBobber { Projectile = b, Slot = b.whoAmI, Key = (int)b.key } });
         }
 

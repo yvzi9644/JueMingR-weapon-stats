@@ -64,6 +64,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid GoalId;
             internal Guid? ChatProcess;
             internal long ChatHistoryEpoch;
+            internal bool ChatHistoryTextRetired;
             internal (long Revision, int Version, int Stage, string State, string Detail)? PublishedChatState;
             internal bool ForbidWormhole;
             internal CompanionTravelMethod TravelMethod;
@@ -265,6 +266,11 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Command = commandId, GoalId = goalId, ForbidWormhole = forbidWormhole, Identity = identity, ExactFirstItem = exactFirstItem,
                 ChatProcess = chatProcess, ChatHistoryEpoch = chatHistoryEpoch,
+                // A replacement can publish new activity after a clear while
+                // its inherited title and native input still belong to the old history.
+                ChatHistoryTextRetired = chatProcess.HasValue && goalId != Guid.Empty &&
+                    chats.TryGetValue((identity.OwnerId, identity.ProfileId), out var chat) &&
+                    chat.Goal?.Id == goalId && chat.Goal.HistoryTextRetired,
                 RequireWorldSpawn = requireWorldSpawn,
                 TravelMethod = travelMethod, SourcePylon = sourcePylon, DestinationPylon = destinationPylon,
                 PreferObservedShore = preferObservedShore,

@@ -267,7 +267,7 @@ namespace NativeWorldTextProbe
                 try{Call(role,"GrabItems",role.whoAmI);Require(Wood(role)==17,"live joined actor obtains latest resource via native pickup before terminal failure");}
                 finally{Main.item[398]=originalDrop;}
                 var saveHook=new Harmony("JueMingR.Tests.CompanionTerminalArchive");var archive=Get(Get(profiles,"manager"),"archive");failedSave=profile.Id;
-                saveHook.Patch(AccessTools.Method(archive.GetType(),"Save"),prefix:new HarmonyMethod(typeof(NativeCompanionCoreNetworkChecks),nameof(SaveFailure)));
+                saveHook.Patch(AccessTools.Method(archive.GetType(),"SaveExisting"),prefix:new HarmonyMethod(typeof(NativeCompanionCoreNetworkChecks),nameof(SaveFailure)));
                 try
                 {
                     Write(stream,Frame(2,w=>NetworkText.FromLiteral("fixture runtime kicked").Serialize(w)));

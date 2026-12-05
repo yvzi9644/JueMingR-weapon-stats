@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using HarmonyLib;
@@ -55,6 +56,7 @@ namespace NativeWorldTextProbe
                 Require((bool)Call(information, "Enabled", InformationKind.Luck), "actual F5 command must update the owning document");
                 NativeInformationConfigurationChecks.Run(context, information, root, oldActions);
                 Require((bool)Get(Call(readiness, "Snapshot"), "Infection"), "initial successful native data survives later Session composition");
+                CheckInfectionWire(context, information, readiness);
                 WithReadOnlyGuards(() => CheckObservationAndHud(context, information, readiness));
                 NativeInformationBiomeChecks.Run(context, information);
                 NativeInformationInputChecks.Run(context, information);
@@ -167,7 +169,12 @@ namespace NativeWorldTextProbe
                 Require(((string)Call(host, "Text", kind)).Contains("需要") && (int)Get(reader, "NpcQueries") == queries + 1 &&
                     (int)Get(reader, "ScalarSamples") == samples && (int)Get(reader, "LocalizationReads") == localizations, "single enabled row with proven absent NPC samples no unrelated business: " + kind);
                 Main.netMode = 1; Call(context, "UpdateRuntime");
-                Require(((string)Call(host, "Text", kind)).Contains(kind == InformationKind.Infection ? "需要世界中有树妖" : "等待"), "current Dryad absence differs from ordinary client's unconfirmed saved history: " + kind);
+                string prompt = kind == InformationKind.Infection ? "需要树妖" : kind == InformationKind.Luck ? "需要巫师" : "需要渔夫";
+                if (kind == InformationKind.Angler) Main.LocalPlayer.anglerQuestsFinished = 0;
+                Call(context, "UpdateRuntime");
+                string absent = (string)Call(host, "Text", kind);
+                Require(absent.Contains(prompt) && (kind != InformationKind.Angler || absent.Contains("累计完成：0")),
+                    "readable client NPC table with no positive evidence shows the short prompt without erasing personal zero: " + kind);
                 Main.netMode = 0; Main.npc = null; Call(context, "UpdateRuntime");
                 Require(((string)Call(host, "Text", kind)).Contains("不可用"), "missing native NPC table cannot certify absence: " + kind);
                 Main.npc = new NPC[200]; Call(host, "SetEnabled", kind, false);
@@ -197,16 +204,199 @@ namespace NativeWorldTextProbe
             finally { buffer.reader.Dispose(); buffer.reader = null; }
             Main.netMode = 0; receive(57, 4);
             Require(!(bool)Get(Call(readiness, "Snapshot"), "Infection"), "native non-client early return does not publish readiness");
-            Main.netMode = 1; reset(); receive(57, 4);
-            Require((bool)Get(Call(readiness, "Snapshot"), "Infection") && WorldGen.tGood == 0 && WorldGen.tEvil == 0 && WorldGen.tBlood == 0,
-                "real native successful zero is ready even before enabled display or R Session");
-            buffer.readBuffer[0] = 57; var oldReceipt = Call(readiness, "BeginMessage", buffer, 0, 4); reset(); Call(readiness, "AppliedMessage", oldReceipt, 57);
-            Require(!(bool)Get(Call(readiness, "Snapshot"), "Infection"), "old world receipt cannot repopulate a cleared epoch");
+            Main.netMode = 1; reset();
+            buffer.readBuffer[0] = 57; var oldReceipt = Call(readiness, "BeginMessage", buffer, 0, 4); reset();
+            WorldGen.tGood = 1; Call(readiness, "AppliedMessage", oldReceipt, 57);
+            Require(!(bool)Get(Call(readiness, "Snapshot"), "Infection"), "even nonzero from an old world receipt cannot repopulate a cleared epoch");
             receive(74, 3);
             Require((bool)Get(Call(readiness, "Snapshot"), "Quest") && (bool)Get(Call(readiness, "Snapshot"), "Today") && Main.anglerQuest == 0 && !Main.anglerQuestFinished,
                 "real native 74 makes index zero and false meaningful");
-            receive(57, 4);
-            Console.WriteLine("PASS: actual T8 GetData + installed success hooks cover early return, skipped body, throw, malformed length, valid zero and old epoch.");
+            // Local real publication can prove a zero even before composition.
+            Main.netMode = 0;
+            using (new CountWorld()) { WorldGen.CountTiles(0); }
+            Require((bool)Get(Call(readiness, "Snapshot"), "Infection") && WorldGen.tGood == 0 && WorldGen.tEvil == 0 && WorldGen.tBlood == 0,
+                "actual local CountTiles(0) proves zero before an enabled display or R Session");
+            Console.WriteLine("PASS: actual GetData and CountTiles hooks cover early return, skipped body, throw, malformed length, old epoch and pre-session local zero.");
+        }
+
+        private static void CheckInfectionWire(object context, object host, object readiness)
+        {
+            var connection = Netplay.Connection;
+            var clients = Netplay.Clients;
+            var buffers = NetMessage.buffer;
+            var npcs = Main.npc;
+            var items = Main.item;
+            var projectiles = Main.projectile;
+            var bestiary = Main.BestiaryTracker;
+            var pylons = Main.PylonSystem;
+            int mode = Main.netMode;
+            bool dedicated = Main.dedServ;
+            byte good = WorldGen.tGood, evil = WorldGen.tEvil, blood = WorldGen.tBlood;
+            const string waiting = "世界感染：等待同步";
+            const string zero = "世界感染：神圣 0%，腐化 0%，猩红 0%";
+            bool enabled = (bool)Call(host, "Enabled", InformationKind.Infection);
+            using (var world = new CountWorld())
+            try
+            {
+                var toServer = new CombatSocket(); var toClient = new CombatSocket();
+                // Isolate the main connection and the authority. Only the socket
+                // is replaced; native SendData and both GetData paths run.
+                Netplay.Connection = new RemoteServer { Socket = toServer, State = 10 };
+                Netplay.Clients = Enumerable.Range(0, 256).Select(i => new RemoteClient { Id = i }).ToArray();
+                Netplay.Clients[0] = Program.CreateRemoteClient(0, 10, toClient);
+                NetMessage.buffer = Enumerable.Range(0, 257).Select(i => new MessageBuffer { whoAmI = i }).ToArray();
+                NetMessage.buffer[0].broadcast = true;
+                Netplay.Clients[0].TileSections[0, 0] = true;
+                Main.BestiaryTracker = new Terraria.GameContent.Bestiary.BestiaryUnlocksTracker();
+                Main.PylonSystem = new Terraria.GameContent.TeleportPylonsSystem();
+                Main.netMode = 1; Main.dedServ = false;
+                WorldGen.tGood = WorldGen.tEvil = WorldGen.tBlood = 0; // clearWorld's cold authority defaults
+                Call(host, "SetEnabled", InformationKind.Infection, true);
+                string Text() { Call(context, "UpdateRuntime"); return (string)Call(host, "Text", InformationKind.Infection); }
+                var observer = AccessTools.Field(Get(context, "informationHooks").GetType(), "current");
+                Require(observer != null, "the isolated server can suspend the installed client observer");
+                byte[] Server57(Action authority)
+                {
+                    toClient.Packets.Clear();
+                    byte cg = WorldGen.tGood, ce = WorldGen.tEvil, cb = WorldGen.tBlood;
+                    var clientObserver = observer.GetValue(null);
+                    try
+                    {
+                        // Both peers run in this process only in the fixture.
+                        // Native server scans must not retire the client's receipt epoch.
+                        observer.SetValue(null, null);
+                        WorldGen.tGood = world.ServerGood; WorldGen.tEvil = world.ServerEvil; WorldGen.tBlood = world.ServerBlood;
+                        Main.netMode = 2; Main.dedServ = true;
+                        authority();
+                    }
+                    finally
+                    {
+                        world.ServerGood = WorldGen.tGood; world.ServerEvil = WorldGen.tEvil; world.ServerBlood = WorldGen.tBlood;
+                        WorldGen.tGood = cg; WorldGen.tEvil = ce; WorldGen.tBlood = cb;
+                        Main.netMode = 1; Main.dedServ = false;
+                        observer.SetValue(null, clientObserver);
+                    }
+                    return toClient.Packets.Single(packet => packet[2] == 57);
+                }
+                byte[] RequestSnapshot()
+                {
+                    toServer.Packets.Clear(); NetMessage.SendData(8, number: 80, number2: 60);
+                    var request = toServer.Packets.Single(packet => packet[2] == 8);
+                    var counts = Server57(() => DecodeFrame(0, request));
+                    var postEntry = toClient.Packets.Single(packet => packet[2] == 49);
+                    Require(toClient.Packets.IndexOf(counts) < toClient.Packets.IndexOf(postEntry), "native 8 emits 57 before 49 at server state " + Netplay.Clients[0].State);
+                    // 49 is already a no-op in state 10. It is not a counts receipt.
+                    DecodeFrame(256, counts); DecodeFrame(256, postEntry);
+                    return counts;
+                }
+                byte[] Publish(int infected)
+                {
+                    // Scan a small independent terrain with native CountTiles.
+                    // Reproduce the full accumulation/publication boundary X=0.
+                    world.Seed(infected);
+                    return Server57(() =>
+                    {
+                        WorldGen.AddUpAlignmentCounts(clearCounts: true);
+                        for (int x = 1; x <= 2; x++) WorldGen.CountTiles(x);
+                        WorldGen.CountTiles(0);
+                    });
+                }
+
+                // Native message 8 scans portal projectiles and world items before
+                // sending 57/49. The CPU fixture skips Initialize_Entities, so
+                // empty slots need real inactive instances rather than nulls.
+                Main.item = items.Select((_, slot) => new WorldItem { whoAmI = slot }).ToArray();
+                Main.projectile = projectiles.Select((_, slot) => new Projectile { whoAmI = slot }).ToArray();
+                Main.npc = new NPC[200];
+                for (int i = 0; i < Main.npc.Length; i++) Main.npc[i] = new NPC();
+                var dryad = Main.npc[0]; dryad.type = Terraria.ID.NPCID.Dryad;
+                var initialZero = RequestSnapshot();
+                Require(Text() == "世界感染：需要树妖", "cold relay cannot supply the missing current Dryad");
+                dryad.active = true;
+                Require(Text() == waiting && !(bool)Get(Call(readiness, "Snapshot"), "Infection"),
+                    "post-entry native 8 -> initialization 57 + 49 must not display false zeros");
+                Console.WriteLine("PASS: native client 8 -> server MessageBuffer at state 10 -> 57/49 -> client HUD remains waiting with active Dryad.");
+                dryad.active = false; // The CountTiles oracle only needs terrain.
+                var firstRealZero = Publish(0);
+                Require(initialZero.SequenceEqual(firstRealZero), "true initial CountTiles zero and cold relay are byte-identical on the wire");
+                DecodeFrame(256, firstRealZero); dryad.active = true;
+                Require(Text() == waiting, "even a genuine first zero cannot be identified from ordinary client bytes");
+                dryad.active = false;
+                var publishedNonzero = Publish(1); DecodeFrame(256, publishedNonzero); dryad.active = true;
+                Require(Text() == "世界感染：神圣 50%，腐化 0%，猩红 0%", "native CountTiles nonzero proves publication and displays legitimate component zeros");
+                dryad.active = false;
+                DecodeFrame(256, Publish(0)); dryad.active = true;
+                Require(Text() == zero, "proved publication in the same epoch preserves a later genuine all-zero result");
+                dryad.active = false;
+                Require(Text() == "世界感染：需要树妖", "Dryad departure removes qualified zero display");
+                dryad.active = true;
+                Require(Text() == zero, "Dryad reappearance restores data already proved in this epoch");
+                Netplay.Connection = new RemoteServer { Socket = toServer, State = 10 };
+                DecodeFrame(256, firstRealZero);
+                Require(Text() == waiting, "cold reconnect does not inherit the previous connection's publication evidence");
+                Console.WriteLine("PASS: native server CountTiles -> 57: first zero indistinguishable, nonzero proves publication, later all-zero displays, qualification and reconnect still gate it.");
+            }
+            finally
+            {
+                Netplay.Connection = connection; Netplay.Clients = clients; NetMessage.buffer = buffers;
+                Main.item = items; Main.projectile = projectiles;
+                Main.npc = npcs; Main.BestiaryTracker = bestiary; Main.PylonSystem = pylons;
+                Main.netMode = mode; Main.dedServ = dedicated;
+                WorldGen.tGood = good; WorldGen.tEvil = evil; WorldGen.tBlood = blood;
+                Call(host, "SetEnabled", InformationKind.Infection, enabled);
+            }
+        }
+
+        private static void DecodeFrame(int receiver, byte[] frame)
+        {
+            var buffer = NetMessage.buffer[receiver];
+            Buffer.BlockCopy(frame, 2, buffer.readBuffer, 0, frame.Length - 2);
+            buffer.GetData(0, frame.Length - 2, out int id);
+            Require(id == frame[2], "native dispatch applied captured frame " + frame[2]);
+        }
+
+        private sealed class CountWorld : IDisposable
+        {
+            private readonly Tile[,] tiles = Main.tile;
+            private readonly int width = Main.maxTilesX, height = Main.maxTilesY, sx = Main.maxSectionsX, sy = Main.maxSectionsY;
+            private readonly int spawnX = Main.spawnTileX, spawnY = Main.spawnTileY;
+            private readonly double surface = Main.worldSurface;
+            private readonly int[] counts = WorldGen.tileCounts;
+            private readonly int good = WorldGen.totalGood, evil = WorldGen.totalEvil, blood = WorldGen.totalBlood, solid = WorldGen.totalSolid;
+            private readonly int good2 = WorldGen.totalGood2, evil2 = WorldGen.totalEvil2, blood2 = WorldGen.totalBlood2, solid2 = WorldGen.totalSolid2;
+            private readonly bool[] hasTile = WorldGen.Skyblock.hasTile, hasWall = WorldGen.Skyblock.hasWall;
+            private readonly int activeTiles = WorldGen.Skyblock.currentActiveTiles;
+            internal byte ServerGood, ServerEvil, ServerBlood;
+
+            internal CountWorld()
+            {
+                Main.maxTilesX = 200; Main.maxTilesY = 150; Main.maxSectionsX = Main.maxSectionsY = 1;
+                Main.spawnTileX = 80; Main.spawnTileY = 60; Main.worldSurface = 50;
+                Main.tile = new Tile[200, 150];
+                WorldGen.tileCounts = new int[counts.Length];
+                WorldGen.Skyblock.hasTile = new bool[hasTile.Length]; WorldGen.Skyblock.hasWall = new bool[hasWall.Length];
+                WorldGen.AddUpAlignmentCounts(clearCounts: true);
+                Seed(0); WorldGen.CountTiles(1); WorldGen.CountTiles(2);
+            }
+
+            internal void Seed(int infected)
+            {
+                for (int x = 1; x <= 2; x++)
+                {
+                    var tile = Main.tile[x, 61] = new Tile { type = x <= infected ? Terraria.ID.TileID.Pearlstone : Terraria.ID.TileID.Stone };
+                    tile.active(true);
+                }
+            }
+
+            public void Dispose()
+            {
+                Main.tile = tiles; Main.maxTilesX = width; Main.maxTilesY = height; Main.maxSectionsX = sx; Main.maxSectionsY = sy;
+                Main.spawnTileX = spawnX; Main.spawnTileY = spawnY; Main.worldSurface = surface;
+                WorldGen.tileCounts = counts;
+                WorldGen.totalGood = good; WorldGen.totalEvil = evil; WorldGen.totalBlood = blood; WorldGen.totalSolid = solid;
+                WorldGen.totalGood2 = good2; WorldGen.totalEvil2 = evil2; WorldGen.totalBlood2 = blood2; WorldGen.totalSolid2 = solid2;
+                WorldGen.Skyblock.hasTile = hasTile; WorldGen.Skyblock.hasWall = hasWall; WorldGen.Skyblock.currentActiveTiles = activeTiles;
+            }
         }
     }
 }

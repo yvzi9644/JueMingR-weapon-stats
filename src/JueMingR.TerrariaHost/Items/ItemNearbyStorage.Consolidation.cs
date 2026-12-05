@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using JueMingR.Features.Items;
 using JueMingR.Platform.Items;
 using Terraria;
 using Terraria.ID;
@@ -8,11 +10,39 @@ namespace JueMingR.TerrariaHost.Items
 {
     internal sealed partial class ItemNearbyStorage
     {
-        // These records grant no lease. They live only as long as one native
-        // network batch and are retired by any foreign or manual mutation.
+        // A closed batch keeps only its original pickup/target evidence. It
+        // cannot hold manual input or a Store lease while waiting to consolidate.
+        private readonly List<Pending> deferredConsolidations = new List<Pending>();
         internal Action<long, ItemSlotObservation, ItemSlotObservation, ItemSlotObservation, ItemSlotObservation, ulong> Consolidated;
         internal Func<bool> CanConsolidate;
-        internal bool HasPendingReception { get { return pending != null && !pending.Invalid && CanConsolidate?.Invoke() != false; } }
+        private ItemAutomationSettings consolidationRules = ItemAutomationSettings.Default;
+        private long consolidationRevision;
+
+        internal void ConfigureConsolidation(ItemAutomationSettings settings)
+        {
+            lock (receiptGate)
+            {
+                // An accepted rule change cancels local plans, not Store or its
+                // receipts. An off/on round trip cannot revive the same plan.
+                if (consolidationRules.HasSameAutomationRules(settings)) return;
+                consolidationRules = settings;
+                consolidationRevision++;
+            }
+        }
+
+        private bool ConsolidationIsCurrent(Pending batch)
+        {
+            return batch.ConsolidationRevision == consolidationRevision && CanConsolidate?.Invoke() != false;
+        }
+
+        internal bool HasPendingReception
+        {
+            get
+            {
+                Pending batch = pending;
+                return batch != null && !batch.Invalid && consolidationRules.StackEnabled && ConsolidationIsCurrent(batch);
+            }
+        }
         internal sealed class Fragment
         {
             internal Item Item;
@@ -37,10 +67,13 @@ namespace JueMingR.TerrariaHost.Items
         internal Reception BeginReception(Player player, Item input, object origin)
         {
             Pending batch = pending;
-            if (batch == null || batch.Invalid || CanConsolidate?.Invoke() == false || !ReferenceEquals(player, batch.Player) || batch.Request.Session != world.SessionGeneration ||
+            if (batch == null || batch.Invalid || !ConsolidationIsCurrent(batch) || !ReferenceEquals(player, batch.Player) || batch.Request.Session != world.SessionGeneration ||
                 !ReferenceEquals(world.SessionPlayer, player) || input == null) return null;
             bool eligible = false;
-            if (origin != null && input.maxStack > 1 && !input.IsAir)
+            // A real fishing product can use its independent policy while
+            // ordinary stacking is off. An ordinary origin never inherits it.
+            bool admittedOrigin = origin != null && (consolidationRules.StackEnabled || origin is ItemSourceHooks.Origin fishing && fishing.FishingToken != 0);
+            if (admittedOrigin && input.maxStack > 1 && !input.IsAir)
                 for (int i = 0; i < batch.Request.Sources.Count; i++)
                 {
                     ItemSlotObservation source = batch.Request.Sources[i];
@@ -104,54 +137,114 @@ namespace JueMingR.TerrariaHost.Items
         }
         internal void RetireReception(Item[] array, int slot)
         {
+            if (!LegalSlot(slot)) return;
             Pending batch = pending;
-            if (batch?.Fragments != null && ReferenceEquals(array, batch.Player.inventory) && LegalSlot(slot)) batch.Fragments[slot] = null;
+            if (batch?.Fragments != null && ReferenceEquals(array, batch.Player.inventory)) batch.Fragments[slot] = null;
+            foreach (Pending closed in deferredConsolidations)
+            {
+                if (!ReferenceEquals(array, closed.Player.inventory)) continue;
+                closed.Fragments[slot] = null;
+                for (int i = 0; i < closed.Request.Sources.Count; i++)
+                    if (closed.Request.Sources[i].Slot == slot) closed.RepliedItems[i] = null;
+            }
         }
-        internal void DiscardReceptions() { if (pending != null) pending.Fragments = null; }
-        private static bool LegalSlot(int slot) { return slot >= 0 && slot < 50 || slot >= 54 && slot < 58; }
-        private void Consolidate(Pending batch)
+        internal void DiscardReceptions()
         {
-            if (batch.Fragments == null || CanConsolidate?.Invoke() == false || !ReferenceEquals(world.Player, batch.Player) || !world.CanStartActions || world.Busy ||
-                batch.Request.Session != world.SessionGeneration) return;
+            if (pending != null) pending.Fragments = null;
+            deferredConsolidations.Clear();
+        }
+        private static bool LegalSlot(int slot) { return slot >= 0 && slot < 50 || slot >= 54 && slot < 58; }
+
+        private bool ConsolidationOverlaps(ulong slots)
+        {
+            foreach (Pending closed in deferredConsolidations)
+            {
+                if (!ConsolidationIsCurrent(closed)) continue;
+                for (int i = 0; i < closed.Fragments.Length; i++)
+                    if ((slots & (1UL << i)) != 0 && closed.Fragments[i] != null) return true;
+                for (int i = 0; i < closed.Request.Sources.Count; i++)
+                    if ((slots & (1UL << closed.Request.Sources[i].Slot)) != 0 && closed.RepliedItems[i] != null && closed.Remaining[i] > 0) return true;
+            }
+            return false;
+        }
+
+        private void UpdateConsolidations()
+        {
+            if (deferredConsolidations.Count == 0) return;
+            world.RefreshManualRelease();
+            for (int i = 0; i < deferredConsolidations.Count;)
+            {
+                Pending closed = deferredConsolidations[i];
+                // Check the rule epoch before any retry, even while protected.
+                // Retiring the local evidence cannot undo a sealed Store result.
+                if (!ConsolidationIsCurrent(closed) || Main.netMode != 1 || !ReferenceEquals(world.Player, closed.Player) ||
+                    closed.Request.Session != world.SessionGeneration || Tick - closed.ConsolidationStarted >= 600 ||
+                    Tick >= closed.NextConsolidation && !TryConsolidate(closed))
+                {
+                    deferredConsolidations.RemoveAt(i);
+                    // An overlapping opportunity can now be reconsidered.
+                    world.InvalidateObservation();
+                }
+                else i++;
+            }
+        }
+
+        private bool TryConsolidate(Pending batch)
+        {
+            // Each retry is limited to this batch's recorded slots. No native
+            // inventory scan or network retry runs while a guard remains busy.
+            batch.NextConsolidation = Tick + 6;
+            if (!world.CanStartActions || world.Busy) return true;
             Player player = batch.Player;
-            int[] expected = (int[])batch.Remaining.Clone();
             ulong changed = 0;
+            bool deferred = false;
+            object saveLock = nativeStack.PlayerSaveLock;
+            // Update owns receiptGate. Never wait for a native save with that
+            // gate held; publish network changes only after releasing IOLock.
+            if (!Monitor.TryEnter(saveLock)) return true;
             try
             {
                 for (int slot = 0; slot < batch.Fragments.Length; slot++)
                 {
                     Fragment fragment = batch.Fragments[slot];
-                    if (fragment == null || fragment.Origin != null) continue;
+                    if (fragment == null) continue;
                     Item item = player.inventory[slot];
-                    if (!ReferenceEquals(item, fragment.Item) || item.type != fragment.Type || item.prefix != fragment.Prefix ||
-                        item.stack != fragment.Quantity || item.maxStack != fragment.Maximum || world.IsProtected(player, item, slot)) continue;
-                    for (int i = 0; i < batch.Request.Sources.Count && !item.IsAir; i++)
-                    {
-                        int targetSlot = batch.Request.Sources[i].Slot;
-                        Item target = player.inventory[targetSlot];
-                        if (targetSlot == slot || !ReferenceEquals(target, batch.RepliedItems[i]) || target == null || target.IsAir ||
-                            target.stack != expected[i] || target.stack <= 0 || target.maxStack <= 1 || target.stack >= target.maxStack ||
-                            item.stack <= 0 || item.stack > item.maxStack || ReferenceEquals(item, target) || !Item.CanStack(target, item) ||
-                            world.IsProtected(player, target, targetSlot) || world.IsProtected(player, item, slot)) continue;
-                        ItemSlotObservation beforeSource = world.ObserveSlot(slot), beforeTarget = world.ObserveSlot(targetSlot);
-                        int moved = Math.Min(target.maxStack - target.stack, item.stack);
-                        target.stack += moved; item.stack -= moved;
-                        if (item.stack == 0) item.TurnToAir();
-                        expected[i] = target.stack;
-                        changed |= (1UL << slot) | (1UL << targetSlot);
-                        world.InvalidateObservation();
-                        Consolidated?.Invoke(batch.Request.Session, beforeSource, beforeTarget, world.ObserveSlot(slot), world.ObserveSlot(targetSlot), Tick);
-                    }
+                    bool waiting = false;
+                    if (fragment.Origin == null && item != null && ReferenceEquals(item, fragment.Item) && !item.favorited && !ReferenceEquals(item, Main.mouseItem) &&
+                        item.type == fragment.Type && item.prefix == fragment.Prefix && item.stack == fragment.Quantity && item.maxStack == fragment.Maximum)
+                        for (int i = 0; i < batch.Request.Sources.Count && !item.IsAir; i++)
+                        {
+                            int targetSlot = batch.Request.Sources[i].Slot;
+                            Item target = player.inventory[targetSlot];
+                            if (targetSlot == slot || target == null || !ReferenceEquals(target, batch.RepliedItems[i]) || target.IsAir ||
+                                target.favorited || ReferenceEquals(target, Main.mouseItem) || target.stack != batch.Remaining[i] ||
+                                target.maxStack != batch.Request.Sources[i].MaximumStack || target.stack >= target.maxStack ||
+                                item.stack > item.maxStack || ReferenceEquals(item, target) || !Item.CanStack(target, item)) continue;
+                            if (world.IsProtected(player, target, targetSlot) || world.IsProtected(player, item, slot))
+                            { waiting = true; continue; }
+                            ItemSlotObservation beforeSource = world.ObserveSlot(slot), beforeTarget = world.ObserveSlot(targetSlot);
+                            int moved = Math.Min(target.maxStack - target.stack, item.stack);
+                            target.stack += moved; item.stack -= moved;
+                            fragment.Quantity = item.stack;
+                            if (item.stack == 0) item.TurnToAir();
+                            batch.Remaining[i] = target.stack;
+                            changed |= (1UL << slot) | (1UL << targetSlot);
+                            world.InvalidateObservation();
+                            Consolidated?.Invoke(batch.Request.Session, beforeSource, beforeTarget, world.ObserveSlot(slot), world.ObserveSlot(targetSlot), Tick);
+                        }
+                    if (waiting && !item.IsAir) deferred = true;
+                    else batch.Fragments[slot] = null;
                 }
             }
             finally
             {
-                // Changed quantities are facts even if mapping/sending fails.
-                // Never restore a stale snapshot or replay this closed batch.
-                for (int slot = 0; slot < 58; slot++)
-                    if ((changed & (1UL << slot)) != 0 && Main.netMode == 1)
+                Monitor.Exit(saveLock);
+                // Even if publication fails, a changed pair is current fact.
+                for (int slot = 0; slot < 58 && changed != 0 && Main.netMode == 1; slot++)
+                    if ((changed & (1UL << slot)) != 0)
                         NetMessage.SendData(5, -1, -1, null, player.whoAmI, PlayerItemSlotID.Inventory0 + slot);
             }
+            return deferred;
         }
     }
 }

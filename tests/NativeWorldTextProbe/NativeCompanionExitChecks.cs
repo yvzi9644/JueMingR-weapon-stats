@@ -183,7 +183,7 @@ namespace NativeWorldTextProbe
             SkyManager.Instance["Aurora"] = new AuroraSky();
         }
 
-        private static void SaveAndQuit(object context)
+        internal static void SaveAndQuit(object context, bool updateShell = true)
         {
             var observer = new Harmony("JueMingR.Tests.CompanionOwnedQuit");
             var worker = AccessTools.Method(typeof(WorldGen), "SaveAndQuitCallBack");
@@ -195,7 +195,7 @@ namespace NativeWorldTextProbe
                 bool returned = false;
                 WorldGen.SaveAndQuit(() => returned = true);
                 Call(context, "UpdateRuntime");
-                Call(context, "UpdateShell");
+                if (updateShell) Call(context, "UpdateShell");
                 Require(workerEnded.WaitOne(20000), "original SaveAndQuit worker reaches its completion boundary");
                 if (workerFailure != null) throw new InvalidOperationException("Original SaveAndQuit worker failed", workerFailure);
                 AccessTools.Method(typeof(Main), "ConsumeAllMainThreadActions").Invoke(null, null);

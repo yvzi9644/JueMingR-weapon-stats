@@ -87,7 +87,8 @@ namespace JueMingR.TerrariaHost.F5
             // The same final rectangles determine visible cells, clipping and hit
             // targets. Scrolling projects native slot identities; it never renumbers them.
             float headerTop=view.Y-offset,y=headerTop+8,x=view.X+12,width=view.Width-24;
-            string name = owner ? Main.LocalPlayer?.name ?? "我的人物" : CurrentProfile()?.Name ?? pendingCreatedName ?? "AI 队友";
+            var profile = owner ? null : CurrentProfile();
+            string name = owner ? Main.LocalPlayer?.name ?? "我的人物" : profile != null ? host.ProfileLabel(profile) : pendingCreatedName ?? "AI 队友";
             float statusWidth=RespawnTextWidth();
             bool wrapStatus=width<statusWidth+100;
             var nameRect=new F5Rect(x,y,Math.Max(40,width-(wrapStatus?0:statusWidth+4)),row);
@@ -100,7 +101,6 @@ namespace JueMingR.TerrariaHost.F5
             float centerX=view.X+ShowcaseCenter(view.Width),frameTop=y;
             float showcaseWidth = ShowcaseWidth(view.Width);
             float showcaseX = centerX - showcaseWidth / 2;
-            var profile = owner ? null : CurrentProfile();
             bool joined = profile != null && host.IsJoined(profile.Id);
             bool retiring = profile != null && host.RecallPending(profile.Id);
             string action = retiring ? (host.SaveFailed(profile.Id) ? "保存失败" : "退出中") : joined ? "退出" : "加入";

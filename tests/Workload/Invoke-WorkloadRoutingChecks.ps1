@@ -35,7 +35,7 @@ $continuationProviders=@{
     'tests/NativeWorldTextProbe/NativeCompanionCommandSemanticsChecks.cs'=@('native-CompanionFishingLineCpu');
     'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryChecks.cs'=@('native-CompanionFishingLineCpu');
     'tests/NativeWorldTextProbe/NativeCompanionWorldMemoryRuntimeChecks.cs'=@('native-CompanionFishingLineCpu');
-    'src/JueMingR.TerrariaHost/F5/ChatDraftLayout.cs'=@('native-CompanionChatUiCpu','native-CompanionConfigVisual','native-CompanionFishingLineCpu');
+    'src/JueMingR.TerrariaHost/F5/ChatDraftLayout.cs'=@('native-CompanionConfigVisual','native-CompanionFishingLineCpu');
     'src/JueMingR.TerrariaHost/World/WorldMemory.Materials.cs'=@('native-CompanionFishingLineCpu')
 }
 foreach($path in $continuationProviders.Keys){
@@ -143,8 +143,8 @@ foreach($helper in @('','Behavior','Continuous','Lifecycle','Persistence','Predi
     }
     Assert-Route ((@(Get-WorkloadPathChecks $companionLeaf)-join '|') -ceq $expectedCompanionLeaf) ('companion private leaf retains its real callers '+$companionLeaf)
 }
-Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeCompanionCoreLifecycleChecks.cs') -join '|') -ceq 'native-CompanionFontVisual|native-CompanionConfigVisual|native-CompanionCreationInputVisual|native-CompanionShowcaseVisual|native-CompanionVisual|native-CompanionNetworkCpu|native-CompanionWormholeCpu|native-CompanionPasswordCpu|native-CompanionSuppliesCpu|native-CompanionObservationCombatCpu|native-CompanionSessionCpu|native-CompanionNavigationCpu|native-CompanionCpu|native-CompanionCreationCpu|native-CompanionItemsCpu|native-CompanionExitVisual') 'native companion preparation retains each actual caller'
-Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeCompanionExitChecks.cs') -join '|') -ceq 'native-CompanionExitVisual') 'original save-and-exit body owns the exact restart and drawing scope'
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeCompanionCoreLifecycleChecks.cs') -join '|') -ceq 'native-CompanionFontVisual|native-CompanionConfigVisual|native-CompanionCreationInputVisual|native-CompanionShowcaseVisual|native-CompanionVisual|native-CompanionNetworkCpu|native-CompanionWormholeCpu|native-CompanionPasswordCpu|native-CompanionSuppliesCpu|native-CompanionObservationCombatCpu|native-CompanionSessionCpu|native-CompanionNavigationCpu|native-CompanionCpu|native-CompanionCreationCpu|native-CompanionItemsCpu|native-CompanionExitVisual|native-CompanionSharedRosterCpu|native-CompanionCraftDeathCpu|native-CompanionCraftQuitCpu|native-CompanionCountedMiningCpu|native-CompanionManualModelCpu|native-CompanionSwitchCpu') 'native companion preparation retains each actual caller'
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeCompanionExitChecks.cs') -join '|') -ceq 'native-CompanionExitVisual|native-CompanionCraftQuitCpu') 'original save-and-exit body is used by restart/drawing and pending craft settlement'
 foreach($leaf in @('DynamicFollow','DoorFollow','FacilityFollow')){
     Assert-Route ((@(Get-WorkloadPathChecks ('tests/NativeWorldTextProbe/NativeCompanion'+$leaf+'Checks.cs')) -join '|') -ceq 'native-CompanionNavigationCpu') ('native Follow scenario uses the actual navigation consumer '+$leaf)
 }
@@ -263,7 +263,7 @@ $reviewedSharedConsumers=@('native-CombatEffectsNailCpu','native-CombatEffectsPi
 # Only these family bodies actually call SelectionPreview.Step; sharing the
 # aggregate entry does not call its sibling bodies.
 $selectionFamilyConsumers=@('native-CombatEffectsPhoenixCpu','native-CombatEffectsAttachedShotCpu','native-CombatEffectsBetsyFlameCpu','native-CombatEffectsArcSwingCpu','native-CombatEffectsThornCpu','native-DirectionalControl','native-NpcSelectedContinuation','native-TerrainLine')
-$selectionConsumers=@('native-CombatAimCpu','native-CombatControlCpu','native-CombatMechanicsCpu','native-CombatEffectsCpu','native-CombatIntegrationCpu','native-CombatCosts','native-CombatAttackCosts','native-CombatImpactVisual','native-CombatVisual','native-AfkModeCompletionCpu','native-AfkModeBorrowCpu','native-AfkModeBackgroundCpu')+$selectionFamilyConsumers
+$selectionConsumers=@('native-CombatAimCpu','native-CombatControlCpu','native-CombatMechanicsCpu','native-CombatEffectsCpu','native-CombatIntegrationCpu','native-CombatCosts','native-CombatAttackCosts','native-CombatImpactVisual','native-CombatVisual','native-AfkModeCompletionCpu','native-AfkModeBorrowCpu','native-AfkModeBackgroundCpu','native-CombatFoxsparksCpu')+$selectionFamilyConsumers
 Assert-Route (((Get-WorkloadPathChecks $selectionPath|Sort-Object)-join '|') -ceq (($selectionConsumers|Sort-Object)-join '|')) 'selection shared Step binds its complete actual consumer union'
 $selectionRoute=Get-WorkloadRoute @($selectionPath)
 $selectionPlan=@(Get-WorkloadPlan $repositoryRoot 'checks' 'architecture.exe' @() $selectionRoute.groups|ForEach-Object {$_.name})
@@ -589,10 +589,21 @@ try {
     $llmRoute = Get-WorkloadRoute @('src/JueMingR.Infrastructure/Llm/provider_presets.json','src/JueMingR.Platform/Llm/LlmConfiguration.cs')
     $llmPlan = @(Get-WorkloadPlan $repositoryRoot (Join-Path $fixtureRoot 'checks') 'architecture.exe' $catalog $llmRoute.groups)
     Assert-Route ($llmRoute.unknown.Count -eq 0 -and $llmRoute.groups -contains 'llm-host') 'provider data and model contracts select the actual model owner'
-    foreach ($name in @('LlmConnections','native-CompanionChatUiCpu','native-CompanionFishingLineCpu')) {
+    foreach ($name in @('LlmConnections','native-CompanionOrdinaryColdCpu','native-CompanionFishingLineCpu')) {
         Assert-Route ($llmPlan.name -contains $name -and $all.name -contains $name) ('model consumer stays in Related and Full: '+$name)
     }
-    Assert-Route ((Get-WorkloadExpectedNativeLeaf 'native-CompanionChatUiCpu') -ceq 'companions-chat-ui') 'chat UI requires the expected actual native leaf'
+    Assert-Route ($llmPlan.name -notcontains 'native-CompanionChatUiCpu' -and $all.name -notcontains 'native-CompanionChatUiCpu') `
+        'historical chat UI scope is not selected by ordinary LLM changes or Full CPU plan'
+    Assert-Route ((Get-WorkloadExpectedNativeLeaf 'native-CompanionChatUiCpu') -ceq 'companions-chat-ui') `
+        'explicit historical chat UI scope remains registered and locatable'
+    $historicalChatDispatch=Read-WorkloadNativeDispatch
+    Assert-Route ($historicalChatDispatch.selectors.Contains('JUEMINGR_COMPANION_AI_UI_CANDIDATE') -and
+        $historicalChatDispatch.overrides.Contains('JUEMINGR_COMPANION_AI_UI_CANDIDATE')) `
+        'the historical chat UI override is available to specialists and registered for formal runner cleanup'
+    Assert-Route ((@(Get-WorkloadPathChecks 'src/JueMingR.TerrariaHost/F5/ChatDraftLayout.cs') -join '|') -ceq 'native-CompanionConfigVisual|native-CompanionFishingLineCpu') `
+        'current ChatDraftLayout consumers exclude the historical CPU comparison'
+    Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeCompanionChatUiChecks.cs') -join '|') -ceq 'native-CompanionConfigVisual|native-CompanionFishingLineCpu') `
+        'chat UI shared fixture retains current visual and task consumers only'
     foreach ($fixture in @('Tasks','ResourceTask','CraftWire','ServiceTask','ShimmerTask','DukeTask','ChatUi')) {
         Assert-Route (@(Get-WorkloadPathChecks "tests/NativeWorldTextProbe/NativeCompanion${fixture}Checks.cs") -contains 'native-CompanionFishingLineCpu') `
             ('companion task fixture reaches the shared native task consumer: '+$fixture)

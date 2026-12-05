@@ -103,7 +103,11 @@ namespace JueMingR.TerrariaHost.Companions
             Patch(typeof(NPC),"OnSpawn",nameof(ObservationVisual));
             Patch(typeof(CombatText),"NewText",nameof(ObservationVisual),args:new[]{typeof(Rectangle),typeof(Color),typeof(int),typeof(bool),typeof(bool)});
             Patch(typeof(WorldGen),"saveToonWhilePlaying",nameof(Save));
-            Patch(typeof(WorldGen),"SaveAndQuit",nameof(Leaving),args:new[]{typeof(Action)});
+            // The item hook invalidates the shared runtime and calls
+            // OnSessionEnded synchronously. Settle before it retires the role.
+            var leaving = Hook(nameof(Leaving));
+            leaving.before = new[] { "JueMingR.Items" };
+            Harmony.Patch(AccessTools.Method(typeof(WorldGen), "SaveAndQuit", new[] { typeof(Action) }), prefix: leaving);
 
             Patch(typeof(NPC),"PushPendingDamage",postfix:nameof(PredictionPending));
             Patch(typeof(Projectile),"Damage_PVE_Inner",nameof(ProjectilePredictionBefore),finalizer:nameof(PredictionFinal),transpiler:nameof(NpcStaticImmunityWrites));
@@ -220,7 +224,8 @@ namespace JueMingR.TerrariaHost.Companions
                 host?.ObserveMineSlushLanding(state.Key, placed);
             }
         }
-        internal static Scope Enter(HostCompanions.Actor actor,Vector2 point,bool inventory=false){return new Scope(actor,point,inventory,false);}
+        internal static Scope Enter(HostCompanions.Actor actor,Vector2 point,bool inventory=false,bool suppressSend=false)
+        {return new Scope(actor,point,inventory,false,suppressSend:suppressSend);}
         // NewNPCInstanceInSlot must still allocate the decoded instance and
         // preserve its generation. Only its global human-world slot cleanup is
         // omitted for this exact observation23 decode; real births stay native.
@@ -234,6 +239,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal CompanionConnection FishStorageConnection;
             internal int FishStorageSourceCount, FishStorageSourcesAccepted;
             internal bool FishStorageMayHaveSent;
+            internal readonly bool SuppressSend;
             internal readonly bool TileInteractionReady;
             private readonly int oldPlayer,x,y,tileX,tileY;private readonly bool map;private readonly Item mouse;private bool ended;
             private readonly int life,mana;private readonly bool inventory;private readonly ulong resources;
@@ -246,11 +252,12 @@ namespace JueMingR.TerrariaHost.Companions
             internal List<ShieldImpact> HumanShieldHits;
             internal Scope Root => previous == null ? this : previous.Root;
             private static ulong Resources(Player p){unchecked{ulong value=1469598103934665603;for(int i=0;i<p.inventory.Length;i++){var item=p.inventory[i];value=(value^(uint)(item.type*31+item.stack))*1099511628211;}return value;}}
-            internal Scope(HostCompanions.Actor actor,Vector2 aim,bool inventory,bool personalItems,bool rawCursor=false,bool exactWorldUse=false)
+            internal Scope(HostCompanions.Actor actor,Vector2 aim,bool inventory,bool personalItems,bool rawCursor=false,bool exactWorldUse=false,bool suppressSend=false)
             {
                 this.inventory=inventory;life=actor.Body.statLife;mana=actor.Body.statMana;if(inventory)resources=Resources(actor.Body);
                 staticHits=host.EnterObservedNpcHitState(Main.npc);npcTable=host.EnterNpcObservation();
                 Actor=actor;previous=current;current=this;oldPlayer=Main.myPlayer;x=Main.mouseX;y=Main.mouseY;tileX=Player.tileTargetX;tileY=Player.tileTargetY;map=Main.mapFullscreen;mouse=Main.mouseItem;
+                SuppressSend = suppressSend || previous?.SuppressSend == true;
                 // Map input belongs to the human. Native actor consumers (for
                 // example flails) see their own non-map input, while finally
                 // restores the exact entering human or outer-scope value.
@@ -516,6 +523,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(Main.netMode==1 && current==null && data!=null && data.Length>=3 && data[2]==38)host?.HumanPassword(data);
             if(Main.netMode==1 && current==null && data!=null && data.Length>=3 && data[2]==154)host?.PrimaryPingSent();
 
+            if (current?.SuppressSend == true) return false;
             if (current?.FishStorageConnection != null && !ReferenceEquals(current.FishStorageConnection, current.Actor.Connection)) return false;
             if(Main.netMode!=1 || current==null || current.Actor.Connection==null)return true;
             int length=data[0]|data[1]<<8;var copy=new byte[length];Buffer.BlockCopy(data,0,copy,0,length);
@@ -693,7 +701,7 @@ namespace JueMingR.TerrariaHost.Companions
             // human save outlet remains fully active outside this exact scope.
             host.ObserveDeath(current.Actor);return false;
         }
-        private static void Leaving(){host?.OnSessionEnded();}
+        private static void Leaving(){host?.EndNativeWorld(saveAndQuit:true);}
         private static void ItemOwner(WorldItem __instance)
         {
             if(host==null || !host.HasActors || Main.netMode!=0 || !__instance.active || __instance.instanced || __instance.timeToKeepReservation>0 || __instance.shimmerTime>0 || __instance.grabDelayTime>0 && __instance.grabDelayPlayer==255)return;

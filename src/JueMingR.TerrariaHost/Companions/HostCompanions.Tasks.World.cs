@@ -39,7 +39,44 @@ namespace JueMingR.TerrariaHost.Companions
             internal HostBlueprint.TaskBuildPrediction BlueprintPrediction;
             internal uint NativeAt, RetryAt, NextPickupCheck;
             internal bool Pressed, Submitted, SentToWorld, TileEcho, Cancelled;
+            internal Point? SwitchReservation;
         }
+
+        internal readonly struct SwitchFrames
+        {
+            internal readonly Rectangle Footprint;
+            private readonly ushort type;
+            private readonly short singleFrameX;
+            private readonly bool on;
+
+            internal SwitchFrames(Point origin, ushort type, short singleFrameX, bool on)
+            {
+                int size = type == TileID.Lever ? 2 : 1;
+                Footprint = new Rectangle(origin.X, origin.Y, size, size);
+                this.type = type;
+                this.singleFrameX = singleFrameX;
+                this.on = on;
+            }
+
+            internal bool Matches(bool toggled)
+            {
+                bool state = on != toggled;
+                for (int x = 0; x < Footprint.Width; x++)
+                    for (int y = 0; y < Footprint.Height; y++)
+                    {
+                        int i = Footprint.X + x, j = Footprint.Y + y;
+                        if (!CompanionNativeContact.Loaded(i, j)) return false;
+                        var tile = Main.tile[i, j];
+                        if (tile == null || !tile.active() || tile.inActive() || tile.type != type ||
+                            tile.frameX != (type == TileID.Lever ? x * 18 + (state ? 36 : 0) : singleFrameX) ||
+                            tile.frameY != (type == TileID.Lever ? y * 18 : state ? 18 : 0)) return false;
+                    }
+                return true;
+            }
+        }
+
+        private readonly HashSet<Point> taskSwitches = new HashSet<Point>();
+        private const uint TaskSwitchWaitTicks = 150;
 
         internal readonly struct TileFact
         {
@@ -438,6 +475,11 @@ namespace JueMingR.TerrariaHost.Companions
             // world value. The Blueprint owner retains affected layers.
             if (hand.BlueprintPrediction is HostBlueprint.TaskBuildPrediction blueprint)
                 blueprint.Owner.EndTaskBuildNative(blueprint);
+            if (hand.SwitchReservation is Point origin)
+            {
+                taskSwitches.Remove(origin);
+                hand.SwitchReservation = null;
+            }
             actor.TaskWorldHand = null;
             if (hand.Previous >= 0 && actor.Body.selectedItem == hand.Slot)
                 actor.Body.selectedItemState.Select(hand.Previous);
@@ -482,18 +524,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (hand.SentToWorld || hand.CritterContact || hand.Pulses >= 24 || hand.Critter != null &&
                 (hand.Pulses >= 8 || unchecked((int)(Main.GameUpdateCount-hand.CritterDeadline)) >= 0)) return true;
             if (!WorldHandCurrent(actor,hand)) return true;
-            if (hand.Slot < 0)
+            if (hand.Operation == "switch")
             {
-                hand.NativeAt = Main.GameUpdateCount;
-                hand.RetryAt = Main.GameUpdateCount + 10;
-                hand.Pulses++;
-                hand.Submitted = true;
-                hand.Execution.MarkSubmitted();
-                using (CompanionHooks.Enter(actor,new Vector2(hand.Point.X*16+8,hand.Point.Y*16+8)))
-                {
-                    Wiring.HitSwitch(hand.Point.X,hand.Point.Y);
-                    if (Main.netMode == 1) NetMessage.SendData(59,-1,-1,null,hand.Point.X,hand.Point.Y);
-                }
+                StageTaskSwitch(actor, hand);
                 return true;
             }
             if (hand.Previous < 0) hand.Previous = actor.Body.selectedItem;
@@ -502,6 +535,107 @@ namespace JueMingR.TerrariaHost.Companions
             actor.Body.controlUseItem = true;
             hand.Pressed = true;
             return true;
+        }
+
+        private static bool TryReadSwitchFrames(Point point, out SwitchFrames frames)
+        {
+            frames = default;
+            if (!CompanionNativeContact.Loaded(point.X, point.Y)) return false;
+            var tile = Main.tile[point.X, point.Y];
+            if (tile == null || !tile.active() || tile.inActive()) return false;
+            if (tile.type == TileID.Switches && (tile.frameY == 0 || tile.frameY == 18) && tile.frameX >= 0)
+                frames = new SwitchFrames(point, tile.type, tile.frameX, tile.frameY == 18);
+            else if (tile.type == TileID.Lever && (tile.frameX == 0 || tile.frameX == 18 || tile.frameX == 36 || tile.frameX == 54) &&
+                (tile.frameY == 0 || tile.frameY == 18))
+                frames = new SwitchFrames(new Point(point.X - tile.frameX / 18 % 2, point.Y - tile.frameY / 18),
+                    tile.type, 0, tile.frameX >= 36);
+            else return false;
+            return frames.Matches(false);
+        }
+
+        private bool TaskSwitchHasNoPrediction(SwitchFrames frames)
+        {
+            // A locally predicted switch body does not become a primary-world
+            // premise just because its current sprite is a valid lever frame.
+            var blueprint = TaskBlueprint();
+            if (blueprint?.HasTaskBuildPredictions != true) return true;
+            var area = frames.Footprint;
+            for (int x = area.Left; x < area.Right; x++)
+                for (int y = area.Top; y < area.Bottom; y++)
+                    if (blueprint.TaskBuildTargetPending(x, y, HostBlueprint.TaskTileBody | HostBlueprint.TaskTileShape)) return false;
+            return true;
+        }
+
+        private void StageTaskSwitch(Actor actor, TaskWorldHand hand)
+        {
+            if (hand.Submitted) return;
+            if (!TryReadSwitchFrames(hand.Point, out var frames) || Main.netMode == 1 && !TaskSwitchHasNoPrediction(frames))
+            {
+                FinishTaskSwitch(actor, hand, "failed", "开关或拉杆已不是可操作的完整形态。");
+                return;
+            }
+            var aim = new Vector2(hand.Point.X * 16 + 8, hand.Point.Y * 16 + 8);
+            if (Main.netMode == 0)
+            {
+                hand.Submitted = true;
+                hand.Execution.MarkSubmitted();
+                using (CompanionHooks.Enter(actor, aim)) CompanionHooks.MobilitySwitch(hand.Point);
+                FinishTaskSwitch(actor, hand, frames.Matches(true) ? "succeeded" : "unconfirmed", null);
+                return;
+            }
+
+            var connection = actor.Connection;
+            if (Main.netMode != 1 || connection?.Finished != false || Netplay.Connection?.IsConnected() != true)
+            {
+                FinishTaskSwitch(actor, hand, "failed", "联机连接未就绪，本次未拨动开关。");
+                return;
+            }
+            // A lever's four quadrants share one short submission guard.
+            // It prevents overlapping AI clicks, not ordinary player input.
+            Point origin = frames.Footprint.Location;
+            if (!taskSwitches.Add(origin)) return;
+            hand.SwitchReservation = origin;
+
+            bool accepted, uncertain = false;
+            using (var scope = CompanionHooks.Enter(actor, aim))
+            {
+                // Only the primary native 59 applies to the shared world.
+                // Its identical relay can mean the server did nothing, so
+                // neither 59, a ping nor a local frame is a success receipt.
+                try { NetMessage.SendData(MessageID.HitSwitch, number: hand.Point.X, number2: hand.Point.Y); }
+                catch (CompanionConnection.SendQueueFullException) when (!connection.IsRelay) { }
+                catch (Exception) { uncertain = true; }
+                accepted = scope.PacketAccepted;
+            }
+            if (!accepted && !uncertain)
+            {
+                FinishTaskSwitch(actor, hand, "failed", "联机连接未接受本次开关操作。");
+                return;
+            }
+            hand.Submitted = true;
+            hand.SentToWorld = accepted;
+            hand.NativeAt = Main.GameUpdateCount;
+            hand.Execution.MarkSubmitted();
+        }
+
+        private void AfterTaskSwitch(Actor actor, TaskWorldHand hand)
+        {
+            if (!hand.Submitted)
+            {
+                if (!WorldHandCurrent(actor, hand)) FinishTaskSwitch(actor, hand, "failed", "开关或操作范围已变化。");
+                return;
+            }
+            if (Main.netMode != 1 || actor.Connection?.Finished != false || actor.Body.dead ||
+                !ReferenceEquals(world, Main.ActiveWorldFileData) || Main.GameUpdateCount - hand.NativeAt >= TaskSwitchWaitTicks)
+                FinishTaskSwitch(actor, hand, "unconfirmed", "本次开关结果未获服务器确认，未再次拨动。");
+        }
+
+        private void FinishTaskSwitch(Actor actor, TaskWorldHand hand, string state, string detail)
+        {
+            ReleaseWorldHand(actor, hand);
+            bool success = state == "succeeded";
+            hand.Execution.Settle(TaskOutcome(state, detail ?? (success ? "已确认开关切换。" :
+                hand.Submitted ? "本次开关结果未确认。" : "未能确认操作条件，本次未拨动开关。"), success ? 1 : 0));
         }
 
         private bool WorldHandCurrent(Actor actor, TaskWorldHand hand) => SupplyActorReady(actor) &&
@@ -568,7 +702,7 @@ namespace JueMingR.TerrariaHost.Companions
             foreach (var actor in actors.Values)
             {
                 var hand = actor.TaskWorldHand;
-                if (hand?.Submitted == true && hand.Point.X == x && hand.Point.Y == y && hand.SentToWorld)
+                if (hand?.Submitted == true && hand.Operation != "switch" && hand.Point.X == x && hand.Point.Y == y && hand.SentToWorld)
                     hand.TileEcho = true;
             }
         }
@@ -576,6 +710,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void ObserveTaskWorldSend(Actor actor, byte[] packet)
         {
             var hand = actor.TaskWorldHand;
+            if (hand?.Operation == "switch") return;
             if (hand?.Critter!=null && hand.Submitted && packet.Length>=5 && packet[2]==70 &&
                 BitConverter.ToInt16(packet,3)==hand.Critter.whoAmI) { hand.SentToWorld=true; return; }
             if (hand?.Submitted != true || packet.Length < 7 || hand.NativeAt != Main.GameUpdateCount) return;
@@ -617,6 +752,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var hand = actor.TaskWorldHand;
             if (hand == null) return;
+            if (hand.Operation == "switch") { AfterTaskSwitch(actor, hand); return; }
             if (hand.Critter != null) { AfterCritterTaskHand(actor,hand); return; }
             var blueprint=hand.BlueprintPrediction;
             bool blueprintNativeTail=blueprint?.Before!=null;
@@ -812,8 +948,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case "cut_wire": return (hand.Before.Wires & ~actual.Wires) != 0;
                 case "place_actuator": return actual.Actuator;
                 case "actuate": return hand.Before.Inactive != actual.Inactive;
-                case "switch": return actual.Active && actual.Type == hand.Before.Type &&
-                    (hand.Before.FrameX != actual.FrameX || hand.Before.FrameY != actual.FrameY);
+                case "switch": return false; // The switch has its own native hand path, not the generic TileEcho receipt.
                 default: return actual.Liquid != hand.Before.Liquid || actual.LiquidKind != hand.Before.LiquidKind;
             }
         }

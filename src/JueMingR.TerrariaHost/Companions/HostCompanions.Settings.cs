@@ -10,7 +10,7 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed partial class HostCompanions
     {
         internal const string FishingDepositUnconfirmedMessage = "这名队友有尚未确认的储存结果，暂不能加入或转移物品。";
-        internal long CreationSessionToken { get { return session; } }
+        internal long CreationSessionToken => ArchiveIdentityCurrent() ? session : 0;
         internal Guid LastCreatedId { get; private set; }
         internal CompanionProfile SettingProfile(Guid ownerId, Guid id)
         {

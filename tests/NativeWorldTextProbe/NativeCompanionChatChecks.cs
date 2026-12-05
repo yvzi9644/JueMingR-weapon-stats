@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using HarmonyLib;
 using Terraria.ID;
 using JueMingR.Features.Llm;
 using JueMingR.Infrastructure.Llm;
@@ -122,12 +123,6 @@ namespace NativeWorldTextProbe
 
         internal static (Transport Remote, Store Store, Action Restore) Attach(object host)
         {
-            var previousConnections = Get(host, "ChatConnections");
-            var previousTransport = Get(host, "chatTransport");
-            var previousStore = Get(host, "chatStore");
-            var previousForget = GetOptional(host, "forgetChatBinding");
-            var previousStoreLifetime = GetOptional(host, "chatStoreLifetime");
-            var previousTransportLifetime = GetOptional(host, "chatTransportLifetime");
             var presets = LlmPresetCatalog.Load();
             var preset = presets.First(value => value.Id == "deepseek_official_chat");
             var options = new LlmConnectionSettings
@@ -146,17 +141,47 @@ namespace NativeWorldTextProbe
             store.Configuration.Connections.Add(connectionId, new LlmStoredConnection(connectionId, options, secretVersion));
             var remote = new Transport();
             var connections = new LlmConnections(presets, store, remote);
-            Call(host, "ConfigureChat", connections, remote, store);
-            return (remote, store, () =>
+            return (remote, store, AttachForFixture(host, connections, remote, store));
+        }
+
+        internal static Action AttachForFixture(object host, LlmConnections connections, Transport transport, ILlmStore store)
+        {
+            var availability = AccessTools.Field(host.GetType(), "modelChatAvailable");
+            Require(availability != null, "the controlled model fixture has a Host capability gate");
+            bool previousAvailability = (bool)availability.GetValue(host);
+            var previousConnections = GetOptional(host, "ChatConnections");
+            var previousTransport = GetOptional(host, "chatTransport");
+            var previousStore = GetOptional(host, "chatStore");
+            var previousForget = GetOptional(host, "forgetChatBinding");
+            var previousStoreLifetime = GetOptional(host, "chatStoreLifetime");
+            var previousTransportLifetime = GetOptional(host, "chatTransportLifetime");
+            var connectionProperty = AccessTools.Property(host.GetType(), "ChatConnections");
+
+            void Restore()
             {
                 Set(host, "chatTransport", previousTransport);
                 Set(host, "chatStore", previousStore);
                 Set(host, "forgetChatBinding", previousForget);
                 Set(host, "chatStoreLifetime", previousStoreLifetime);
                 Set(host, "chatTransportLifetime", previousTransportLifetime);
-                host.GetType().GetProperty("ChatConnections", System.Reflection.BindingFlags.Instance |
-                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).SetValue(host, previousConnections);
-            });
+                connectionProperty.SetValue(host, previousConnections);
+                availability.SetValue(host, previousAvailability);
+            }
+
+            try
+            {
+                // Only this isolated fixture supplies a deterministic transport
+                // to the retained model implementation; ordinary startup stays closed.
+                availability.SetValue(host, true);
+                Call(host, "ConfigureChat", connections, transport, store);
+                Require(ReferenceEquals(GetOptional(host, "ChatConnections"), connections), "model fixture dependencies are attached");
+                return Restore;
+            }
+            catch
+            {
+                Restore();
+                throw;
+            }
         }
 
         internal static void Run(object host, Player human, Player body, CompanionProfile profile, Action nativeStep)

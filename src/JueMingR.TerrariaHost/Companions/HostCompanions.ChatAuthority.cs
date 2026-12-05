@@ -47,6 +47,8 @@ namespace JueMingR.TerrariaHost.Companions
                     new Dictionary<(int, string, int), long>();
                 internal readonly Dictionary<(int Step, int Iteration), PaymentLimit> Payments =
                     new Dictionary<(int, int), PaymentLimit>();
+                internal bool HasCountedMining => Items.Keys.Any(key => key.Domain == "counted terrain break");
+                internal List<(int Tile, string Destination, string Reference, int Radius, bool Footprint)> CountedCollections;
             }
 
             internal readonly struct PaymentLimit
@@ -351,6 +353,30 @@ namespace JueMingR.TerrariaHost.Companions
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
             private static readonly Regex MiningVerbWithObject = new Regex(@"(?:挖掉|铲掉|铲除|挖除|清除|清掉|拆掉|凿掉)",
                 RegexOptions.CultureInvariant);
+            private const RegexOptions MiningWords = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase;
+            private static readonly Regex CountedMiningVerb = new Regex(
+                @"挖掉|挖除|挖开|铲掉|铲除|凿掉|清掉|清除|拆掉|破坏|\b(?:break|remove|dig out|mine out)\b", MiningWords);
+            private const string CountedMiningPlace =
+                @"(?<owner>以我为中心|我的?(?:周围|附近|旁边|身边|脚边)|这里|这儿|(?:around|near|next to) me|right here)" +
+                @"|(?<companion>以(?:你|队友)为中心|(?:你|队友)(?:的)?(?:周围|附近|旁边|身边|脚边)|原地|(?<nearby>附近)|(?:around|near|next to) you)";
+            private static readonly Regex CountedMiningLocalArea = new Regex(
+                @"(?:(?<feet>" + FootprintReference + @")|" + CountedMiningPlace + @")\s*" +
+                @"(?:的?(?:(?:周围|半径|within\b)\s*)?" + LocalRadiusNumber + @"\s*(?:图格|格|tiles?\b)\s*(?:以内|之内|内)?)?(?:的)?|" +
+                @"\bwithin\s+(?:a radius of\s+)?" + LocalRadiusNumber + @"\s+tiles?\s+(?:of|around)\s+(?:(?<owner>me)|you)\b",
+                MiningWords);
+            private const string CountedBlockQuantity = @"(?<count>[0-9一二两三四五六七八九十百零]+)";
+            private static readonly Regex CountedMiningObject = new Regex(
+                @"^(?:这|那)?\s*(?:" + CountedBlockQuantity + @"\s*(?:(?:个|块|格)(?:的)?\s*|(?<=\s)))?" +
+                @"(?<object>.+?)(?:\s*" + CountedBlockQuantity + @"\s*(?:个|块|格))?\s*[。.!！]?$", MiningWords);
+            private static readonly Regex CountedMiningQuantityCue = new Regex(CountedBlockQuantity +
+                @"\s*(?:个|块|格|tiles?\b|blocks?\b)|\b\d+\s+[A-Za-z]", MiningWords);
+            private static readonly Regex CountedMiningScopeCue = new Regex(
+                @"半径|以内|之内|范围内|周围\s*" + LocalRadiusNumber + @"|(?<=[图方])格内|\b(?:within|radius)\b", MiningWords);
+            private static readonly Regex MiningRangeLead = new Regex(@"^\s*(?:只在|限在|限于|在|从|到|去)?\s*$", MiningWords);
+            private static readonly Regex MiningRangeEnd = new Regex(@"^\s*(?:以内|之内|范围内|内|一带)?\s*$", MiningWords);
+            private static readonly Regex MiningDropPurpose = new Regex(
+                @"(?:并|然后)?\s*(?:带回|拿到|收集|捡起)(?:这些|那些|挖出的|地上的)?(?:掉落物?|方块|矿石)?\s*[。.!！]?$|\b(?:and |then )?(?:collect|pick up|bring back) the drops\s*[.!]?$",
+                MiningWords);
             private static readonly Regex WholeMiningObject = new Regex(@"(?:全部|所有|尽数|一整片|整片)(?:的)?",
                 RegexOptions.CultureInvariant);
             private static readonly Regex MiningObjectLead = new Regex(
@@ -396,6 +422,10 @@ namespace JueMingR.TerrariaHost.Companions
                     NativeItemAliases.IsPending(direction.CountedItem ?? direction.Item);
                     break;
                 }
+                // Start loading Terraria's alternate native item names while
+                // the chat transport is still interpreting the player's order.
+                foreach (var clause in EffectSourceClauses(null))
+                    if (TryReadCountedMining(clause, out var mining) && NativeItemAliases.IsPending(mining.Material)) break;
                 if (CanInterpretLocalAction)
                 {
                     foreach (Match match in QuestCatch.Matches(raw))
@@ -1019,7 +1049,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatWorldSite WorldSite;
             internal int SurveyOreType = -1;
             internal bool RefersSurveyedOre => Mine && clauses.Any(IsSurveyOreObject);
-            internal bool NamesLocalMiningPlace => Mine && clauses.Any(clause => LocalMiningPlace.IsMatch(clause));
+            internal bool NamesLocalMiningPlace => Mine && clauses.Any(clause => LocalMiningPlace.IsMatch(clause)) ||
+                EffectSourceClauses(null).Any(clause => TryReadCountedMining(clause, out var mining) && mining.Destination != null);
             internal static bool IsSurveyOreObject(string text) => SurveyedOreObject.IsMatch(text);
             internal bool NamesSurveyOre(int tileType) => Mine && ContentSamples.ItemsByType.Values.Any(item => item.createTile == tileType &&
                 new[] { Lang.GetItemNameValue(item.type), ItemID.Search.GetName(item.type),
@@ -1032,6 +1063,9 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 foreach (var clause in clauses)
                 {
+                    // Counted local work carries a verified origin even when a radius
+                    // makes the legacy spatial reader see an apparent named place.
+                    if (TryReadCountedMining(clause, out var mining) && mining.Destination != null) continue;
                     var feet = FootprintReference.Match(clause);
                     if (feet.Success && (WholeMiningPredicate.IsMatch(clause) ||
                         MiningVerbWithObject.IsMatch(clause) && WholeMiningObject.IsMatch(clause)))
@@ -1617,9 +1651,10 @@ namespace JueMingR.TerrariaHost.Companions
                                 Contains("交给渔夫", "提交给渔夫"));
                     case "build_projection": return Starts("建", "施工", "照蓝图", "按蓝图", "build", "construct") ||
                         Sealed("reference") && Acted(@"施工|建造|搭建|照蓝图|按蓝图|\b(?:build|construct)\b", "reference");
-                    case "mine_area": return AuthorizedMining(args,repeats,cost,declared,remainingEffect);
+                    case "mine_area": return AuthorizedMining(args,repeats,cost,declared,remainingEffect, player, bound);
                     case "world_use":
                         return args.TryGetValue("action",out var action) && action is string verb &&
+                            (verb != "mine" || !HasCountedMiningDirective()) &&
                             (World(verb) || Sealed("action", "target") && EffectSourceClauses(EffectEvidence("action", "target"))
                                 .Any(clause => DescribesWorldEdit(clause, verb))) &&
                             (verb!="place_tile" && verb!="place_wall" || AuthorizedPlacementMaterial(args)) &&
@@ -1865,7 +1900,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return true;
             }
 
-            private bool AuthorizedMining(IReadOnlyDictionary<string,object> args,int repeats,Cost cost,bool declared,bool remainingEffect)
+            private bool AuthorizedMining(IReadOnlyDictionary<string,object> args,int repeats,Cost cost,bool declared,bool remainingEffect,
+                PlayerSemantics player, PlayerEffect bound)
             {
                 if (repeats!=1 || !args.TryGetValue("tile_type",out var tile) || !(tile is int tileType)) return false;
                 bool collect=args.TryGetValue("mode",out var mode) && (mode as string)=="collect";
@@ -1884,16 +1920,207 @@ namespace JueMingR.TerrariaHost.Companions
                     }
                     return Reserve(cost, "whole local area", tileType, 1, 1);
                 }
-                int requested = RequestedNumber(WorkCount,1);
-                if (!declared && !Mine || !args.TryGetValue("amount",out var raw) || !(raw is int amount) ||
+                if (!collect)
+                    return AuthorizeCountedMining(args, tileType, cost, remainingEffect, player, bound);
+
+                string source = bound?.Source ?? player?.Evidence;
+                bool countedDirective = HasCountedMiningDirective();
+                var collection = countedDirective && !HasCountedMiningDirective(source) ? bound?.SourceAuthority : this;
+                if (collection == null) return false;
+                int requested = collection.RequestedNumber(WorkCount,1);
+                if (!declared && !collection.Mine || !args.TryGetValue("amount",out var raw) || !(raw is int amount) ||
                     (remainingEffect ? amount > requested : amount != requested)) return false;
-                bool wantsBlocks=Contains("挖掉","破坏","拆掉","清掉") && !Contains("带回","拿到","收集","入包");
-                if (collect==wantsBlocks) return false;
-                if (collect && (!args.TryGetValue("product_type",out var item) || !(item is int product) ||
-                    !MiningProductMatches(tileType,product) || tileType != SurveyOreType && !Contains(Lang.GetItemNameValue(product),
-                        ItemID.Search.GetName(product), product==ItemID.CopperOre ? "铜矿" : null))) return false;
+                bool bringsDrops = collection.Contains("带回","拿到","收集","入包","捡起","collect the drops","pick up the drops");
+                bool wantsBlocks=CountedMiningVerb.IsMatch(UnquotedMiningText(collection.raw)) && !bringsDrops;
+                if (wantsBlocks) return false;
+                if (!args.TryGetValue("product_type",out var item) || !(item is int product) ||
+                    !MiningProductMatches(tileType,product) || tileType != SurveyOreType && !collection.Contains(Lang.GetItemNameValue(product),
+                        ItemID.Search.GetName(product), product==ItemID.CopperOre ? "铜矿" : null)) return false;
+                // Asking to take the drops can accompany a destructive
+                // directive. Changing the accounting mode cannot widen it.
+                if (countedDirective && collection == this)
+                {
+                    if (!bringsDrops) return false;
+                    if (!AuthorizeCountedMining(args, tileType, cost, remainingEffect, player, bound)) return false;
+                    if (cost.CountedCollections == null)
+                        cost.CountedCollections = new List<(int, string, string, int, bool)>();
+                    cost.CountedCollections.Add(CountedCollectionScope(tileType, args));
+                    return true;
+                }
                 return Reserve(cost,"world edit",0,amount,amount) &&
-                    (!args.TryGetValue("radius",out var radius) || radius is int r && r<=RequestedNumber(RadiusPhrase,8));
+                    (!args.TryGetValue("radius",out var radius) || radius is int r && r<=collection.RequestedNumber(RadiusPhrase,8));
+            }
+
+            private sealed class CountedMiningEffect
+            {
+                internal string Material, Destination, NamedPlace;
+                internal int Amount;
+                internal int? Radius;
+                internal bool Footprint;
+            }
+
+            private const string CountedMiningDenied =
+                "挖除方案须与这次指定的原版方块、数量和范围一致。请确认要挖的方块以及从哪里起算。";
+
+            private bool AuthorizeCountedMining(IReadOnlyDictionary<string, object> args, int tileType, Cost cost,
+                bool remainingEffect, PlayerSemantics player, PlayerEffect bound)
+            {
+                cost.Denial = CountedMiningDenied;
+                if (!args.TryGetValue("amount", out var rawAmount) || !(rawAmount is int amount)) return false;
+                string destination = StepText(args, "destination");
+                bool hasRadius = args.TryGetValue("radius", out var radius);
+                var matching = new List<(int Account, int Amount)>();
+                foreach (var part in AuthoredEffectParts(bound?.Source ?? player?.Evidence))
+                {
+                    if (part.ReadOnly || part.Prohibited || part.BudgetOnly ||
+                        (bound?.Condition != null) != (part.Gate != null) ||
+                        part.Gate != null && !ConditionMatchesGate(part.Gate, bound.Condition) ||
+                        !TryReadCountedMining(part.Original, out var effect)) continue;
+                    if (remainingEffect ? amount > effect.Amount : amount != effect.Amount) continue;
+                    if (effect.Destination != null && destination != effect.Destination ||
+                        effect.NamedPlace != null && !String.Equals(effect.NamedPlace, WorkLocation(), StringComparison.Ordinal) ||
+                        effect.NamedPlace == null && effect.Destination == null && WorldSite != null ||
+                        effect.Radius.HasValue && (!hasRadius || !Equals(radius, effect.Radius.Value)) ||
+                        !effect.Radius.HasValue && hasRadius && (!(radius is int tiles) || tiles > 8) ||
+                        effect.Footprint != CountedMiningFootprint(args)) continue;
+                    // A separate range fragment cannot become the legacy default.
+                    // A different complete mining directive owns its own range.
+                    if (HasUnboundMiningRange(part.Start)) continue;
+                    if (effect.Destination == null && effect.NamedPlace == null && IsSurveyOreObject(effect.Material) ?
+                        SurveyOreType != tileType : !NamesCountedMiningTile(effect.Material, tileType)) continue;
+                    // Book the original clause rather than a model evidence ID
+                    // so alternatives and partial retries share the authored cap.
+                    matching.Add((part.Start + 1, effect.Amount));
+                }
+                if (matching.Count != 1) return false;
+                var authorized = matching[0];
+                if (!Reserve(cost, "counted terrain break", tileType, amount, authorized.Amount, authorized.Account)) return false;
+                cost.Denial = Denied;
+                return true;
+            }
+
+            private bool HasCountedMiningDirective(string source = null) => AuthoredEffectParts(source).Any(part =>
+            {
+                string text = UnquotedMiningText(part.Original);
+                return !part.ReadOnly && !part.Prohibited && CountedMiningVerb.IsMatch(text) &&
+                    (CountedMiningQuantityCue.IsMatch(text) || CountedMiningScopeCue.IsMatch(text));
+            });
+
+            private bool HasUnboundMiningRange(int actionStart)
+            {
+                var parts = AuthoredEffectParts(null).ToArray();
+                int action = Array.FindIndex(parts, part => part.Start == actionStart);
+                if (action < 0) return false;
+                // A comma can separate the player's own range or point
+                // from the work it limits. Do not borrow it into a plan or
+                // silently discard it in favor of a different default.
+                return action > 0 && IsDetachedRange(action - 1, action - 1) ||
+                    action + 1 < parts.Length && IsDetachedRange(action + 1, action);
+
+                bool IsDetachedRange(int scopeIndex, int firstIndex)
+                {
+                    var scope = parts[scopeIndex];
+                    if (scope.ReadOnly || scope.Prohibited || scope.BudgetOnly || scope.Gate != parts[action].Gate) return false;
+                    int end = parts[firstIndex].Start + parts[firstIndex].Original.Length;
+                    string between = raw.Substring(end, parts[firstIndex + 1].Start - end).Trim();
+                    if (between.Length == 0 || ",，、".IndexOf(between[0]) < 0 ||
+                        Prefix.Replace(between.Substring(1).TrimStart(), "").Length != 0) return false;
+                    string words = UnquotedMiningText(scope.Original).TrimEnd(LocalClauseStops);
+                    var range = CountedMiningLocalArea.Match(words);
+                    if (!range.Success) range = LocalRadiusPhrase.Match(words);
+                    return range.Success && MiningRangeLead.IsMatch(words.Substring(0, range.Index)) &&
+                        MiningRangeEnd.IsMatch(words.Substring(range.Index + range.Length));
+                }
+            }
+
+            private static string UnquotedMiningText(string text) =>
+                QuotedClause.Replace(text, quote => new string(' ', quote.Length));
+
+            internal static bool CountedMiningFootprint(IReadOnlyDictionary<string, object> args) =>
+                !args.ContainsKey("radius") && StepText(args, "scope_evidence") is string evidence &&
+                FootprintReference.Match(evidence) is Match match && match.Success && match.Length == evidence.Length;
+
+            internal static (int, string, string, int, bool) CountedCollectionScope(int tileType,
+                IReadOnlyDictionary<string, object> args) =>
+                (tileType, StepText(args, "destination"), StepText(args, "reference"), ChatSiteRadius(args), CountedMiningFootprint(args));
+
+            private static bool TryReadCountedMining(string directive, out CountedMiningEffect effect)
+            {
+                effect = null;
+                string clause = RemoveLocalCourtesy(directive).Trim();
+                string visible = UnquotedMiningText(clause);
+                var verbs = CountedMiningVerb.Matches(visible);
+                if (verbs.Count != 1 || WholeMiningPredicate.IsMatch(visible) || WholeMiningObject.IsMatch(visible)) return false;
+                var verb = verbs[0];
+                string lead = clause.Substring(0, verb.Index).Trim();
+                string operand = clause.Substring(verb.Index + verb.Length).Trim();
+                var spatial = SpatialWork.Match(clause);
+                string namedPlace = null;
+                var areas = CountedMiningLocalArea.Matches(visible).Cast<Match>().Where(area =>
+                    // A bare 附近 must be a separate locative, not the end
+                    // of a different person's or object's named location.
+                    !area.Groups["nearby"].Success || visible.Substring(0, area.Index).TrimEnd() is string prefix &&
+                    (prefix.Length == 0 || "在从到去".IndexOf(prefix[prefix.Length - 1]) >= 0 ||
+                        area.Index >= verb.Index + verb.Length &&
+                        String.IsNullOrWhiteSpace(visible.Substring(verb.Index + verb.Length, area.Index - verb.Index - verb.Length))))
+                    .ToArray();
+                if (areas.Length > 1) return false;
+                var areaMatch = areas.SingleOrDefault();
+                string destination = null;
+                int? radius = null;
+                bool footprint = false;
+                if (areaMatch != null)
+                {
+                    var count = areaMatch.Groups["count"];
+                    radius = count.Success ? CoinNumber(count.Value) : (int?)null;
+                    if (radius.HasValue && (radius.Value < 1 || radius.Value > 12)) return false;
+                    var feet = areaMatch.Groups["feet"];
+                    destination = areaMatch.Groups["owner"].Success ? "here" : "companion";
+                    footprint = feet.Success && !radius.HasValue;
+                    if (areaMatch.Index < verb.Index)
+                        lead = clause.Substring(0, areaMatch.Index) +
+                            clause.Substring(areaMatch.Index + areaMatch.Length, verb.Index - areaMatch.Index - areaMatch.Length);
+                    else
+                        operand = clause.Substring(verb.Index + verb.Length, areaMatch.Index - verb.Index - verb.Length) +
+                            clause.Substring(areaMatch.Index + areaMatch.Length);
+                    if (areaMatch.Index >= verb.Index) operand = Regex.Replace(operand, @"^\s*(?:在|从|位于)\s*", "");
+                    if (!count.Success && LocalRadiusPhrase.IsMatch(visible) ||
+                        count.Success && LocalRadiusPhrase.IsMatch(visible.Remove(areaMatch.Index, areaMatch.Length))) return false;
+                }
+                else if (spatial.Success && spatial.Groups["verb"].Index == verb.Index)
+                {
+                    namedPlace = spatial.Groups["site"].Value.Trim().Trim('“', '”', '"', '「', '」', '『', '』');
+                    lead = "";
+                }
+                if (CountedMiningScopeCue.IsMatch(UnquotedMiningText(lead + " " + operand)) ||
+                    namedPlace != null && (LocalRadiusPhrase.IsMatch(namedPlace) || CountedMiningScopeCue.IsMatch(namedPlace))) return false;
+                // A verb can follow its 把/将 object. Any other unrecognized
+                // prefix could be an unverified location or another action.
+                lead = lead.Trim();
+                if (areaMatch != null)
+                    lead = Regex.Replace(lead, @"^(?:(?:在|从|到|去|位于|内|的|先|就)\s*)+", "");
+                if (lead.StartsWith("把", StringComparison.Ordinal) || lead.StartsWith("将", StringComparison.Ordinal))
+                {
+                    if (!MiningActionEnd.IsMatch(operand)) return false;
+                    operand = lead.Substring(1);
+                }
+                else if (lead.Length != 0) return false;
+                var material = CountedMiningObject.Match(MiningDropPurpose.Replace(operand, "").Trim());
+                if (!material.Success || material.Groups["count"].Captures.Count > 1) return false;
+                string name = ObjectName(material.Groups["object"].Value);
+                if (String.IsNullOrWhiteSpace(name)) return false;
+                int amount = material.Groups["count"].Success ? CoinNumber(material.Groups["count"].Value) : 1;
+                if (amount <= 0) return false;
+                effect = new CountedMiningEffect { Material = name, Amount = amount, Destination = destination,
+                    NamedPlace = namedPlace, Radius = radius, Footprint = footprint };
+                return true;
+            }
+
+            private static bool NamesCountedMiningTile(string name, int tileType)
+            {
+                string singular = Regex.Replace(name, @"\b(block|tile)s$", "$1", MiningWords);
+                return ContentSamples.ItemsByType.Values.Any(item => item.createTile == tileType &&
+                    (NameMatches(item.type, name) || singular != name && NameMatches(item.type, singular)));
             }
 
             // The operation, full quantity, native material and region must

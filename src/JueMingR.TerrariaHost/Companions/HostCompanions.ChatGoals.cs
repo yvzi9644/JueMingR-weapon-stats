@@ -51,6 +51,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal Guid TaskId;
             internal Guid RevisionTaskId;
             internal bool Cancelled, FromProposal, Nearest, ForbidWormhole, QuestFish;
+            // The admitted plan may keep its private original permission, but
+            // its cleared wording cannot become the next transcript's facts.
+            internal bool HistoryTextRetired;
             internal CompanionTravelMethod TravelMethod;
             internal Point? SourcePylon, DestinationPylon;
             internal int PylonCandidateCount;
@@ -65,6 +68,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal string RetryPlanningEvent;
             internal uint RetryPlanningAt;
             internal string PlanningProblem;
+            internal string PlanningConnectionProblem;
             internal bool PlanningPaused;
             internal bool AwaitingBody;
             internal int BodyVersion;
@@ -208,7 +212,8 @@ namespace JueMingR.TerrariaHost.Companions
                     ReplyToGoal(command, "直接回复玩家。");
                     return;
                 }
-                var accepted = CurrentChatGoal(run);
+                var accepted = run.Conversation.Goal;
+                if (accepted != null && !SameGoalWorld(accepted.Boundary, run.Boundary)) accepted = null;
                 bool hasActive = accepted?.TaskId != null && accepted.TaskId != Guid.Empty && HasLiveGoal(run.Conversation);
                 const string statusRejection = "这次进度查询没有成功，已有任务继续。";
                 if (!ChatFields(args, "intent"))
@@ -226,7 +231,7 @@ namespace JueMingR.TerrariaHost.Companions
                     prior.TaskId == Guid.Empty ? null : GetTask(run.Boundary.Owner, run.Boundary.Profile, prior.TaskId);
                 if (task != null) RememberStatusBasis(run, CurrentGoalTask(run.Conversation, task));
                 string state = prior != null ? ExplainChatGoal(run, prior) :
-                    run.Proposal?.Goal.Progress ?? FormatTaskPublic(task);
+                    run.Proposal?.Goal.Progress ?? FormatTaskPublic(task, ModelTaskTextCurrent(run, task));
                 var attempt = LatestChatAttempt(run);
                 if (hasActive && pending != null && pending.Id != attempt?.GoalId)
                     state += "\n另有一项尚待提交：" + ExplainChatGoal(run, pending);
@@ -430,7 +435,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Id = previous?.Id ?? (run.Intent == intent && run.Goal?.TaskId == Guid.Empty ? run.Goal.Id : Guid.NewGuid()),
                 Anchor = revised && !changedOrigin ? previous.Anchor : run.Anchor,
                 Subject = subject, RawEvidence = previous?.RawEvidence ?? run.PlayerText, Action = action,
-                Finish = finish ?? previous?.Finish,
+                HistoryTextRetired = previous?.HistoryTextRetired == true, Finish = finish ?? previous?.Finish,
                 ForbidWormhole = forbidWormhole == true || run.Authority.ForbidsWormhole ||
                     previous?.ForbidWormhole == true && run.Semantics?.WormholePermission != "allow",
                 QuestFish = previous?.QuestFish ?? run.Authority.RequestsCoastalQuestFishing,
@@ -515,14 +520,15 @@ namespace JueMingR.TerrariaHost.Companions
                     { RejectChatTool(command, "后台只查看已受理的地点条件，请省略 arguments。"); return; }
                     var found = QueryChatGoalSite(run, goal, actor);
                     RememberChatSiteLookup(run, actor, found);
-                    string evidence = found.Detail + (found.Value == null ? "" : "\n地点凭据：" + found.Value);
+                    string evidence = goal.HistoryTextRetired ? RetainedGoalSiteEvidence(found, actor) :
+                        found.Detail + (found.Value == null ? "" : "\n地点凭据：" + found.Value);
                     bool queryError = found.State == "rejected" || found.State == "failed";
                     string fact = NativeObservationEvidence("query_sites", found);
                     if (SiteEvidenceUnchanged(goal.SiteObservation, found))
                     {
                         goal.SiteObservation = found;
                         command.Reply.TrySetResult(new LlmToolResult(command.Call.Id, evidence, queryError,
-                            recoveryFact: ShortChatFact(goal.Progress), repeated: true, factIdentity: fact));
+                            recoveryFact: ShortChatFact(goal.HistoryTextRetired ? evidence : goal.Progress), repeated: true, factIdentity: fact));
                         return;
                     }
                     goal.SiteObservation = found;
@@ -530,7 +536,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (run.Intent == GoalIntent.Locate && !queryError &&
                         (goal.Liquid != null || goal.Biome != null || goal.Ore >= 0 || found.Completed == 1 && found.Value != null))
                         RememberChatProposal(run, goal, actor);
-                    CompleteChatQuery(command, evidence, goal.Progress, error: queryError, evidenceChanged: true, evidence: fact);
+                    CompleteChatQuery(command, evidence, goal.HistoryTextRetired ? evidence : goal.Progress,
+                        error: queryError, evidenceChanged: true, evidence: fact);
                     return;
                 case "capabilities" when operation == null && arguments.Count == 0:
                     string overview = ChatCapabilityOverview();
@@ -873,11 +880,14 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool ChatProposalCurrent(ChatSiteProposal proposal, ChatBoundary boundary) =>
-            proposal != null && SameGoalWorld(proposal.Goal.Boundary, boundary);
+            proposal != null && SameModelGoal(proposal.Goal.Boundary, boundary);
 
         private static bool SameGoalWorld(ChatBoundary observed, ChatBoundary current) =>
             observed.Owner == current.Owner && observed.Profile == current.Profile && observed.WorldSession == current.WorldSession &&
             observed.DataEpoch == current.DataEpoch;
+
+        private static bool SameModelGoal(ChatBoundary observed, ChatBoundary current) =>
+            observed.Connection == current.Connection && SameGoalWorld(observed, current);
 
         private static string SurveyNotDeparted(ChatGoal prior) => prior.SiteObservation.Completed > 0 ?
             "查到了「" + prior.Subject + "」的线索，队友这次还没出发。" :
@@ -1337,6 +1347,14 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static string ChatSiteRangeMiss(ChatGoal goal) => "还没有在指定的 " + goal.Radius + " 格内核实到这个地点。";
 
+        private string RetainedGoalSiteEvidence(CompanionTaskOutcome found, Actor actor)
+        {
+            // Observation details can quote the original textual selector.
+            // A freshly verified site witness is an opaque native reference.
+            string summary = "地点查验：" + found.State + "，找到 " + found.Completed + " 处。";
+            return TryResolveSite(found.Value, actor, out _) ? summary + "\n地点凭据：" + found.Value : summary;
+        }
+
         private CompanionTaskOutcome QueryChatGoalSite(ChatRun run, ChatGoal goal, Actor actor)
         {
             if (goal.ChosenSite != null)
@@ -1441,14 +1459,22 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var accepted = run.Conversation.Goal;
             var pending = run.Conversation.PendingGoal;
-            if (accepted != null && SameGoalWorld(accepted.Boundary, run.Boundary)) return accepted;
-            return pending != null && SameGoalWorld(pending.Boundary, run.Boundary) ? pending : null;
+            if (accepted != null && SameModelGoal(accepted.Boundary, run.Boundary)) return accepted;
+            return pending != null && SameModelGoal(pending.Boundary, run.Boundary) ? pending : null;
         }
 
-        private string ExplainChatGoal(ChatRun run, ChatGoal goal) => goal.TaskId != Guid.Empty ?
-            FormatTaskPublic(CurrentGoalTask(run.Conversation, GetTask(run.Boundary.Owner, run.Boundary.Profile, goal.TaskId))) :
-            goal.Action == "observe" || goal.Progress.Contains("没出发") || goal.Progress.Contains("未受理") || goal.Cancelled ? goal.Progress :
+        private string ExplainChatGoal(ChatRun run, ChatGoal goal)
+        {
+            if (goal.TaskId != Guid.Empty)
+            {
+                var task = CurrentGoalTask(run.Conversation, GetTask(run.Boundary.Owner, run.Boundary.Profile, goal.TaskId));
+                return FormatTaskPublic(task, !goal.HistoryTextRetired && ModelTaskTextCurrent(run, task));
+            }
+            if (goal.HistoryTextRetired || !SameModelGoal(goal.Boundary, run.Boundary))
+                return goal.Cancelled ? "此前的委托未受理。" : "还有一项尚未受理的委托，队友没有出发。";
+            return goal.Action == "observe" || goal.Progress.Contains("没出发") || goal.Progress.Contains("未受理") || goal.Cancelled ? goal.Progress :
                 goal.Progress.TrimEnd('。') + "。队友这次还没出发。";
+        }
 
         private static void RememberStatusBasis(ChatRun run, CompanionTaskSnapshot task)
         {

@@ -90,6 +90,14 @@ namespace JueMingR.TerrariaHost.F5
             ObserveChatTask();
         }
 
+        private void RetireChatSession()
+        {
+            if (aiInput.Chat) aiInput.End(true);
+            RetireChatTarget();
+            // Profile keys are now shared across humans. Unsent text is not.
+            chatDrafts.Clear();
+        }
+
         private void RetireChatTarget()
         {
             if (aiInput.Chat) aiInput.End(false);
@@ -134,8 +142,9 @@ namespace JueMingR.TerrariaHost.F5
             }
 
             float line = Math.Max(20, row - 10);
+            string profileLabel = host.ProfileLabel(profile);
             string role = chatView?.Lifecycle ?? "正在读取状态";
-            Text(profile.Name + " · " + role + (chatView?.CanAct == false ? " · 仅聊天" : ""), new F5Rect(x, top, width, line));
+            Text(profileLabel + " · " + role + (chatView?.CanAct == false ? " · 仅聊天" : ""), new F5Rect(x, top, width, line));
             top += line;
             bool connected = !String.IsNullOrWhiteSpace(chatView?.Connection);
             Text(connected ? chatView.Connection : "模型连接当前不可用", new F5Rect(x, top, width, line), ChatStatusScale);
@@ -146,7 +155,7 @@ namespace JueMingR.TerrariaHost.F5
                 Text(status, new F5Rect(x, top, width, line), ChatStatusScale);
                 top += line;
             }
-            top = BuildChatActions(x, top + 3, width) + 3;
+            top = BuildChatActions(x, top + 3, width, profileLabel) + 3;
             if (chatTask != null) top = BuildChatTask(x, top, width, row);
 
             float bottom = bodyView.Bottom - 3;
@@ -219,17 +228,23 @@ namespace JueMingR.TerrariaHost.F5
             return compact.ToString("0.#", CultureInfo.InvariantCulture) + ChatTokenUnits[unit];
         }
 
-        private float BuildChatActions(float x, float top, float width)
+        private float BuildChatActions(float x, float top, float width, string profileLabel)
         {
             if (chatConfirmation != 0)
             {
-                string question = chatConfirmation == 1 ? "清空聊天记录？队友会继续当前活动。" : "另起一段对话？聊天记录会保留。";
+                int operation = chatConfirmation;
+                Guid targetOwner = chatOwner, targetProfile = chatProfile;
+                long session = viewSession;
+                string question = operation == 1 ? "清空「" + profileLabel + "」的聊天记录？队友会继续当前活动。" :
+                    "与「" + profileLabel + "」另起对话？聊天记录会保留。";
                 Text(question, new F5Rect(x, top, width, rowHeight), ChatStatusScale);
                 return BuildAiActions(x, top + rowHeight, width, bodyView, new[]
                 {
                     ChatAction("confirm", "确认", () =>
                     {
-                        bool done = chatConfirmation == 1 ? host.ClearChat(chatOwner, chatProfile) : host.RestartChatContext(chatOwner, chatProfile);
+                        if (chatConfirmation != operation || chatOwner != targetOwner || chatProfile != targetProfile ||
+                            host.CreationSessionToken != session || !host.ArchiveIdentityCurrent()) return;
+                        bool done = operation == 1 ? host.ClearChat(targetOwner, targetProfile) : host.RestartChatContext(targetOwner, targetProfile);
                         ConfirmChat(0);
                         if (!done) ShowNotice("队友状态已变化，请重新选择。");
                     }),

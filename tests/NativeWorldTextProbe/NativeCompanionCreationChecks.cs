@@ -141,11 +141,10 @@ namespace NativeWorldTextProbe
                 string game=Directory.GetParent(Directory.GetParent((string)Get(archive,"root")).FullName).FullName;
                 string isolated=Path.Combine(Path.GetFullPath(output),"terminal-reader");
                 string relative=Path.Combine("JueMingRData","companions","characters",Profile(host,ids[2]).OwnerId.ToString("N"),ids[2].ToString("N")+".bin");
-                string ownerRelative=Path.Combine("JueMingRData","companions","owners");Directory.CreateDirectory(Path.Combine(isolated,Path.GetDirectoryName(relative)));
-                File.Copy(Path.Combine(game,relative),Path.Combine(isolated,relative));Directory.CreateDirectory(Path.Combine(isolated,ownerRelative));
-                foreach(string ownerFile in Directory.GetFiles(Path.Combine(game,ownerRelative),"*.bin"))File.Copy(ownerFile,Path.Combine(isolated,ownerRelative,Path.GetFileName(ownerFile)));
+                Directory.CreateDirectory(Path.Combine(isolated,Path.GetDirectoryName(relative)));
+                File.Copy(Path.Combine(game,relative),Path.Combine(isolated,relative));
                 using(var reader=new JueMingR.Infrastructure.Companions.FileCompanionArchive(isolated))
-                {var read=reader.LoadOwner((string)Get(Get(profiles,"manager"),"ownerKey"));Require(read.Profiles.Single().PermanentlyDead,"fresh archive reader retains terminal state across re-entry");}
+                {var read=reader.LoadShared();Require(read.Profiles.Single(p=>p.Id==ids[2]).PermanentlyDead,"fresh shared archive reader retains terminal state across re-entry");}
                 Require((bool)Call(host,"Reset",ids[2]),"explicit reset creates a new body epoch");Saved(host,ids[2]);
                 Require(!Profile(host,ids[2]).PermanentlyDead && ((Player)Call(host,"GetBody",ids[2])).difficulty==2 &&
                     (string)Call(host,"Status",ids[2])=="已收回" && (bool)Call(host,"Join",ids[2]),

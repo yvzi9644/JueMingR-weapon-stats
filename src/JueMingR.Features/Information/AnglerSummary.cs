@@ -23,12 +23,13 @@ namespace JueMingR.Features.Information
 #endif
             // The three personal/world facts have separate readiness. A missing
             // quest never substitutes index zero or erases a known count.
+            string completed = "累计完成：" + (value.Completed.HasValue && value.Completed >= 0 ? value.Completed.Value.ToString(CultureInfo.InvariantCulture) : "未知");
             if (value.Availability == InformationAvailability.ConditionUnmet)
-            { Content.Publish(InformationText.Status("渔夫任务", value.Availability, "需要在此世界解救过渔夫，或当前有渔夫")); return; }
+            { Content.Publish(InformationText.Status("渔夫任务", value.Availability, "需要渔夫") + "\n" + completed); return; }
             string missing = value.Availability == InformationAvailability.Unavailable ? "暂不可用" : value.Availability == InformationAvailability.Waiting ? "等待同步" : "未知";
             Content.Publish("渔夫任务：" + (value.ItemType.HasValue && !String.IsNullOrEmpty(value.Name) ? value.Name : missing) +
                 "；地点：" + (String.IsNullOrEmpty(value.Location) ? "未知" : value.Location) +
-                "\n累计完成：" + (value.Completed.HasValue && value.Completed >= 0 ? value.Completed.Value.ToString(CultureInfo.InvariantCulture) : "未知") +
+                "\n" + completed +
                 "；今日：" + (!value.SubmittedToday.HasValue ? missing : value.SubmittedToday.Value ? "已提交" : "未提交"));
         }
         public void Clear() { hasPrevious = false; Content.Clear(); }

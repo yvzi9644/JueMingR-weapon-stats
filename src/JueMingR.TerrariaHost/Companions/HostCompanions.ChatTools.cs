@@ -58,6 +58,7 @@ namespace JueMingR.TerrariaHost.Companions
         private sealed class ChatResult
         {
             internal string Id, Title, State, Text, TaskId;
+            internal string Connection;
             internal bool Settled, AwaitingNativeSettlement;
             internal bool IsError => State == "failed" || State == "rejected" || State == "cancelled" ||
                 State == "superseded" || State == "unconfirmed";
@@ -126,8 +127,10 @@ namespace JueMingR.TerrariaHost.Companions
                     case "get_companion_state":
                         if (!ChatFields(args)) break;
                         string time = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                        var work = actor.TaskWork;
                         string movement = actor.Fishing != null ? actor.Fishing.Status ?? "正在前往钓位" :
-                            actor.TaskWork?.Independent == true ? actor.TaskWork.Detail : FishingFollowsOwner(actor) ? "跟随" : "待命";
+                            work?.Independent == true ? ModelTaskTextCurrent(run, work.View) ? work.Detail : "正在进行队友任务" :
+                            FishingFollowsOwner(actor) ? "跟随" : "待命";
                         string bodyFacts = actor.Body.name + "，" + movement +
                             "，跟随主人：" + (FishingFollowsOwner(actor) ? "开" : "关") +
                             "，自动攻击：" + (actor.Preferences.AttackEnabled ? "开" : "关") +
@@ -199,8 +202,9 @@ namespace JueMingR.TerrariaHost.Companions
                             CompleteChatQuery(command, "running · 活动 " + id + " · " + (actor.Fishing.Status ?? "正在前往钓位"),
                                 actor.Fishing.Status ?? "正在前往钓位。", show: false,
                                 evidence: ObservationEvidence("fishing-activity", actor.Fishing.ChatTaskId, actor.Fishing.Status));
-                        else if (chat.Actions.TryGetValue(id, out var operation) ||
-                            (operation = chat.Actions.Values.FirstOrDefault(candidate => candidate.TaskId == id)) != null)
+                        else if ((chat.Actions.TryGetValue(id, out var operation) ||
+                            (operation = chat.Actions.Values.FirstOrDefault(candidate => candidate.TaskId == id)) != null) &&
+                            operation.Connection == run.Boundary.Connection)
                             CompleteChatQuery(command, operation.Output(), operation.Label(), error: operation.IsError, show: false,
                                 evidence: ObservationEvidence("chat-action", operation.Id, operation.Output()));
                         else if (Guid.TryParseExact(id, "N", out var taskId) && GetTask(chat.Owner, chat.Profile, taskId) is CompanionTaskSnapshot task)
@@ -348,7 +352,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return null;
             }
             if (RejectRepeatedChatWrite(command)) return null;
-            var result = new ChatResult { Id = OperationId(command), State = "accepted", Title = text };
+            var result = new ChatResult { Id = OperationId(command), State = "accepted", Title = text, Connection = run.Boundary.Connection };
             var chat = run.Conversation;
             if (chat.ActionOrder.Count >= 64) chat.Actions.Remove(chat.ActionOrder.Dequeue());
             chat.Actions[result.Id] = result;
@@ -455,7 +459,10 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void InvalidateChatAction(Guid profileId, string reason)
         {
-            if (chats.TryGetValue((profiles.OwnerId, profileId), out var chat))
+            // Existing bodies can retire after management was revoked. Their
+            // original physical profile, not the shared creation owner, owns the chat.
+            var profile = actors.TryGetValue(profileId, out var owned) ? owned.Profile : Find(profileId);
+            if (profile != null && chats.TryGetValue((profile.OwnerId, profile.Id), out var chat))
             {
                 CancelUnstartedGoal(chat, "玩家已接管，原委托没有开始。");
                 chat.ControlEpoch++;
@@ -513,14 +520,17 @@ namespace JueMingR.TerrariaHost.Companions
             string name = actor.Body.name;
             activity.ChatNeedsBait = () =>
             {
-                if (conversation.HistoryEpoch != run.HistoryEpoch || conversation.Deleted) return;
+                if (conversation.Deleted || actor.Fishing?.ChatTaskId != action.TaskId) return;
                 string message = name + " · 缺少可用鱼饵。";
                 if (notify && run.Connection.LocalNoticesEnabled)
                 {
+                    // This is a new native activity notice, not a replay of
+                    // the model turn that originally started the rod.
                     AddChatEntry(conversation, "notice", message, recover: true);
                     Main.NewText(message);
                 }
-                else UpdateChatAction(run, action, "running", message, recover: true);
+                else if (conversation.HistoryEpoch == run.HistoryEpoch)
+                    UpdateChatAction(run, action, "running", message, recover: true);
             };
             var tile = run.Anchor.Feet.ToTileCoordinates();
             CompleteChatAction(command, action, "running", "已开始前往发送时的钓位（" + tile.X + "，" + tile.Y + "）。");

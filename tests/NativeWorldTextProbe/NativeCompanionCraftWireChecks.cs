@@ -1,12 +1,11 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using HarmonyLib;
 using JueMingR.Infrastructure.Companions;
 using JueMingR.Platform.Companions;
@@ -27,9 +26,49 @@ namespace NativeWorldTextProbe
         private static bool capturePrimaryClose;
         private static int captureBossSlot = -1;
         private static int primaryRecipient, actorRecipient;
+        internal enum QuitCase { Approval, DenialAfterEof, FrozenPrefix, ForeignReply, AfterQuitSeal, ApprovalWithFullBag }
+
+        internal static void RunCraftDeath(object host, Player human, Player body) => RunWithChest(host, human, body, craftDeath: true);
+
+        internal static void RunCraftQuit(object host, Player human, Player body, QuitCase scenario, Action<Action> quit) =>
+            RunWithChest(host, human, body, quitCase: scenario, quit: quit);
+
+        private static void RunWithChest(object host, Player human, Player body, bool craftDeath = false,
+            QuitCase? quitCase = null, Action<Action> quit = null)
+        {
+            var actor = Call(host, "Owned", body);
+            var feet = body.Bottom.ToTileCoordinates();
+            int x = feet.X + 3, y = feet.Y - 2;
+            int slot = Array.FindIndex(Main.chest, chest => chest == null);
+            var saved = new Tile[2, 2];
+            bool nearby = Player.Settings.CraftFromNearbyChests;
+            Require(slot >= 0 && body.difficulty == 0 && WorldGen.InWorld(x, y, 5), "real host has a classic body and room for its isolated adjacent chest");
+            for (int dx = 0; dx < 2; dx++)
+                for (int dy = 0; dy < 2; dy++)
+                {
+                    saved[dx, dy] = Main.tile[x + dx, y + dy];
+                    var tile = new Tile { type = TileID.Containers, frameX = (short)(dx * 18), frameY = (short)(dy * 18) };
+                    tile.active(true);
+                    Main.tile[x + dx, y + dy] = tile;
+                }
+            try
+            {
+                Player.Settings.CraftFromNearbyChests = true;
+                var chest = Chest.CreateWorldChest(slot, x, y);
+                Run(host, actor, body, human, chest, Call(host, "CaptureTaskSendAnchor", human),
+                    craftDeath: craftDeath, quitCase: quitCase, quit: quit);
+            }
+            finally
+            {
+                if (Main.chest[slot] != null) Chest.RemoveChest(slot);
+                for (int dx = 0; dx < 2; dx++)
+                    for (int dy = 0; dy < 2; dy++) Main.tile[x + dx, y + dy] = saved[dx, dy];
+                Player.Settings.CraftFromNearbyChests = nearby;
+            }
+        }
 
         internal static void Run(object host, object actor, Player body, Player human, Chest chest, object anchor,
-            bool chestRevival = false)
+            bool chestRevival = false, bool craftDeath = false, QuitCase? quitCase = null, Action<Action> quit = null)
         {
             var profile = (CompanionProfile)Get(actor, "Profile");
             var identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
@@ -102,11 +141,12 @@ namespace NativeWorldTextProbe
                     foreach (byte[] frame in contents) Decode(NetMessage.buffer[256], frame);
                     Call(observer, "Update");
                 }
-                CompanionTaskSnapshot Start()
+                CompanionTaskSnapshot Start(bool tail = false)
                 {
                     var step = new CompanionTaskStep("craft_item", new Dictionary<string, object> { ["item_type"] = (int)ItemID.Torch,
                         ["amount"] = 3, ["allow_nearby"] = true });
-                    return (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "原版服务器制作确认", new[] { step }, anchor, Guid.NewGuid());
+                    var steps = tail ? new[] { step, new CompanionTaskStep("stand_by", null) } : new[] { step };
+                    return (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "原版服务器制作确认", steps, anchor, Guid.NewGuid());
                 }
                 var profiles = Get(host, "profiles");
                 bool CraftFrame(byte[] packet) => packet[2] == MessageID.NetModules && BitConverter.ToUInt16(packet, 3) ==
@@ -115,25 +155,286 @@ namespace NativeWorldTextProbe
                 byte[] Issue(object issuer, List<byte[]> frames)
                 {
                     frames.Clear();
+                    var pendingJob = GetOptional(issuer, "TaskWork");
                     NativeQuickItemChecks.BeginWorldStep();
                     Call(host, "PumpTask", issuer);
                     var protectedRevision = (CompanionProfile)Get(issuer, "Profile");
+                    var taskView = pendingJob == null ? null : (CompanionTaskSnapshot)Get(pendingJob, "View");
                     Require(protectedRevision.CraftResultUnconfirmed && !frames.Any(CraftFrame),
-                        "no world craft request leaves before its same-avatar post-debit revision is confirmed");
+                        "no world craft request leaves before its same-avatar post-debit revision is confirmed. State=" +
+                        taskView?.State + " detail=" + taskView?.Detail);
                     WaitForArchive(profiles, protectedRevision);
                     NativeQuickItemChecks.BeginWorldStep();
                     Call(host, "PumpTask", issuer);
                     return frames.Single(CraftFrame);
                 }
-                void Receive(byte[] frame)
+                byte[] ServerResponse(byte[] frame)
                 {
                     Server();
-                    Decode(NetMessage.buffer[body.whoAmI], frame);
-                    var reply = ReadFrame(assistant.GetStream());
-                    Require(reply[2] == MessageID.NetModules, "real original server replies using the craft module");
-                    Client();
-                    Call(connection, "ReceiveRelay", reply);
+                    try
+                    {
+                        Decode(NetMessage.buffer[body.whoAmI], frame);
+                        var reply = ReadFrame(assistant.GetStream());
+                        Require(CraftFrame(reply) && reply.Length == 6 && reply[5] <= 1, "real original server replies with one craft-module bool");
+                        return reply;
+                    }
+                    finally { Client(); }
+                }
+                void QueueResponse(byte[] frame) => Call(connection, "ReceiveRelay", frame);
+                void Receive(byte[] frame)
+                {
+                    QueueResponse(ServerResponse(frame));
                     Call(host, "PumpConnection", actor);
+                }
+
+                if (quitCase is QuitCase scenario)
+                {
+                    for (int i = 0; i < 58; i++) body.inventory[i] = new Item();
+                    body.inventory[5] = new Item(ItemID.Wood) { stack = 2 };
+                    chest.item[0] = new Item(ItemID.Gel) { stack = 3 };
+                    body.releaseUseItem = true;
+                    VerifiedChest();
+                    var task = Start(tail: true);
+                    Require(task.IsActive, "craft exit fixture admits the original task: " + task.Detail);
+                    byte[] quitRequest = Issue(actor, sent);
+                    Require(Count(ItemID.Wood) == 1 && Count(ItemID.Torch) == 0,
+                        "real client submits one protected debit before quitting");
+                    bool denied = scenario == QuitCase.DenialAfterEof;
+                    if (denied) chest.item[0] = new Item(); // Server stock went away after the client's chest snapshot.
+                    byte[] reply = ServerResponse(quitRequest);
+                    Require((reply[5] == 0) == denied && (denied || chest.item[0].stack == 2),
+                        "the real server decides whether this request has the required chest item");
+                    bool full = scenario == QuitCase.ApprovalWithFullBag;
+                    if (full)
+                        for (int i = 0; i < 58; i++) if (i != 5) body.inventory[i] = new Item(ItemID.DirtBlock);
+                    using (var foreign = (IDisposable)Activator.CreateInstance(connectionType, BindingFlags.Instance | BindingFlags.NonPublic,
+                        null, new object[] { new Action<byte[]>(_ => { }), new Action(() => { }) }, null))
+                    {
+                        Action appendAfterSeal = null;
+                        if (scenario == QuitCase.Approval || denied || full)
+                        {
+                            QueueOrdinaryFrames(connection, 100);
+                            QueueResponse(reply);
+                            if (denied) Call(connection, "Disconnect", "隔离制作退出 EOF");
+                            if (scenario == QuitCase.Approval) QueueResponse(reply); // A duplicate cannot credit a later batch.
+                        }
+                        else if (scenario == QuitCase.FrozenPrefix)
+                        {
+                            for (int i = 0; i < 601; i++) NativeQuickItemChecks.BeginWorldStep();
+                            QueueOrdinaryFrames(connection, 97);
+                            Call(host, "PumpConnection", actor);
+                            QueueResponse(reply);
+                            Require((int)Get(connection, "BufferedReceiveCount") == 2,
+                                "the deadline's first pump left one eligible frame before the late bool");
+                        }
+                        else if (scenario == QuitCase.ForeignReply) Call(foreign, "ReceiveRelay", reply);
+                        else appendAfterSeal = () => QueueResponse(reply);
+
+                        var original = Snapshot(task.TaskId).Attempts.Single();
+                        Require(original.Issued && original.Completed == 0 && (bool)Call(host, "CraftAwaiting", actor) &&
+                            (bool)Call(host, "ArchiveIdentityCurrent"),
+                            "no normal receive pump has consumed the original bool before SaveAndQuit");
+                        int beforeQuitSends = sent.Count;
+                        quit(appendAfterSeal);
+                        Require(sent.Count == beforeQuitSends && sent.Count(CraftFrame) == 1 && !body.active &&
+                            (bool)Get(actor, "CloseCaptured") && ReferenceEquals(oldCursor, Main.mouseItem),
+                            "exit retires the body without sending, repeating production, or changing the human cursor");
+                        var job = ((IDictionary)Get(host, "taskLedger"))[task.TaskId];
+                        var settled = (CompanionTaskSnapshot)Get(job, "View");
+                        var attempt = settled.Attempts.Single();
+                        bool approved = scenario == QuitCase.Approval;
+                        string expectedState = approved ? "succeeded" : denied ? "failed" : "unconfirmed";
+                        int expectedWood = denied ? 2 : 1, expectedTorch = approved ? 3 : 0;
+                        var final = (CompanionProfile)Get(actor, "Profile");
+                        WaitForArchive(profiles, final);
+                        VerifyArchiveReopen(profiles, final, reopened =>
+                        {
+                            int wood = reopened.inventory.Where(item => item.type == ItemID.Wood).Sum(item => item.stack);
+                            int torches = reopened.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack);
+                            Console.WriteLine("CRAFT SAVE AND QUIT reopened " + scenario + " wood=" + wood + " torches=" + torches +
+                                " attempt=" + attempt.State + " unconfirmed=" + final.CraftResultUnconfirmed);
+                            Require(wood == expectedWood && torches == expectedTorch,
+                                scenario + " expected reopened wood=" + expectedWood + " torches=" + expectedTorch);
+                        }, reopenRoot: Terraria.Program.SavePath);
+                        Require(attempt.AttemptId == original.AttemptId && attempt.Issued && attempt.State == expectedState &&
+                            attempt.Completed == expectedTorch && final.CraftResultUnconfirmed == !(approved || denied) && !settled.IsActive,
+                            scenario + " keeps exactly the original attempt and uncertainty, with no scheduled tail: " + attempt.State);
+                        Console.WriteLine("PASS CRAFT SAVE AND QUIT " + scenario + " attempt=" + attempt.State +
+                            " wood=" + expectedWood + " torches=" + expectedTorch + " craft-sends=1");
+                    }
+                    return;
+                }
+
+                if (craftDeath)
+                {
+                    var feet = body.Bottom;
+                    var velocity = body.velocity;
+                    var overflow = Main.item[Main.maxItems];
+                    int overflowReuse = Main.timeItemSlotCannotBeReusedFor[Main.maxItems];
+                    void ResetIngredients()
+                    {
+                        for (int i = 0; i < 58; i++) body.inventory[i] = new Item();
+                        body.inventory[5] = new Item(ItemID.Wood) { stack = 2 };
+                        chest.item[0] = new Item(ItemID.Gel) { stack = 3 };
+                        body.releaseUseItem = true;
+                        VerifiedChest();
+                    }
+                    void Die()
+                    {
+                        long previous = (long)Get(actor, "Generation");
+                        body.KillMe(PlayerDeathReason.ByCustomReason("隔离原版制作回执"), 999, 0);
+                        Require(body.dead && body.respawnTimer > 0 && previous != (long)Get(actor, "Generation") &&
+                            ReferenceEquals(Get(actor, "Body"), body) && ReferenceEquals(Get(actor, "Connection"), connection),
+                            "native KillMe renews the original body activation, not its connection");
+                    }
+                    void Revive()
+                    {
+                        int limit = body.respawnTimer + 30;
+                        for (int i = 0; body.dead && i < limit; i++)
+                        {
+                            NativeQuickItemChecks.BeginWorldStep();
+                            body.Update(body.whoAmI);
+                            Call(host, "PumpConnection", actor);
+                        }
+                        Require(!body.dead && ReferenceEquals(Get(actor, "Body"), body) && ReferenceEquals(Get(actor, "Connection"), connection),
+                            "native body update revives the same softcore actor on the original socket");
+                        body.Bottom = feet;
+                        body.velocity = Microsoft.Xna.Framework.Vector2.Zero;
+                        Call(Get(actor, "Behavior"), "PositionChanged", body);
+                        // Only new commands use the replacement execution activation.
+                        identity = new CompanionTaskIdentity(profile.OwnerId, profile.Id, (long)Get(host, "session"),
+                            (long)Get(actor, "Generation"), profile.DataEpoch);
+                        anchor = Call(host, "CaptureTaskSendAnchor", human);
+                    }
+                    void CheckSave(bool uncertain, int wood, int torches, bool checkBackup = false)
+                    {
+                        var revision = (CompanionProfile)Get(actor, "Profile");
+                        Require(revision.CraftResultUnconfirmed == uncertain && Count(ItemID.Wood) == wood && Count(ItemID.Torch) == torches &&
+                            ReferenceEquals(oldCursor, Main.mouseItem), "the live result and its uncertainty share the exact saved revision");
+                        WaitForArchive(profiles, revision);
+                        VerifyArchiveReopen(profiles, revision, copy => Require(
+                            copy.inventory.Where(item => item.type == ItemID.Wood).Sum(item => item.stack) == wood &&
+                            copy.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack) == torches,
+                            "the original character body reload has the exact native debit, refund or grant"), checkBackup);
+                    }
+                    try
+                    {
+                        ResetIngredients();
+                        var approve = Start(tail: true);
+                        byte[] craftRequest = Issue(actor, sent);
+                        var reply = ServerResponse(craftRequest);
+                        Require(reply[5] == 1 && chest.item[0].stack == 2 && Count(ItemID.Wood) == 1 && Count(ItemID.Torch) == 0,
+                            "the original server approves and debits once before the recorded result reaches the body");
+                        Die();
+                        Guid originalAttempt = Snapshot(approve.TaskId).Attempts.Single().AttemptId;
+                        QueueResponse(reply); QueueResponse(reply);
+                        Call(host, "PumpConnection", actor);
+                        var settled = Snapshot(approve.TaskId);
+                        Require(body.dead && settled.State == "cancelled" && settled.Attempts.Single().AttemptId == originalAttempt &&
+                            settled.Attempts.Single().State == "succeeded" && settled.Attempts.Single().Completed == 3 && sent.Count(CraftFrame) == 1,
+                            "one real approval lands in the dead body, updates only the retired attempt, and never runs its original next step");
+                        CheckSave(false, 1, 3);
+                        Revive();
+                        Require(Count(ItemID.Torch) == 3, "original Spawn does not repay or erase the dead-body grant");
+
+                        ResetIngredients();
+                        Set(actor, "CraftResultEvidenceUpdate", (bool?)true); // An earlier unknown result must not be cleared by this denial.
+                        var deny = Start();
+                        craftRequest = Issue(actor, sent);
+                        chest.item[0] = new Item();
+                        reply = ServerResponse(craftRequest);
+                        Require(reply[5] == 0 && Count(ItemID.Wood) == 1, "the original server denies when the real chest no longer contains its material");
+                        Die();
+                        Revive();
+                        var newer = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "复活后独立待命",
+                            new[] { new CompanionTaskStep("stand_by", null) }, anchor, Guid.NewGuid());
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(host, "PumpTask", actor);
+                        var newControl = Get(actor, "TaskControlId");
+                        using (var foreign = (IDisposable)Activator.CreateInstance(connectionType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                            new object[] { new Action<byte[]>(_ => { }), new Action(() => { }) }, null))
+                        {
+                            Call(foreign, "ReceiveRelay", reply);
+                            Call(host, "ConsumeTaskCraftResponse", actor, foreign, Call(foreign, "Receive"), 0);
+                            Require(Count(ItemID.Wood) == 1, "the identical original denial from a different FIFO cannot refund the saved debit");
+                        }
+                        QueueResponse(reply); QueueResponse(reply);
+                        Call(host, "PumpConnection", actor);
+                        settled = Snapshot(deny.TaskId);
+                        Require(settled.State == "cancelled" && settled.Attempts.Single().State == "failed" && settled.Attempts.Single().Completed == 0 &&
+                            Snapshot(newer.TaskId).State == "succeeded" && Equals(newControl, Get(actor, "TaskControlId")) && sent.Count(CraftFrame) == 1,
+                            "after native revival the old denial updates only its own attempt, not the replacement control");
+                        CheckSave(true, 2, 0);
+
+                        ResetIngredients();
+                        var unsent = Start();
+                        sent.Clear();
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(host, "PumpTask", actor);
+                        Require(!sent.Any(CraftFrame) && Count(ItemID.Wood) == 1, "death cuts a genuinely prepared but not sent debit");
+                        Die();
+                        Require(!Snapshot(unsent.TaskId).IsActive && !Snapshot(unsent.TaskId).Attempts.Single().Issued &&
+                            sent.All(p => !CraftFrame(p)) && chest.item[0].stack == 3,
+                            "pre-KillMe uses native unsent refund without making any network request");
+                        CheckSave(true, 2, 0);
+                        Revive();
+
+                        ResetIngredients();
+                        Set(actor, "CraftResultEvidenceUpdate", (bool?)false); // Isolate this new overflow marker from the prior one.
+                        var full = Start();
+                        craftRequest = Issue(actor, sent);
+                        for (int i = 0; i < 58; i++) if (i != 5) body.inventory[i] = new Item(ItemID.DirtBlock);
+                        reply = ServerResponse(craftRequest);
+                        Require(reply[5] == 1 && chest.item[0].stack == 2 && !body.inventory.Take(58).Any(item => item.IsAir),
+                            "this true approval is delivered to a body that now has no product slot");
+                        QueueOrdinaryFrames(connection, 96);
+                        QueueResponse(reply);
+                        Call(connection, "Disconnect", "隔离测试：批准已排队后 EOF");
+                        Call(host, "PumpConnection", actor);
+                        Require((bool)Call(host, "CraftAwaiting", actor), "one bounded EOF pump preserves the already received result behind frame 96");
+                        Call(host, "PumpConnection", actor);
+                        settled = Snapshot(full.TaskId);
+                        Require(settled.State == "unconfirmed" && settled.Attempts.Single().Completed == 0 &&
+                            sent.Count(CraftFrame) == 1 && !sent.Any(p => p[2] == MessageID.SyncItem),
+                            "native overflow after EOF cannot publish a world drop or turn GrantItem into reliable production");
+                        CheckSave(true, 1, 0, checkBackup: true);
+
+                        // Independent new receive queue for the deadline case;
+                        // the preceding fixture's actual EOF is not rewound.
+                        Call(connection, "Dispose");
+                        connection = Activator.CreateInstance(connectionType, BindingFlags.Instance | BindingFlags.NonPublic, null,
+                            new object[] { new Action<byte[]>(sent.Add), new Action(() => { }) }, null);
+                        Set(actor, "Connection", connection);
+                        ResetIngredients();
+                        var expired = Start();
+                        craftRequest = Issue(actor, sent);
+                        reply = ServerResponse(craftRequest);
+                        Require(reply[5] == 1 && chest.item[0].stack == 2, "a genuine authority response will be delayed beyond the ingressed prefix");
+                        for (int i = 0; i < 601; i++) NativeQuickItemChecks.BeginWorldStep();
+                        QueueOrdinaryFrames(connection, 192);
+                        Call(host, "PumpConnection", actor);
+                        Require((bool)Call(host, "CraftAwaiting", actor), "one saturated pump leaves the already admitted prefix to scan");
+                        Die();
+                        QueueResponse(reply); QueueOrdinaryFrames(connection, 96);
+                        Call(host, "PumpConnection", actor);
+                        Require(!(bool)Call(host, "CraftAwaiting", actor) && !(bool)Get(connection, "Finished") &&
+                            (int)Get(connection, "BufferedReceiveCount") == 97,
+                            "a full second batch exhausts the original cutoff without extending it, even across death into a busy live stream");
+                        Call(host, "PumpConnection", actor); Call(host, "PumpConnection", actor);
+                        settled = Snapshot(expired.TaskId);
+                        Require(settled.Attempts.Single().State == "unconfirmed" && settled.Attempts.Single().Completed == 0 && sent.Count(CraftFrame) == 1,
+                            "the real bool enqueued after the cutoff cannot credit the dead body or trigger another craft");
+                        CheckSave(true, 1, 0);
+                        Console.WriteLine("PASS original craft authority: same-body death and revival, original FIFO/attempt only, unsent refund, EOF overflow and finite live deadline.");
+                    }
+                    finally
+                    {
+                        body.Bottom = feet;
+                        body.velocity = velocity;
+                        Main.item[Main.maxItems] = overflow;
+                        Main.timeItemSlotCannotBeReusedFor[Main.maxItems] = overflowReuse;
+                    }
+                    return;
                 }
 
                 for (int i = 0; i < 58; i++) body.inventory[i] = new Item();
@@ -648,7 +949,7 @@ namespace NativeWorldTextProbe
                 Main.netMode = oldMode;
                 Main.dedServ = oldDedServ;
                 Main.myPlayer = oldPlayer;
-                Main.player[body.whoAmI] = body;
+                if (!quitCase.HasValue) Main.player[body.whoAmI] = body;
                 Main.sectionManager = oldSections;
                 NetMessage.buffer = oldBuffers;
                 Netplay.Clients = oldClients;
@@ -676,26 +977,25 @@ namespace NativeWorldTextProbe
             return (bool)Call(profiles, "IsRevisionSaved", expected);
         });
 
-        internal static void VerifyArchiveReopen(object profiles, CompanionProfile expected, Action<Player> verifyBody, bool checkBackup = false)
+        internal static void VerifyArchiveReopen(object profiles, CompanionProfile expected, Action<Player> verifyBody,
+            bool checkBackup = false, string reopenRoot = null)
         {
             var manager = Get(profiles, "manager");
-            string ownerKey = (string)Get(manager, "ownerKey");
             string sourceRoot = (string)Get(Get(manager, "archive"), "root");
             string sandbox = Terraria.Program.SavePath;
             Require(String.Equals(Path.GetFullPath(sourceRoot), Path.Combine(sandbox, "composition", "JueMingRData", "companions"),
                 StringComparison.OrdinalIgnoreCase), "the wire fixture inspects only its exact temporary composition archive");
-            string ownerFile;
-            using (var sha = SHA256.Create()) ownerFile = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(ownerKey)))
-                .Replace("-", "").ToLowerInvariant() + ".bin";
-            string temp = Path.Combine(sandbox, "companion-reopen-" + Guid.NewGuid().ToString("N"));
+            // Only the copy uses the short temp root: the real current file
+            // must still come from this probe's verified composition archive.
+            string temp = Path.Combine(reopenRoot ?? Path.GetTempPath(), "JMR-cr-" + Guid.NewGuid().ToString("N"));
             try
             {
                 string root = Path.Combine(temp, "JueMingRData", "companions");
                 string character = Path.Combine("characters", expected.OwnerId.ToString("N"), expected.Id.ToString("N") + ".bin");
                 string copy = Path.Combine(root, character);
-                Directory.CreateDirectory(Path.Combine(root, "owners"));
                 Directory.CreateDirectory(Path.GetDirectoryName(copy));
-                File.Copy(Path.Combine(sourceRoot, "owners", ownerFile), Path.Combine(root, "owners", ownerFile));
+                // The roster discovers this single physical owner/profile
+                // copy without depending on the active human or alias files.
                 File.Copy(Path.Combine(sourceRoot, character), copy);
                 byte[] oldBackup = null;
                 if (checkBackup)
@@ -705,7 +1005,7 @@ namespace NativeWorldTextProbe
                 }
                 using (var reopened = new FileCompanionArchive(temp))
                 {
-                    var roster = reopened.LoadOwner(ownerKey);
+                    var roster = reopened.LoadShared();
                     var profile = roster.Profiles.Single();
                     Require(roster.Error == null && profile.Id == expected.Id && profile.OwnerId == expected.OwnerId &&
                         profile.Revision == expected.Revision && profile.DataEpoch == expected.DataEpoch &&
@@ -718,7 +1018,7 @@ namespace NativeWorldTextProbe
                 File.Delete(copy);
                 using (var reopened = new FileCompanionArchive(temp))
                 {
-                    var protectedRoster = reopened.LoadOwner(ownerKey);
+                    var protectedRoster = reopened.LoadShared();
                     Require(protectedRoster.Profiles.Count == 0 && protectedRoster.Error != null && !File.Exists(copy) &&
                         File.ReadAllBytes(copy + ".bak").SequenceEqual(oldBackup),
                         "a missing current body preserves but does not automatically activate or rewrite its older backup");

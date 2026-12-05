@@ -20,122 +20,97 @@ namespace JueMingR.Infrastructure.Companions
         private readonly string root;
         private readonly Dictionary<string, Document> documents = new Dictionary<string, Document>(StringComparer.OrdinalIgnoreCase);
         private sealed class Document
-        { internal AtomicFileDocument Storage; internal string Path, Identity; internal byte[] Contents; }
+        { internal AtomicFileDocument Storage; internal string Path, Identity, BackupIdentity; internal byte[] Contents; }
 
         public FileCompanionArchive(string gameDirectory)
         {
             if (String.IsNullOrWhiteSpace(gameDirectory) || !Path.IsPathRooted(gameDirectory))
                 throw new ArgumentException("A host-resolved game directory is required.", nameof(gameDirectory));
-            root = Path.Combine(Path.GetFullPath(gameDirectory), "JueMingRData", "companions");
+            string fullRoot = Path.GetFullPath(gameDirectory);
+            if (!String.Equals(Path.GetPathRoot(gameDirectory), Path.GetPathRoot(fullRoot), StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("A fully qualified game directory is required.", nameof(gameDirectory));
+            root = Path.Combine(fullRoot, "JueMingRData", "companions");
         }
 
-        public CompanionOwnerArchive LoadOwner(string characterKey)
+        public void Create(CompanionProfile profile)
         {
-            if (String.IsNullOrWhiteSpace(characterKey)) throw new ArgumentException("Character file identity is required.");
-            var ownerDocument = Open(OwnerPath(characterKey));
-            Guid owner;
-            if (ownerDocument.Contents == null)
-            {
-                owner = Guid.NewGuid();
-                Write(ownerDocument, owner.ToByteArray());
-            }
-            else
-            {
-                owner = ownerDocument.Contents.Length == 16 ? new Guid(ownerDocument.Contents) : Guid.Empty;
-                if (owner == Guid.Empty)
-                {
-                    Release(ownerDocument);
-                    throw new InvalidDataException("创建者关联记录无效，未创建替代人物。");
-                }
-            }
-            string directory = Path.Combine(root, "characters", owner.ToString("N"));
-            var profiles = new List<CompanionProfile>();
-            var deletions = new List<CompanionDeletion>();
-            var retiring = new HashSet<Guid>();
-            var errors = new List<string>();
-            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                paths.UnionWith(Directory.GetFiles(directory, "*.bin"));
-                foreach (string material in Directory.GetFiles(directory, "*.bin.*"))
-                    if (material.EndsWith(".bin.bak", StringComparison.OrdinalIgnoreCase) || material.EndsWith(".bin.tmp", StringComparison.OrdinalIgnoreCase))
-                        paths.Add(material.Substring(0, material.Length - 4));
-                foreach (string marker in Directory.GetFiles(directory, "*.bin.delete"))
-                {
-                    string file = Path.GetFileName(marker);
-                    if (file.Length != 32 + ".bin.delete".Length || !file.EndsWith(".bin.delete", StringComparison.OrdinalIgnoreCase) ||
-                        !Guid.TryParseExact(file.Substring(0, 32), "N", out var id)) continue;
-                    retiring.Add(id);
-                    try { deletions.Add(ReadDeletion(marker, owner, id).Deletion); }
-                    catch (Exception error) when (ArchiveError(error)) { errors.Add(file + "：" + error.Message); }
-                }
-            }
-            catch (DirectoryNotFoundException) when (paths.Count == 0) { }
-            foreach (string path in paths)
-            {
-                if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out var id) && retiring.Contains(id)) continue;
-                Document document = null;
-                try
-                {
-                    document = Open(path);
-                    var profile = Decode(document.Contents);
-                    if (profile.OwnerId != owner || !String.Equals(Path.GetFileNameWithoutExtension(path), profile.Id.ToString("N"), StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("队友档案身份与目录不符。");
-                    profiles.Add(profile);
-                }
-                catch (Exception exception) when (exception is InvalidDataException || exception is IOException || exception is ArgumentException || exception is UnauthorizedAccessException)
-                {
-                    // Release only the failed document. An explicit reload can
-                    // re-read it after repair without disturbing healthy leases.
-                    if (document != null) Release(document);
-                    errors.Add(Path.GetFileName(path) + "：" + exception.Message);
-                }
-            }
-            profiles.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
-            return new CompanionOwnerArchive(owner, profiles.AsReadOnly(), errors.Count == 0 ? null : String.Join("；", errors), deletions.AsReadOnly());
+            if (profile == null) throw new ArgumentNullException(nameof(profile));
+            if (!creationRosterComplete || profile.OwnerId != ConfirmDefaultOwner())
+                throw new InvalidOperationException("共享名单尚未完整读取，无法新建队友。");
+            CreateAtPath(profile, CharacterPath(profile.OwnerId, profile.Id));
         }
 
-        public void LinkOwner(string characterKey, Guid ownerId)
+        private void CreateAtPath(CompanionProfile profile, string path)
         {
-            if (ownerId == Guid.Empty) throw new ArgumentException("Owner is required.");
-            var document = Open(OwnerPath(characterKey));
+            RequireUnambiguous(profile.Id);
+            CheckCharacterPaths(path, createDirectory: true);
+            if (HasOrdinaryFile(path + ".delete")) throw new InvalidOperationException("该人物正在删除，未建立新档案。");
+            bool alreadyHeld = documents.TryGetValue(path, out var document);
+            if (!alreadyHeld) document = OpenCharacter(path);
             if (document.Contents != null)
             {
-                if (document.Contents.Length != 16 || new Guid(document.Contents) != ownerId)
-                    throw new InvalidDataException("迁移目标已有不同归属，未覆盖人物关联。");
-                return;
+                if (!alreadyHeld) Release(document);
+                throw new IOException("该队友档案已存在，未覆盖原档。");
             }
-            Write(document, ownerId.ToByteArray());
-        }
-        private string OwnerPath(string characterKey)
-        {
-            if (String.IsNullOrWhiteSpace(characterKey)) throw new ArgumentException("Character file identity is required.");
-            string key;
-            using (var sha = SHA256.Create()) key = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(characterKey))).Replace("-", "").ToLowerInvariant();
-            return Path.Combine(root, "owners", key + ".bin");
+            Write(document, Encode(profile), ValidateBackup(document, null));
         }
 
+        public void SaveExisting(CompanionProfile profile)
+        {
+            if (profile == null) throw new ArgumentNullException(nameof(profile));
+            RequireUnambiguous(profile.Id);
+            if (!documents.TryGetValue(CharacterPath(profile.OwnerId, profile.Id), out var document) || document.Contents == null)
+                throw new IOException("没有已确认的队友档案，未重新建立文件。");
+            CheckCharacterPaths(document.Path);
+            if (HasOrdinaryFile(document.Path + ".delete")) throw new InvalidOperationException("该人物正在删除，未写回旧档案。");
+            var previous = Decode(document.Contents);
+            if (previous.Id != profile.Id || previous.OwnerId != profile.OwnerId || previous.Name != profile.Name ||
+                previous.Revision > profile.Revision || previous.DataEpoch > profile.DataEpoch)
+                throw new InvalidDataException("旧修订或不同身份不能覆盖当前队友档案。");
+            byte[] candidate = Encode(profile);
+            if (previous.Revision == profile.Revision)
+            {
+                // A retry of an identical old encoding is not a migration. Check
+                // actual bytes as well; a cached revision is not a disk receipt.
+                if (!EqualBytes(candidate, Encode(previous))) throw new InvalidDataException("同一队友修订包含不同资源。");
+                using (var source = new FileStream(document.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    if (!EqualBytes(ReadExact(source, MaximumBytes), document.Contents))
+                        throw new IOException("队友档案内容已变化，未确认保存。");
+                return;
+            }
+            Write(document, candidate, ValidateBackup(document, previous));
+        }
+
+        private static string ValidateBackup(Document document, CompanionProfile previous)
+        {
+            if (document.BackupIdentity != null) return document.BackupIdentity;
+            var backup = document.Storage.ReadBackup();
+            if (backup.Status == PreferenceReadStatus.Loaded)
+            {
+                var body = Decode(backup.Contents);
+                if (previous == null || body.Id != previous.Id || body.OwnerId != previous.OwnerId || body.Name != previous.Name ||
+                    body.Revision > previous.Revision || body.DataEpoch > previous.DataEpoch ||
+                    (body.Revision == previous.Revision && !EqualBytes(backup.Contents, document.Contents)))
+                    throw new InvalidDataException("无法确认队友档案的备份，已保留原件和备份。");
+            }
+            else if (backup.Status != PreferenceReadStatus.Missing)
+                throw new IOException("无法读取队友档案的备份，未写入这名队友。");
+            // Decode a found backup only on first use. A confirmed replacement
+            // makes the old primary the next known backup; storage rechecks its
+            // exact byte identity before each rotation, not its decoded body.
+            return document.BackupIdentity = backup.Identity;
+        }
+
+        // Temporary concrete fixture entry point; production has no upsert on
+        // the port. Even old fixture setup cannot first-create a retired path.
         public void Save(CompanionProfile profile)
         {
             if (profile == null) throw new ArgumentNullException(nameof(profile));
-            string path = Path.Combine(root, "characters", profile.OwnerId.ToString("N"), profile.Id.ToString("N") + ".bin");
-            var document = Open(path);
-            if (HasOrdinaryFile(path + ".delete")) { Release(document); throw new InvalidOperationException("该人物正在删除，未写回旧档案。"); }
-            if (document.Contents != null)
-            {
-                var previous = Decode(document.Contents);
-                if (previous.Id != profile.Id || previous.OwnerId != profile.OwnerId || previous.Revision > profile.Revision || previous.DataEpoch > profile.DataEpoch)
-                    throw new InvalidDataException("旧修订不能覆盖当前队友档案。");
-                if (previous.Revision == profile.Revision)
-                {
-                    byte[] candidate = Encode(profile);
-                    // Old encodings of the same revision remain idempotent.
-                    // A migration is written only with a new resource revision.
-                    if (EqualBytes(candidate, Encode(previous))) return;
-                    throw new InvalidDataException("同一队友修订包含不同资源。");
-                }
-            }
-            Write(document, Encode(profile), character: true);
+            string path = CharacterPath(profile.OwnerId, profile.Id);
+            if (documents.ContainsKey(path) || profile.Revision != 1) { SaveExisting(profile); return; }
+            CheckCharacterPaths(path, createDirectory: true);
+            if (HasOrdinaryFile(path + ".lock")) throw new IOException("已有队友档案租约记录，未建立新档案。");
+            CreateAtPath(profile, path);
         }
 
         private static bool EqualBytes(byte[] first, byte[] second)
@@ -146,35 +121,79 @@ namespace JueMingR.Infrastructure.Companions
             return true;
         }
 
-        private Document Open(string path)
+        private string CharacterPath(Guid owner, Guid profile) => Path.Combine(CharactersPath, owner.ToString("N"), profile.ToString("N") + ".bin");
+        private string CharactersPath => Path.Combine(root, "characters");
+
+        private static void CheckCharacterPaths(string path, bool createDirectory = false)
         {
-            Document document;
-            if (documents.TryGetValue(path, out document)) return document;
-            var storage = new AtomicFileDocument(path, MaximumBytes, protectRecovery: true);
+            if (!OrdinaryDirectory(Path.GetDirectoryName(path), createDirectory))
+                throw new IOException("找不到原队友档案目录。");
+            CheckDocumentFiles(path);
+            CheckDocumentFiles(path + ".delete");
+        }
+
+        private static void CheckDocumentFiles(string path)
+        {
+            HasOrdinaryFile(path);
+            HasOrdinaryFile(path + ".bak");
+            HasOrdinaryFile(path + ".tmp");
+            HasOrdinaryFile(path + ".lock");
+        }
+
+        private static bool OrdinaryDirectory(string path, bool create = false)
+        {
+            // Validate from the volume down, including the host's game path,
+            // before listing a directory or allowing AtomicFileDocument to open
+            // its lock. Do not ask CreateDirectory to traverse a rejected parent.
+            string parent = Path.GetDirectoryName(path);
+            if (parent != null && !OrdinaryDirectory(parent, create)) return false;
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(path); }
+            catch (FileNotFoundException) when (!create) { return false; }
+            catch (DirectoryNotFoundException) when (!create) { return false; }
+            catch (IOException error) when (create && (error is FileNotFoundException || error is DirectoryNotFoundException))
+            {
+                Directory.CreateDirectory(path);
+                attributes = File.GetAttributes(path);
+            }
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != FileAttributes.Directory)
+                throw new IOException("队友档案目录包含链接或非普通目录，未读取或修改该位置。");
+            return true;
+        }
+
+        private Document OpenCharacter(string path)
+        {
+            if (documents.TryGetValue(path, out var document)) return document;
+            document = ReadDocument(path, MaximumBytes);
+            documents.Add(path, document);
+            return document;
+        }
+
+        // Caller checks ancestry and every sidecar before opening the stable lease.
+        private static Document ReadDocument(string path, int maximumBytes)
+        {
+            var storage = new AtomicFileDocument(path, maximumBytes, protectRecovery: true);
             var result = storage.Read();
             if (result.Status != PreferenceReadStatus.Loaded && result.Status != PreferenceReadStatus.Missing)
             { storage.Dispose(); throw new IOException("队友档案读取失败：" + result.Error); }
-            document = new Document { Storage = storage, Path = path, Identity = result.Identity, Contents = result.Contents };
-            documents.Add(path, document); return document;
+            return new Document { Storage = storage, Path = path, Identity = result.Identity, Contents = result.Contents };
         }
-        private void Write(Document document, byte[] bytes, bool character = false)
+
+        private static void Write(Document document, byte[] bytes, string expectedBackup = null)
         {
-            var result = document.Storage.Write(document.Identity, bytes);
+            string previousIdentity = document.Identity;
+            var result = expectedBackup == null ? document.Storage.Write(previousIdentity, bytes) :
+                document.Storage.WriteWithVerifiedBackup(previousIdentity, bytes, expectedBackup);
+            // A failed capture does not retire its live lease or accept new disk
+            // bytes. The unchanged atomic document allows safe precommit retries,
+            // but latches conflicts and unconfirmed commits until process exit.
             if (result.Status != PreferenceWriteStatus.Saved)
-            {
-                if (character && (result.Status == PreferenceWriteStatus.Conflict || result.CommitUnconfirmed) &&
-                    !deletionSourceConflicts.ContainsKey(document.Path))
-                    deletionSourceConflicts.Add(document.Path, document.Contents == null ? null : Hash(document.Contents));
-                Release(document);
                 throw new IOException("队友档案保存失败：" + result.Error + (result.CommitUnconfirmed ? "（提交结果未确认）" : ""));
-            }
-            // Only a confirmed write from the previously trusted source reclaims its
-            // deletion proof. Reopening replacement bytes alone establishes no proof.
-            if (character && deletionSourceConflicts.TryGetValue(document.Path, out var expected) &&
-                MatchKnownHash(expected, document.Contents == null ? null : Hash(document.Contents)))
-                deletionSourceConflicts.Remove(document.Path);
-            document.Identity = result.Identity; document.Contents = bytes;
+            if (expectedBackup != null) document.BackupIdentity = previousIdentity;
+            document.Identity = result.Identity;
+            document.Contents = bytes;
         }
+
         private void Release(Document document)
         { document.Storage.Dispose(); documents.Remove(document.Path); }
 
@@ -340,6 +359,12 @@ namespace JueMingR.Infrastructure.Companions
         private static bool ReadBoolean(BinaryReader reader)
         { byte value = reader.ReadByte(); if (value > 1) throw new InvalidDataException("无效的队友设置。"); return value == 1; }
         public void Dispose()
-        { foreach (var document in documents.Values) document.Storage.Dispose(); documents.Clear(); deletionSourceConflicts.Clear(); }
+        {
+            foreach (var document in documents.Values) document.Storage.Dispose();
+            documents.Clear();
+            creationRosterComplete = false;
+            defaultOwnerDocument?.Storage.Dispose();
+            defaultOwnerDocument = null;
+        }
     }
 }

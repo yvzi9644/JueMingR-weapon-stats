@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -17,10 +16,6 @@ namespace JueMingR.Infrastructure.Companions
         private const string DeletionFormat = "JueMingR.CompanionDeletion.v1";
         private const int MaximumDeletionBytes = 1024;
         private static readonly string[] DeletedSuffixes = { "", ".bak", ".tmp" };
-        // This worker keeps the earliest unresolved expected primary identity
-        // even when the atomic writer releases its cached document and lease.
-        private readonly Dictionary<string, byte[]> deletionSourceConflicts = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-
         private sealed class DeletionRecord
         {
             internal CompanionDeletion Deletion;
@@ -30,7 +25,7 @@ namespace JueMingR.Infrastructure.Companions
 
         public void DeleteFiles(CompanionDeletion request, long maximumRevision)
         {
-            string path = DeletionPath(request);
+            string path = DeletionPath(request, createDirectory: maximumRevision > 0);
             using (var temporary = new AtomicFileDocument(path, MaximumBytes, protectRecovery: true))
             {
                 // Use the same stable lease as Save, including a cached live
@@ -58,7 +53,6 @@ namespace JueMingR.Infrastructure.Companions
                 for (int i = 0; i < DeletedSuffixes.Length; i++)
                     DeleteVerified(path + DeletedSuffixes[i], record.Files[i]);
                 if (current != null) Release(current);
-                deletionSourceConflicts.Remove(path);
             }
         }
 
@@ -106,19 +100,15 @@ namespace JueMingR.Infrastructure.Companions
             }
         }
 
-        private string DeletionPath(CompanionDeletion request)
+        private string DeletionPath(CompanionDeletion request, bool createDirectory = false)
         {
             if (request == null || request.OwnerId == Guid.Empty || request.ProfileId == Guid.Empty)
                 throw new ArgumentException("未能确认待删除的队友身份。", nameof(request));
-            string characters = Path.Combine(root, "characters");
-            string directory = Path.Combine(characters, request.OwnerId.ToString("N"));
-            foreach (string part in new[] { Path.GetDirectoryName(root), root, characters, directory })
-            {
-                Directory.CreateDirectory(part);
-                if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("队友档案目录包含链接，未删除任何文件。");
-            }
-            return Path.Combine(directory, request.ProfileId.ToString("N") + ".bin");
+            RequireUnambiguous(request.ProfileId);
+            string path = CharacterPath(request.OwnerId, request.ProfileId);
+            if (documents.TryGetValue(path, out var current)) path = current.Path;
+            CheckCharacterPaths(path, createDirectory);
+            return path;
         }
 
         private static bool ArchiveError(Exception error) => error is IOException || error is InvalidDataException ||
@@ -140,34 +130,32 @@ namespace JueMingR.Infrastructure.Companions
         private DeletionRecord PlanDeletion(CompanionDeletion deletion, long maximumRevision, string path, Document current)
         {
             var hashes = new byte[DeletedSuffixes.Length][];
-            bool unresolvedConflict = deletionSourceConflicts.TryGetValue(path, out var expectedPrimary);
+            // The original lease and last confirmed bytes remain after a failed
+            // capture. A matching GUID and revision alone do not authorize a
+            // replacement body. An uncommitted draft may have no files at all.
+            byte[] expectedPrimary = current?.Contents;
             for (int i = 0; i < hashes.Length; i++)
             {
                 string member = path + DeletedSuffixes[i];
                 if (!HasOrdinaryFile(member))
                 {
-                    if (i == 0 && (unresolvedConflict ? expectedPrimary != null : current?.Contents != null))
+                    if (i == 0 && expectedPrimary != null)
                         throw new IOException("主档案已被外部移走，相关文件已保留。");
                     continue;
                 }
+                if (current == null) throw new IOException("没有已确认的原档案，未清理现有文件。");
                 using (var stream = new FileStream(member, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     var bytes = ReadExact(stream, MaximumBytes);
                     var profile = Decode(bytes);
-                    if (profile.Id != deletion.ProfileId || profile.OwnerId != deletion.OwnerId || profile.Revision > maximumRevision)
+                    if (profile.Id != deletion.ProfileId || profile.OwnerId != deletion.OwnerId || profile.Revision > maximumRevision ||
+                        (i == 0 && (expectedPrimary == null || !EqualBytes(expectedPrimary, bytes))))
                         throw new IOException("档案文件身份或内容已变化，相关文件已保留。");
                     hashes[i] = Hash(bytes);
-                    if (i == 0 && unresolvedConflict && !MatchKnownHash(expectedPrimary, hashes[i]))
-                        throw new IOException("主档案仍与保存前确认的内容不符，相关文件已保留。");
-                    if (i == 0 && !unresolvedConflict && current != null && !EqualBytes(current.Contents ?? Array.Empty<byte>(), bytes))
-                        throw new IOException("档案文件身份或内容已变化，相关文件已保留。");
                 }
             }
             return new DeletionRecord { Deletion = deletion, Files = hashes };
         }
-
-        private static bool MatchKnownHash(byte[] expected, byte[] actual) =>
-            expected == null ? actual == null : actual != null && EqualBytes(expected, actual);
 
         private static byte[] EncodeDeletion(DeletionRecord record)
         {

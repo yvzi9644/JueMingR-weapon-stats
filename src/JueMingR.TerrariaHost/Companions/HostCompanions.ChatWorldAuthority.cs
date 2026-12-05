@@ -455,9 +455,18 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool AuthorizeChatWorldSite(ChatRun run,IReadOnlyList<CompanionTaskStep> steps,ChatAuthority.Cost cost,ref FishingAnchor anchor)
         {
+            if (cost.CountedCollections != null)
+                anchor = new FishingAnchor(anchor, cost.CountedCollections.AsReadOnly());
             var site=run.Authority.WorldSite;
             if (site==null)
             {
+                var countedLocal = cost.HasCountedMining ? steps.Where(step => step.Operation == "mine_area")
+                    .Select(step => StepText(step.Arguments, "destination")).Distinct().ToArray() : Array.Empty<string>();
+                if (countedLocal.Length > 1)
+                {
+                    cost.Denial = "这次提交的挖掘步骤有不同的起算位置。请分别提交已指定的范围。";
+                    return false;
+                }
                 if (steps.Any(step => step.Operation == "mine_area") &&
                     (run.SurveyTaskAtSend != Guid.Empty || run.Authority.RefersSurveyedOre))
                 {
@@ -473,7 +482,17 @@ namespace JueMingR.TerrariaHost.Companions
                     // while its shared document is still being saved.
                     anchor = new FishingAnchor(anchor, null, surveyed, survey.SurveyOre);
                 }
-                if (anchor.WorkPoint == null)
+                else if (countedLocal.Length == 1)
+                {
+                    // A local counted stage always keeps its original point,
+                    // including when admitted later or after the body moved.
+                    Point? origin = countedLocal[0] == "companion" ? anchor.CompanionPoint :
+                        countedLocal[0] == "here" && anchor.Valid ? anchor.Feet.ToTileCoordinates() : (Point?)null;
+                    if (!origin.HasValue)
+                    { cost.Denial = "无法确认发话时指定的挖掘起点，请重新指定位置。"; return false; }
+                    anchor = new FishingAnchor(anchor, null, origin.Value);
+                }
+                else if (anchor.WorkPoint == null)
                 {
                     var mining = steps.FirstOrDefault(step => step.Operation == "mine_area");
                     if (mining != null && StepText(mining.Arguments, "destination") == "companion" && anchor.CompanionPoint is Point origin)

@@ -57,11 +57,11 @@ namespace JueMingR.TerrariaHost.Companions
         internal IReadOnlyList<CompanionDeletion> Deletions => manager.Deletions;
         internal Guid OwnerId { get { return manager.OwnerId; } }
         internal bool Ready { get { return manager.Ready && installed; } }
-        internal bool CanCreate { get { return Ready && !manager.Loading && manager.LoadError == null; } }
+        internal bool CanCreate { get { return installed && manager.CanCreate; } }
         internal bool Loading { get { return manager.Loading; } }
         internal string LoadError { get { return manager.LoadError; } }
         internal string Error { get { return manager.Error; } }
-        internal void SetOwner(string key) { manager.SetOwner(key); }
+        internal void SetPublicationAllowed(bool allowed) { manager.SetPublicationAllowed(allowed); }
         internal void Pump() { manager.Pump(); }
         internal CompanionProfile Find(Guid id) { return manager.Find(id); }
         internal bool IsSaved(Guid id) { return manager.IsSaved(id); }
@@ -80,6 +80,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal void FailDeletionBindings(Guid owner, Guid id) => manager.FailDeletionBindings(owner, id);
         internal void FailDeletionCleanup(Guid owner, Guid id, string reason) => manager.FailDeletionCleanup(owner, id, reason);
         internal bool TryReserve(CompanionProfile profile, out long generation) { return manager.TryReserve(profile.Id, out generation); }
+        internal bool TryRenewActivation(CompanionProfile profile, long previous, out long generation) =>
+            manager.TryRenewActivation(profile, previous, out generation);
         internal void Release(CompanionProfile profile, long generation) { manager.Release(profile.Id, generation); }
         internal bool OwnsActivation(Guid id, long generation) { return manager.OwnsActivation(id, generation); }
 
@@ -99,10 +101,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (manager.NameInUse(name))
             {
                 // A deleted card disappears before its durable cleanup ends.
-                // Identify that owner's pending name so this draft can retry
-                // after its receipt settles instead of unnecessarily renaming.
+                // Pending names still belong to this installation's shared roster.
                 foreach (var deletion in manager.Deletions)
-                    if (deletion.OwnerId == OwnerId && String.Equals(deletion.Name, name, StringComparison.OrdinalIgnoreCase))
+                    if (String.Equals(deletion.Name, name, StringComparison.OrdinalIgnoreCase))
                     {
                         rejection = deletion.Error == null ? "同名队友正在删除，请稍后重试创建。" :
                             "同名队友删除尚未完成，请返回队友配置页重试删除。";

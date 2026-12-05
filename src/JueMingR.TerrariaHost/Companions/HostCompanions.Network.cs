@@ -22,6 +22,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void RecordActorPacket(Actor a, byte[] frame)
         {
+            if (frame.Length == 15 && frame[2] == 29) RecordFishingEchoStop(a, BitConverter.ToInt32(frame, 3));
             if (frame.Length >= 3 && frame[2] == 21) RecordTaskShimmerDrop(a);
             if (frame.Length == 4 && frame[2] == 73) ObserveChatItemTeleportRequest(a, frame[3]);
             if (frame.Length >= 8 && frame[2] == 16 && frame[3] == a.Body.whoAmI)
@@ -61,6 +62,7 @@ namespace JueMingR.TerrariaHost.Companions
             RetireTaskShimmerDrop(a);
             var connection = a.Connection;
             if (connection == null) return;
+            RetireFishingEchoReceiver(a, connection);
             RetireTaskChestConnection(a);
             RetireWormholes(a);
             string deathFailure = null;
@@ -117,18 +119,23 @@ namespace JueMingR.TerrariaHost.Companions
                 Feedback = "Steam 会话已结束，无法确认服务器已处理队友死亡。";
             }
         }
+        private const int CompanionReceiveBudget = 96;
+
         private void PumpConnection(Actor a)
         {
+            var source = a.Connection;
+            var frozenCraft = BeginTaskCraftReceiveBatch(a, source);
             AdvanceReservedSpawn(a);
             // Bound native work per outer update, while retaining the byte
             // transport's own overflow failure instead of dropping resource data.
-            for(int n=0;n<96;n++)
+            int n = 0;
+            for(;n<CompanionReceiveBudget;n++)
             {
-                var packet=a.Connection.Receive();if(packet==null)break;
+                var packet=source.Receive();if(packet==null)break;
                 using(var stream=new MemoryStream(packet,false))using(var r=new BinaryReader(stream))
                 {
                     byte id=r.ReadByte();
-                    if (ConsumeTaskChestActorFrame(a, packet) || ConsumeTaskCraftResponse(a, packet)) continue;
+                    if (ConsumeTaskChestActorFrame(a, packet) || ConsumeTaskCraftResponse(a, source, packet, n)) continue;
                     if(id==74)
                     {
                         if(packet.Length!=3)throw new InvalidDataException("队友钓鱼任务帧不完整。");
@@ -256,13 +263,47 @@ namespace JueMingR.TerrariaHost.Companions
                     finally { Decoding = null; decodingWormhole = null; }
                 }
             }
-            // Drain already received frames before closing or expiring their
-            // owner. In particular a TCP EOF need not discard its final bool.
-            PumpTaskCraftReceipts(a);
+            // Count all dequeued frames, not just craft packets, against any
+            // frozen prefix. EOF itself does not discard its final bool.
+            PumpTaskCraftReceipts(a, frozenCraft, n);
             if (a.RecallAfterItemReceipt) FinishCompanionItemDrain(a);
             if (!a.Closing) CaptureSettledDepositSlots(a);
             if (!a.Closing && !a.DrainingActions) PumpWormholes(a);
         }
+
+        private bool DrainOwnerSwitchReceipts(Actor actor)
+        {
+            // Only the caller still owning the old world/primary may enter
+            // here after retiring input. Never consume an in-service queue.
+            if (!actor.RetiringForOwner || actor.Closing) return true;
+            if (taskCrafts.TryGetValue(actor, out var craft) && !CraftReceiptCurrent(craft))
+            {
+                RetireTaskCraftConnection(actor);
+                craft = null;
+            }
+            bool fish = FishDepositSubmitted(actor) && FishDepositContextCurrent(actor, actor.FishingLine.Storage);
+            if (craft == null && !fish) return true;
+            var source = actor.Connection;
+            if (!source.Finished) source.Disconnect("玩家角色已切换。");
+            if (craft != null) FreezeCraftReceivePrefix(craft, retiring: true);
+            int n = 0;
+            for (; n < CompanionReceiveBudget; n++)
+            {
+                if (!fish && (craft == null || n >= craft.ReceiveRemaining || !CraftAwaiting(actor))) break;
+                var packet = source.Receive();
+                if (packet == null) break;
+                if (fish && packet[0] == MessageID.SyncEquipment)
+                {
+                    DecodeFishStorageReply(actor, packet);
+                    fish = FishDepositSubmitted(actor);
+                }
+                else if (craft != null) ConsumeTaskCraftResponse(actor, source, packet, n);
+            }
+            PumpTaskCraftReceipts(actor, craft, n);
+            CaptureSettledDepositSlots(actor);
+            return !CraftAwaiting(actor) && (!fish || source.FinishedAndDrained);
+        }
+
         private void FinishCompanionItemDrain(Actor actor)
         {
             var connection = actor.Connection;
@@ -284,8 +325,13 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if(p.Length<2)return false;int id=p[0];
             if(id==23 || id==28)return RouteNpc(a,p,0,p.Length);
-            if(id==27 || id==29)
-            {var key=(ProjectileKey)BitConverter.ToInt32(p,1);Projectile owned;if(key.Spawner==owner?.whoAmI || key.TryGetActive(out owned) && ProjectileActor(owned)!=null)return false;return RouteProjectile(a,p,0,p.Length);}
+            if (id == 27 || id == 29)
+            {
+                if (p.Length < 5) return false;
+                var key = (ProjectileKey)BitConverter.ToInt32(p, 1);
+                if (key.Spawner == owner?.whoAmI || IsLocalProjectileEcho(key)) return false;
+                return RouteProjectile(a, p, 0, p.Length);
+            }
             // Terrain has one permanent decoder: the human primary stream.
             // It explicitly loads every active body's needed region below.
             // Secondary initial sections must never overwrite that shared map.
@@ -321,7 +367,13 @@ namespace JueMingR.TerrariaHost.Companions
             if (a != null && id == 80) return false;
             if(a!=null && (id==4 || id==5 || id==12 || id==13 || id==16 || id==42 || id==45 || id==96 || id==157 || id==50 || id==117 || id==118 || id==135 || id==147))return false;
             if((id==27 || id==29) && length>=5)
-            {var key=(ProjectileKey)BitConverter.ToInt32(data,start+1);Projectile projectile;if(key.TryGetActive(out projectile) && ProjectileActor(projectile)!=null)return false;if(key.Spawner!=owner?.whoAmI && (HasActors || projectileSources.Count!=0))return RouteProjectile(null,data,start,length);}
+            {
+                if (ServerAllocatesProjectile(data, start, length)) return true;
+                var key = (ProjectileKey)BitConverter.ToInt32(data, start + 1);
+                if (IsLocalProjectileEcho(key)) return false;
+                if (key.Spawner != owner?.whoAmI && (HasActors || projectileSources.Count != 0))
+                    return RouteProjectile(null, data, start, length);
+            }
             // Primary NPC 23/28/162 always retain their original native order.
             // A second shared AI table is updated after successful consumption.
             return true;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using JueMingR.Features.Llm;
@@ -64,6 +65,7 @@ namespace JueMingR.TerrariaHost.Companions
         private readonly List<ChatSession> loadingChats = new List<ChatSession>();
         private readonly List<ChatSession> clearingChats = new List<ChatSession>();
         private IDisposable chatStoreLifetime, chatTransportLifetime;
+        private long nextChatHistoryEpoch;
         private int chatStopping;
         internal LlmConnections ChatConnections { get; private set; }
 
@@ -84,7 +86,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal ChatAttempt LastAttempt;
             internal ChatSiteProposal Proposal;
             internal Task<LlmChatArchive> Loading;
-            internal Task Clearing;
+            internal ChatHistoryClear Clearing;
+            internal bool RecheckingHistory, RecheckOnNextHistoryEntry;
+            internal List<LlmHistoryEntry> BufferedHistory;
             internal ChatHistoryWriter Writer;
             internal long LastUse;
             internal bool ReadFailed, FishingTracked;
@@ -98,9 +102,25 @@ namespace JueMingR.TerrariaHost.Companions
             internal LlmChatUsage Usage = LlmChatUsage.Empty;
             internal LlmChatProgress Progress;
             internal string ProgressConnection;
+            internal string ReplayConnection;
+            internal bool RequireReplayOrigin;
+            internal readonly ConditionalWeakTable<LlmHistoryEntry, ReplayOrigin> ReplayOrigins =
+                new ConditionalWeakTable<LlmHistoryEntry, ReplayOrigin>();
             internal readonly List<LlmHistoryEntry> PendingFacts = new List<LlmHistoryEntry>();
             internal readonly Dictionary<string, ChatResult> Actions = new Dictionary<string, ChatResult>(StringComparer.Ordinal);
             internal readonly Queue<string> ActionOrder = new Queue<string>();
+        }
+
+        private sealed class ReplayOrigin
+        {
+            internal ReplayOrigin(string connection) { Connection = connection; }
+            internal string Connection { get; }
+        }
+
+        // Game-thread fence, held until the store's result is published.
+        private sealed class ChatHistoryClear
+        {
+            internal Task Work;
         }
 
         // Game updates publish only the latest visible snapshot. Explicit
@@ -175,7 +195,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static ChatAttempt LatestChatAttempt(ChatRun run)
         {
             var attempt = run.Conversation.LastAttempt;
-            return attempt != null && SameGoalWorld(attempt.Boundary, run.Boundary) ? attempt : null;
+            return attempt != null && SameModelGoal(attempt.Boundary, run.Boundary) ? attempt : null;
         }
 
         private static void RecordChatAttempt(ChatRun run, string code, string reason)
@@ -221,6 +241,10 @@ namespace JueMingR.TerrariaHost.Companions
             internal int OnsiteReady, OnsiteNeedsChoice;
             internal int AcceptedEffect;
             internal int NetworkExchanges;
+            internal readonly object SendGate = new object();
+            internal bool SendRetired, SendStarted, SendConnectionChanged;
+            internal bool RetryPlannerAfterClear;
+            internal bool ReservedDiagnosticPlan;
             internal string OnsiteRejection, OnsiteUnavailable;
             internal string ActionRejection, RejectionCode, StatusReadFailure, StatusReadText;
             internal string AcceptedGoalRevision, GoalRevisionReceipt;
@@ -312,8 +336,11 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private ChatBoundary ChatBoundaryOf(CompanionProfile profile, LlmConnectionSnapshot connection, ChatPresence presence) =>
-            new ChatBoundary(profile.OwnerId, profile.Id, connection.WireIdentity, session, ActivationGeneration(profile.Id),
-                profile.DataEpoch, presence.Status, presence.Unavailable == null && CompanionChat.CanOfferGameTools(connection));
+            ChatBoundaryOf(profile, connection.WireIdentity, presence, CompanionChat.CanOfferGameTools(connection));
+
+        private ChatBoundary ChatBoundaryOf(CompanionProfile profile, string connectionIdentity, ChatPresence presence, bool canAct) =>
+            new ChatBoundary(profile.OwnerId, profile.Id, connectionIdentity, session, ActivationGeneration(profile.Id),
+                profile.DataEpoch, presence.Status, presence.Unavailable == null && canAct);
 
         private sealed class ChatCommand
         {
@@ -426,12 +453,12 @@ namespace JueMingR.TerrariaHost.Companions
             string instructions = ModelChatContract + "\n" + actorFacts;
             var currentTask = CurrentGoalTask(chat);
             TaskJob boundGoalJob = null;
-            if (chat.Goal != null && SameGoalWorld(chat.Goal.Boundary, boundary))
+            if (chat.Goal != null && SameModelGoal(chat.Goal.Boundary, boundary))
                 taskLedger.TryGetValue(chat.Goal.TaskId, out boundGoalJob);
-            if (!authority.IsSocial && chat.Goal != null && SameGoalWorld(chat.Goal.Boundary, boundary) && currentTask?.GoalId == chat.Goal.Id)
+            if (!authority.IsSocial && chat.Goal != null && SameModelGoal(chat.Goal.Boundary, boundary) && currentTask?.GoalId == chat.Goal.Id)
                 instructions += "\n" + GoalFacts(chat.Goal, currentTask);
             var attempt = chat.LastAttempt;
-            if (!authority.IsSocial && attempt != null && SameGoalWorld(attempt.Boundary, boundary))
+            if (!authority.IsSocial && attempt != null && SameModelGoal(attempt.Boundary, boundary))
                 instructions += "\n最近未受理的尝试 [" + attempt.Code + "]，玩家消息 " + attempt.MessageId.ToString("N") +
                     (attempt.GoalId == Guid.Empty ? "" : "，目标 " + attempt.GoalId.ToString("N")) + "。实际原因：" + attempt.Reason;
             if (proposal != null && !authority.IsSocial)
@@ -455,26 +482,32 @@ namespace JueMingR.TerrariaHost.Companions
             int reserve = offered.Count == 0 ? 0 : Math.Min(4000, Math.Max(0, (historyBudget - text.Length) / 2));
             int replayBudget = historyBudget - reserve;
             if (chat.Current != null) StopChat(chat, "上一轮回复已被新消息替换。", keepNotice: true);
+            // Display history survives a connection change. Its old request
+            // wording and receipts cannot seed a turn on the new connection.
+            if (chat.ReplayConnection != null && chat.ReplayConnection != boundary.Connection)
+                chat.RequireReplayOrigin = true;
+            chat.ReplayConnection = boundary.Connection;
+            var replayFacts = ReplayEntries(chat, chat.PendingFacts);
             bool sameWire = !authority.IsSocial && chat.WireBoundary.Equals(boundary) && chat.WireToolsEnabled == (offered.Count != 0) &&
                 chat.WireSize + text.Length <= replayBudget;
             string summary = "";
             string lateFacts = "";
             IReadOnlyList<LlmHistoryEntry> sentFacts = Array.Empty<LlmHistoryEntry>();
-            if (sameWire && (chat.NeedsRecoverySummary || chat.PendingFacts.Count != 0))
+            if (sameWire && (chat.NeedsRecoverySummary || replayFacts.Count != 0))
             {
                 int available = (int)Math.Max(0, replayBudget - chat.WireSize - text.Length - 2);
-                lateFacts = PreviousChatSummary(chat.PendingFacts, available, out sentFacts);
-                if (chat.PendingFacts.Count != 0 && lateFacts.Length == 0) sameWire = false;
+                lateFacts = PreviousChatSummary(replayFacts, available, out sentFacts);
+                if (replayFacts.Count != 0 && lateFacts.Length == 0) sameWire = false;
                 if (chat.NeedsRecoverySummary)
-                    summary = PreviousChatSummary(chat.Entries, Math.Min(available - lateFacts.Length - 2, 6000));
+                    summary = PreviousChatSummary(ReplayEntries(chat, chat.Entries), Math.Min(available - lateFacts.Length - 2, 6000));
                 if (summary.Length == 0 && available < 256) sameWire = false;
             }
             var wire = sameWire ? new List<LlmMessage>(chat.Wire) : new List<LlmMessage>();
             if (wire.Count == 0 && !chat.SkipSummary && !authority.IsSocial)
             {
                 int available = Math.Max(0, replayBudget - text.Length - 2);
-                lateFacts = PreviousChatSummary(chat.PendingFacts, available, out sentFacts);
-                summary = PreviousChatSummary(chat.Entries, available - lateFacts.Length - 2);
+                lateFacts = PreviousChatSummary(replayFacts, available, out sentFacts);
+                summary = PreviousChatSummary(ReplayEntries(chat, chat.Entries), available - lateFacts.Length - 2);
             }
             if (lateFacts.Length != 0)
             {
@@ -483,7 +516,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Recovery facts accompany the next real user message. This
             // keeps Anthropic role alternation and earlier private blocks.
             wire.Add(LlmMessage.User(summary.Length == 0 ? text : summary + "\n\n" + text, sentFacts));
-            var pendingFacts = authority.IsSocial ? Array.Empty<LlmHistoryEntry>() : chat.PendingFacts.ToArray();
+            var pendingFacts = authority.IsSocial ? Array.Empty<LlmHistoryEntry>() : replayFacts.ToArray();
             chat.SkipSummary = false;
             chat.NeedsRecoverySummary = false;
             chat.HistoryNotice = null;
@@ -492,7 +525,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Conversation = chat, Boundary = boundary, ToolsEnabled = offered.Count != 0,
                 Authority = authority, PlayerText = text, Proposal = proposal, StartingControlEpoch = chat.ControlEpoch,
-                GoalAtSend = chat.Goal?.Id ?? Guid.Empty, GoalVersionAtSend = chat.Goal?.Version ?? 0,
+                GoalAtSend = boundGoalJob == null ? Guid.Empty : chat.Goal.Id, GoalVersionAtSend = boundGoalJob == null ? 0 : chat.Goal.Version,
                 GoalTaskAtSend = boundGoalJob?.Id ?? Guid.Empty, GoalLegAtSend = CurrentGoalLeg(boundGoalJob),
                 TaskAtSend = currentTask != null && CanStopTask(chat.Owner, chat.Profile, currentTask.TaskId) ?
                     currentTask.TaskId : Guid.Empty,
@@ -518,7 +551,7 @@ namespace JueMingR.TerrariaHost.Companions
                 0, connection.MaxModelTurns, 0, connection.MaxToolCalls, 0,
                 lastInputTokens: priorInput, contextWindowTokens: connection.ContextWindowTokens);
             chat.ProgressConnection = connection.WireIdentity;
-            AddChatEntry(chat, "user", text);
+            AddChatEntry(chat, "user", text, entryId: run.Id, replayConnection: boundary.Connection);
             chat.Current = run;
             chat.Status = "正在等待模型回复。";
             chatRuns.Add(run);
@@ -539,7 +572,7 @@ namespace JueMingR.TerrariaHost.Companions
                             Volatile.Read(ref run.OnsiteNeedsChoice) == 0 &&
                             (run.ActionRejection == null || CorrectableAdmission(run.RejectionCode)),
                         processId: run.ProcessId, hostAdmitted: () => Volatile.Read(ref run.AcceptedEffect) != 0,
-                        network: chatNetwork));
+                        network: chatNetwork, sendAdmission: start => StartChatSend(run, start)));
             reason = "";
             return true;
         }
@@ -554,15 +587,21 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal bool ClearChat(Guid ownerId, Guid profileId)
         {
-            if (!RestartChatContext(ownerId, profileId)) return false;
+            if (Volatile.Read(ref chatStopping) != 0 || !RestartChatContext(ownerId, profileId)) return false;
             var chat = chats[(ownerId, profileId)];
-            StopGoalPlan(chat, retry: true);
-            chat.HistoryEpoch++;
+            // Close the game-thread publication gate before capturing the
+            // writer. While it drains, new notices cannot snapshot old entries.
+            var clearing = new ChatHistoryClear();
+            chat.Clearing = clearing;
+            if (chat.Planner != null) chat.Planner.RetryPlannerAfterClear = true;
+            StopGoalPlan(chat, retry: false);
+            chat.HistoryEpoch = ++nextChatHistoryEpoch;
+            chat.UsageEpoch++;
             chat.Actions.Clear();
             chat.ActionOrder.Clear();
             var writer = chat.Writer.Work;
             var store = chatStore;
-            chat.Clearing = Task.Run(async () =>
+            clearing.Work = Task.Run(async () =>
             {
                 if (writer != null) await writer.ConfigureAwait(false);
                 await store.ClearHistoryAsync(ownerId, profileId).ConfigureAwait(false);
@@ -611,6 +650,13 @@ namespace JueMingR.TerrariaHost.Companions
             }
             chat = NewChatSession(profile.OwnerId, profile.Id);
             chats.Add(key, chat);
+            LoadChatHistory(chat);
+            return chat;
+        }
+
+        private void LoadChatHistory(ChatSession chat, bool rechecking = false)
+        {
+            chat.RecheckingHistory = rechecking;
             var store = chatStore;
             chat.Loading = Task.Run(async () =>
             {
@@ -619,12 +665,14 @@ namespace JueMingR.TerrariaHost.Companions
                 return new LlmChatArchive(await store.LoadHistoryAsync(chat.Owner, chat.Profile).ConfigureAwait(false), null);
             });
             loadingChats.Add(chat);
-            return chat;
         }
 
         private ChatSession NewChatSession(Guid ownerId, Guid profileId) => new ChatSession
         {
             Owner = ownerId, Profile = profileId, LastUse = System.Diagnostics.Stopwatch.GetTimestamp(),
+            // Retired task receipts can outlive the chat cache entry. Do not
+            // reuse a history generation after eviction or a character switch.
+            HistoryEpoch = ++nextChatHistoryEpoch,
             Writer = new ChatHistoryWriter(chatStore, ownerId, profileId, chatWriters)
         };
 
@@ -633,6 +681,7 @@ namespace JueMingR.TerrariaHost.Companions
             var run = chat.Current;
             if (run != null)
             {
+                RetireChatSend(run);
                 chat.Current = null;
                 chat.Progress = Volatile.Read(ref run.Progress) ?? chat.Progress;
                 RecoverChatFacts(run);
@@ -669,7 +718,8 @@ namespace JueMingR.TerrariaHost.Companions
             StopChat(chat, "", false);
             StopGoalPlan(chat, retry: false);
             chat.Deleted = true;
-            chat.HistoryEpoch++;
+            chat.HistoryEpoch = ++nextChatHistoryEpoch;
+            chat.BufferedHistory = null;
             chat.Entries = Array.Empty<LlmHistoryEntry>();
             chat.Wire.Clear();
             chat.Actions.Clear();
@@ -692,15 +742,27 @@ namespace JueMingR.TerrariaHost.Companions
                     else if (run.Stop.IsCancellationRequested && !run.Task.IsCompleted)
                         StopChat(chat, "模型回复超时，已撤回尚未开始的操作。", true);
                 }
-                else if (chat.Planner == run && (!ChatRunCurrent(run) || !ChatIdentityCurrent(run) ||
-                    !ChatConnectionCurrent(run) || run.Stop.IsCancellationRequested && !run.Task.IsCompleted))
-                    StopGoalPlan(chat, retry: GoalPlanCurrent(run));
+                else if (chat.Planner == run)
+                {
+                    bool connectionCurrent = ChatConnectionCurrent(run);
+                    if (!ChatRunCurrent(run) || !ChatIdentityCurrent(run) || !connectionCurrent ||
+                        run.Stop.IsCancellationRequested && !run.Task.IsCompleted)
+                        StopGoalPlan(chat, retry: GoalPlanCurrent(run), connectionChanged: !connectionCurrent);
+                }
                 if (!run.Task.IsCompleted) continue;
                 PumpChatUsage(run);
                 chatRuns.RemoveAt(i);
                 if (chat.Current == run) FinishChat(run);
                 else if (chat.Planner == run) FinishGoalPlan(run);
-                else if (run.Task.IsFaulted) _ = run.Task.Exception;
+                else
+                {
+                    if (run.Task.IsFaulted) _ = run.Task.Exception;
+                    // Only a planner confirmed never to have sent or acted
+                    // can regain its earlier scheduling opportunity.
+                    if (run.RetryPlannerAfterClear && !run.RetriedPlan && !chat.Deleted && chat.Planner == null &&
+                        !run.SendStarted && Volatile.Read(ref run.NetworkExchanges) == 0 && Volatile.Read(ref run.AcceptedEffect) == 0 &&
+                        run.SubmittedPlans.Count == 0 && GoalPlanCurrent(run)) ScheduleGoalRetry(run);
+                }
                 run.Stop.Dispose();
             }
 
@@ -741,42 +803,59 @@ namespace JueMingR.TerrariaHost.Companions
                 if (chat.Loading?.IsCompleted != true) continue;
                 loadingChats.RemoveAt(i);
                 var loading = chat.Loading;
+                bool rechecking = chat.RecheckingHistory;
                 chat.Loading = null;
+                chat.RecheckingHistory = false;
+                if (loading.Status != TaskStatus.RanToCompletion) _ = loading.Exception;
                 if (chat.Deleted) continue;
-                if (loading.Status == TaskStatus.RanToCompletion)
+                chat.ReadFailed = loading.Status != TaskStatus.RanToCompletion;
+                if (!chat.ReadFailed) chat.RecheckOnNextHistoryEntry = false;
+                if (chat.ReadFailed)
+                    chat.Status = "无法读取聊天记录，已保留原记录。";
+                else if (!rechecking)
                 {
                     var archive = loading.GetAwaiter().GetResult();
                     chat.Entries = archive.Entries;
                     chat.Usage = archive.Usage;
+                    // Older archives contain display text, not a verified
+                    // effective connection for each row. Keep them readable.
+                    chat.RequireReplayOrigin |= archive.Entries.Count != 0;
                 }
-                else
-                {
-                    _ = loading.Exception;
-                    chat.ReadFailed = true;
-                    chat.Status = "无法读取聊天记录，已保留原记录。";
-                }
+                // A failed clear leaves the in-memory snapshot intact. The
+                // store must reaccept its identity before additions can flush.
+                PublishBufferedChatHistory(chat);
             }
             for (int i = clearingChats.Count - 1; i >= 0; i--)
             {
                 var chat = clearingChats[i];
-                if (!chat.Clearing.IsCompleted) continue;
-                var clearing = chat.Clearing;
+                var clearing = chat.Clearing.Work;
+                if (!clearing.IsCompleted) continue;
                 chat.Clearing = null;
                 clearingChats.RemoveAt(i);
+                if (clearing.Status != TaskStatus.RanToCompletion) _ = clearing.Exception;
+                if (chat.Deleted) continue;
                 if (clearing.Status == TaskStatus.RanToCompletion)
                 {
                     chat.Entries = Array.Empty<LlmHistoryEntry>();
                     chat.Usage = LlmChatUsage.Empty;
                     chat.Progress = null;
-                    chat.UsageEpoch++;
+                    chat.LatestPlayerRun = Guid.Empty;
+                    chat.LastAttempt = null;
+                    chat.Proposal = null;
+                    if (chat.Goal != null) chat.Goal.HistoryTextRetired = true;
+                    if (chat.PendingGoal != null) chat.PendingGoal.HistoryTextRetired = true;
                     chat.ReadFailed = false;
+                    chat.RecheckOnNextHistoryEntry = false;
                     chat.HistoryNotice = "已清空聊天记录。";
+                    PublishBufferedChatHistory(chat);
                 }
                 else
                 {
-                    _ = clearing.Exception;
-                    chat.HistoryNotice = "未能清空聊天记录，原记录已保留。";
-                    if (!chat.ReadFailed) WriteChat(chat);
+                    chat.HistoryNotice = "未能清空聊天记录，尚未确认保存结果。";
+                    // The primary can be empty while its backup is not. Never
+                    // unconditionally schedule the pre-clear snapshot here.
+                    chat.RecheckOnNextHistoryEntry = true;
+                    LoadChatHistory(chat, rechecking: true);
                 }
             }
         }
@@ -859,6 +938,26 @@ namespace JueMingR.TerrariaHost.Companions
             ChatConnections.TryResolve(run.Conversation.Owner, run.Conversation.Profile, out var connection, out _) &&
             connection.WireIdentity == run.Connection.WireIdentity;
 
+        private void StartChatSend(ChatRun run, Action start)
+        {
+            lock (run.SendGate)
+            {
+                if (run.SendRetired || run.Stop.IsCancellationRequested)
+                    throw new OperationCanceledException();
+                if (!ChatConnections.TryStartSend(run.Boundary.Owner, run.Boundary.Profile, run.Boundary.Connection, start))
+                {
+                    run.SendConnectionChanged = true;
+                    throw new LlmException(LlmFailure.Configuration, "模型连接已变化，已停止上一轮回复。");
+                }
+                run.SendStarted = true;
+            }
+        }
+
+        private static void RetireChatSend(ChatRun run)
+        {
+            lock (run.SendGate) run.SendRetired = true;
+        }
+
         private static bool HasUnadmittedChatAction(ChatRun run) => Volatile.Read(ref run.AcceptedEffect) == 0 &&
             (run.ActionRejection != null || run.OnsiteRejection != null || run.Semantics?.Act != "read" &&
                 Volatile.Read(ref run.OnsiteNeedsChoice) == 0 &&
@@ -900,14 +999,16 @@ namespace JueMingR.TerrariaHost.Companions
                     // Status is a player-requested answer, even when its
                     // facts have already appeared in the task transcript.
                     if (String.IsNullOrWhiteSpace(finalText))
-                        finalText = FormatTaskPublic(latest);
+                        finalText = FormatTaskPublic(latest, ModelTaskTextCurrent(run, latest));
                     else if (latest.Revision != run.StatusRevision || latest.State != run.StatusState || latest.Detail != run.StatusDetail)
-                        finalText = "以下说明基于回复生成时的状态。\n" + finalText + "\n\n当前状态：" + FormatTaskPublic(latest);
+                        finalText = "以下说明基于回复生成时的状态。\n" + finalText + "\n\n当前状态：" +
+                            FormatTaskPublic(latest, ModelTaskTextCurrent(run, latest));
                 }
                 else if (String.IsNullOrWhiteSpace(finalText)) finalText = run.StatusReadText;
                 string writeNotice = PublishUnadmittedChatAction(run, turn.LocalNotice, "protocol");
                 chat.Current = null;
-                if (!String.IsNullOrWhiteSpace(finalText)) AddChatEntry(chat, "assistant", PlayerChatFact(finalText));
+                if (!String.IsNullOrWhiteSpace(finalText))
+                    AddChatEntry(chat, "assistant", PlayerChatFact(finalText), replayConnection: run.Boundary.Connection);
                 chat.Status = turn.LocalNotice ?? "模型回复已结束。";
                 if (run.StatusReadFailure != null) AddChatEntry(chat, "status", run.StatusReadFailure,
                     presentation: LlmHistoryPresentation.Result, processId: run.ProcessId);
@@ -937,7 +1038,9 @@ namespace JueMingR.TerrariaHost.Companions
             var interruptedStatus = run.StatusTask == Guid.Empty ? null : CurrentGoalTask(chat,
                 GetTask(chat.Owner, chat.Profile, run.StatusTask));
             if (interruptedStatus != null || run.StatusReadText != null)
-                AddChatEntry(chat, "assistant", interruptedStatus == null ? run.StatusReadText : FormatTaskPublic(interruptedStatus));
+                AddChatEntry(chat, "assistant", interruptedStatus == null ? run.StatusReadText :
+                    FormatTaskPublic(interruptedStatus, ModelTaskTextCurrent(run, interruptedStatus)),
+                    replayConnection: run.Boundary.Connection);
             if (run.StatusReadFailure != null) AddChatEntry(chat, "status", run.StatusReadFailure,
                 presentation: LlmHistoryPresentation.Result, processId: run.ProcessId);
             if (!(interruptedWrite?.Contains(reason) ?? false)) AddChatEntry(chat, "status", reason);
@@ -948,12 +1051,14 @@ namespace JueMingR.TerrariaHost.Companions
             string partial = PlayerChatFact(Volatile.Read(ref run.StreamText));
             if (Volatile.Read(ref run.AcceptedEffect) != 0 || HasUnadmittedChatAction(run) ||
                 Volatile.Read(ref run.Progress)?.SuppressedToolMarkup == true) return;
-            if (partial.Length != 0) AddChatEntry(run.Conversation, "assistant", partial);
+            if (partial.Length != 0)
+                AddChatEntry(run.Conversation, "assistant", partial, replayConnection: run.Boundary.Connection);
         }
 
         private static void RecoverChatFacts(ChatRun run)
         {
             var chat = run.Conversation;
+            if (chat.Deleted || chat.HistoryEpoch != run.HistoryEpoch) return;
             chat.NeedsRecoverySummary = true;
             if (run.PublicFacts != null)
                 foreach (var fact in run.PublicFacts) KeepChatFact(chat.PendingFacts, fact);
@@ -961,6 +1066,10 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static string PreviousChatSummary(IReadOnlyList<LlmHistoryEntry> entries, int budget) =>
             PreviousChatSummary(entries, budget, out _);
+
+        private static IReadOnlyList<LlmHistoryEntry> ReplayEntries(ChatSession chat, IReadOnlyList<LlmHistoryEntry> entries) =>
+            !chat.RequireReplayOrigin ? entries : entries.Where(entry => chat.ReplayOrigins.TryGetValue(entry, out var origin) &&
+                origin.Connection == chat.ReplayConnection).ToArray();
 
         private static string PreviousChatSummary(IReadOnlyList<LlmHistoryEntry> entries, int budget,
             out IReadOnlyList<LlmHistoryEntry> included)
@@ -993,17 +1102,58 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private void AddChatEntry(ChatSession chat, string kind, string text, Guid? entryId = null, bool recover = false,
-            ChatRun factOwner = null, LlmHistoryPresentation presentation = LlmHistoryPresentation.Direct, Guid? processId = null)
+            ChatRun factOwner = null, LlmHistoryPresentation presentation = LlmHistoryPresentation.Direct, Guid? processId = null,
+            string replayConnection = null)
         {
-            if (chat.Deleted || String.IsNullOrWhiteSpace(text)) return;
+            if (chat.Deleted || String.IsNullOrWhiteSpace(text) ||
+                (factOwner != null && chat.HistoryEpoch != factOwner.HistoryEpoch)) return;
             text = ChatPrefix(text, MaxChatText);
             var entry = new LlmHistoryEntry(entryId ?? Guid.NewGuid(), kind, text, DateTimeOffset.UtcNow, presentation, processId);
+            replayConnection = replayConnection ?? factOwner?.Boundary.Connection ?? ProcessReplayConnection(chat, processId);
+            if (replayConnection != null) chat.ReplayOrigins.Add(entry, new ReplayOrigin(replayConnection));
             // The player's display limit can discard a receipt before its
             // tool round closes. Keep a bounded public fallback independently.
             if (recover) KeepChatFact(chat.PendingFacts, entry);
             else if (factOwner != null)
                 KeepChatFact(factOwner.PublicFacts ?? (factOwner.PublicFacts = new List<LlmHistoryEntry>()), entry);
-            var entries = entryId.HasValue ? chat.Entries.ToList() : null;
+            if (chat.ReadFailed && chat.RecheckOnNextHistoryEntry && chat.Loading == null && chat.Clearing == null)
+            {
+                // A temporary lock can outlast the immediate failure read.
+                // Recheck once on new work, not on every idle update.
+                chat.RecheckOnNextHistoryEntry = false;
+                LoadChatHistory(chat, rechecking: true);
+            }
+            if (chat.Clearing != null || chat.Loading != null)
+            {
+                // A live activity can report here without gaining permission
+                // to use the previous (or not yet loaded) transcript as a base.
+                KeepChatFact(chat.BufferedHistory ?? (chat.BufferedHistory = new List<LlmHistoryEntry>()), entry);
+                return;
+            }
+            AppendChatEntry(chat, entry, entryId.HasValue);
+            WriteChat(chat);
+        }
+
+        private static string ProcessReplayConnection(ChatSession chat, Guid? processId)
+        {
+            if (!processId.HasValue) return null;
+            if (chat.Goal?.MessageId == processId) return chat.Goal.Boundary.Connection;
+            var playerEntry = chat.Entries.LastOrDefault(entry => entry.Id == processId.Value);
+            return playerEntry != null && chat.ReplayOrigins.TryGetValue(playerEntry, out var source) ? source.Connection : null;
+        }
+
+        private void PublishBufferedChatHistory(ChatSession chat)
+        {
+            var buffered = chat.BufferedHistory;
+            chat.BufferedHistory = null;
+            if (buffered == null) return;
+            foreach (var entry in buffered) AppendChatEntry(chat, entry, replace: true);
+            WriteChat(chat);
+        }
+
+        private static void AppendChatEntry(ChatSession chat, LlmHistoryEntry entry, bool replace)
+        {
+            var entries = replace ? chat.Entries.ToList() : null;
             int index = entries?.FindIndex(existing => existing.Id == entry.Id) ?? -1;
             if (index >= 0)
             {
@@ -1012,7 +1162,6 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else chat.Entries = Array.AsReadOnly(chat.Entries.Skip(Math.Max(0, chat.Entries.Count + 1 - chat.HistoryLimit))
                 .Concat(new[] { entry }).ToArray());
-            if (!chat.ReadFailed) WriteChat(chat);
         }
 
         private static string ChatPrefix(string text, int limit)
@@ -1056,13 +1205,21 @@ namespace JueMingR.TerrariaHost.Companions
             // A read-only answer remains visible unless this very run actually
             // handed an effect to the game. Failed queries stay visible.
             chat.Entries = Array.AsReadOnly(chat.Entries.Select(entry =>
-                entry.Kind == "query" && entry.ProcessId == run.ProcessId && entry.Presentation == LlmHistoryPresentation.Direct ?
-                    new LlmHistoryEntry(entry.Id, entry.Kind, entry.Text, entry.Time, LlmHistoryPresentation.Process, entry.ProcessId) :
-                    entry).ToArray());
+            {
+                if (entry.Kind != "query" || entry.ProcessId != run.ProcessId || entry.Presentation != LlmHistoryPresentation.Direct)
+                    return entry;
+                var grouped = new LlmHistoryEntry(entry.Id, entry.Kind, entry.Text, entry.Time, LlmHistoryPresentation.Process, entry.ProcessId);
+                if (chat.ReplayOrigins.TryGetValue(entry, out var origin)) chat.ReplayOrigins.Add(grouped, origin);
+                return grouped;
+            }).ToArray());
             if (!chat.ReadFailed) WriteChat(chat);
         }
 
-        private void WriteChat(ChatSession chat) => chat.Writer.Schedule(chat.Entries, chat.Usage);
+        private void WriteChat(ChatSession chat)
+        {
+            if (!chat.Deleted && !chat.ReadFailed && chat.Loading == null && chat.Clearing == null)
+                chat.Writer.Schedule(chat.Entries, chat.Usage);
+        }
 
         private void DisposeChat(bool processExit = false)
         {

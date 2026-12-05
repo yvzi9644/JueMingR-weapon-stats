@@ -122,7 +122,7 @@ namespace JueMingR.TerrariaHost.Companions
                     { RejectChatTool(command, "需要本轮根据实际状态生成的可执行候选。"); return true; }
                     if (command.Run.SubmittedPlans.TryGetValue(PlanFingerprint(issued.Steps), out Guid priorTask))
                     {
-                        CompleteChatQuery(command, FormatTask(GetTask(command.Run.Boundary.Owner, command.Run.Boundary.Profile, priorTask)));
+                        CompleteChatTaskQuery(command, GetTask(command.Run.Boundary.Owner, command.Run.Boundary.Profile, priorTask));
                         return true;
                     }
                     EvaluateChatStrategy(command.Run, actor, issued.Intent, out string current, out var verified, out _);

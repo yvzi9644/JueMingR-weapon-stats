@@ -10,7 +10,8 @@ param(
     [switch] $DeferGraphics,
     [string] $GraphicsDeferralReason,
     [string] $SetupPath,
-    [string] $OutputRoot
+    [string] $OutputRoot,
+    [string] $ExpectedProductVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,10 +24,11 @@ if ($Scope -eq 'PackageIntegrity') {
     $arguments=@('-ZipPath',$ZipPath,'-BuildRecordPath',$BuildRecordPath,'-ExpectedSourceCommit',$ExpectedSourceCommit,'-ExpectedZipSha256',$ExpectedZipSha256)
     if($ApprovedRetainedAssets){$arguments+=@('-ApprovedRetainedAssets',$ApprovedRetainedAssets)}
     if($SetupPath){$arguments+=@('-SetupPath',$SetupPath)}
+    if($ExpectedProductVersion){$arguments+=@('-ExpectedProductVersion',$ExpectedProductVersion)}
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-existing-package.ps1') @arguments
     exit $LASTEXITCODE
 }
-if ($ZipPath -or $BuildRecordPath -or $ExpectedSourceCommit -or $ExpectedZipSha256 -or $ApprovedRetainedAssets) {throw 'Package arguments require -Scope PackageIntegrity.'}
+if ($ZipPath -or $BuildRecordPath -or $ExpectedSourceCommit -or $ExpectedZipSha256 -or $ExpectedProductVersion -or $ApprovedRetainedAssets) {throw 'Package arguments require -Scope PackageIntegrity.'}
 if ($Scope -eq 'InstallRecovery' -and ($DeferGraphics -or $GraphicsDeferralReason)) {throw 'InstallRecovery does not run graphical checks.'}
 if($Scope -ne 'LegacySynthetic' -and ($DeferGraphics -or $GraphicsDeferralReason)){throw 'Graphics deferral belongs only to the explicit historical LegacySynthetic scope.'}
 

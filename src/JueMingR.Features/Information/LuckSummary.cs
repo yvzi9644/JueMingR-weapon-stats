@@ -21,7 +21,7 @@ namespace JueMingR.Features.Information
             TextBuilds++;
 #endif
             if (visible.Status != InformationAvailability.Ready)
-            { Content.Publish(InformationText.Status("幸运值", visible.Status, "需要在此世界解救过巫师，或当前有巫师")); return; }
+            { Content.Publish(InformationText.Status("幸运值", visible.Status, "需要巫师")); return; }
             var parts = new List<string>(11);
             if (visible.Ladybug != 0) Add(parts, "瓢虫", visible.Ladybug, "；剩余 " + (visible.Seconds / 60) + "分" + (visible.Seconds % 60) + "秒");
             if (visible.Torch != 0) Add(parts, "火把", visible.Torch);

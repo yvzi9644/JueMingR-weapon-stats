@@ -49,7 +49,9 @@ namespace JueMingR.TerrariaHost.Information
                 NetMessage.buffer == null || NetMessage.buffer.Length <= 256 || !ReferenceEquals(source, NetMessage.buffer[256]) || source.whoAmI != 256) return default(Receipt);
             int id = source.readBuffer[start];
             if (id != 57 && id != 74 || length != (id == 57 ? 4 : 3)) return default(Receipt);
-            var receipt = BeginWorld(); receipt.Message = id; return receipt;
+            var receipt = BeginWorld();
+            receipt.Message = id;
+            return receipt;
         }
         private bool Matches(Receipt receipt)
         {
@@ -62,7 +64,11 @@ namespace JueMingR.TerrariaHost.Information
             lock (gate)
             {
                 if (!Matches(receipt) || mode != 1 || receipt.Message != id) return;
-                if (id == 57) infection = true;
+                // RequestTileData (8) can return the same 57 as CountTiles even
+                // after entry. Only CountTiles can make the server's cleared
+                // fields nonzero. Once proved in this epoch, later snapshots
+                // can legitimately be all zero; a first all-zero stays unknown.
+                if (id == 57) infection |= WorldGen.tGood != 0 || WorldGen.tEvil != 0 || WorldGen.tBlood != 0;
                 else if (id == 74) { quest = today = true; questPlayer = receipt.Player; }
             }
         }

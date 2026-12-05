@@ -25,6 +25,20 @@ namespace NativeWorldTextProbe
                     candidateAssembly: Environment.GetEnvironmentVariable("JUEMINGR_GOALS_HOST"));
                 return 0;
             }
+            if (scope == "CompanionOrdinaryColdCpu")
+            {
+                NativeCompanionOrdinaryColdChecks.Run(content, output);
+                NativeScopeDispatch.Enter("companions-ordinary-cold");
+                return 0;
+            }
+            if (scope == "CompanionOrdinaryColdSeed" || scope == "CompanionOrdinaryColdVerify")
+            {
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                NativeCompanionOrdinaryColdChecks.RunChild(scope == "CompanionOrdinaryColdSeed");
+                return 0;
+            }
             if (scope == "CompanionSpecialCold")
             {
                 Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
@@ -32,11 +46,13 @@ namespace NativeWorldTextProbe
                 NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 string package = Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_ID") ?? "continuous-processing-s-" + new string('5', 40);
                 string phase = Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PHASE");
-                if (!package.StartsWith("continuous-processing-s-", StringComparison.Ordinal)) throw new InvalidOperationException("Special package identity required.");
-                if (phase != "seed" && phase != "verify") throw new InvalidOperationException("Run Special seed and verify in separate processes using the same isolated output.");
+                string candidate = Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_HOST");
+                if (candidate == null || !package.StartsWith("continuous-processing-s-", StringComparison.Ordinal))
+                    throw new InvalidOperationException("Historical Special evidence requires an explicit historical Host and package identity.");
+                if (phase != "seed" && phase != "verify") throw new InvalidOperationException("Run historical Special seed and verify in separate processes using the same isolated output.");
                 NativeCompanionChatUiChecks.WithSpecialTransportSentinel(() => NativeQuickItemChecks.Run(
                     context => NativeCompanionChatUiChecks.RunSpecialCold(context, phase == "seed"), processing: true, shortFeedback: true,
-                    candidateAssembly: Environment.GetEnvironmentVariable("JUEMINGR_SPECIAL_PACKAGE_HOST"), candidatePackageId: package));
+                    candidateAssembly: candidate, candidatePackageId: package));
                 NativeScopeDispatch.Enter("companions-special-cold");
                 return 0;
             }
@@ -67,13 +83,62 @@ namespace NativeWorldTextProbe
                 NativeScopeDispatch.Enter("companions-environment");
                 return 0;
             }
+            if (scope == "CompanionCraftQuitCpu")
+            {
+                int result = NativeCompanionCraftQuitChecks.Run(output);
+                if (result == 0) NativeScopeDispatch.Enter("companions-craft-quit");
+                return result;
+            }
+            if (scope == "CompanionChatClearCpu" || scope == "CompanionSharedRosterCpu" || scope == "CombatFoxsparksCpu" ||
+                scope == "CompanionCountedMiningCpu" || scope == "CompanionManualModelCpu" ||
+                scope == "CompanionCraftDeathCpu" || scope == "CompanionSwitchCpu" || scope == "BlueprintAuthorityCpu")
+            {
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                string leaf;
+                Action<object> check;
+                switch (scope)
+                {
+                    case "CompanionChatClearCpu": leaf = "companions-chat-clear"; check = NativeCompanionChatClearChecks.Run; break;
+                    case "CompanionSharedRosterCpu": leaf = "companions-shared-roster"; check = NativeCompanionSharedRosterChecks.Run; break;
+                    case "CombatFoxsparksCpu":
+                        leaf = "combat-foxsparks";
+                        check = context => { NativeCombatAimChecks.Initialize(); NativeCombatFoxsparksChecks.Run(context); };
+                        break;
+                    case "CompanionCraftDeathCpu": leaf = "companions-craft-death"; check = context => RunCompanionWorldReceipt(context, craft: true); break;
+                    case "CompanionCountedMiningCpu": leaf = "companions-counted-mining"; check = NativeCompanionCountedMiningChecks.Run; break;
+                    case "CompanionManualModelCpu": leaf = "companions-manual-model"; check = NativeCompanionManualModelChecks.Run; break;
+                    case "CompanionSwitchCpu": leaf = "companions-switch"; check = context => RunCompanionWorldReceipt(context, craft: false); break;
+                    default:
+                        leaf = "blueprint-authority";
+                        check = _ => { NativeFishingChecks.InitializeNativeEnvironment(); NativeCompanionWorldReceiptChecks.RunBlueprintAuthority(); };
+                        break;
+                }
+                NativeQuickItemChecks.Run(check, processing: true, shortFeedback: true);
+                NativeScopeDispatch.Enter(leaf);
+                return 0;
+            }
             if (scope == "CompanionChatUiCpu")
             {
                 Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
                 Directory.CreateDirectory(Terraria.Program.SavePath);
                 NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
-                NativeQuickItemChecks.Run(NativeCompanionChatUiChecks.Run, processing: true, shortFeedback: true, candidateAssembly: IsolatedCompanionAiUiCandidate());
+                string historical = IsolatedCompanionAiUiCandidate();
+                if (historical == null) throw new InvalidOperationException("The historical chat UI check requires an explicit historical Host.");
+                NativeQuickItemChecks.Run(NativeCompanionChatUiChecks.Run, processing: true, shortFeedback: true, candidateAssembly: historical);
                 NativeScopeDispatch.Enter("companions-chat-ui");
+                return 0;
+            }
+            if (scope == "CompanionLocalFishingCpu" || scope == "CompanionFishingEchoCpu")
+            {
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                bool echoes = scope == "CompanionFishingEchoCpu";
+                Action<object> check = echoes ? (Action<object>)NativeCompanionFishingLineChecks.RunEchoes : NativeCompanionFishingLineChecks.RunOrdinary;
+                NativeQuickItemChecks.Run(check, processing: true, shortFeedback: true);
+                NativeScopeDispatch.Enter(echoes ? "companions-fishing-echo" : "companions-local-fishing");
                 return 0;
             }
             if (scope == "CompanionFishingUiCpu" || scope == "CompanionFishingWorldCpu" || scope == "CompanionFishingLineCpu" ||
@@ -117,6 +182,19 @@ namespace NativeWorldTextProbe
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 NativeQuickItemChecks.Run(context=>{using(var graphics=new ProbeGraphics(content))NativeCompanionFontChecks.Run(context,graphics,output);NativeScopeDispatch.Enter("companions-font");},processing:true,shortFeedback:true,candidateAssembly:Environment.GetEnvironmentVariable("JUEMINGR_FONT_BASELINE_HOST"));return 0;
             }
+            if (scope == "CompanionChatHistoricalVisual")
+            {
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                string historical = IsolatedCompanionAiUiCandidate();
+                if (historical == null) throw new InvalidOperationException("The historical chat visual check requires an explicit historical Host.");
+                NativeQuickItemChecks.Run(context =>
+                {
+                    using (var graphics = new ProbeGraphics(content)) NativeCompanionChatUiChecks.Draw(context, graphics, output);
+                }, processing: true, shortFeedback: true, candidateAssembly: historical);
+                return 0;
+            }
             if(scope=="CompanionConfigVisual")
             {
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
@@ -128,10 +206,9 @@ namespace NativeWorldTextProbe
                     using (var graphics = new ProbeGraphics(content))
                     {
                         NativeCompanionConfigurationChecks.Run(context, graphics, output);
-                        if (comparison == null) NativeCompanionChatUiChecks.Draw(context, graphics, output);
                     }
                     NativeScopeDispatch.Enter("companions-config");
-                }, processing: true, shortFeedback: true, candidateAssembly: comparison ?? IsolatedCompanionAiUiCandidate()); return 0;
+                }, processing: true, shortFeedback: true, candidateAssembly: comparison); return 0;
             }
             if(scope=="CompanionExitVisual")
             {
@@ -1145,6 +1222,42 @@ namespace NativeWorldTextProbe
             NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
             return Check(content, output, scope);
         }
+        private static void RunCompanionWorldReceipt(object context, bool craft)
+        {
+            NativeFishingChecks.InitializeNativeEnvironment();
+            new HarmonyLib.Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(
+                HarmonyLib.AccessTools.Method(typeof(Terraria.Player), "Spawn"),
+                HarmonyLib.HarmonyPatchType.Prefix, "JueMingR.Tests.QuickItemOutlets");
+            Terraria.Main.spawnTileX = 60; Terraria.Main.spawnTileY = 58;
+            Terraria.Main.leftWorld = Terraria.Main.topWorld = 0;
+            Terraria.Main.rightWorld = Terraria.Main.maxTilesX * 16;
+            Terraria.Main.bottomWorld = Terraria.Main.maxTilesY * 16;
+            for (int x = 2; x < 118; x++)
+            {
+                Terraria.Main.tile[x, 60].active(true);
+                Terraria.Main.tile[x, 60].type = Terraria.ID.TileID.Stone;
+            }
+            NativeCompanionCoreLifecycleChecks.PrepareHuman();
+            var host = NativeInformationChecks.Get(context, "Companions");
+            var profiles = NativeInformationChecks.Get(host, "profiles");
+            NativeQuickItemChecks.Until(() =>
+            {
+                NativeInformationChecks.Call(context, "UpdateRuntime");
+                return (bool)NativeInformationChecks.Get(profiles, "Ready");
+            });
+            Require((bool)NativeInformationChecks.Call(host, "Create", "联机回执检查"), "native receipt fixture creates a classic profile");
+            var id = (Guid)NativeInformationChecks.Get(host, "LastCreatedId");
+            NativeQuickItemChecks.Until(() =>
+            {
+                NativeInformationChecks.Call(host, "Update", 0UL);
+                return (bool)NativeInformationChecks.Call(profiles, "IsSaved", id);
+            });
+            Require((bool)NativeInformationChecks.Call(host, "Join", id), "native receipt fixture joins the committed body");
+            var body = (Terraria.Player)NativeInformationChecks.Call(host, "GetBody", id);
+            if (craft) NativeCompanionCraftWireChecks.RunCraftDeath(host, Terraria.Main.LocalPlayer, body);
+            else NativeCompanionWorldReceiptChecks.RunSwitch(host, Terraria.Main.LocalPlayer, body);
+        }
+
         private static string IsolatedCompanionAiUiCandidate()
         {
             string candidate = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_AI_UI_CANDIDATE");
