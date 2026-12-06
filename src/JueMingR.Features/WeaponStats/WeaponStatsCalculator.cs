@@ -282,44 +282,321 @@ namespace JueMingR.Features.WeaponStats
             int cycleFrames = Math.Max(1, Math.Max(roundedUseTime, roundedUseAnim));
             result.AttacksPerSecond = 60f / cycleFrames;
 
-            // Breakpoint calculation: how much extra cumulative attack speed (%)
-            // is required to drop roundedUseTime from N to N - 1.
+            // Breakpoint calculation:
+            // 1) Next threshold: extra cumulative attack speed (%) required to drop roundedUseTime
+            //    from N to N - 1 (rounded UP to 0.1% so adding it always reaches the next frame).
+            // 2) Current floor & overflow: safe cumulative attack speed (%) above the floor of the
+            //    current frame N (rounded DOWN to 0.1% so removing it never slips to N + 1).
+            int equippedViolent = 0;
+            if (snapshot.Accessories != null)
+            {
+                for (int i = 0; i < snapshot.Accessories.Count; i++)
+                {
+                    if (snapshot.Accessories[i] != null && snapshot.Accessories[i].PrefixId == 80)
+                    {
+                        equippedViolent++;
+                    }
+                }
+            }
+            result.EquippedViolentCount = equippedViolent;
+
             if (result.SpeedUnaffected)
             {
                 result.HasNextThreshold = false;
                 result.IsAtMinimumFrame = false;
-            }
-            else if (roundedUseTime <= 1)
-            {
-                result.HasNextThreshold = false;
-                result.IsAtMinimumFrame = true;
+                result.HasCurrentThresholdFloor = false;
             }
             else
             {
-                // Target: prefixedUseTime / nextEff < roundedUseTime
-                // Use a tiny float safety margin (0.001 frames) so Terraria's
-                // (int)(useTime / speed) reliably truncates to roundedUseTime - 1.
-                float targetRaw = roundedUseTime - 0.001f;
-                float requiredEffective = prefixedUseTime / targetRaw;
-                float requiredEffectiveBonus = requiredEffective - 1f;
-                float requiredCumulativeBonus = requiredEffectiveBonus / coeff;
-                float deltaBonus = requiredCumulativeBonus - cumulativeBonus;
+                // Current frame N requires prefixedUseTime / eff < N + 1.
+                // Use symmetric 0.001-frame margin so dropping by OverflowSpeedPercent stays inside N.
+                float floorRaw = (roundedUseTime + 1) - 0.001f;
+                float minEffective = Math.Max(1f, prefixedUseTime / floorRaw);
+                float minEffectiveBonus = minEffective - 1f;
+                float minCumulativeBonus = minEffectiveBonus / coeff;
 
-                // Round up to 0.1% so the displayed requirement is always sufficient.
-                float extraPercent = (float)(Math.Ceiling(Math.Max(0.0001, deltaBonus) * 1000.0) / 10.0);
-                float nextCumulativeBonus = cumulativeBonus + extraPercent / 100f;
-                float nextEffective = 1f + nextCumulativeBonus * coeff;
-                float nextRaw = prefixedUseTime / nextEffective;
-                int nextRounded = Math.Max(1, (int)Math.Floor(nextRaw + 1e-4f));
+                float minSpeedPercent = (float)(Math.Ceiling(Math.Max(0.0, minCumulativeBonus) * 1000.0) / 10.0);
+                if (cumulativeBonus >= 0f)
+                {
+                    float currentBonusFloor = (float)(Math.Floor(cumulativeBonus * 1000.0) / 10.0);
+                    if (minSpeedPercent > currentBonusFloor)
+                    {
+                        minSpeedPercent = currentBonusFloor;
+                    }
+                }
 
-                result.HasNextThreshold = true;
-                result.IsAtMinimumFrame = false;
-                result.NextThresholdExtraSpeedPercent = extraPercent;
-                result.NextThresholdRawFrames = nextRaw;
-                result.NextThresholdRoundedFrames = nextRounded;
+                float rawOverflowBonus = cumulativeBonus > 0f ? (cumulativeBonus - minCumulativeBonus) : 0f;
+                float overflowPercent = rawOverflowBonus > 0.0005f
+                    ? (float)(Math.Floor(rawOverflowBonus * 1000.0) / 10.0)
+                    : 0f;
+
+                result.HasCurrentThresholdFloor = true;
+                result.CurrentThresholdMinSpeedPercent = minSpeedPercent;
+                result.CurrentThresholdOverflowSpeedPercent = overflowPercent;
+                result.OverflowViolentEquivalents = overflowPercent >= 4.0f
+                    ? (int)Math.Floor(overflowPercent / 4.0)
+                    : 0;
+
+                if (roundedUseTime <= 1)
+                {
+                    result.HasNextThreshold = false;
+                    result.IsAtMinimumFrame = true;
+                }
+                else
+                {
+                    // Target: prefixedUseTime / nextEff < roundedUseTime
+                    // Use a tiny float safety margin (0.001 frames) so Terraria's
+                    // (int)(useTime / speed) reliably truncates to roundedUseTime - 1.
+                    float targetRaw = roundedUseTime - 0.001f;
+                    float requiredEffective = prefixedUseTime / targetRaw;
+                    float requiredEffectiveBonus = requiredEffective - 1f;
+                    float requiredCumulativeBonus = requiredEffectiveBonus / coeff;
+                    float deltaBonus = requiredCumulativeBonus - cumulativeBonus;
+
+                    // Round up to 0.1% so the displayed requirement is always sufficient.
+                    float extraPercent = (float)(Math.Ceiling(Math.Max(0.0001, deltaBonus) * 1000.0) / 10.0);
+                    float nextCumulativeBonus = cumulativeBonus + extraPercent / 100f;
+                    float nextEffective = 1f + nextCumulativeBonus * coeff;
+                    float nextRaw = prefixedUseTime / nextEffective;
+                    int nextRounded = Math.Max(1, (int)Math.Floor(nextRaw + 1e-4f));
+
+                    result.HasNextThreshold = true;
+                    result.IsAtMinimumFrame = false;
+                    result.NextThresholdExtraSpeedPercent = extraPercent;
+                    result.NextThresholdRawFrames = nextRaw;
+                    result.NextThresholdRoundedFrames = nextRounded;
+                    result.NextThresholdDpsGainPercent = nextRounded > 0 && nextRounded < roundedUseTime
+                        ? (((float)roundedUseTime / nextRounded) - 1f) * 100f
+                        : 0f;
+                }
             }
 
             return result;
+        }
+
+        public static bool ShouldAlertMissingBanner(int recentKills, int killsPerBanner, bool isCovered)
+        {
+            if (isCovered) return false;
+            int threshold = killsPerBanner > 0 ? killsPerBanner : 50;
+            return recentKills >= threshold;
+        }
+
+        // Deduplicates uncovered banner candidates by BannerId, merges highest availability
+        // (InBag > Claimable > None) and summed kill/nearby priority, and sorts most actionable first.
+        public static MissingBannerSummary BuildMissingBannerSummary(
+            IReadOnlyList<MissingBannerEntry> rawEntries,
+            int activeBannerCount)
+        {
+            var summary = new MissingBannerSummary
+            {
+                ActiveBannerCount = activeBannerCount > 0 ? activeBannerCount : 0
+            };
+            if (rawEntries == null || rawEntries.Count == 0)
+            {
+                return summary;
+            }
+
+            var merged = new Dictionary<int, MissingBannerEntry>(rawEntries.Count);
+            for (int i = 0; i < rawEntries.Count; i++)
+            {
+                MissingBannerEntry item = rawEntries[i];
+                if (item == null || item.BannerId <= 0) continue;
+
+                MissingBannerEntry existing;
+                if (merged.TryGetValue(item.BannerId, out existing))
+                {
+                    string name = !string.IsNullOrEmpty(existing.MobName) ? existing.MobName : item.MobName;
+                    int count = existing.PriorityCount + item.PriorityCount;
+                    MissingBannerAvailability avail = item.Availability > existing.Availability
+                        ? item.Availability
+                        : existing.Availability;
+                    merged[item.BannerId] = new MissingBannerEntry(item.BannerId, name, count, avail);
+                }
+                else
+                {
+                    merged[item.BannerId] = item;
+                }
+            }
+
+            foreach (KeyValuePair<int, MissingBannerEntry> kv in merged)
+            {
+                MissingBannerEntry entry = kv.Value;
+                if (entry.Availability != MissingBannerAvailability.None)
+                {
+                    summary.HasUrgentOwnedOrClaimable = true;
+                }
+                summary.Entries.Add(entry);
+            }
+
+            summary.Entries.Sort(delegate (MissingBannerEntry a, MissingBannerEntry b)
+            {
+                int availCmp = ((int)b.Availability).CompareTo((int)a.Availability);
+                if (availCmp != 0) return availCmp;
+                int countCmp = b.PriorityCount.CompareTo(a.PriorityCount);
+                if (countCmp != 0) return countCmp;
+                int nameCmp = string.CompareOrdinal(a.MobName, b.MobName);
+                if (nameCmp != 0) return nameCmp;
+                return a.BannerId.CompareTo(b.BannerId);
+            });
+
+            return summary;
+        }
+
+        // Exact replica of Terraria 1.4.6.2 NPC.Spawner.GetSpawnArea tile dimensions.
+        // In Terraria 1.4.5+ / 1.4.6.2, NPC.sWidth = 1920 (120 tiles) and NPC.sHeight = 1200 (75 tiles),
+        // giving standard Safe = 124x78 (+/-62, +/-39) and Spawn = 168x104 (+/-84, +/-52),
+        // with dynamic Sniper Rifle / Binoculars / Scope expansion and Dual Dungeons underground safe-zone halving.
+        public static SpawnZoneDimensions ComputeVanillaSpawnZoneDimensions(
+            int screenWidthPx,
+            int screenHeightPx,
+            bool holdingSniperRifle,
+            bool holdingBinoculars,
+            bool hasScopeAccessory,
+            bool isDualDungeonUnderground)
+        {
+            int tilesW = (screenWidthPx > 0 ? screenWidthPx : 1920) / 16;
+            int tilesH = (screenHeightPx > 0 ? screenHeightPx : 1200) / 16;
+
+            int spawnHalfX = (int)((double)tilesW * 0.7);
+            int spawnHalfY = (int)((double)tilesH * 0.7);
+            int safeHalfX = (int)((double)tilesW * 0.52);
+            int safeHalfY = (int)((double)tilesH * 0.52);
+
+            bool expanded = holdingSniperRifle || holdingBinoculars || hasScopeAccessory;
+            string expansionTag = string.Empty;
+            if (expanded)
+            {
+                float div;
+                if (holdingSniperRifle && hasScopeAccessory)
+                {
+                    div = 1.25f;
+                    expansionTag = "狙击+镜";
+                }
+                else if (holdingSniperRifle)
+                {
+                    div = 1.5f;
+                    expansionTag = "狙击枪";
+                }
+                else if (holdingBinoculars)
+                {
+                    div = 1.5f;
+                    expansionTag = "望远镜";
+                }
+                else
+                {
+                    div = 2.0f;
+                    expansionTag = "瞄准镜";
+                }
+
+                int addX = (int)((double)tilesW * 0.5 / (double)div);
+                int addY = (int)((double)tilesH * 0.5 / (double)div);
+                spawnHalfX += addX;
+                spawnHalfY += addY;
+                safeHalfX += addX;
+                safeHalfY += addY;
+            }
+
+            return new SpawnZoneDimensions
+            {
+                SafeWidth = isDualDungeonUnderground ? safeHalfX : (safeHalfX * 2),
+                SafeHeight = isDualDungeonUnderground ? safeHalfY : (safeHalfY * 2),
+                SpawnWidth = spawnHalfX * 2,
+                SpawnHeight = spawnHalfY * 2,
+                BaseSafeHalfX = safeHalfX,
+                BaseSafeHalfY = safeHalfY,
+                SpawnHalfX = spawnHalfX,
+                SpawnHalfY = spawnHalfY,
+                IsScopeExpanded = expanded,
+                IsDualDungeonHalved = isDualDungeonUnderground,
+                ExpansionTag = expansionTag
+            };
+        }
+
+        // Exact tile-coordinate replica of BOTH Terraria 1.4.6.2 spawning gates:
+        //   1) Spawner.GetSpawnArea(player): centered on player.position.ToTileCoordinates() (top-left tile)
+        //   2) Spawner.CheckNotSpawningOnScreen(tx, ty): blocks any 16x16 tile intersecting
+        //      [Center.X - sWidth/2 - safeRangeX, Center.Y - sHeight/2 - safeRangeY,
+        //       sWidth + 2*safeRangeX, sHeight + 2*safeRangeY] (unless Dual Dungeons insideUnbreakableWalls).
+        // Under normal non-scope conditions, CheckNotSpawningOnScreen (~128x81 tiles) is strictly wider
+        // than safeArea (124x78 tiles), so the effective no-spawn safe zone is their exact union.
+        public static SpawnZoneTileBounds ComputeVanillaSpawnZoneBounds(
+            float playerPosX,
+            float playerPosY,
+            float playerCenterX,
+            float playerCenterY,
+            int screenWidthPx,
+            int screenHeightPx,
+            bool holdingSniperRifle,
+            bool holdingBinoculars,
+            bool hasScopeAccessory,
+            bool isDualDungeonUnderground,
+            bool skipOnScreenCheck)
+        {
+            int sWidth = screenWidthPx > 0 ? screenWidthPx : 1920;
+            int sHeight = screenHeightPx > 0 ? screenHeightPx : 1200;
+            SpawnZoneDimensions dims = ComputeVanillaSpawnZoneDimensions(
+                sWidth,
+                sHeight,
+                holdingSniperRifle,
+                holdingBinoculars,
+                hasScopeAccessory,
+                isDualDungeonUnderground);
+
+            int originX = FloorDiv16((int)Math.Floor(playerPosX));
+            int originY = FloorDiv16((int)Math.Floor(playerPosY));
+
+            // FindSpawnTile picks (x, y) in [originY - SpawnHalfY .. originY + SpawnHalfY - 1],
+            // rejects if tile[x, y] is solid, then scans downward (y++) to the solid floor tile.
+            // Thus the highest spawnable solid ground tile is originY - SpawnHalfY + 1 (e.g. oy - 51,
+            // matching vanilla Ruler 54 tiles up), giving effective ground-spawn height SpawnHeight - 1 (103).
+            int spawnLeft = originX - (dims.SpawnWidth / 2);
+            int spawnTop = originY - (dims.SpawnHeight / 2) + 1;
+            int spawnHeight = Math.Max(1, dims.SpawnHeight - 1);
+
+            int safeLeft = originX - (dims.SafeWidth / 2);
+            int safeTop = originY - (dims.SafeHeight / 2);
+            int safeRightExcl = safeLeft + dims.SafeWidth;
+            int safeBottomExcl = safeTop + dims.SafeHeight;
+
+            if (!skipOnScreenCheck)
+            {
+                int halfW = sWidth / 2;
+                int halfH = sHeight / 2;
+                int screenLeftPx = (int)(playerCenterX - halfW - dims.BaseSafeHalfX);
+                int screenTopPx = (int)(playerCenterY - halfH - dims.BaseSafeHalfY);
+                int screenRightPx = screenLeftPx + sWidth + dims.BaseSafeHalfX * 2;
+                int screenBottomPx = screenTopPx + sHeight + dims.BaseSafeHalfY * 2;
+
+                int screenSafeLeft = FloorDiv16(screenLeftPx);
+                int screenSafeRightExcl = FloorDiv16(screenRightPx - 1) + 1;
+                int screenSafeTop = FloorDiv16(screenTopPx);
+                int screenSafeBottomExcl = FloorDiv16(screenBottomPx - 1) + 1;
+
+                if (screenSafeLeft < safeLeft) safeLeft = screenSafeLeft;
+                if (screenSafeRightExcl > safeRightExcl) safeRightExcl = screenSafeRightExcl;
+                if (screenSafeTop < safeTop) safeTop = screenSafeTop;
+                if (screenSafeBottomExcl > safeBottomExcl) safeBottomExcl = screenSafeBottomExcl;
+            }
+
+            return new SpawnZoneTileBounds
+            {
+                OriginX = originX,
+                OriginY = originY,
+                SpawnLeft = spawnLeft,
+                SpawnTop = spawnTop,
+                SpawnWidth = dims.SpawnWidth,
+                SpawnHeight = spawnHeight,
+                SafeLeft = safeLeft,
+                SafeTop = safeTop,
+                SafeWidth = safeRightExcl - safeLeft,
+                SafeHeight = safeBottomExcl - safeTop,
+                Dimensions = dims
+            };
+        }
+
+        private static int FloorDiv16(int value)
+        {
+            return value >= 0 ? (value >> 4) : -(((-value) + 15) >> 4);
         }
 
         private static DamageResult ComputeDamage(WeaponObservationSnapshot snapshot, float totalDamageMultiplier)

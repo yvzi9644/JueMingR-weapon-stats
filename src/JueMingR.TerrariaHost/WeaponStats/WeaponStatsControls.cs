@@ -14,6 +14,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal const string SpawnZoneActionId = "combat.spawn-zone.toggle";
         internal const string PlayerMicroBarsActionId = "combat.player-micro-bars.toggle";
         internal const string FarmStatsActionId = "combat.farm-stats.toggle";
+        internal const string BossTacticalActionId = "combat.boss-tactical.toggle";
 
         private static readonly F5RowDescription Description = new F5RowDescription(
             ActionId,
@@ -39,6 +40,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static readonly F5RowDescription FarmStatsDescription = new F5RowDescription(
             FarmStatsActionId,
             "刷怪场实时效率与掉落预警面板：统计击杀数、实时/每小时击杀与钱币收益、地面活跃掉落物上限预警(400)与稀有掉落记录，支持一键重置统计。");
+        private static readonly F5RowDescription BossTacticalDescription = new F5RowDescription(
+            BossTacticalActionId,
+            "直接融入原版底部 Boss 血条：在血条左上方显示仇恨目标、当前阶段、狂暴与距离，右上方显示距下阶段剩余血量，血条上绘制转阶段刻度，濒临脱战时弹出方向预警。");
 
         private readonly IWeaponStatsControls host;
 
@@ -128,6 +132,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 MapFarmStatsCommand,
                 FarmStatsDescription);
             AttachHotkey(elements, FarmStatsActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "Boss战况条",
+                new[] { "开启", "关闭", "键" },
+                MapBossTacticalCommand,
+                BossTacticalDescription);
+            AttachHotkey(elements, BossTacticalActionId);
         }
 
         private static void AttachHotkey(List<F5Element> elements, string actionId)
@@ -201,6 +215,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return F5Command.None;
         }
 
+        private static F5Command MapBossTacticalCommand(string label)
+        {
+            if (label == "开启") return F5Command.BossTacticalOn;
+            if (label == "关闭") return F5Command.BossTacticalOff;
+            return F5Command.None;
+        }
+
         internal static bool Owns(F5Command command)
         {
             return command == F5Command.WeaponStatsOn ||
@@ -220,7 +241,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 command == F5Command.PlayerMicroBarsOn ||
                 command == F5Command.PlayerMicroBarsOff ||
                 command == F5Command.FarmStatsOn ||
-                command == F5Command.FarmStatsOff;
+                command == F5Command.FarmStatsOff ||
+                command == F5Command.BossTacticalOn ||
+                command == F5Command.BossTacticalOff;
         }
 
         internal bool Available(F5Command command)
@@ -270,6 +293,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 bool on = command == F5Command.FarmStatsOn;
                 return host.FarmStatsEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.BossTacticalOn || command == F5Command.BossTacticalOff)
+            {
+                bool on = command == F5Command.BossTacticalOn;
+                return host.BossTacticalHudEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
             }
             return null;
         }
@@ -325,6 +353,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (command == F5Command.FarmStatsOn || command == F5Command.FarmStatsOff)
             {
                 host.SetFarmStatsEnabled(command == F5Command.FarmStatsOn);
+                return;
+            }
+            if (command == F5Command.BossTacticalOn || command == F5Command.BossTacticalOff)
+            {
+                host.SetBossTacticalHudEnabled(command == F5Command.BossTacticalOn);
             }
         }
 

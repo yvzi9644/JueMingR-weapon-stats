@@ -167,6 +167,7 @@ namespace JueMingR.Features.WeaponStats
         public readonly int SpawnZoneLayerMask;
         public readonly bool PlayerMicroBarsEnabled;
         public readonly bool FarmStatsEnabled;
+        public readonly bool BossTacticalHudEnabled;
 
         public WeaponStatsPreferences(
             bool enabled,
@@ -197,7 +198,8 @@ namespace JueMingR.Features.WeaponStats
             bool spawnZoneEnabled = false,
             int spawnZoneLayerMask = DefaultSpawnZoneLayerMask,
             bool playerMicroBarsEnabled = false,
-            bool farmStatsEnabled = false)
+            bool farmStatsEnabled = false,
+            bool bossTacticalHudEnabled = true)
         {
             Enabled = enabled;
             Collapsed = collapsed;
@@ -228,6 +230,7 @@ namespace JueMingR.Features.WeaponStats
             SpawnZoneLayerMask = ClampSpawnZoneLayerMask(spawnZoneLayerMask);
             PlayerMicroBarsEnabled = playerMicroBarsEnabled;
             FarmStatsEnabled = farmStatsEnabled;
+            BossTacticalHudEnabled = bossTacticalHudEnabled;
         }
 
         public static int ClampSpawnZoneLayerMask(int value)
@@ -284,132 +287,132 @@ namespace JueMingR.Features.WeaponStats
 
         public WeaponStatsPreferences WithEnabled(bool value)
         {
-            return new WeaponStatsPreferences(value, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(value, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithCollapsed(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, value, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, value, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithSourcesExpanded(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, value, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, value, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithShowSummonSection(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, value, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, value, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithUiScalePercent(int xPercent, int yPercent)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, ClampScale(xPercent), ClampScale(yPercent), WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, ClampScale(xPercent), ClampScale(yPercent), WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithWhipSwitchEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, value, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, value, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithWhipSwitchEveryHits(int value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, ClampWhipHits(value), WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, ClampWhipHits(value), WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithWhipCycle(string cycle)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycleCodec.Normalize(cycle), WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycleCodec.Normalize(cycle), WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithWhipReturnToFirst(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, value, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, value, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithBossDebuffEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, value, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, value, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithOffhandDebuffSlot(int slot)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, ClampOffhandSlot(slot), OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, ClampOffhandSlot(slot), OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithOffhandDebuffBuffId(int buffId)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, BossDebuffCatalog.NormalizeTargetBuffId(buffId), OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, BossDebuffCatalog.NormalizeTargetBuffId(buffId), OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithOffhandDebuffMask(int mask)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, BossDebuffCatalog.NormalizeTargetMask(mask), BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, BossDebuffCatalog.NormalizeTargetMask(mask), BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithOffhandAutoRefresh(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, value, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, value, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithOffhandThresholdSeconds(int seconds)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, ClampOffhandThresholdSeconds(seconds), BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, ClampOffhandThresholdSeconds(seconds), BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithBossDebuffTrackWhipTags(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, value, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, value, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithBossDebuffMultiPartMode(int mode)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, mode == 1 ? 1 : 0, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, mode == 1 ? 1 : 0, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithBossDebuffTrackRegularMobs(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, value, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, value, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithHoverDpsPreviewEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, value, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, value, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithCollapsedSectionsMask(int mask)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, ClampSectionMask(mask), BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, ClampSectionMask(mask), BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithBossRefPresetIndex(int index)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, ClampBossRefPresetIndex(index), BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, ClampBossRefPresetIndex(index), BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithBossRefHudEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, value, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, value, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithBossRefHudCollapsed(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, value, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, value, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithBossRefFtwMode(int mode)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, ClampBossRefFtwMode(mode), SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, ClampBossRefFtwMode(mode), SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithSpawnZoneEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, value, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, value, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithSpawnZoneLayerMask(int mask)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, ClampSpawnZoneLayerMask(mask), PlayerMicroBarsEnabled, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, ClampSpawnZoneLayerMask(mask), PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences ToggleSpawnZoneLayer(int layerBit)
@@ -419,12 +422,17 @@ namespace JueMingR.Features.WeaponStats
 
         public WeaponStatsPreferences WithPlayerMicroBarsEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, value, FarmStatsEnabled);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, value, FarmStatsEnabled, BossTacticalHudEnabled);
         }
 
         public WeaponStatsPreferences WithFarmStatsEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, value);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, value, BossTacticalHudEnabled);
+        }
+
+        public WeaponStatsPreferences WithBossTacticalHudEnabled(bool value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, value);
         }
 
         public bool Equals(WeaponStatsPreferences other)
@@ -458,7 +466,8 @@ namespace JueMingR.Features.WeaponStats
                 SpawnZoneEnabled == other.SpawnZoneEnabled &&
                 SpawnZoneLayerMask == other.SpawnZoneLayerMask &&
                 PlayerMicroBarsEnabled == other.PlayerMicroBarsEnabled &&
-                FarmStatsEnabled == other.FarmStatsEnabled;
+                FarmStatsEnabled == other.FarmStatsEnabled &&
+                BossTacticalHudEnabled == other.BossTacticalHudEnabled;
         }
 
         public override bool Equals(object obj)
@@ -497,6 +506,7 @@ namespace JueMingR.Features.WeaponStats
             hash = (hash * 397) ^ SpawnZoneLayerMask;
             hash = (hash << 1) | (PlayerMicroBarsEnabled ? 1 : 0);
             hash = (hash << 1) | (FarmStatsEnabled ? 1 : 0);
+            hash = (hash << 1) | (BossTacticalHudEnabled ? 1 : 0);
             return hash;
         }
     }
@@ -524,7 +534,7 @@ namespace JueMingR.Features.WeaponStats
             "bossDebuffTrackRegularMobs",
             "hoverDpsPreviewEnabled",
             "collapsedSectionsMask",
-            "bossRefPresetIndex", "bossRefHudEnabled", "bossRefHudCollapsed", "bossRefFtwMode", "spawnZoneEnabled", "spawnZoneLayerMask", "playerMicroBarsEnabled", "farmStatsEnabled"
+            "bossRefPresetIndex", "bossRefHudEnabled", "bossRefHudCollapsed", "bossRefFtwMode", "spawnZoneEnabled", "spawnZoneLayerMask", "playerMicroBarsEnabled", "farmStatsEnabled", "bossTacticalHudEnabled"
         };
 
         public WeaponStatsPreferences Decode(byte[] contents)
@@ -579,10 +589,11 @@ namespace JueMingR.Features.WeaponStats
             int spawnZoneLayerMask = ReadOptionalInt(root, "spawnZoneLayerMask", WeaponStatsPreferences.DefaultSpawnZoneLayerMask, WeaponStatsPreferences.ClampSpawnZoneLayerMask);
             bool playerMicroBarsEnabled = ReadOptionalBoolean(root, "playerMicroBarsEnabled", false);
             bool farmStatsEnabled = ReadOptionalBoolean(root, "farmStatsEnabled", false);
+            bool bossTacticalHudEnabled = ReadOptionalBoolean(root, "bossTacticalHudEnabled", true);
             return new WeaponStatsPreferences(
                 enabled, collapsed, sourcesExpanded, showSummon, scaleX, scaleY,
                 whipEnabled, whipHits, whipCycle, whipReturnToFirst,
-                bossDebuffEnabled, offhandSlot, offhandBuffId, offhandAutoRefresh, offhandThreshold, trackWhipTags, offhandMask, multiPartMode, trackMobs, hoverDpsPreview, collapsedSectionsMask, bossRefPresetIndex, bossRefHudEnabled, bossRefHudCollapsed, bossRefFtwMode, spawnZoneEnabled, spawnZoneLayerMask, playerMicroBarsEnabled, farmStatsEnabled);
+                bossDebuffEnabled, offhandSlot, offhandBuffId, offhandAutoRefresh, offhandThreshold, trackWhipTags, offhandMask, multiPartMode, trackMobs, hoverDpsPreview, collapsedSectionsMask, bossRefPresetIndex, bossRefHudEnabled, bossRefHudCollapsed, bossRefFtwMode, spawnZoneEnabled, spawnZoneLayerMask, playerMicroBarsEnabled, farmStatsEnabled, bossTacticalHudEnabled);
         }
 
         public byte[] Encode(WeaponStatsPreferences value)
@@ -620,7 +631,8 @@ namespace JueMingR.Features.WeaponStats
                 "\"spawnZoneEnabled\":" + BoolJson(current.SpawnZoneEnabled) + "," +
                 "\"spawnZoneLayerMask\":" + current.SpawnZoneLayerMask.ToString(CultureInfo.InvariantCulture) + "," +
                 "\"playerMicroBarsEnabled\":" + BoolJson(current.PlayerMicroBarsEnabled) + "," +
-                "\"farmStatsEnabled\":" + BoolJson(current.FarmStatsEnabled) +
+                "\"farmStatsEnabled\":" + BoolJson(current.FarmStatsEnabled) + "," +
+                "\"bossTacticalHudEnabled\":" + BoolJson(current.BossTacticalHudEnabled) +
                 "}\n";
             return new UTF8Encoding(false, true).GetBytes(json);
         }

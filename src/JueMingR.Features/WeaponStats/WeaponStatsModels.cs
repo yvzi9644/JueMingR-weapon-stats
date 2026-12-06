@@ -280,7 +280,77 @@ namespace JueMingR.Features.WeaponStats
         public float NextThresholdExtraSpeedPercent;
         public float NextThresholdRawFrames;
         public int NextThresholdRoundedFrames;
+        public float NextThresholdDpsGainPercent;
+        public bool HasCurrentThresholdFloor;
+        public float CurrentThresholdMinSpeedPercent;
+        public float CurrentThresholdOverflowSpeedPercent;
+        public int OverflowViolentEquivalents;
+        public int EquippedViolentCount;
         public float AttacksPerSecond;
+    }
+
+    public enum MissingBannerAvailability
+    {
+        None = 0,
+        Claimable = 1,
+        InBag = 2
+    }
+
+    public sealed class MissingBannerEntry
+    {
+        public readonly int BannerId;
+        public readonly string MobName;
+        public readonly int PriorityCount;
+        public readonly MissingBannerAvailability Availability;
+
+        public MissingBannerEntry(
+            int bannerId,
+            string mobName,
+            int priorityCount,
+            MissingBannerAvailability availability)
+        {
+            BannerId = bannerId;
+            MobName = mobName ?? string.Empty;
+            PriorityCount = priorityCount < 0 ? 0 : priorityCount;
+            Availability = availability;
+        }
+    }
+
+    public sealed class MissingBannerSummary
+    {
+        public int ActiveBannerCount;
+        public bool HasUrgentOwnedOrClaimable;
+        public readonly List<MissingBannerEntry> Entries = new List<MissingBannerEntry>();
+    }
+
+    public struct SpawnZoneDimensions
+    {
+        public int SafeWidth;
+        public int SafeHeight;
+        public int SpawnWidth;
+        public int SpawnHeight;
+        public int BaseSafeHalfX;
+        public int BaseSafeHalfY;
+        public int SpawnHalfX;
+        public int SpawnHalfY;
+        public bool IsScopeExpanded;
+        public bool IsDualDungeonHalved;
+        public string ExpansionTag;
+    }
+
+    public struct SpawnZoneTileBounds
+    {
+        public int OriginX;
+        public int OriginY;
+        public int SpawnLeft;
+        public int SpawnTop;
+        public int SpawnWidth;
+        public int SpawnHeight;
+        public int SafeLeft;
+        public int SafeTop;
+        public int SafeWidth;
+        public int SafeHeight;
+        public SpawnZoneDimensions Dimensions;
     }
 
     public sealed class BossAttackDamageRow

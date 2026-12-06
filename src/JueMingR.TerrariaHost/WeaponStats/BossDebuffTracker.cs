@@ -28,15 +28,23 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private static readonly Dictionary<int, int> WhipItemToBuffId = new Dictionary<int, int>
         {
-            { 4672, BossDebuffCatalog.BuffLeatherWhipTag },  // Leather Whip
-            { 4913, BossDebuffCatalog.BuffThornWhipTag },    // Snapthorn
-            { 5074, BossDebuffCatalog.BuffBoneWhipTag },     // Spinal Tap
-            { 4912, BossDebuffCatalog.BuffFlameWhipTag },    // Firecracker
-            { 4911, BossDebuffCatalog.BuffCoolWhipTag },     // Cool Whip
-            { 4678, BossDebuffCatalog.BuffSwordWhipTag },    // Durendal
-            { 4679, BossDebuffCatalog.BuffMaceWhipTag },     // Morning Star
-            { 4680, BossDebuffCatalog.BuffScytheWhipTag },   // Dark Harvest
-            { 4914, BossDebuffCatalog.BuffRainbowWhipTag }   // Kaleidoscope
+            { 4672, BossDebuffCatalog.BuffLeatherWhipTag },       // Leather Whip (皮鞭)
+            { 4913, BossDebuffCatalog.BuffThornWhipTag },         // Snapthorn (荆鞭)
+            { 5074, BossDebuffCatalog.BuffBoneWhipTag },          // Spinal Tap (脊柱骨鞭)
+            { 4912, BossDebuffCatalog.BuffFlameWhipTag },         // Firecracker (鞭炮)
+            { 4911, BossDebuffCatalog.BuffCoolWhipTag },          // Cool Whip (冷鞭)
+            { 4678, BossDebuffCatalog.BuffSwordWhipTag },         // Durendal (迪朗达尔)
+            { 4679, BossDebuffCatalog.BuffMaceWhipTag },          // Morning Star (晨星)
+            { 4680, BossDebuffCatalog.BuffScytheWhipTag },        // Dark Harvest (暗黑收割)
+            { 4914, BossDebuffCatalog.BuffRainbowWhipTag },       // Kaleidoscope (万花筒)
+            { 5473, BossDebuffCatalog.BuffCobWhipTag },           // Cobwhip (锥鞭)
+            { 5474, BossDebuffCatalog.BuffCorruptWhipTag },       // Soulscourge (魂笞)
+            { 5475, BossDebuffCatalog.BuffCrimsonWhipTag },       // Vasculash (脉鞭)
+            { 5476, BossDebuffCatalog.BuffMeteorWhipTag },        // Starcrash (星坠)
+            { 5477, BossDebuffCatalog.BuffFlowerWhipTag },        // Vulgar Display of Flower (花之粗鄙展示)
+            { 5478, BossDebuffCatalog.BuffEelWhipTag },           // Electric Eel (电鳗)
+            { 5479, BossDebuffCatalog.BuffConstellationWhipTag }, // Constellation (星座)
+            { 5480, BossDebuffCatalog.BuffMoonLordWhipTag }       // Possession (私有物)
         };
 
         private sealed class MpBuffEstimate
@@ -173,12 +181,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 }
             }
 
-            // Terraria 1.4.5 / 1.4.6.2 stores whip tags in Player.TagEffectStack
+            // Terraria 1.4.5 / 1.4.6.2 stores active whip tags authoritatively in Player.TagEffectStack
+            // (enforcing Player.maxTagEffects). When TagEffectStack is present, legacy npc.buffType[]
+            // whip debuffs (e.g. Dark Harvest's ScytheWhipEnemyDebuff 310) may linger after eviction
+            // and must not be displayed alongside the active stack.
             var stackWhipTicks = new Dictionary<int, int>(4);
             var stackWhipItemTypes = new Dictionary<int, int>(4);
+            bool hasNativeTagStack = false;
             if (prefs.BossDebuffTrackWhipTags)
             {
-                CollectPlayerTagEffectStack(player, evalParts, stackWhipTicks, stackWhipItemTypes);
+                hasNativeTagStack = CollectPlayerTagEffectStack(player, evalParts, stackWhipTicks, stackWhipItemTypes);
                 foreach (int buffId in stackWhipTicks.Keys)
                 {
                     seenBuffIds.Add(buffId);
@@ -229,41 +241,47 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
                 bool isWhipTag = (known && def.Category == BossDebuffCategory.WhipTag) || dynamicWhip;
                 if (isWhipTag && !prefs.BossDebuffTrackWhipTags) continue;
+                if (isWhipTag && hasNativeTagStack && !fromTagStack) continue;
 
                 int defaultMaxTicks = known ? (int)Math.Round(def.DefaultDurationSeconds * 60f) : 240;
 
                 int minTicks = int.MaxValue;
                 int maxNpcTicks = 0;
                 bool anyNonImmune = false;
-                for (int p = 0; p < evalParts.Count; p++)
-                {
-                    NPC part = evalParts[p];
-                    if (buffId > 0 && IsBuffImmune(part, buffId)) continue;
-                    anyNonImmune = true;
-                    int rawTicks = buffId > 0 ? GetNpcBuffTicks(part, buffId) : 0;
-                    int partTicks = isMpClient && buffId > 0 && !fromTagStack
-                        ? UpdateMultiplayerPartEstimate(
-                            part,
-                            buffId,
-                            rawTicks,
-                            defaultMaxTicks,
-                            partDamaged != null && partDamaged[p],
-                            localAttacking,
-                            heldKnownBuffId,
-                            flaskBuffId,
-                            nowTick)
-                        : rawTicks;
-                    if (partTicks < minTicks) minTicks = partTicks;
-                    if (partTicks > maxNpcTicks) maxNpcTicks = partTicks;
-                }
-
-                int stackTicks;
                 bool usedTagStack = false;
-                if (stackWhipTicks.TryGetValue(buffId, out stackTicks) && stackTicks > maxNpcTicks)
+                if (isWhipTag && fromTagStack)
                 {
-                    maxNpcTicks = stackTicks;
-                    anyNonImmune = true;
-                    usedTagStack = true;
+                    int stackTicks;
+                    if (stackWhipTicks.TryGetValue(buffId, out stackTicks) && stackTicks > 0)
+                    {
+                        maxNpcTicks = stackTicks;
+                        anyNonImmune = true;
+                        usedTagStack = true;
+                    }
+                }
+                else
+                {
+                    for (int p = 0; p < evalParts.Count; p++)
+                    {
+                        NPC part = evalParts[p];
+                        if (buffId > 0 && IsBuffImmune(part, buffId)) continue;
+                        anyNonImmune = true;
+                        int rawTicks = buffId > 0 ? GetNpcBuffTicks(part, buffId) : 0;
+                        int partTicks = isMpClient && buffId > 0
+                            ? UpdateMultiplayerPartEstimate(
+                                part,
+                                buffId,
+                                rawTicks,
+                                defaultMaxTicks,
+                                partDamaged != null && partDamaged[p],
+                                localAttacking,
+                                heldKnownBuffId,
+                                flaskBuffId,
+                                nowTick)
+                            : rawTicks;
+                        if (partTicks < minTicks) minTicks = partTicks;
+                        if (partTicks > maxNpcTicks) maxNpcTicks = partTicks;
+                    }
                 }
 
                 int effectiveTicks = isWhipTag ? maxNpcTicks : minTicks;
@@ -862,26 +880,27 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
         }
 
-        private static void CollectPlayerTagEffectStack(
+        private static bool CollectPlayerTagEffectStack(
             Player player,
             List<NPC> evalParts,
             Dictionary<int, int> ticksByBuffId,
             Dictionary<int, int> itemTypeByBuffId)
         {
-            if (player == null || evalParts == null || evalParts.Count == 0) return;
+            if (player == null || evalParts == null || evalParts.Count == 0) return false;
             EnsureTagStackReflection();
-            if (playerTagStackField == null || stackStatesField == null || stackActiveCountField == null || stateTypeProp == null) return;
+            if (playerTagStackField == null || stackStatesField == null || stackActiveCountField == null || stateTypeProp == null) return false;
 
             try
             {
                 object stack = playerTagStackField.GetValue(player);
-                if (stack == null) return;
+                if (stack == null) return false;
                 Array states = stackStatesField.GetValue(stack) as Array;
-                if (states == null || states.Length == 0) return;
+                if (states == null || states.Length == 0) return true;
 
                 int activeCount = (int)stackActiveCountField.GetValue(stack);
-                int limit = Math.Min(activeCount, states.Length);
-                if (limit <= 0) limit = states.Length;
+                int maxCap = player.maxTagEffects > 0 ? player.maxTagEffects : activeCount;
+                int limit = Math.Min(Math.Min(activeCount, maxCap), states.Length);
+                if (limit <= 0) return true;
 
                 for (int i = 0; i < limit; i++)
                 {
@@ -923,9 +942,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     }
                     itemTypeByBuffId[mappedBuffId] = itemType;
                 }
+                return true;
             }
             catch
             {
+                return false;
             }
         }
 

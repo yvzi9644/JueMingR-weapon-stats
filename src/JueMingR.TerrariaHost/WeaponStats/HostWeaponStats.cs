@@ -32,6 +32,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         void SetPlayerMicroBarsEnabled(bool enabled);
         bool FarmStatsEnabled { get; }
         void SetFarmStatsEnabled(bool enabled);
+        bool BossTacticalHudEnabled { get; }
+        void SetBossTacticalHudEnabled(bool enabled);
         string UnavailableReason { get; }
     }
 
@@ -69,6 +71,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal readonly BossDamageRefHud BossDamageRefHud;
         internal readonly SpawnZoneOverlayHud SpawnZoneHud;
         internal readonly FarmStatsHud FarmStatsHud;
+        internal readonly BossTacticalHud BossTacticalHud;
+        internal readonly VanillaHousingAssistantHud HousingAssistantHud = new VanillaHousingAssistantHud();
 
         internal WeaponStatsViewModel CurrentViewModel { get; private set; }
         internal BossDebuffViewModel CurrentDebuffViewModel { get; private set; }
@@ -86,7 +90,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 new UiPreferenceCodec(),
                 null);
             debuffPosition = new PreferenceDocument<WindowPosition>(
-                new AtomicFileDocument(Path.Combine(config, "boss-debuff-window.json"), 65536, true),
+                new AtomicFileDocument(Path.Combine(config, "boss-debuff-dock-window.json"), 65536, true),
                 new UiPreferenceCodec(),
                 null);
             bossRefPosition = new PreferenceDocument<WindowPosition>(
@@ -109,6 +113,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             BossDamageRefHud = new BossDamageRefHud(this);
             SpawnZoneHud = new SpawnZoneOverlayHud(this);
             FarmStatsHud = new FarmStatsHud(this);
+            BossTacticalHud = new BossTacticalHud(this);
             OffhandTrigger.OnLocalBuffCast = debuffTracker.NotifyLocalOffhandCast;
             AppDomain.CurrentDomain.ProcessExit += OnExit;
         }
@@ -171,6 +176,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 HotkeyContext.Gameplay,
                 () => CanConfigure,
                 feedback == null ? toggleFarmStats : feedback.Immediate(WeaponStatsControls.FarmStatsActionId, "刷怪场效率", toggleFarmStats, () => FarmStatsEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action toggleBossTactical = () => { if (CanConfigure) SetBossTacticalHudEnabled(!BossTacticalHudEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.BossTacticalActionId,
+                "Boss战况条",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleBossTactical : feedback.Immediate(WeaponStatsControls.BossTacticalActionId, "Boss战况条", toggleBossTactical, () => BossTacticalHudEnabled ? 1 : 0, () => CanConfigure)));
         }
 
         internal void TriggerOffhandDebuffFromHotkey()
@@ -266,6 +279,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (!stopping && farmStatsPosition.Snapshot.IsLoaded && saved != null)
             {
                 farmStatsPosition.Set(saved);
+            }
+        }
+
+        public bool BossTacticalHudEnabled
+        {
+            get { return Preferences.Value.BossTacticalHudEnabled; }
+        }
+
+        public void SetBossTacticalHudEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithBossTacticalHudEnabled(enabled));
+            if (!enabled)
+            {
+                BossTacticalHud.Clear();
             }
         }
 
@@ -620,6 +648,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
         }
 
+        internal void ResetDebuffPosition()
+        {
+            draftDebuffPosition = null;
+            if (!stopping && debuffPosition.Snapshot.IsLoaded)
+            {
+                debuffPosition.Set(null);
+            }
+        }
+
         internal void PollPreferences()
         {
             if (startup.ElapsedMilliseconds >= 2000)
@@ -654,6 +691,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             BossDamageRefHud.Clear();
             SpawnZoneHud.Clear();
             FarmStatsHud.Clear();
+            BossTacticalHud.Clear();
+            HousingAssistantHud.Clear();
             SpawnZoneHud.ResetAnchor();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
@@ -682,6 +721,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             BossDamageRefHud.Clear();
             SpawnZoneHud.Clear();
             FarmStatsHud.Clear();
+            BossTacticalHud.Clear();
+            HousingAssistantHud.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
             OffhandTrigger.Reset();
@@ -698,6 +739,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (BossDamageRefHud.Visible) BossDamageRefHud.Clear();
                 if (SpawnZoneHud.Visible) SpawnZoneHud.Clear();
                 if (FarmStatsHud.Visible) FarmStatsHud.Clear();
+                if (BossTacticalHud.Visible) BossTacticalHud.Clear();
+                if (HousingAssistantHud.Visible) HousingAssistantHud.Clear();
                 return;
             }
 
@@ -770,6 +813,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 BossDebuffHud.Clear();
             }
+
+            if (BossTacticalHudEnabled)
+            {
+                BossTacticalHud.SampleTick(player);
+            }
+            else if (BossTacticalHud.Visible)
+            {
+                BossTacticalHud.Clear();
+            }
         }
 
         public void FailClosed()
@@ -792,6 +844,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             BossDamageRefHud.Clear();
             SpawnZoneHud.Clear();
             FarmStatsHud.Clear();
+            BossTacticalHud.Clear();
+            HousingAssistantHud.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
             OffhandTrigger.Reset();

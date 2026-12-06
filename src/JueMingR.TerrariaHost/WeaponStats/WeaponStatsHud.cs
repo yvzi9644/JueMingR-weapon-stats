@@ -484,8 +484,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             // 2. Attack Speed Section (攻速)
             AttackSpeedResult spd = model.AttackSpeed;
-            string spdSummary = string.Format(CultureInfo.InvariantCulture, "{0:0.000}x · {1}帧 · {2:0.00}/秒",
-                spd.EffectiveMultiplier, spd.RoundedUseTimeFrames, spd.AttacksPerSecond);
+            string spdSummary = !spd.SpeedUnaffected && spd.CurrentThresholdOverflowSpeedPercent >= 4.0f
+                ? string.Format(CultureInfo.InvariantCulture, "{0:0.000}x · {1}帧 · {2:0.00}/秒 · 溢出{3:0.0}%",
+                    spd.EffectiveMultiplier, spd.RoundedUseTimeFrames, spd.AttacksPerSecond, spd.CurrentThresholdOverflowSpeedPercent)
+                : string.Format(CultureInfo.InvariantCulture, "{0:0.000}x · {1}帧 · {2:0.00}/秒",
+                    spd.EffectiveMultiplier, spd.RoundedUseTimeFrames, spd.AttacksPerSecond);
             DrawCollapsibleSectionHeader(batch, pixel, font, x, panelW, padX, secH, sx, sy, tScale, sScale,
                 ref cursorY, "攻速", speedCollapsed, spdSummary, hoverMx, hoverMy, out speedHeaderRect);
 
@@ -502,35 +505,85 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     string.Format(CultureInfo.InvariantCulture, "{0:0.000}x  {1}", spd.EffectiveMultiplier, FormatSignedPercent(spd.EffectiveBonusPercent, 1)),
                     ValueCyan);
 
-            string framesValue = spd.ShowSwingFrames
-                ? string.Format(CultureInfo.InvariantCulture, "{0:0.00} (取整 {1})  (实际挥砍帧 {2})", spd.RawUseTimeFrames, spd.RoundedUseTimeFrames, spd.ActualSwingFrames)
-                : string.Format(CultureInfo.InvariantCulture, "{0:0.00} (取整 {1})", spd.RawUseTimeFrames, spd.RoundedUseTimeFrames);
-            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "使用时间/帧", framesValue, ValueWhite);
+                string framesValue = spd.ShowSwingFrames
+                    ? string.Format(CultureInfo.InvariantCulture, "{0:0.00} (取整 {1})  (实际挥砍帧 {2})", spd.RawUseTimeFrames, spd.RoundedUseTimeFrames, spd.ActualSwingFrames)
+                    : string.Format(CultureInfo.InvariantCulture, "{0:0.00} (取整 {1})", spd.RawUseTimeFrames, spd.RoundedUseTimeFrames);
+                DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "使用时间/帧", framesValue, ValueWhite);
 
-            string thresholdText;
-            Color thresholdColor;
-            if (spd.SpeedUnaffected)
-            {
-                thresholdText = "无攻速阈值";
-                thresholdColor = HintTextColor;
-            }
-            else if (spd.IsAtMinimumFrame)
-            {
-                thresholdText = "已达最快 1 帧上限";
-                thresholdColor = ValueGold;
-            }
-            else if (spd.HasNextThreshold)
-            {
-                thresholdText = string.Format(CultureInfo.InvariantCulture, "再 +{0:0.0}% 攻速 → {1:0.00} (取整 {2})",
-                    spd.NextThresholdExtraSpeedPercent, spd.NextThresholdRawFrames, spd.NextThresholdRoundedFrames);
-                thresholdColor = ValueCyan;
-            }
-            else
-            {
-                thresholdText = "-";
-                thresholdColor = HintTextColor;
-            }
-            DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "下一阈值", thresholdText, thresholdColor);
+                string thresholdText;
+                Color thresholdColor;
+                if (spd.SpeedUnaffected)
+                {
+                    thresholdText = "无攻速阈值";
+                    thresholdColor = HintTextColor;
+                }
+                else if (spd.IsAtMinimumFrame)
+                {
+                    thresholdText = "已达最快 1 帧上限";
+                    thresholdColor = ValueGold;
+                }
+                else if (spd.HasNextThreshold)
+                {
+                    thresholdText = spd.NextThresholdDpsGainPercent >= 0.1f
+                        ? string.Format(CultureInfo.InvariantCulture, "再 +{0:0.0}% 攻速 → {1:0.00} (取整 {2}, +{3:0.0}%)",
+                            spd.NextThresholdExtraSpeedPercent, spd.NextThresholdRawFrames, spd.NextThresholdRoundedFrames, spd.NextThresholdDpsGainPercent)
+                        : string.Format(CultureInfo.InvariantCulture, "再 +{0:0.0}% 攻速 → {1:0.00} (取整 {2})",
+                            spd.NextThresholdExtraSpeedPercent, spd.NextThresholdRawFrames, spd.NextThresholdRoundedFrames);
+                    thresholdColor = ValueCyan;
+                }
+                else
+                {
+                    thresholdText = "-";
+                    thresholdColor = HintTextColor;
+                }
+                DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "下一阈值", thresholdText, thresholdColor);
+
+                string overflowText;
+                Color overflowColor;
+                if (spd.SpeedUnaffected || !spd.HasCurrentThresholdFloor)
+                {
+                    overflowText = "无攻速阈值";
+                    overflowColor = HintTextColor;
+                }
+                else if (spd.CurrentThresholdOverflowSpeedPercent < 0.1f)
+                {
+                    overflowText = string.Format(CultureInfo.InvariantCulture, "无溢出 (刚好卡住当前 {0} 帧)", spd.RoundedUseTimeFrames);
+                    overflowColor = ValueGreen;
+                }
+                else if (spd.OverflowViolentEquivalents > 0)
+                {
+                    if (spd.EquippedViolentCount > 0)
+                    {
+                        int swapCount = Math.Min(spd.OverflowViolentEquivalents, spd.EquippedViolentCount);
+                        overflowText = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "溢出 {0:0.0}% (保底 +{1:0.0}% · 可换{2}个暴力)",
+                            spd.CurrentThresholdOverflowSpeedPercent,
+                            spd.CurrentThresholdMinSpeedPercent,
+                            swapCount);
+                        overflowColor = swapCount >= 2 ? ValueOrange : ValueGold;
+                    }
+                    else
+                    {
+                        overflowText = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "溢出 {0:0.0}% (保底 +{1:0.0}% · 约{2}个暴力)",
+                            spd.CurrentThresholdOverflowSpeedPercent,
+                            spd.CurrentThresholdMinSpeedPercent,
+                            spd.OverflowViolentEquivalents);
+                        overflowColor = ValueGold;
+                    }
+                }
+                else
+                {
+                    overflowText = string.Format(
+                        CultureInfo.InvariantCulture,
+                        "溢出 {0:0.0}% (保底 +{1:0.0}% 不掉帧)",
+                        spd.CurrentThresholdOverflowSpeedPercent,
+                        spd.CurrentThresholdMinSpeedPercent);
+                    overflowColor = LabelColor;
+                }
+                DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "当前溢出", overflowText, overflowColor);
 
                 DrawKeyValueScaled(batch, font, x, panelW, padX, rowH, sScale, ref cursorY, "每秒攻击次数",
                     string.Format(CultureInfo.InvariantCulture, "{0:0.00}", spd.AttacksPerSecond), ValueWhite);
@@ -905,7 +958,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             float h = TitleBarHeight + 5f;
             h += RowHeight * 2f + 6f; // weapon header + prefix line + divider
-            h += SectionHeaderHeight + (speedCollapsed ? 0f : RowHeight * 7f) + 6f; // attack speed section
+            h += SectionHeaderHeight + (speedCollapsed ? 0f : RowHeight * 8f) + 6f; // attack speed section
             h += SectionHeaderHeight + (damageCollapsed ? 0f : RowHeight * 6f) + 6f; // damage section
             h += SectionHeaderHeight + (dotCollapsed ? 0f : RowHeight * 2f) + 6f; // DoT section
             h += SectionHeaderHeight; // sources header

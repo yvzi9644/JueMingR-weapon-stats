@@ -20,23 +20,20 @@ using Terraria.ID;
 namespace JueMingR.TerrariaHost.WeaponStats
 {
     // MiniHUD-style world-space overlay + compact floating control bar for:
-    //   1. Vanilla Safe Zone (No-Spawn): 124 x 70 tiles (+/-62 X, +/-35 Y)
-    //   2. Vanilla Active Spawn Zone:    168 x 94 tiles (+/-84 X, +/-47 Y)
-    //   3. Vanilla Biome Detection Area: 169 x 124 tiles (-85..+84 X, -61..+62 Y)
+    //   1. Vanilla 1.4.6.2 Effective Safe Zone (No-Spawn): union of GetSpawnArea safeArea (124x78)
+    //      and CheckNotSpawningOnScreen (~128x81), anchored at player top-left tile / Center
+    //   2. Vanilla 1.4.6.2 Active Spawn Zone: 168 x 104 tiles anchored at player.position.ToTileCoordinates()
+    //   3. Vanilla 1.4.6.2 Biome Detection Area: 169 x 124 tiles (SceneMetrics.ZoneScanSize)
     //   4. Stuck / Off-screen Hostile Mob locator + live mob/slot counter
     //   5. Pin/Lock center tile (AFK spot anchor) so players can fly out and build boundaries
     internal sealed class SpawnZoneOverlayHud
     {
-        private const int SafeRangeX = 62;
-        private const int SafeRangeY = 35;
-        private const int SpawnRangeX = 84;
-        private const int SpawnRangeY = 47;
-        // Vanilla NPC.SpawnNPC active-slot count range (1920x1080 * 1.2 -> ~115 x 65 half-extents)
-        private const int ActiveRangeX = 115;
-        private const int ActiveRangeY = 65;
-        // Vanilla Town biome checks town NPCs within a 240x135 tile rectangle (+/-120 X, +/-67.5 Y)
-        private const float TownRangeX = 120f;
-        private const float TownRangeY = 67.5f;
+        // Stuck-mob / banner scan half-extents scaled to 1.4.6.2 1920x1200 active area
+        private const int ActiveRangeX = 126;
+        private const int ActiveRangeY = 79;
+        // Vanilla 1.4.6.2 SceneMetrics.TownNPCRectSize = (3840, 2400) px = 240 x 150 tiles (+/-120 X, +/-75 Y)
+        private const float DefaultTownRangeX = 120f;
+        private const float DefaultTownRangeY = 75f;
         // 2D biome contour map: +/-120 x +/-72 tiles (241x145 exact grid via time-sliced 2D prefix sums)
         private const int ContourHalfX = 120;
         private const int ContourHalfY = 72;
@@ -277,6 +274,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private uint lastArenaBuffTick;
         private int lastArenaBuffX = int.MinValue;
         private int lastArenaBuffY = int.MinValue;
+        private MissingBannerSummary cachedArenaBannerSummary;
+        private uint lastArenaBannerScanTick;
+        private readonly HashSet<int> arenaOwnedBannerItems = new HashSet<int>();
+        private readonly List<MissingBannerEntry> arenaRawMissingBanners = new List<MissingBannerEntry>(16);
         private static int resolvedHeartLanternStyle = -1;
         private static int resolvedStarBottleStyle = -1;
 
@@ -417,6 +418,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private bool anchorPinned;
         private int pinnedTileX;
         private int pinnedTileY;
+        private Vector2 pinnedPlayerPosition;
+        private Vector2 pinnedPlayerCenter;
 
         private int liveHostileCount;
         private float liveHostileSlots;
@@ -522,6 +525,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private int cachedSpawnLeakWaterTiles;
         private int lastSpawnLeakAnchorX = int.MinValue;
         private int lastSpawnLeakAnchorY = int.MinValue;
+        private Rectangle lastSpawnLeakSpawnRect;
+        private Rectangle lastSpawnLeakSafeRect;
         private uint lastSpawnLeakTick;
         private F5Rect mobBtnRect;
         private F5Rect pinBtnRect;
@@ -613,13 +618,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return true;
         }
 
-        private void RefreshMobSnapshot(Player player, int anchorX, int anchorY)
+        private void RefreshMobSnapshot(Player player, int anchorX, int anchorY, Rectangle spawnTiles)
         {
             cachedMobs.Clear();
             liveHostileCount = 0;
             liveHostileSlots = 0f;
             if (Main.npc == null || player == null) return;
 
+            int activeHalfX = Math.Max(ActiveRangeX, (spawnTiles.Width / 2) + 30);
+            int activeHalfY = Math.Max(ActiveRangeY, (spawnTiles.Height / 2) + 22);
             Vector2 anchorWorld = new Vector2((anchorX + 0.5f) * TileSize, (anchorY + 0.5f) * TileSize);
             for (int i = 0; i < Main.maxNPCs && i < Main.npc.Length; i++)
             {
@@ -633,8 +640,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 float dxTiles = (npc.Center.X - anchorWorld.X) / TileSize;
                 float dyTiles = (npc.Center.Y - anchorWorld.Y) / TileSize;
 
-                // Vanilla NPC.SpawnNPC counts activeNPCs slots within activeRange around the player
-                if (Math.Abs(dxTiles) > ActiveRangeX || Math.Abs(dyTiles) > ActiveRangeY) continue;
+                // Count active hostile slots within active radar range around the anchor
+                if (Math.Abs(dxTiles) > activeHalfX || Math.Abs(dyTiles) > activeHalfY) continue;
 
                 liveHostileCount++;
                 liveHostileSlots += npc.npcSlots;
@@ -642,7 +649,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (npc.boss) continue;
 
                 int distTiles = (int)Math.Round(Math.Sqrt(dxTiles * dxTiles + dyTiles * dyTiles));
-                bool inSpawn = Math.Abs(dxTiles) <= SpawnRangeX && Math.Abs(dyTiles) <= SpawnRangeY;
+                int npcTileX = (int)(npc.Center.X / TileSize);
+                int npcTileY = (int)(npc.Center.Y / TileSize);
+                bool inSpawn = spawnTiles.Contains(npcTileX, npcTileY);
                 string name = string.IsNullOrEmpty(npc.GivenOrTypeName) ? "敌怪" : npc.GivenOrTypeName;
                 cachedMobs.Add(new MobMarker
                 {
@@ -980,6 +989,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (player == null || !player.active) return;
             pinnedTileX = (int)(player.Center.X / TileSize);
             pinnedTileY = (int)(player.Center.Y / TileSize);
+            pinnedPlayerPosition = player.position;
+            pinnedPlayerCenter = player.Center;
             anchorPinned = true;
         }
 
@@ -1030,7 +1041,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool showStorage = prefs.IsSpawnZoneLayerEnabled(WeaponStatsPreferences.SpawnLayerStorageRange);
             bool showMobs = prefs.IsSpawnZoneLayerEnabled(WeaponStatsPreferences.SpawnLayerStuckMobs);
 
-            RefreshMobSnapshot(player, anchorX, anchorY);
+            SpawnZoneTileBounds zoneBounds = ComputeLiveSpawnZoneBounds(player);
+            Rectangle safeTiles = new Rectangle(zoneBounds.SafeLeft, zoneBounds.SafeTop, zoneBounds.SafeWidth, zoneBounds.SafeHeight);
+            Rectangle spawnTiles = new Rectangle(zoneBounds.SpawnLeft, zoneBounds.SpawnTop, zoneBounds.SpawnWidth, zoneBounds.SpawnHeight);
+
+            RefreshMobSnapshot(player, zoneBounds.OriginX, zoneBounds.OriginY, spawnTiles);
             RefreshBiomeTileCounts(player, anchorX, anchorY, showBiome);
             StepBiomeContour2D(player, anchorX, anchorY, showContour);
             if (showPool)
@@ -1055,6 +1070,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (showArenaBuffs)
             {
                 RefreshArenaBuffs(player, playerTileX, playerTileY);
+                RefreshArenaBannerSummary(player, anchorX, anchorY);
             }
             else
             {
@@ -1062,6 +1078,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 cachedArenaBuffKeys.Clear();
                 lastArenaBuffX = int.MinValue;
                 lastArenaBuffY = int.MinValue;
+                cachedArenaBannerSummary = null;
+                lastArenaBannerScanTick = 0;
             }
             if (showTorchLuck)
             {
@@ -1129,7 +1147,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             if (showSpawnSurface)
             {
-                RefreshSpawnSurfaceLeaks(anchorX, anchorY);
+                RefreshSpawnSurfaceLeaks(zoneBounds.OriginX, zoneBounds.OriginY, spawnTiles, safeTiles);
             }
             else
             {
@@ -1140,14 +1158,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 cachedSpawnLeakWaterTiles = 0;
                 lastSpawnLeakAnchorX = int.MinValue;
                 lastSpawnLeakAnchorY = int.MinValue;
+                lastSpawnLeakSpawnRect = default(Rectangle);
+                lastSpawnLeakSafeRect = default(Rectangle);
             }
 
             SpriteBatch batch = Main.spriteBatch;
             float gravity = player.gravDir == -1 ? -1f : 1f;
 
-            // Compute exact world pixel rectangles
-            Rectangle safeWorld = TileRectToWorld(anchorX - SafeRangeX, anchorY - SafeRangeY, SafeRangeX * 2, SafeRangeY * 2);
-            Rectangle spawnWorld = TileRectToWorld(anchorX - SpawnRangeX, anchorY - SpawnRangeY, SpawnRangeX * 2, SpawnRangeY * 2);
+            // Compute exact Terraria 1.4.6.2 world pixel rectangles
+            Rectangle safeWorld = TileRectToWorld(safeTiles.X, safeTiles.Y, safeTiles.Width, safeTiles.Height);
+            Rectangle spawnWorld = TileRectToWorld(spawnTiles.X, spawnTiles.Y, spawnTiles.Width, spawnTiles.Height);
             Rectangle biomeTiles = GetNativeBiomeTileRect(anchorX, anchorY);
             Rectangle biomeWorld = TileRectToWorld(biomeTiles.X, biomeTiles.Y, biomeTiles.Width, biomeTiles.Height);
 
@@ -1155,18 +1175,18 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (showSpawn)
             {
                 Color bandTint = SpawnColor * 0.06f;
-                int leftBandW = safeWorld.X - spawnWorld.X;
-                int rightBandW = spawnWorld.Right - safeWorld.Right;
-                int topBandH = safeWorld.Y - spawnWorld.Y;
-                int botBandH = spawnWorld.Bottom - safeWorld.Bottom;
+                int leftBandW = Math.Max(0, safeWorld.X - spawnWorld.X);
+                int rightBandW = Math.Max(0, spawnWorld.Right - safeWorld.Right);
+                int topBandH = Math.Max(0, safeWorld.Y - spawnWorld.Y);
+                int botBandH = Math.Max(0, spawnWorld.Bottom - safeWorld.Bottom);
                 // Left strip
-                DrawWorldFilledRect(batch, pixel, new Rectangle(spawnWorld.X, spawnWorld.Y, leftBandW, spawnWorld.Height), bandTint, gravity);
+                if (leftBandW > 0) DrawWorldFilledRect(batch, pixel, new Rectangle(spawnWorld.X, spawnWorld.Y, leftBandW, spawnWorld.Height), bandTint, gravity);
                 // Right strip
-                DrawWorldFilledRect(batch, pixel, new Rectangle(safeWorld.Right, spawnWorld.Y, rightBandW, spawnWorld.Height), bandTint, gravity);
+                if (rightBandW > 0) DrawWorldFilledRect(batch, pixel, new Rectangle(safeWorld.Right, spawnWorld.Y, rightBandW, spawnWorld.Height), bandTint, gravity);
                 // Top middle strip
-                DrawWorldFilledRect(batch, pixel, new Rectangle(safeWorld.X, spawnWorld.Y, safeWorld.Width, topBandH), bandTint, gravity);
+                if (topBandH > 0) DrawWorldFilledRect(batch, pixel, new Rectangle(safeWorld.X, spawnWorld.Y, safeWorld.Width, topBandH), bandTint, gravity);
                 // Bottom middle strip
-                DrawWorldFilledRect(batch, pixel, new Rectangle(safeWorld.X, safeWorld.Bottom, safeWorld.Width, botBandH), bandTint, gravity);
+                if (botBandH > 0) DrawWorldFilledRect(batch, pixel, new Rectangle(safeWorld.X, safeWorld.Bottom, safeWorld.Width, botBandH), bandTint, gravity);
             }
 
             float zoomScale = GetCurrentZoomScale();
@@ -1175,13 +1195,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
             int dashLen = Math.Max(12, (int)Math.Round(16f / zoomScale));
             int gapLen = Math.Max(6, (int)Math.Round(8f / zoomScale));
 
-            // 2. Active spawn zone outer boundary (168x94)
+            // 2. Active spawn zone outer boundary (1.4.6.2 default 168x104, anchored at player top-left tile)
             if (showSpawn)
             {
                 DrawWorldSolidRect(batch, pixel, spawnWorld, SpawnColor * 0.92f, lineThick, gravity);
                 if (font != null)
                 {
-                    DrawWorldEdgeLabels(batch, font, spawnWorld, "刷怪区边界 168×94 (±84, ±47)", SpawnColor, gravity, 4f, labelScale);
+                    string spawnLabel = FormatSpawnZoneEdgeLabel(zoneBounds);
+                    DrawWorldEdgeLabels(batch, font, spawnWorld, spawnLabel, SpawnColor, gravity, 4f, labelScale);
                 }
             }
 
@@ -1202,29 +1223,30 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 DrawBiomeContour2D(batch, pixel, font, lineThick, dashLen, gapLen, gravity, labelScale);
             }
 
-            // 4. Safe no-spawn zone boundary (124x70)
+            // 4. Effective safe no-spawn zone boundary (union of safeArea + CheckNotSpawningOnScreen)
             if (showSafe)
             {
                 DrawWorldSolidRect(batch, pixel, safeWorld, SafeColor * 0.94f, lineThick, gravity);
                 if (font != null)
                 {
-                    DrawWorldEdgeLabels(batch, font, safeWorld, "安全区 124×70 (±62, ±35)", SafeColor, gravity, 4f, labelScale);
+                    string safeLabel = FormatSafeZoneEdgeLabel(zoneBounds);
+                    DrawWorldEdgeLabels(batch, font, safeWorld, safeLabel, SafeColor, gravity, 4f, labelScale);
                 }
             }
 
-            // 5. Pinned AFK anchor crosshair
+            // 5. Pinned AFK anchor crosshair (marks spawn top-left origin tile)
             if (anchorPinned)
             {
-                Rectangle centerTile = TileRectToWorld(anchorX, anchorY, 1, 1);
+                Rectangle centerTile = TileRectToWorld(zoneBounds.OriginX, zoneBounds.OriginY, 1, 1);
                 DrawWorldFilledRect(batch, pixel, centerTile, PinColor * 0.28f, gravity);
                 DrawWorldSolidRect(batch, pixel, centerTile, PinColor, 2, gravity);
 
-                Vector2 cScreen = WorldToScreen(anchorX * TileSize + 8f, anchorY * TileSize + 8f, gravity);
-                batch.Draw(pixel, new Rectangle((int)(cScreen.X - 24f), (int)(cScreen.Y - 1f), 48, 2), PinColor * 0.9f);
-                batch.Draw(pixel, new Rectangle((int)(cScreen.X - 1f), (int)(cScreen.Y - 24f), 2, 48), PinColor * 0.9f);
+                Vector2 cScreen = WorldToScreen(zoneBounds.OriginX * TileSize + 8f, zoneBounds.OriginY * TileSize + 8f, gravity);
+                batch.Draw(pixel, new Rectangle((int)(cScreen.X - 24f), (int)(cScreen.Y - 1f), 48, 2), new Rectangle(0, 0, 1, 1), PinColor * 0.9f);
+                batch.Draw(pixel, new Rectangle((int)(cScreen.X - 1f), (int)(cScreen.Y - 24f), 2, 48), new Rectangle(0, 0, 1, 1), PinColor * 0.9f);
                 if (font != null)
                 {
-                    DrawText(batch, font, "AFK中心 (" + anchorX.ToString(CultureInfo.InvariantCulture) + "," + anchorY.ToString(CultureInfo.InvariantCulture) + ")", cScreen.X + 12f, cScreen.Y - 22f, PinColor, 0.72f);
+                    DrawText(batch, font, "AFK左上格 (" + zoneBounds.OriginX.ToString(CultureInfo.InvariantCulture) + "," + zoneBounds.OriginY.ToString(CultureInfo.InvariantCulture) + ")", cScreen.X + 12f, cScreen.Y - 22f, PinColor, 0.72f);
                 }
             }
 
@@ -1407,6 +1429,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             int contourLines = (!collapsed && showContour) ? 1 : 0;
             int poolLines = (!collapsed && showPool && cachedPool.Valid) ? 1 : 0;
             int arenaBuffLines = (!collapsed && showArenaBuffs) ? 1 : 0;
+            Color arenaBannerColor = ArenaBuffBtnColor;
+            string arenaBannerLine = (!collapsed && showArenaBuffs)
+                ? BannerCoverageObserver.FormatCompactMissingLine(cachedArenaBannerSummary, font, 0.58f, PanelWidth - PadX * 2f, out arenaBannerColor, true)
+                : null;
+            int arenaBannerLines = !string.IsNullOrEmpty(arenaBannerLine) ? 1 : 0;
             int torchLuckLines = (!collapsed && showTorchLuck) ? 1 : 0;
             int housingLines = (!collapsed && showHousing) ? 1 : 0;
             int clentLines = (!collapsed && showClentaminator && activeClentaminatorRange > 0) ? 1 : 0;
@@ -1418,7 +1445,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             int buildRulerLines = (!collapsed && showBuildRuler) ? 1 : 0;
             int wireDiagLines = (!collapsed && showWireDiag) ? 1 : 0;
             int herbBloomLines = (!collapsed && showHerbBloom) ? 1 : 0;
-            int extraLines = biomeLines + contourLines + poolLines + arenaBuffLines + torchLuckLines + housingLines + clentLines + pickupLines + treeLines + buildLines + storageLines + spawnSurfaceLines + buildRulerLines + wireDiagLines + herbBloomLines;
+            int extraLines = biomeLines + contourLines + poolLines + arenaBuffLines + arenaBannerLines + torchLuckLines + housingLines + clentLines + pickupLines + treeLines + buildLines + storageLines + spawnSurfaceLines + buildRulerLines + wireDiagLines + herbBloomLines;
             float panelH = collapsed ? 28f : (153f + (extraLines > 0 ? (6f + extraLines * 17f) : 0f));
             WindowPosition saved = host.CurrentSpawnZonePosition;
             float x = saved != null ? saved.X : (uiW - PanelWidth) * 0.5f;
@@ -1551,22 +1578,30 @@ namespace JueMingR.TerrariaHost.WeaponStats
             curY += btnH + 5f;
 
             // Row 2: Live anchor / offset status line
+            SpawnZoneTileBounds liveZoneBounds = ComputeLiveSpawnZoneBounds(player);
+            Rectangle liveSafeTiles = new Rectangle(liveZoneBounds.SafeLeft, liveZoneBounds.SafeTop, liveZoneBounds.SafeWidth, liveZoneBounds.SafeHeight);
+            Rectangle liveSpawnTiles = new Rectangle(liveZoneBounds.SpawnLeft, liveZoneBounds.SpawnTop, liveZoneBounds.SpawnWidth, liveZoneBounds.SpawnHeight);
             Rectangle nativeBiome = GetNativeBiomeTileRect(anchorX, anchorY);
             if (anchorPinned)
             {
                 int dx = playerTileX - anchorX;
                 int dy = playerTileY - anchorY;
-                string zoneTag = DescribePlayerRelativeZone(playerTileX, playerTileY, anchorX, anchorY, nativeBiome);
-                string info = "已锁中心(" + anchorX.ToString(CultureInfo.InvariantCulture) + "," + anchorY.ToString(CultureInfo.InvariantCulture) +
+                string zoneTag = DescribePlayerRelativeZone(playerTileX, playerTileY, liveSafeTiles, liveSpawnTiles, nativeBiome);
+                string info = "已锁左上格(" + liveZoneBounds.OriginX.ToString(CultureInfo.InvariantCulture) + "," + liveZoneBounds.OriginY.ToString(CultureInfo.InvariantCulture) +
                     ") · 偏移X" + FormatSigned(dx) + " Y" + FormatSigned(dy) + " · " + zoneTag + " (右键重设)";
-                DrawText(batch, font, info, x + PadX, curY, PinColor, 0.60f);
+                DrawText(batch, font, info, x + PadX, curY, PinColor, 0.59f);
             }
             else
             {
-                string info = "跟随(" + playerTileX.ToString(CultureInfo.InvariantCulture) + "," + playerTileY.ToString(CultureInfo.InvariantCulture) +
-                    ") · 安全124×70 · 刷怪168×94 · 环境" +
-                    nativeBiome.Width.ToString(CultureInfo.InvariantCulture) + "×" + nativeBiome.Height.ToString(CultureInfo.InvariantCulture);
-                DrawText(batch, font, info, x + PadX, curY, HintColor, 0.62f);
+                string extraTag = liveZoneBounds.Dimensions.IsScopeExpanded
+                    ? (" (" + liveZoneBounds.Dimensions.ExpansionTag + ")")
+                    : (liveZoneBounds.Dimensions.IsDualDungeonHalved ? " (双地牢)" : string.Empty);
+                string info = "左上格(" + liveZoneBounds.OriginX.ToString(CultureInfo.InvariantCulture) + "," + liveZoneBounds.OriginY.ToString(CultureInfo.InvariantCulture) +
+                    ") · 安全" + liveZoneBounds.SafeWidth.ToString(CultureInfo.InvariantCulture) + "×" + liveZoneBounds.SafeHeight.ToString(CultureInfo.InvariantCulture) +
+                    " · 刷怪" + liveZoneBounds.SpawnWidth.ToString(CultureInfo.InvariantCulture) + "×" + liveZoneBounds.SpawnHeight.ToString(CultureInfo.InvariantCulture) +
+                    " · 环境" + nativeBiome.Width.ToString(CultureInfo.InvariantCulture) + "×" + nativeBiome.Height.ToString(CultureInfo.InvariantCulture) +
+                    extraTag;
+                DrawText(batch, font, info, x + PadX, curY, HintColor, 0.59f);
             }
 
             if (extraLines > 0)
@@ -1577,6 +1612,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (arenaBuffLines > 0)
                 {
                     DrawText(batch, font, FormatArenaBuffSummaryLine(), x + PadX, curY, ArenaBuffBtnColor, 0.57f);
+                    curY += 17f;
+                }
+                if (arenaBannerLines > 0)
+                {
+                    DrawText(batch, font, arenaBannerLine, x + PadX, curY, arenaBannerColor, 0.58f);
                     curY += 17f;
                 }
                 if (torchLuckLines > 0)
@@ -2001,7 +2041,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (npc.type == NPCID.SkeletonMerchant) continue;
                 float dx = Math.Abs(npc.Center.X - cx) / TileSize;
                 float dy = Math.Abs(npc.Center.Y - cy) / TileSize;
-                if (dx <= TownRangeX && dy <= TownRangeY)
+                float townRangeX = SceneMetrics.TownNPCRectSize.X > 1f ? (SceneMetrics.TownNPCRectSize.X / 32f) : DefaultTownRangeX;
+                float townRangeY = SceneMetrics.TownNPCRectSize.Y > 1f ? (SceneMetrics.TownNPCRectSize.Y / 32f) : DefaultTownRangeY;
+                if (dx <= townRangeX && dy <= townRangeY)
                 {
                     count++;
                 }
@@ -2561,11 +2603,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     }
                     if (checkTown)
                     {
+                        float townRangeX = SceneMetrics.TownNPCRectSize.X > 1f ? (SceneMetrics.TownNPCRectSize.X / 32f) : DefaultTownRangeX;
+                        float townRangeY = SceneMetrics.TownNPCRectSize.Y > 1f ? (SceneMetrics.TownNPCRectSize.Y / 32f) : DefaultTownRangeY;
                         int nearTown = 0;
                         for (int n = 0; n < cachedTownNpcTiles.Count; n++)
                         {
                             Vector2 np = cachedTownNpcTiles[n];
-                            if (Math.Abs(np.X - (tx + 0.5f)) <= TownRangeX && Math.Abs(np.Y - (ty + 0.5f)) <= TownRangeY)
+                            if (Math.Abs(np.X - (tx + 0.5f)) <= townRangeX && Math.Abs(np.Y - (ty + 0.5f)) <= townRangeY)
                             {
                                 nearTown++;
                                 if (nearTown >= 3)
@@ -3631,6 +3675,22 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
         }
 
+        private void RefreshArenaBannerSummary(Player player, int anchorTileX, int anchorTileY)
+        {
+            uint now = Main.GameUpdateCount;
+            if (cachedArenaBannerSummary != null && now - lastArenaBannerScanTick < 15u)
+            {
+                return;
+            }
+            lastArenaBannerScanTick = now;
+            BannerCoverageObserver.SampleRollingRecentKills();
+            cachedArenaBannerSummary = BannerCoverageObserver.EvaluateRecentKillMissingBanners(
+                player,
+                null,
+                arenaOwnedBannerItems,
+                arenaRawMissingBanners);
+        }
+
         private string FormatArenaBuffSummaryLine()
         {
             string s = "场地Buff: " +
@@ -4026,16 +4086,31 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 }
             }
 
-            // 3. Live cursor preview when holding an arena buff furniture item
-            if (heldKind >= 0 && mouseTileX >= 5 && mouseTileX < Main.maxTilesX - 5 && mouseTileY >= 5 && mouseTileY < Main.maxTilesY - 5)
+            // 3. Live cursor preview when holding an arena buff furniture item or enemy banner
+            if (mouseTileX >= 5 && mouseTileX < Main.maxTilesX - 5 && mouseTileY >= 5 && mouseTileY < Main.maxTilesY - 5)
             {
-                Color col = GetArenaBuffColor(heldKind);
-                Rectangle previewCov = GetArenaBuffCoverageWorldRect(mouseTileX, mouseTileY);
-                DrawWorldDashedRect(batch, pixel, previewCov, col * 0.96f, Math.Max(2, lineThick), Math.Max(6, dashLen - 2), gapLen, gravity);
-                if (font != null)
+                string heldBannerName;
+                if (heldKind >= 0)
                 {
-                    string lbl = "预览:" + GetArenaBuffName(heldKind) + " 169×124";
-                    DrawWorldEdgeLabels(batch, font, previewCov, lbl, col, gravity, 4f, labelScale);
+                    Color col = GetArenaBuffColor(heldKind);
+                    Rectangle previewCov = GetArenaBuffCoverageWorldRect(mouseTileX, mouseTileY);
+                    DrawWorldDashedRect(batch, pixel, previewCov, col * 0.96f, Math.Max(2, lineThick), Math.Max(6, dashLen - 2), gapLen, gravity);
+                    if (font != null)
+                    {
+                        string lbl = "预览:" + GetArenaBuffName(heldKind) + " 169×124";
+                        DrawWorldEdgeLabels(batch, font, previewCov, lbl, col, gravity, 4f, labelScale);
+                    }
+                }
+                else if (BannerCoverageObserver.TryGetHeldEnemyBannerName(player, out heldBannerName))
+                {
+                    Color col = new Color(255, 214, 102);
+                    Rectangle previewCov = GetArenaBuffCoverageWorldRect(mouseTileX, mouseTileY);
+                    DrawWorldDashedRect(batch, pixel, previewCov, col * 0.96f, Math.Max(2, lineThick), Math.Max(6, dashLen - 2), gapLen, gravity);
+                    if (font != null)
+                    {
+                        string lbl = "预览:" + heldBannerName + " 169×124";
+                        DrawWorldEdgeLabels(batch, font, previewCov, lbl, col, gravity, 4f, labelScale);
+                    }
                 }
             }
         }
@@ -4684,7 +4759,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 int bh = (int)Math.Ceiling(sz.Y) + 4;
                 int bx = (int)(top.X - bw * 0.5f);
                 int by = (int)(top.Y - bh);
-                batch.Draw(pixel, new Rectangle(bx, by, bw, bh), new Color(16, 22, 38, 220));
+                batch.Draw(pixel, new Rectangle(bx, by, bw, bh), new Rectangle(0, 0, 1, 1), new Color(16, 22, 38, 220));
                 DrawText(batch, font, tag, bx + 5f, by + 2f, col, sc);
             }
         }
@@ -5398,16 +5473,19 @@ namespace JueMingR.TerrariaHost.WeaponStats
             };
         }
 
-        private void RefreshSpawnSurfaceLeaks(int anchorX, int anchorY)
+        private void RefreshSpawnSurfaceLeaks(int anchorX, int anchorY, Rectangle spawnTiles, Rectangle safeTiles)
         {
             uint nowTick = Main.GameUpdateCount;
             if (anchorX == lastSpawnLeakAnchorX && anchorY == lastSpawnLeakAnchorY &&
+                spawnTiles == lastSpawnLeakSpawnRect && safeTiles == lastSpawnLeakSafeRect &&
                 nowTick >= lastSpawnLeakTick && (nowTick - lastSpawnLeakTick) < 15u)
             {
                 return;
             }
             lastSpawnLeakAnchorX = anchorX;
             lastSpawnLeakAnchorY = anchorY;
+            lastSpawnLeakSpawnRect = spawnTiles;
+            lastSpawnLeakSafeRect = safeTiles;
             lastSpawnLeakTick = nowTick;
 
             cachedSpawnLeaks.Clear();
@@ -5418,20 +5496,23 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (Main.tile == null) return;
 
-            int minX = Math.Max(2, anchorX - SpawnRangeX);
-            int maxX = Math.Min(Main.maxTilesX - 3, anchorX + SpawnRangeX - 1);
-            int minY = Math.Max(3, anchorY - SpawnRangeY);
-            int maxY = Math.Min(Main.maxTilesY - 3, anchorY + SpawnRangeY - 1);
+            // Vanilla Spawner.FindSpawnTile + CheckNotSpawningOnScreen evaluate the SOLID FLOOR tile
+            // (floorY = ty + 1) against spawnTiles and effective safeTiles, while highlighting air tile ty.
+            int minX = Math.Max(2, spawnTiles.Left);
+            int maxX = Math.Min(Main.maxTilesX - 3, spawnTiles.Right - 1);
+            int minY = Math.Max(3, spawnTiles.Top - 1);
+            int maxY = Math.Min(Main.maxTilesY - 3, spawnTiles.Bottom - 2);
 
-            int safeMinX = anchorX - SafeRangeX;
-            int safeMaxX = anchorX + SafeRangeX - 1;
-            int safeMinY = anchorY - SafeRangeY;
-            int safeMaxY = anchorY + SafeRangeY - 1;
+            int safeMinX = safeTiles.Left;
+            int safeMaxX = safeTiles.Right - 1;
+            int safeMinY = safeTiles.Top;
+            int safeMaxY = safeTiles.Bottom - 1;
 
             for (int ty = minY; ty <= maxY; ty++)
             {
-                bool inSafeY = ty >= safeMinY && ty <= safeMaxY;
-                bool belowCenter = ty > anchorY + 2;
+                int floorY = ty + 1;
+                bool inSafeY = floorY >= safeMinY && floorY <= safeMaxY;
+                bool belowCenter = floorY > anchorY + 3;
 
                 bool openRun = false;
                 int runStartX = 0;
@@ -6604,17 +6685,88 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return "←";
         }
 
+        private SpawnZoneTileBounds ComputeLiveSpawnZoneBounds(Player player)
+        {
+            int sWidth = NPC.sWidth > 0 ? NPC.sWidth : 1920;
+            int sHeight = NPC.sHeight > 0 ? NPC.sHeight : 1200;
+            if (player == null)
+            {
+                return WeaponStatsCalculator.ComputeVanillaSpawnZoneBounds(0f, 0f, 10f, 21f, sWidth, sHeight, false, false, false, false, false);
+            }
+
+            Vector2 pos = anchorPinned ? pinnedPlayerPosition : player.position;
+            Vector2 center = anchorPinned ? pinnedPlayerCenter : player.Center;
+
+            int heldType = 0;
+            if (player.inventory != null && player.selectedItem >= 0 && player.selectedItem < player.inventory.Length)
+            {
+                Item held = player.inventory[player.selectedItem];
+                if (held != null && !held.IsAir) heldType = held.type;
+            }
+
+            bool holdingSniper = heldType == ItemID.SniperRifle;
+            bool holdingBinoculars = heldType == ItemID.Binoculars;
+            bool hasScope = player.scope;
+            bool isDualDungeonUnderground = Main.dualDungeonsSeed && !player.ZoneOverworldHeight && !player.ZoneSkyHeight;
+            bool skipOnScreenCheck = Main.dualDungeonsSeed && player.insideUnbreakableWalls;
+
+            return WeaponStatsCalculator.ComputeVanillaSpawnZoneBounds(
+                pos.X,
+                pos.Y,
+                center.X,
+                center.Y,
+                sWidth,
+                sHeight,
+                holdingSniper,
+                holdingBinoculars,
+                hasScope,
+                isDualDungeonUnderground,
+                skipOnScreenCheck);
+        }
+
+        private static string FormatSpawnZoneEdgeLabel(SpawnZoneTileBounds bounds)
+        {
+            int leftDist = bounds.OriginX - bounds.SpawnLeft;
+            int rightDist = (bounds.SpawnLeft + bounds.SpawnWidth - 1) - bounds.OriginX;
+            int upDist = bounds.OriginY - bounds.SpawnTop;
+            int downDist = (bounds.SpawnTop + bounds.SpawnHeight - 1) - bounds.OriginY;
+            string suffix = bounds.Dimensions.IsScopeExpanded ? (" · " + bounds.Dimensions.ExpansionTag) : string.Empty;
+            return "刷怪区 " + bounds.SpawnWidth.ToString(CultureInfo.InvariantCulture) + "×" +
+                bounds.SpawnHeight.ToString(CultureInfo.InvariantCulture) +
+                " (左" + leftDist.ToString(CultureInfo.InvariantCulture) +
+                " 右" + rightDist.ToString(CultureInfo.InvariantCulture) +
+                " 上" + upDist.ToString(CultureInfo.InvariantCulture) +
+                " 下" + downDist.ToString(CultureInfo.InvariantCulture) + suffix + ")";
+        }
+
+        private static string FormatSafeZoneEdgeLabel(SpawnZoneTileBounds bounds)
+        {
+            int leftDist = bounds.OriginX - bounds.SafeLeft;
+            int rightDist = (bounds.SafeLeft + bounds.SafeWidth - 1) - bounds.OriginX;
+            int upDist = bounds.OriginY - bounds.SafeTop;
+            int downDist = (bounds.SafeTop + bounds.SafeHeight - 1) - bounds.OriginY;
+            string extra = bounds.Dimensions.IsScopeExpanded ? (" · " + bounds.Dimensions.ExpansionTag) : string.Empty;
+            if (bounds.Dimensions.IsDualDungeonHalved)
+            {
+                extra = " · 双地牢" + extra;
+            }
+            return "安全区 " + bounds.SafeWidth.ToString(CultureInfo.InvariantCulture) + "×" +
+                bounds.SafeHeight.ToString(CultureInfo.InvariantCulture) +
+                " (左" + leftDist.ToString(CultureInfo.InvariantCulture) +
+                " 右" + rightDist.ToString(CultureInfo.InvariantCulture) +
+                " 上" + upDist.ToString(CultureInfo.InvariantCulture) +
+                " 下" + downDist.ToString(CultureInfo.InvariantCulture) + extra + ")";
+        }
+
         private static Rectangle GetNativeBiomeTileRect(int anchorX, int anchorY)
         {
             return Utils.CenteredRectangle(new Point(anchorX, anchorY), SceneMetrics.ZoneScanSize);
         }
 
-        private static string DescribePlayerRelativeZone(int playerTileX, int playerTileY, int anchorX, int anchorY, Rectangle biomeTiles)
+        private static string DescribePlayerRelativeZone(int playerTileX, int playerTileY, Rectangle safeTiles, Rectangle spawnTiles, Rectangle biomeTiles)
         {
-            int ax = Math.Abs(playerTileX - anchorX);
-            int ay = Math.Abs(playerTileY - anchorY);
-            if (ax < SafeRangeX && ay < SafeRangeY) return "位于安全区内";
-            if (ax < SpawnRangeX && ay < SpawnRangeY) return "位于刷怪带";
+            if (safeTiles.Contains(playerTileX, playerTileY)) return "位于安全区内";
+            if (spawnTiles.Contains(playerTileX, playerTileY)) return "位于刷怪带";
             if (biomeTiles.Contains(playerTileX, playerTileY)) return "位于环境判定内";
             return "位于判定范围外";
         }
@@ -6951,8 +7103,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly bool[] prevNpcHostile = new bool[Main.maxNPCs];
         private readonly int[] prevNpcLife = new int[Main.maxNPCs];
         private readonly string[] prevNpcName = new string[Main.maxNPCs];
+        private readonly int[] prevNpcBannerId = new int[Main.maxNPCs];
         private readonly Dictionary<string, int> killsByMob = new Dictionary<string, int>(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> mobBannerIds = new Dictionary<string, int>(StringComparer.Ordinal);
+        private readonly Dictionary<int, int> sessionKillsByBanner = new Dictionary<int, int>(32);
+        private int[] sessionBannerKillBaseline;
         private readonly List<KeyValuePair<string, int>> sortedMobKills = new List<KeyValuePair<string, int>>(32);
+        private readonly HashSet<int> ownedBannerItems = new HashSet<int>();
+        private readonly List<MissingBannerEntry> rawMissingBanners = new List<MissingBannerEntry>(16);
+        private MissingBannerSummary cachedBannerSummary;
+        private uint lastBannerScanTick;
         private bool showMobBreakdown = true;
         private readonly Queue<DateTime> recentKillTimes = new Queue<DateTime>(128);
         private readonly List<RareDropRecord> recentRareDrops = new List<RareDropRecord>(8);
@@ -7006,6 +7166,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Bounds = default(F5Rect);
             trackingInitialized = false;
             prevInventoryCoinsCopper = -1;
+            cachedBannerSummary = null;
+            lastBannerScanTick = 0;
         }
 
         private void ResetSession()
@@ -7017,7 +7179,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             recentKillTimes.Clear();
             recentRareDrops.Clear();
             killsByMob.Clear();
+            mobBannerIds.Clear();
+            sessionKillsByBanner.Clear();
+            BannerCoverageObserver.CaptureKillCountBaseline(ref sessionBannerKillBaseline);
             sortedMobKills.Clear();
+            cachedBannerSummary = null;
+            lastBannerScanTick = 0;
+            Array.Clear(prevNpcBannerId, 0, prevNpcBannerId.Length);
             pendingGroundRarePickups.Clear();
             pendingGroundRareTimeUtc.Clear();
             Array.Clear(seenItemWasRare, 0, seenItemWasRare.Length);
@@ -7132,6 +7300,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             StepDropRateCache();
 
             // 1. Track hostile NPC kills (active -> inactive with life <= 0)
+            bool killRecordedThisTick = false;
             if (Main.npc != null)
             {
                 int limit = Math.Min(Main.maxNPCs, Main.npc.Length);
@@ -7149,11 +7318,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
                         if (!act && (life <= 0 || prevNpcLife[i] <= 0))
                         {
                             sessionKills++;
+                            killRecordedThisTick = true;
                             recentKillTimes.Enqueue(nowUtc);
                             string killedName = string.IsNullOrEmpty(prevNpcName[i]) ? "未知敌怪" : prevNpcName[i];
                             int prevCnt;
                             killsByMob.TryGetValue(killedName, out prevCnt);
                             killsByMob[killedName] = prevCnt + 1;
+                            if (prevNpcBannerId[i] > 0 && !mobBannerIds.ContainsKey(killedName))
+                            {
+                                mobBannerIds[killedName] = prevNpcBannerId[i];
+                            }
                         }
                     }
 
@@ -7161,6 +7335,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     prevNpcHostile[i] = hostile;
                     prevNpcLife[i] = life;
                     prevNpcName[i] = hostile ? (string.IsNullOrEmpty(npc.GivenOrTypeName) ? "敌怪" : npc.GivenOrTypeName) : null;
+                    int liveBannerId;
+                    prevNpcBannerId[i] = (hostile && BannerCoverageObserver.TryResolveBannerId(npc, out liveBannerId)) ? liveBannerId : 0;
                 }
             }
 
@@ -7306,6 +7482,19 @@ namespace JueMingR.TerrariaHost.WeaponStats
             liveActiveItems = activeCount;
             liveGroundCoinsCopper = groundCoins;
             trackingInitialized = true;
+
+            BannerCoverageObserver.AccumulateKillDeltas(ref sessionBannerKillBaseline, sessionKillsByBanner);
+            BannerCoverageObserver.SampleRollingRecentKills();
+
+            if (cachedBannerSummary == null || killRecordedThisTick || nowTick - lastBannerScanTick >= 15u)
+            {
+                lastBannerScanTick = nowTick;
+                cachedBannerSummary = BannerCoverageObserver.EvaluateRecentKillMissingBanners(
+                    player,
+                    sessionKillsByBanner,
+                    ownedBannerItems,
+                    rawMissingBanners);
+            }
         }
 
         internal void DrawUi(SpriteBatch batch)
@@ -7362,8 +7551,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             int displayMobCount = Math.Min(sortedMobKills.Count, 10);
             int breakdownRows = displayMobCount > 0 ? ((displayMobCount + 1) / 2) : 0;
             bool hasOverflowMobs = sortedMobKills.Count > displayMobCount;
+            Color bannerLineColor = WarnAmber;
+            string missingBannerLine = !collapsed
+                ? BannerCoverageObserver.FormatCompactMissingLine(cachedBannerSummary, font, 0.58f, PanelWidth - PadX * 2f, out bannerLineColor, sessionKills > 0, showIdleWhenEmpty: true)
+                : null;
+            float bannerExtraH = !string.IsNullOrEmpty(missingBannerLine) ? 17f : 0f;
             float breakdownExtraH = breakdownRows > 0 ? (8f + breakdownRows * 16f + (hasOverflowMobs ? 15f : 0f)) : 0f;
-            float panelH = collapsed ? 26f : (132f + breakdownExtraH);
+            float panelH = collapsed ? 26f : (132f + bannerExtraH + breakdownExtraH);
             WindowPosition saved = host.CurrentFarmStatsPosition;
             float x = saved != null ? saved.X : (uiW - PanelWidth - 20f);
             float y = saved != null ? saved.Y : 240f;
@@ -7502,11 +7696,18 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Utils.DrawBorderStringFourWay(batch, font, rareLine, x + PadX, curY, rc, Color.Black, Vector2.Zero, 0.58f);
             curY += 16f;
 
+            // Row 5: Missing Banner Coverage Alert (only shown when uncovered mobs exist or farm has active coverage)
+            if (!string.IsNullOrEmpty(missingBannerLine))
+            {
+                Utils.DrawBorderStringFourWay(batch, font, missingBannerLine, x + PadX, curY, bannerLineColor, Color.Black, Vector2.Zero, 0.58f);
+                curY += 17f;
+            }
+
             // Optional per-enemy kill breakdown (2 columns, sorted by kill count descending)
             if (breakdownRows > 0)
             {
                 curY += 2f;
-                batch.Draw(pixel, new Rectangle((int)(x + PadX), (int)curY, (int)(PanelWidth - PadX * 2f), 1), DividerColor);
+                batch.Draw(pixel, new Rectangle((int)(x + PadX), (int)curY, (int)(PanelWidth - PadX * 2f), 1), new Rectangle(0, 0, 1, 1), DividerColor);
                 curY += 5f;
                 float colW = (PanelWidth - PadX * 2f) * 0.5f;
                 for (int i = 0; i < displayMobCount; i++)
@@ -7514,10 +7715,48 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     KeyValuePair<string, int> kv = sortedMobKills[i];
                     int row = i / 2;
                     int col = i % 2;
-                    string shortName = kv.Key.Length > 7 ? (kv.Key.Substring(0, 7) + "..") : kv.Key;
                     int pct = sessionKills > 0 ? (int)Math.Round(kv.Value * 100.0 / sessionKills) : 0;
-                    string itemTxt = shortName + " ×" + kv.Value.ToString(CultureInfo.InvariantCulture) + " (" + pct.ToString(CultureInfo.InvariantCulture) + "%)";
-                    Utils.DrawBorderStringFourWay(batch, font, itemTxt, x + PadX + col * colW, curY + row * 16f, new Color(214, 232, 248), Color.Black, Vector2.Zero, 0.56f);
+
+                    int mobBannerId;
+                    string bannerTag = string.Empty;
+                    Color rowCol = new Color(214, 232, 248);
+                    if (mobBannerIds.TryGetValue(kv.Key, out mobBannerId) && mobBannerId > 0)
+                    {
+                        int bannerKills;
+                        sessionKillsByBanner.TryGetValue(mobBannerId, out bannerKills);
+                        int effectiveKills = Math.Max(bannerKills, kv.Value);
+                        int needed = BannerCoverageObserver.GetKillsNeededForBanner(mobBannerId);
+                        if (WeaponStatsCalculator.ShouldAlertMissingBanner(effectiveKills, needed, BannerCoverageObserver.IsBannerCovered(player, mobBannerId)))
+                        {
+                            MissingBannerAvailability avail = BannerCoverageObserver.GetBannerAvailability(mobBannerId, ownedBannerItems);
+                            if (avail == MissingBannerAvailability.InBag)
+                            {
+                                bannerTag = "[包]";
+                                rowCol = new Color(255, 224, 112);
+                            }
+                            else if (avail == MissingBannerAvailability.Claimable)
+                            {
+                                bannerTag = "[领]";
+                                rowCol = new Color(255, 224, 112);
+                            }
+                            else
+                            {
+                                bannerTag = "[漏旗]";
+                                rowCol = WarnAmber;
+                            }
+                        }
+                    }
+
+                    string statsSuffix = " ×" + kv.Value.ToString(CultureInfo.InvariantCulture) + " (" + pct.ToString(CultureInfo.InvariantCulture) + "%)" + bannerTag;
+                    int maxNameLen = bannerTag.Length > 0 ? 5 : 7;
+                    string shortName = kv.Key.Length > maxNameLen ? (kv.Key.Substring(0, maxNameLen) + "..") : kv.Key;
+                    string itemTxt = shortName + statsSuffix;
+                    while (shortName.Length > 2 && font.MeasureString(itemTxt).X * 0.56f > colW - 6f)
+                    {
+                        shortName = shortName.Substring(0, shortName.Length - 1);
+                        itemTxt = shortName + ".." + statsSuffix;
+                    }
+                    Utils.DrawBorderStringFourWay(batch, font, itemTxt, x + PadX + col * colW, curY + row * 16f, rowCol, Color.Black, Vector2.Zero, 0.56f);
                 }
                 curY += breakdownRows * 16f;
                 if (hasOverflowMobs)
