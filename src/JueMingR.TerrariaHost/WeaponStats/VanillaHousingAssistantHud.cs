@@ -165,14 +165,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 NpcMovePreviewResult preview = observer.RefreshMovePreview(player, draggingNpcIdx, tx, ty, true);
                 if (preview != null && preview.Valid)
                 {
-                    DrawMovePreviewCard(Main.spriteBatch, pixel, font, preview, lineThick, gravity, labelScale);
+                    DrawMovePreviewCard(Main.spriteBatch, pixel, font, preview, mw, lineThick, gravity, labelScale);
                 }
             }
             else if (queryActive)
             {
                 observer.ClearMovePreview();
                 IReadOnlyList<NpcRoomCandidate> candidates = observer.RefreshRoomCandidates(player, tx, ty, 3);
-                DrawQueryRecommendationCard(Main.spriteBatch, pixel, font, tx, ty, candidates, observer.CachedCandidateBiome, observer.CachedCandidateIsEvil, lineThick, gravity, labelScale);
+                DrawQueryRecommendationCard(Main.spriteBatch, pixel, font, tx, ty, mw, candidates, observer.CachedCandidateBiome, observer.CachedCandidateIsEvil, lineThick, gravity, labelScale);
             }
         }
 
@@ -399,11 +399,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Texture2D pixel,
             DynamicSpriteFont font,
             NpcMovePreviewResult preview,
+            Vector2 mouseWorld,
             int lineThick,
             float gravity,
             float labelScale)
         {
-            Vector2 targetWorld = new Vector2((preview.TargetTileX + 0.5f) * TileSize, (preview.TargetTileY - 0.5f) * TileSize);
+            // Lock crosshair and preview ring center directly onto Main.MouseWorld so the "+" stays pixel-aligned with the cursor tip.
+            Vector2 targetWorld = mouseWorld;
             float r25 = NeighborRadiusTiles * TileSize;
             Color ringColor = preview.IsEvilBlocked
                 ? new Color(255, 92, 92)
@@ -414,8 +416,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             DrawWorldDashedCircle(batch, pixel, targetWorld, r25, ringColor * 0.88f, Math.Max(2, lineThick), 64, gravity);
 
             Vector2 anchorScreen = WorldToScreen(targetWorld.X, targetWorld.Y, gravity);
-            batch.Draw(pixel, new Rectangle((int)(anchorScreen.X - 7f), (int)(anchorScreen.Y - 1f), 14, 2), new Rectangle(0, 0, 1, 1), ringColor);
-            batch.Draw(pixel, new Rectangle((int)(anchorScreen.X - 1f), (int)(anchorScreen.Y - 7f), 2, 14), new Rectangle(0, 0, 1, 1), ringColor);
+            int cx = (int)Math.Round(anchorScreen.X);
+            int cy = (int)Math.Round(anchorScreen.Y);
+            batch.Draw(pixel, new Rectangle(cx - 7, cy - 1, 14, 2), new Rectangle(0, 0, 1, 1), ringColor);
+            batch.Draw(pixel, new Rectangle(cx - 1, cy - 7, 2, 14), new Rectangle(0, 0, 1, 1), ringColor);
 
             if (font == null) return;
 
@@ -454,6 +458,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             DynamicSpriteFont font,
             int tileX,
             int tileY,
+            Vector2 mouseWorld,
             IReadOnlyList<NpcRoomCandidate> candidates,
             string biomeLabel,
             bool isEvil,
@@ -461,7 +466,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float gravity,
             float labelScale)
         {
-            Vector2 targetWorld = new Vector2((tileX + 0.5f) * TileSize, (tileY - 0.5f) * TileSize);
+            Vector2 targetWorld = mouseWorld;
             int near25;
             int far120;
             TownNpcHousingObserver.CountNeighborsAtTile(tileX, tileY, out near25, out far120);

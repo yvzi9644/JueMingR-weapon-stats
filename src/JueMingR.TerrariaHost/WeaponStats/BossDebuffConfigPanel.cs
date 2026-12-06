@@ -31,7 +31,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             IncThreshold = 7,
             ToggleWhipTags = 8,
             ToggleMultiPartMode = 9,
-            ToggleRegularMobs = 10
+            ToggleRegularMobs = 10,
+            ToggleFollowBossHead = 11,
+            DecScale = 12,
+            IncScale = 13,
+            DecOpacity = 14,
+            IncOpacity = 15,
+            ToggleShowFrame = 16
         }
 
         private struct HitButton
@@ -220,7 +226,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 ? Main.player[Main.myPlayer]
                 : null;
 
-            const float panelHeight = 386f;
+            const float panelHeight = 422f;
             Matrix drawMatrix = Main.UIScaleMatrix;
             if (drawMatrix.M11 <= 0f || drawMatrix.M22 <= 0f) return;
             Vector2 screen = ScreenSize();
@@ -283,7 +289,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             curY += ButtonHeight + 8f;
 
-            // Row 2: Multi-part Boss evaluation mode
+            // Row 2: Multi-part Boss evaluation mode + Display position mode (Follow Boss Head / Free Position)
             bool allParts = prefs.BossDebuffMultiPartMode == (int)BossDebuffMultiPartMode.AllParts;
             DrawButton(
                 batch, pixel, skin, font,
@@ -293,10 +299,43 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 mx, my, ActionKind.ToggleMultiPartMode, 0,
                 allParts ? (Color?)Color.LightGreen : Color.LightSkyBlue);
 
+            DrawButton(
+                batch, pixel, skin, font,
+                new F5Rect(innerX + 232f, curY, 236f, ButtonHeight),
+                prefs.BossDebuffFollowBossHead ? "显示位置: 跟随Boss头顶" : "显示位置: 任意位置",
+                Color.White,
+                mx, my, ActionKind.ToggleFollowBossHead, 0,
+                prefs.BossDebuffFollowBossHead ? (Color?)Color.LightGreen : Color.LightSkyBlue);
+
+            curY += ButtonHeight + 8f;
+
+            // Row 3: Size scale, Opacity, and Backdrop Frame visibility
+            DrawText(batch, font, "大小:", innerX, curY + 4f, Color.White, 0.70f);
+            DrawButton(batch, pixel, skin, font, new F5Rect(innerX + 36f, curY, 24f, ButtonHeight), "-", Color.White, mx, my, ActionKind.DecScale, 0, null);
+            string scaleText = prefs.BossDebuffScalePercent.ToString(CultureInfo.InvariantCulture) + "%";
+            Vector2 scaleSz = font.MeasureString(scaleText) * 0.72f;
+            DrawText(batch, font, scaleText, innerX + 60f + (42f - scaleSz.X) * 0.5f, curY + 4f, Color.Gold, 0.72f);
+            DrawButton(batch, pixel, skin, font, new F5Rect(innerX + 102f, curY, 24f, ButtonHeight), "+", Color.White, mx, my, ActionKind.IncScale, 0, null);
+
+            DrawText(batch, font, "透明度:", innerX + 138f, curY + 4f, Color.White, 0.70f);
+            DrawButton(batch, pixel, skin, font, new F5Rect(innerX + 188f, curY, 24f, ButtonHeight), "-", Color.White, mx, my, ActionKind.DecOpacity, 0, null);
+            string opacityText = prefs.BossDebuffOpacityPercent.ToString(CultureInfo.InvariantCulture) + "%";
+            Vector2 opacitySz = font.MeasureString(opacityText) * 0.72f;
+            DrawText(batch, font, opacityText, innerX + 212f + (42f - opacitySz.X) * 0.5f, curY + 4f, Color.Gold, 0.72f);
+            DrawButton(batch, pixel, skin, font, new F5Rect(innerX + 254f, curY, 24f, ButtonHeight), "+", Color.White, mx, my, ActionKind.IncOpacity, 0, null);
+
+            DrawButton(
+                batch, pixel, skin, font,
+                new F5Rect(innerX + 292f, curY, 176f, ButtonHeight),
+                prefs.BossDebuffShowFrame ? "面板边框: 显示" : "面板边框: 隐藏",
+                Color.White,
+                mx, my, ActionKind.ToggleShowFrame, 0,
+                prefs.BossDebuffShowFrame ? (Color?)Color.LightGreen : Color.IndianRed);
+
             curY += ButtonHeight + 10f;
 
             // Section: Multi-select Target Debuffs
-            DrawText(batch, font, "补挂目标减益 (可多选，自动识别法术与装有对应弹药的射手武器)", innerX, curY, Color.Gold, 0.70f);
+            DrawText(batch, font, "补挂目标减益 (可多选，自动识别武器与装有对应弹药的射手武器)", innerX, curY, Color.Gold, 0.70f);
             curY += 20f;
             float buffX = innerX;
             float buffW = (innerW - 18f) / 4f;
@@ -320,7 +359,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             List<OffhandRefreshCandidate> candidates = BossDebuffTracker.CollectCandidates(player, prefs.OffhandDebuffSlot, prefs.OffhandDebuffMask);
 
             string slotSummary = prefs.OffhandDebuffSlot == WeaponStatsPreferences.AutoOffhandSlot
-                ? "备用副手槽位: 自动识别 (法术 / 灵液等弹药射手武器)"
+                ? "备用副手槽位: 自动识别 (武器 / 灵液等弹药射手武器)"
                 : "备用副手槽位: 固定 [" + DisplaySlot(prefs.OffhandDebuffSlot) + "] (仅单选未匹配武器时兜底)";
             DrawText(batch, font, slotSummary, innerX, curY, Color.Gold, 0.70f);
             curY += 20f;
@@ -384,7 +423,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else
             {
-                DrawText(batch, font, "未检测到匹配副手: 请放入黄金雨/贝特西/诅咒焰，或携带灵液/咒火/毒液弹药与枪弓", previewRect.X + 8f, previewRect.Y + 6f, new Color(255, 215, 145), 0.66f);
+                DrawText(batch, font, "未检测到匹配副手: 请放入黄金雨/双足翼龙怒气/诅咒焰，或携带灵液/咒火/毒液弹药与枪弓", previewRect.X + 8f, previewRect.Y + 6f, new Color(255, 215, 145), 0.65f);
             }
             curY += 36f;
 
@@ -408,7 +447,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             DrawText(batch, font, "快捷键: 在 F5「战斗 -> Boss减益补挂」最右侧小键盘图标绑定一键补挂热键", innerX, curY, new Color(215, 228, 248), 0.66f);
             curY += 18f;
-            DrawText(batch, font, "拖动窗口: Alt+左键 / 鼠标中键 拖动减益面板（打开本配置时可直接左键拖动）", innerX, curY, new Color(195, 210, 232), 0.66f);
+            DrawText(batch, font, "位置调整: 任意位置下 Alt+左键/中键拖动，Alt+右键归位血条右侧（开配置时左键可拖）", innerX, curY, new Color(195, 210, 232), 0.65f);
         }
 
         private void Execute(ActionKind kind, int arg)
@@ -446,6 +485,24 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     break;
                 case ActionKind.ToggleRegularMobs:
                     host.SetBossDebuffTrackRegularMobs(!prefs.BossDebuffTrackRegularMobs);
+                    break;
+                case ActionKind.ToggleFollowBossHead:
+                    host.SetBossDebuffFollowBossHead(!prefs.BossDebuffFollowBossHead);
+                    break;
+                case ActionKind.DecScale:
+                    host.SetBossDebuffScalePercent(prefs.BossDebuffScalePercent - 10);
+                    break;
+                case ActionKind.IncScale:
+                    host.SetBossDebuffScalePercent(prefs.BossDebuffScalePercent + 10);
+                    break;
+                case ActionKind.DecOpacity:
+                    host.SetBossDebuffOpacityPercent(prefs.BossDebuffOpacityPercent - 10);
+                    break;
+                case ActionKind.IncOpacity:
+                    host.SetBossDebuffOpacityPercent(prefs.BossDebuffOpacityPercent + 10);
+                    break;
+                case ActionKind.ToggleShowFrame:
+                    host.SetBossDebuffShowFrame(!prefs.BossDebuffShowFrame);
                     break;
             }
         }

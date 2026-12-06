@@ -380,11 +380,17 @@ namespace JueMingR.ArchitectureTests
 
             WeaponStatsPreferences legacyDecoded = codec.Decode(
                 System.Text.Encoding.UTF8.GetBytes("{\"format\":\"JueMingR.WeaponStats\",\"version\":1,\"enabled\":true,\"collapsed\":false,\"sourcesExpanded\":true,\"showSummonSection\":true,\"uiScalePercent\":110}"));
-            Require(failures, legacyDecoded.UiScaleXPercent == 110 && legacyDecoded.UiScaleYPercent == 110 && !legacyDecoded.WhipSwitchEnabled && legacyDecoded.WhipCycle == string.Empty && legacyDecoded.WhipReturnToFirst && legacyDecoded.BossTacticalHudEnabled, "Legacy migration mismatch.");
+            Require(failures, legacyDecoded.UiScaleXPercent == 110 && legacyDecoded.UiScaleYPercent == 110 && !legacyDecoded.WhipSwitchEnabled && legacyDecoded.WhipCycle == string.Empty && legacyDecoded.WhipReturnToFirst && legacyDecoded.BossTacticalHudEnabled && !legacyDecoded.BossDebuffFollowBossHead && legacyDecoded.BossDebuffScalePercent == 100 && legacyDecoded.BossDebuffOpacityPercent == 100 && legacyDecoded.BossDebuffShowFrame, "Legacy migration mismatch.");
 
             WeaponStatsPreferences disabledTactical = original.WithBossTacticalHudEnabled(false);
             WeaponStatsPreferences decodedTactical = codec.Decode(codec.Encode(disabledTactical));
             Require(failures, disabledTactical.Equals(decodedTactical) && !decodedTactical.BossTacticalHudEnabled, "BossTacticalHudEnabled codec round-trip mismatch.");
+
+            WeaponStatsPreferences followHead = original.WithBossDebuffFollowBossHead(true).WithBossDebuffScalePercent(70).WithBossDebuffOpacityPercent(60).WithBossDebuffShowFrame(false);
+            WeaponStatsPreferences decodedFollowHead = codec.Decode(codec.Encode(followHead));
+            Require(failures, followHead.Equals(decodedFollowHead) && decodedFollowHead.BossDebuffFollowBossHead && decodedFollowHead.BossDebuffScalePercent == 70 && decodedFollowHead.BossDebuffOpacityPercent == 60 && !decodedFollowHead.BossDebuffShowFrame, "BossDebuff display appearance codec round-trip mismatch.");
+            Require(failures, original.WithBossDebuffScalePercent(10).BossDebuffScalePercent == WeaponStatsPreferences.MinBossDebuffScalePercent && original.WithBossDebuffScalePercent(300).BossDebuffScalePercent == WeaponStatsPreferences.MaxBossDebuffScalePercent, "BossDebuffScalePercent clamp mismatch.");
+            Require(failures, original.WithBossDebuffOpacityPercent(5).BossDebuffOpacityPercent == WeaponStatsPreferences.MinBossDebuffOpacityPercent && original.WithBossDebuffOpacityPercent(200).BossDebuffOpacityPercent == WeaponStatsPreferences.MaxBossDebuffOpacityPercent, "BossDebuffOpacityPercent clamp mismatch.");
 
             bool threw = false;
             try
@@ -403,7 +409,7 @@ namespace JueMingR.ArchitectureTests
             BossDebuffDefinition ichor;
             Require(failures, BossDebuffCatalog.TryGetDebuff(BossDebuffCatalog.BuffIchor, out ichor) && ichor.ShortName == "灵液", "Expected Ichor debuff definition.");
             BossDebuffDefinition betsy;
-            Require(failures, BossDebuffCatalog.TryGetDebuff(BossDebuffCatalog.BuffBetsysCurse, out betsy) && betsy.ShortName == "贝特西", "Expected Betsy's Curse debuff definition.");
+            Require(failures, BossDebuffCatalog.TryGetDebuff(BossDebuffCatalog.BuffBetsysCurse, out betsy) && betsy.ShortName == "双足翼龙诅咒", "Expected Betsy's Curse debuff definition.");
             BossDebuffDefinition cursed;
             Require(failures, BossDebuffCatalog.TryGetDebuff(BossDebuffCatalog.BuffCursedInferno, out cursed) && cursed.ShortName == "咒火", "Expected Cursed Inferno debuff definition.");
 

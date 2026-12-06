@@ -505,6 +505,30 @@ namespace JueMingR.TerrariaHost.WeaponStats
             preferences.Set(Preferences.Value.WithBossDebuffTrackWhipTags(value));
         }
 
+        internal void SetBossDebuffFollowBossHead(bool value)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithBossDebuffFollowBossHead(value));
+        }
+
+        internal void SetBossDebuffScalePercent(int value)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithBossDebuffScalePercent(value));
+        }
+
+        internal void SetBossDebuffOpacityPercent(int value)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithBossDebuffOpacityPercent(value));
+        }
+
+        internal void SetBossDebuffShowFrame(bool value)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithBossDebuffShowFrame(value));
+        }
+
         public void OpenBossDebuffConfig()
         {
             if (!CanConfigure) return;

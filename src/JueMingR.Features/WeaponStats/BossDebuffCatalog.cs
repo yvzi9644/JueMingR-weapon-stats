@@ -84,7 +84,7 @@ namespace JueMingR.Features.WeaponStats
         private static Dictionary<int, BossDebuffDefinition> BuildDebuffs()
         {
             var map = new Dictionary<int, BossDebuffDefinition>();
-            Add(map, new BossDebuffDefinition(BuffBetsysCurse, "贝特西", "-40防", BossDebuffCategory.DefenseShred, 10f, 100, true));
+            Add(map, new BossDebuffDefinition(BuffBetsysCurse, "双足翼龙诅咒", "-40防", BossDebuffCategory.DefenseShred, 10f, 100, true));
             Add(map, new BossDebuffDefinition(BuffIchor, "灵液", "-15防", BossDebuffCategory.DefenseShred, 10f, 95, true));
             Add(map, new BossDebuffDefinition(BuffCursedInferno, "咒火", "24/s", BossDebuffCategory.DamageOverTime, 7f, 85, true));
             Add(map, new BossDebuffDefinition(BuffOiled, "涂油", "火易伤", BossDebuffCategory.DamageOverTime, 8f, 80, false));
@@ -124,7 +124,7 @@ namespace JueMingR.Features.WeaponStats
         private static Dictionary<int, OffhandWeaponRule> BuildOffhandWeapons()
         {
             var map = new Dictionary<int, OffhandWeaponRule>();
-            map[ItemBetsysWrath] = new OffhandWeaponRule(ItemBetsysWrath, "贝特西之怒", BuffBetsysCurse, 100);
+            map[ItemBetsysWrath] = new OffhandWeaponRule(ItemBetsysWrath, "双足翼龙怒气", BuffBetsysCurse, 100);
             map[ItemGoldenShower] = new OffhandWeaponRule(ItemGoldenShower, "黄金雨", BuffIchor, 90);
             map[ItemCursedFlames] = new OffhandWeaponRule(ItemCursedFlames, "诅咒焰", BuffCursedInferno, 80);
             return map;
@@ -237,7 +237,7 @@ namespace JueMingR.Features.WeaponStats
             {
                 case BuffAuto: return "自动匹配";
                 case BuffIchor: return "灵液";
-                case BuffBetsysCurse: return "贝特西";
+                case BuffBetsysCurse: return "双足翼龙诅咒";
                 case BuffCursedInferno: return "咒火";
                 case BuffVenom: return "毒液";
                 default:

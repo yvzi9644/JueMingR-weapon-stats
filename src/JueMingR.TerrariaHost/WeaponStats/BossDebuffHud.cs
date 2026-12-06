@@ -28,12 +28,27 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const float SlotGapY = 4f;
         private const float PadX = 7f;
         private const float PadY = 5f;
+
+        // Compact, low-distraction overhead dimensions & alpha when following Boss head
+        private const float HeadIconSize = 22f;
+        private const float HeadSlotWidth = 28f;
+        private const float HeadSlotHeight = 33f; // 22 icon + 1 gap + 10 seconds text
+        private const float HeadSlotGapX = 3f;
+        private const float HeadSlotGapY = 2f;
+        private const float HeadPadX = 4f;
+        private const float HeadPadY = 3f;
+        private const float HeadIconBaseAlpha = 0.84f;
+        private const float HeadTextScale = 0.50f;
+        private const float HeadTextAlpha = 0.90f;
+
         private const int MaxCols = 6;
         private const int MaxIcons = 12;
         private const float ScreenMargin = 6f;
 
         private static readonly Color PanelBg = new Color(18, 24, 52, 212);
         private static readonly Color PanelBorder = new Color(86, 108, 172, 208);
+        private static readonly Color HeadPanelBg = new Color(14, 18, 36, 118);
+        private static readonly Color HeadPanelBorder = new Color(86, 108, 172, 92);
         private static readonly Color TooltipBg = new Color(14, 20, 42, 236);
         private static readonly Color DefenseBarColor = new Color(255, 208, 76);
         private static readonly Color DotBarColor = new Color(110, 224, 138);
@@ -140,6 +155,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float my = mouse.Y / matrix.M22;
             lastMouseUiX = mx;
             lastMouseUiY = my;
+
+            // In Follow-Boss-Head mode with an active live target, the strip tracks the Boss automatically
+            // and should not capture drag clicks or mutate saved custom dock coordinates.
+            BossDebuffViewModel liveVm = host != null ? host.CurrentDebuffViewModel : null;
+            bool hasLiveNpc = liveVm != null && liveVm.HasTarget && liveVm.TargetNpcIndex >= 0 && (liveVm.Entries.Count > 0 || liveVm.IsBoss);
+            bool followBossHeadActive = host != null && host.Preferences.Value.BossDebuffFollowBossHead && hasLiveNpc;
+            if (followBossHeadActive)
+            {
+                dragging = false;
+                leftTail = false;
+                prevRightDown = mouse.RightButton == ButtonState.Pressed;
+                OwnsPointer = false;
+                ConsumeLeft = false;
+                return;
+            }
 
             KeyboardState rawKeys = Keyboard.GetState();
             bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt) ||
@@ -255,45 +285,108 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             EnsureProceduralFrames(batch.GraphicsDevice);
 
-            int displayCount = Math.Max(1, iconCount);
-            int cols = Math.Min(displayCount, MaxCols);
-            int rows = (displayCount + MaxCols - 1) / MaxCols;
-            float panelW = PadX * 2f + cols * SlotWidth + Math.Max(0, cols - 1) * SlotGapX;
-            float panelH = PadY * 2f + rows * SlotHeight + Math.Max(0, rows - 1) * SlotGapY;
+            WeaponStatsPreferences prefs = host.Preferences.Value;
+            float userScale = prefs.BossDebuffScalePercent / 100f;
+            float userOpacity = prefs.BossDebuffOpacityPercent / 100f;
+            bool showFrame = prefs.BossDebuffShowFrame;
 
             Vector2 screen = ScreenSize();
             float uiW = screen.X / matrix.M11;
             float uiH = screen.Y / matrix.M22;
-            WindowPosition saved = host.ActiveDebuffPosition;
-            Rectangle bossBar = BossTacticalHud.GetVanillaBossBarTrackRect();
-            float defaultX = bossBar.Right + 14f;
-            float defaultY = bossBar.Bottom + 6f - panelH;
-            float x = saved != null ? saved.X : defaultX;
-            float y = saved != null ? saved.Y : defaultY;
+            float headUiX = 0f;
+            float headUiY = 0f;
+            bool followBossHead = prefs.BossDebuffFollowBossHead &&
+                                  hasLiveTarget &&
+                                  TryGetBossHeadUiPosition(vm.TargetNpcIndex, matrix, out headUiX, out headUiY);
+
+            float iconSize = Math.Max(12f, (float)Math.Round((followBossHead ? HeadIconSize : IconSize) * userScale));
+            float slotW = Math.Max(iconSize + 4f, (float)Math.Round((followBossHead ? HeadSlotWidth : SlotWidth) * userScale));
+            float slotH = Math.Max(iconSize + 9f, (float)Math.Round((followBossHead ? HeadSlotHeight : SlotHeight) * userScale));
+            float gapX = Math.Max(2f, (float)Math.Round((followBossHead ? HeadSlotGapX : SlotGapX) * userScale));
+            float gapY = Math.Max(2f, (float)Math.Round((followBossHead ? HeadSlotGapY : SlotGapY) * userScale));
+            float padX = showFrame ? Math.Max(3f, (float)Math.Round((followBossHead ? HeadPadX : PadX) * userScale)) : 2f;
+            float padY = showFrame ? Math.Max(2f, (float)Math.Round((followBossHead ? HeadPadY : PadY) * userScale)) : 2f;
+            float subTextScale = Math.Max(0.36f, (followBossHead ? HeadTextScale : 0.58f) * userScale);
+
+            int displayCount = Math.Max(1, iconCount);
+            int cols = Math.Min(displayCount, MaxCols);
+            int rows = (displayCount + MaxCols - 1) / MaxCols;
+            float panelW = padX * 2f + cols * slotW + Math.Max(0, cols - 1) * gapX;
+            float panelH = padY * 2f + rows * slotH + Math.Max(0, rows - 1) * gapY;
+
+            float x;
+            float y;
+            if (followBossHead)
+            {
+                x = headUiX - panelW * 0.5f;
+                y = headUiY - panelH - 22f;
+            }
+            else
+            {
+                WindowPosition saved = host.ActiveDebuffPosition;
+                Rectangle bossBar = BossTacticalHud.GetVanillaBossBarTrackRect();
+                float defaultX = bossBar.Right + 14f;
+                float defaultY = bossBar.Bottom + 6f - panelH;
+                x = saved != null ? saved.X : defaultX;
+                y = saved != null ? saved.Y : defaultY;
+            }
             x = Clamp(x, ScreenMargin, Math.Max(ScreenMargin, uiW - panelW - ScreenMargin));
             y = Clamp(y, ScreenMargin, Math.Max(ScreenMargin, uiH - panelH - ScreenMargin));
 
             lastBounds = new F5Rect(x, y, panelW, panelH);
             visible = true;
 
-            // Sleek translucent dark-indigo backdrop matching the Boss-bar aggro/phase tags
-            DrawTranslucentFrame(batch, pixel, (int)x, (int)y, (int)panelW, (int)panelH, PanelBg, PanelBorder);
+            bool anyMissingWarning = false;
+            for (int i = 0; i < iconCount; i++)
+            {
+                if (vm.Entries[i].IsMissingWarning)
+                {
+                    anyMissingWarning = true;
+                    break;
+                }
+            }
 
-            // Optional floating trigger status pill above strip while offhand auto-swap is active
+            // Optional translucent dark-indigo backdrop & border (pulses crimson if any tracked debuff is missing)
+            if (showFrame)
+            {
+                Color frameBg = (followBossHead ? HeadPanelBg : PanelBg) * userOpacity;
+                Color baseBorder = followBossHead ? HeadPanelBorder : PanelBorder;
+                if (anyMissingWarning)
+                {
+                    float panelWave = 0.5f + 0.5f * (float)Math.Sin(Main.GlobalTimeWrappedHourly * 11.5);
+                    Color alertBorder = Color.Lerp(new Color(255, 52, 52), new Color(255, 214, 74), panelWave * 0.45f);
+                    baseBorder = Color.Lerp(baseBorder, alertBorder, 0.70f + 0.30f * panelWave);
+                }
+                DrawTranslucentFrame(
+                    batch,
+                    pixel,
+                    (int)x,
+                    (int)y,
+                    (int)panelW,
+                    (int)panelH,
+                    frameBg,
+                    baseBorder * userOpacity);
+            }
+
+            // Optional floating trigger status pill above strip (flips below if near top edge)
             if (!string.IsNullOrEmpty(vm.TriggerStatusText))
             {
-                Vector2 stSz = font.MeasureString(vm.TriggerStatusText) * 0.60f;
-                int pw = (int)Math.Ceiling(stSz.X) + 12;
-                int ph = 18;
-                int px = (int)x;
-                int py = (int)(y - ph - 3f);
-                DrawTranslucentFrame(batch, pixel, px, py, pw, ph, TooltipBg, Color.LightSkyBlue * 0.85f);
-                DrawText(batch, font, vm.TriggerStatusText, px + 6f, py + 2f, Color.LightSkyBlue, 0.60f);
+                float stScale = Math.Max(0.42f, (followBossHead ? 0.54f : 0.60f) * Math.Min(1.15f, userScale));
+                Vector2 stSz = font.MeasureString(vm.TriggerStatusText) * stScale;
+                int pw = (int)Math.Ceiling(stSz.X) + 10;
+                int ph = followBossHead ? 16 : 18;
+                int px = (int)Clamp(x, ScreenMargin, Math.Max(ScreenMargin, uiW - pw - ScreenMargin));
+                int py = y - ph - 3f >= ScreenMargin ? (int)(y - ph - 3f) : (int)(y + panelH + 3f);
+                if (showFrame)
+                {
+                    DrawTranslucentFrame(batch, pixel, px, py, pw, ph, TooltipBg * ((followBossHead ? 0.85f : 1f) * userOpacity), Color.LightSkyBlue * ((followBossHead ? 0.65f : 0.85f) * userOpacity));
+                }
+                DrawText(batch, font, vm.TriggerStatusText, px + 5f, py + 2f, Color.LightSkyBlue * ((followBossHead ? 0.90f : 1f) * userOpacity), stScale);
             }
 
             if (iconCount == 0)
             {
-                DrawText(batch, font, "无减益", x + PadX, y + PadY + 12f, ImmuneTextColor, 0.62f);
+                DrawText(batch, font, "无减益", x + padX, y + padY + (followBossHead ? 8f : 12f), ImmuneTextColor * ((followBossHead ? 0.85f : 1f) * userOpacity), Math.Max(0.42f, (followBossHead ? 0.54f : 0.62f) * userScale));
                 return;
             }
 
@@ -304,23 +397,23 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 int col = i % MaxCols;
                 int row = i / MaxCols;
-                float sx = x + PadX + col * (SlotWidth + SlotGapX);
-                float sy = y + PadY + row * (SlotHeight + SlotGapY);
+                float sx = x + padX + col * (slotW + gapX);
+                float sy = y + padY + row * (slotH + gapY);
                 BossDebuffEntry entry = vm.Entries[i];
 
-                DrawDebuffIconSlot(batch, pixel, font, entry, sx, sy);
+                DrawDebuffIconSlot(batch, pixel, font, entry, sx, sy, slotW, iconSize, subTextScale, followBossHead, userOpacity);
 
-                if (lastMouseUiX >= sx && lastMouseUiX <= sx + SlotWidth &&
-                    lastMouseUiY >= sy && lastMouseUiY <= sy + SlotHeight)
+                if (lastMouseUiX >= sx && lastMouseUiX <= sx + slotW &&
+                    lastMouseUiY >= sy && lastMouseUiY <= sy + slotH)
                 {
                     hoveredEntry = entry;
-                    hoveredSlotCenterX = sx + SlotWidth * 0.5f;
+                    hoveredSlotCenterX = sx + slotW * 0.5f;
                 }
             }
 
             if (hoveredEntry != null)
             {
-                DrawHoverTooltip(batch, pixel, font, vm, hoveredEntry, hoveredSlotCenterX, y - 4f, uiW, hasLiveTarget);
+                DrawHoverTooltip(batch, pixel, font, vm, hoveredEntry, hoveredSlotCenterX, y - 4f, y + panelH + 4f, uiW, uiH, hasLiveTarget);
             }
         }
 
@@ -330,43 +423,82 @@ namespace JueMingR.TerrariaHost.WeaponStats
             DynamicSpriteFont font,
             BossDebuffEntry entry,
             float slotX,
-            float slotY)
+            float slotY,
+            float slotWidth,
+            float iconSize,
+            float subTextScale,
+            bool compactOverhead,
+            float userOpacity)
         {
-            float iconX = slotX + (SlotWidth - IconSize) * 0.5f;
+            float iconX = slotX + (slotWidth - iconSize) * 0.5f;
             float iconY = slotY;
+            float baseAlpha = (compactOverhead ? HeadIconBaseAlpha : 1.0f) * userOpacity;
+            bool thinChrome = compactOverhead || iconSize < 26f;
 
-            // 1. Render icon (native Buff icon OR weapon sprite composited inside native-style pixel frame)
-            float iconAlpha = entry.IsImmune ? 0.40f : (entry.IsMissingWarning ? 0.64f : 1.0f);
-            DrawCompositeDebuffIcon(batch, entry, iconX, iconY, IconSize, iconAlpha);
+            // 1. Render icon:
+            //    - Active: full vivid color
+            //    - Missing: strongly dimmed cool-grey tint + dark scrim so "OFF" vs "ON" reads instantly even on red icons (Ichor)
+            //    - Immune: heavily muted cool-grey
+            float iconAlpha;
+            Color iconTint;
+            if (entry.IsImmune)
+            {
+                iconAlpha = 0.36f * baseAlpha;
+                iconTint = new Color(116, 122, 138);
+            }
+            else if (entry.IsMissingWarning)
+            {
+                iconAlpha = 0.54f * baseAlpha;
+                iconTint = new Color(86, 90, 106);
+            }
+            else
+            {
+                iconAlpha = baseAlpha;
+                iconTint = Color.White;
+            }
+            DrawCompositeDebuffIcon(batch, entry, iconX, iconY, iconSize, iconTint, iconAlpha);
 
-            // 2. Slim 2px bottom duration progress bar inside the icon (for active debuffs)
+            // 2. Slim bottom duration progress bar inside the icon (for active debuffs)
             if (!entry.IsMissingWarning && !entry.IsImmune && entry.RemainingTicks > 0)
             {
-                int barTrackW = (int)IconSize - 4;
+                int barTrackW = Math.Max(4, (int)iconSize - 4);
                 int barFillW = Math.Max(1, (int)Math.Round(barTrackW * entry.FillRatio));
                 int barX = (int)iconX + 2;
-                int barY = (int)(iconY + IconSize - 4f);
-                batch.Draw(pixel, new Rectangle(barX, barY, barTrackW, 2), new Rectangle(0, 0, 1, 1), Color.Black * 0.72f);
-                batch.Draw(pixel, new Rectangle(barX, barY, barFillW, 2), new Rectangle(0, 0, 1, 1), ResolveDurationBarColor(entry));
+                int barY = (int)(iconY + iconSize - (thinChrome ? 3f : 4f));
+                int barH = thinChrome ? 1 : 2;
+                batch.Draw(pixel, new Rectangle(barX, barY, barTrackW, barH), new Rectangle(0, 0, 1, 1), Color.Black * (0.72f * baseAlpha));
+                batch.Draw(pixel, new Rectangle(barX, barY, barFillW, barH), new Rectangle(0, 0, 1, 1), ResolveDurationBarColor(entry) * baseAlpha);
             }
 
-            // 3. Flashing red stepped-corner border on missing or low debuffs needing refresh
-            if (entry.IsMissingWarning || entry.IsLowWarning)
+            // 3. High-contrast alert visuals on missing or low debuffs
+            float alertWave = 0f;
+            if (entry.IsMissingWarning)
             {
-                float wave = 0.5f + 0.5f * (float)Math.Sin(Main.GlobalTimeWrappedHourly * (entry.IsMissingWarning ? 11.0 : 8.5));
-                if (entry.IsMissingWarning)
-                {
-                    batch.Draw(
-                        pixel,
-                        new Rectangle((int)iconX + 2, (int)iconY + 2, (int)IconSize - 4, (int)IconSize - 4),
-                        new Rectangle(0, 0, 1, 1),
-                        MissingColor * (0.14f + 0.16f * wave));
-                }
-                Color flashCol = (entry.IsMissingWarning ? MissingColor : LowColor) * (0.45f + 0.55f * wave);
-                DrawSteppedPixelBorder(batch, pixel, (int)iconX, (int)iconY, (int)IconSize, flashCol);
+                alertWave = 0.5f + 0.5f * (float)Math.Sin(Main.GlobalTimeWrappedHourly * 11.5);
+                int ix = (int)iconX;
+                int iy = (int)iconY;
+                int isz = (int)iconSize;
+
+                // Darken interior so the missing icon reads clearly as extinguished, with subtle pulsing red wash
+                batch.Draw(pixel, new Rectangle(ix + 1, iy + 1, Math.Max(2, isz - 2), Math.Max(2, isz - 2)), new Rectangle(0, 0, 1, 1), Color.Black * (0.44f * baseAlpha));
+                batch.Draw(pixel, new Rectangle(ix + 1, iy + 1, Math.Max(2, isz - 2), Math.Max(2, isz - 2)), new Rectangle(0, 0, 1, 1), new Color(220, 28, 36) * ((0.16f + 0.22f * alertWave) * baseAlpha));
+
+                // Bold 2px outer pulsing crimson <-> warning-gold frame (extends 1px outside icon for max visibility)
+                Color borderCol = Color.Lerp(new Color(255, 42, 42), new Color(255, 224, 78), alertWave * 0.72f) * Math.Min(1f, (0.85f + 0.15f * alertWave) * userOpacity);
+                DrawSteppedPixelBorder(batch, pixel, ix - 1, iy - 1, isz + 2, borderCol, 2);
+
+                // Crisp pixel-art pulsing "!" emblem centered over the dimmed icon
+                Color badgeCol = Color.Lerp(new Color(255, 232, 84), new Color(255, 76, 68), 1f - alertWave) * Math.Min(1f, userOpacity + 0.12f);
+                DrawExclamationBadge(batch, pixel, ix, iy, isz, badgeCol, Math.Min(1f, userOpacity + 0.12f));
+            }
+            else if (entry.IsLowWarning)
+            {
+                alertWave = 0.5f + 0.5f * (float)Math.Sin(Main.GlobalTimeWrappedHourly * 9.0);
+                Color borderCol = Color.Lerp(new Color(255, 162, 44), new Color(255, 240, 128), alertWave) * ((0.72f + 0.28f * alertWave) * Math.Min(1f, userOpacity + 0.08f));
+                DrawSteppedPixelBorder(batch, pixel, (int)iconX - 1, (int)iconY - 1, (int)iconSize + 2, borderCol, 2);
             }
 
-            // 4. Compact seconds / status centered directly beneath the 32x32 icon
+            // 4. Compact seconds / status centered directly beneath the icon
             string subText;
             Color subColor;
             if (entry.IsImmune)
@@ -377,7 +509,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             else if (entry.IsMissingWarning)
             {
                 subText = "缺失";
-                subColor = MissingColor;
+                subColor = Color.Lerp(new Color(255, 72, 72), new Color(255, 234, 102), alertWave * 0.75f);
             }
             else
             {
@@ -386,14 +518,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     ? ((int)Math.Round(sec)).ToString(CultureInfo.InvariantCulture) + "s"
                     : sec.ToString("0.0", CultureInfo.InvariantCulture) + "s";
                 subText = entry.IsEstimated ? ("~" + rawSec) : rawSec;
-                subColor = entry.IsLowWarning ? LowColor : Color.White;
+                subColor = entry.IsLowWarning ? Color.Lerp(LowColor, new Color(255, 242, 136), alertWave * 0.65f) : Color.White;
             }
 
-            const float subScale = 0.58f;
-            Vector2 sz = font.MeasureString(subText) * subScale;
-            float tx = slotX + (SlotWidth - sz.X) * 0.5f;
-            float ty = iconY + IconSize + 1f;
-            DrawText(batch, font, subText, tx, ty, subColor, subScale);
+            float textAlpha = (entry.IsMissingWarning ? 1.0f : (compactOverhead ? HeadTextAlpha : 1.0f)) * userOpacity;
+            Vector2 sz = font.MeasureString(subText) * subTextScale;
+            float tx = slotX + (slotWidth - sz.X) * 0.5f;
+            float ty = iconY + iconSize + 1f;
+            DrawText(batch, font, subText, tx, ty, subColor * textAlpha, subTextScale);
         }
 
         private void DrawCompositeDebuffIcon(
@@ -402,6 +534,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float x,
             float y,
             float size,
+            Color tint,
             float alpha)
         {
             int buffId = entry.BuffId;
@@ -410,7 +543,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             // Case A: Custom procedural pixel-art oil drop for Oiled (204)
             if (buffId == BossDebuffCatalog.BuffOiled && oiledIconTex != null && !oiledIconTex.IsDisposed)
             {
-                batch.Draw(oiledIconTex, new Rectangle((int)x, (int)y, (int)size, (int)size), Color.White * alpha);
+                batch.Draw(oiledIconTex, new Rectangle((int)x, (int)y, (int)size, (int)size), tint * alpha);
                 return;
             }
 
@@ -431,13 +564,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 Texture2D frameTex = isWhip ? blueBuffFrameTex : redDebuffFrameTex;
                 if (frameTex != null && !frameTex.IsDisposed)
                 {
-                    batch.Draw(frameTex, new Rectangle((int)x, (int)y, (int)size, (int)size), Color.White * alpha);
+                    batch.Draw(frameTex, new Rectangle((int)x, (int)y, (int)size, (int)size), tint * alpha);
                 }
 
                 Texture2D itemTex = ResolveItemTexture(spriteItemId);
                 if (itemTex != null && !itemTex.IsDisposed && itemTex.Width > 0 && itemTex.Height > 0)
                 {
-                    float inner = size - 8f; // 24x24 safe interior inside the 32x32 pixel frame
+                    float margin = size >= 28f ? 8f : (size >= 18f ? 6f : 4f);
+                    float inner = Math.Max(8f, size - margin); // safe interior inside pixel frame
                     float scale = Math.Min(inner / itemTex.Width, inner / itemTex.Height);
                     if (scale > 1.0f) scale = 1.0f; // avoid upscaling small sprites into blur
                     float dw = itemTex.Width * scale;
@@ -448,7 +582,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
                     // Crisp 1px dark silhouette shadow for high contrast against bright Buff frame
                     batch.Draw(itemTex, pos + new Vector2(1f, 1f), null, Color.Black * (0.62f * alpha), 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-                    batch.Draw(itemTex, pos, null, Color.White * alpha, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+                    batch.Draw(itemTex, pos, null, tint * alpha, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
                     return;
                 }
             }
@@ -464,7 +598,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 }
                 if (tex != null && !tex.IsDisposed && tex.Width > 0 && tex.Height > 0)
                 {
-                    batch.Draw(tex, new Rectangle((int)x, (int)y, (int)size, (int)size), Color.White * alpha);
+                    batch.Draw(tex, new Rectangle((int)x, (int)y, (int)size, (int)size), tint * alpha);
                 }
             }
         }
@@ -646,8 +780,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             BossDebuffViewModel vm,
             BossDebuffEntry entry,
             float anchorCenterX,
-            float anchorBottomY,
+            float anchorTopY,
+            float anchorBelowY,
             float uiW,
+            float uiH,
             bool hasLiveTarget)
         {
             string name = string.IsNullOrEmpty(entry.EffectTag)
@@ -675,7 +811,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             int boxW = (int)Math.Ceiling(Math.Max(sz1.X, sz2.X)) + 16;
             int boxH = 38;
             float bx = Clamp(anchorCenterX - boxW * 0.5f, ScreenMargin, Math.Max(ScreenMargin, uiW - boxW - ScreenMargin));
-            float by = Math.Max(ScreenMargin, anchorBottomY - boxH);
+            float by = anchorTopY - boxH >= ScreenMargin
+                ? anchorTopY - boxH
+                : Clamp(anchorBelowY, ScreenMargin, Math.Max(ScreenMargin, uiH - boxH - ScreenMargin));
 
             Color accent = entry.IsMissingWarning ? MissingColor : (entry.IsLowWarning ? LowColor : PanelBorder);
             DrawTranslucentFrame(batch, pixel, (int)bx, (int)by, boxW, boxH, TooltipBg, accent);
@@ -683,13 +821,60 @@ namespace JueMingR.TerrariaHost.WeaponStats
             DrawText(batch, font, line2, bx + 8f, by + 20f, MutedColor, s2Scale);
         }
 
-        private static void DrawSteppedPixelBorder(SpriteBatch batch, Texture2D pixel, int x, int y, int size, Color color)
+        // Projects the tracked Boss's top-center hitbox position from world space through GameViewMatrix zoom
+        // and reverse-gravity into InterfaceScaleType.UI coordinates.
+        private static bool TryGetBossHeadUiPosition(int npcIndex, Matrix uiMatrix, out float uiX, out float uiY)
         {
-            // Matches Terraria's 2px transparent-corner Buff icon outline cleanly
-            batch.Draw(pixel, new Rectangle(x + 2, y, size - 4, 2), new Rectangle(0, 0, 1, 1), color);
-            batch.Draw(pixel, new Rectangle(x + 2, y + size - 2, size - 4, 2), new Rectangle(0, 0, 1, 1), color);
-            batch.Draw(pixel, new Rectangle(x, y + 2, 2, size - 4), new Rectangle(0, 0, 1, 1), color);
-            batch.Draw(pixel, new Rectangle(x + size - 2, y + 2, 2, size - 4), new Rectangle(0, 0, 1, 1), color);
+            uiX = 0f;
+            uiY = 0f;
+            if (npcIndex < 0 || Main.npc == null || npcIndex >= Main.npc.Length) return false;
+            NPC npc = Main.npc[npcIndex];
+            if (npc == null || !npc.active || npc.life <= 0) return false;
+            if (uiMatrix.M11 <= 0f || uiMatrix.M22 <= 0f) return false;
+
+            Player localPlayer = Main.myPlayer >= 0 && Main.player != null && Main.myPlayer < Main.player.Length
+                ? Main.player[Main.myPlayer]
+                : null;
+            bool flipped = localPlayer != null && localPlayer.gravDir == -1f;
+            float worldX = npc.Center.X;
+            float worldY = flipped ? (npc.position.Y + npc.height + 12f) : (npc.position.Y - 12f);
+
+            float rawX = worldX - Main.screenPosition.X;
+            float rawY = flipped
+                ? (Main.screenHeight - (worldY - Main.screenPosition.Y))
+                : (worldY - Main.screenPosition.Y);
+            Matrix zoom = Main.GameViewMatrix != null ? Main.GameViewMatrix.ZoomMatrix : Matrix.Identity;
+            Vector2 zoomed = Vector2.Transform(new Vector2(rawX, rawY), zoom);
+            uiX = zoomed.X / uiMatrix.M11;
+            uiY = zoomed.Y / uiMatrix.M22;
+            return !float.IsNaN(uiX) && !float.IsInfinity(uiX) && !float.IsNaN(uiY) && !float.IsInfinity(uiY);
+        }
+
+        private static void DrawExclamationBadge(SpriteBatch batch, Texture2D pixel, int iconX, int iconY, int iconSize, Color fill, float alpha)
+        {
+            int barW = iconSize >= 28 ? 4 : (iconSize >= 18 ? 3 : 2);
+            int barH = Math.Max(4, (int)Math.Round(iconSize * 0.34f));
+            int dotH = barW;
+            int gap = iconSize >= 28 ? 3 : 2;
+            int totalH = barH + gap + dotH;
+            int bx = iconX + (iconSize - barW) / 2;
+            int by = iconY + (iconSize - totalH) / 2;
+
+            Color outline = Color.Black * (0.92f * alpha);
+            batch.Draw(pixel, new Rectangle(bx - 1, by - 1, barW + 2, barH + 2), new Rectangle(0, 0, 1, 1), outline);
+            batch.Draw(pixel, new Rectangle(bx - 1, by + barH + gap - 1, barW + 2, dotH + 2), new Rectangle(0, 0, 1, 1), outline);
+
+            batch.Draw(pixel, new Rectangle(bx, by, barW, barH), new Rectangle(0, 0, 1, 1), fill);
+            batch.Draw(pixel, new Rectangle(bx, by + barH + gap, barW, dotH), new Rectangle(0, 0, 1, 1), fill);
+        }
+
+        private static void DrawSteppedPixelBorder(SpriteBatch batch, Texture2D pixel, int x, int y, int size, Color color, int thickness)
+        {
+            int inset = thickness >= 2 ? 2 : 1;
+            batch.Draw(pixel, new Rectangle(x + inset, y, size - inset * 2, thickness), new Rectangle(0, 0, 1, 1), color);
+            batch.Draw(pixel, new Rectangle(x + inset, y + size - thickness, size - inset * 2, thickness), new Rectangle(0, 0, 1, 1), color);
+            batch.Draw(pixel, new Rectangle(x, y + inset, thickness, size - inset * 2), new Rectangle(0, 0, 1, 1), color);
+            batch.Draw(pixel, new Rectangle(x + size - thickness, y + inset, thickness, size - inset * 2), new Rectangle(0, 0, 1, 1), color);
         }
 
         private static void DrawTranslucentFrame(SpriteBatch batch, Texture2D pixel, int x, int y, int w, int h, Color bg, Color border)
@@ -734,7 +919,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             preview.Entries.Add(new BossDebuffEntry
             {
                 BuffId = BossDebuffCatalog.BuffBetsysCurse,
-                ShortName = "贝特西",
+                ShortName = "双足翼龙诅咒",
                 EffectTag = "-40防",
                 Category = BossDebuffCategory.DefenseShred,
                 RemainingTicks = 0,
@@ -763,7 +948,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static void DrawText(SpriteBatch batch, DynamicSpriteFont font, string text, float x, float y, Color color, float scale)
         {
             if (string.IsNullOrEmpty(text)) return;
-            Utils.DrawBorderStringFourWay(batch, font, text, x, y, color, Color.Black, Vector2.Zero, scale);
+            Color outline = Color.Black * (color.A / 255f);
+            Utils.DrawBorderStringFourWay(batch, font, text, x, y, color, outline, Vector2.Zero, scale);
         }
 
         private static float Clamp(float value, float min, float max)

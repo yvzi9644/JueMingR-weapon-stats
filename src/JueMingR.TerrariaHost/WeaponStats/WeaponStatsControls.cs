@@ -24,7 +24,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             "自定义快捷栏多把鞭子的轮切顺序与每把鞭子的攻击次数；按住左键自动按循环切鞭，松开左键自动归位。");
         private static readonly F5RowDescription BossDebuffDescription = new F5RowDescription(
             BossDebuffApplyActionId,
-            "监控 Boss 灵液/贝特西/咒火及鞭子标记倒计时；右侧绑定快捷键可一键瞬切副手武器补挂一发并自动切回主武器（支持配置自动补挂）。");
+            "监控 Boss 灵液/双足翼龙诅咒/咒火及鞭子标记倒计时；右侧绑定快捷键可一键瞬切副手武器补挂一发并自动切回主武器（支持配置自动补挂）。");
         private static readonly F5RowDescription HoverDpsDescription = new F5RowDescription(
             "combat.hover-dps-preview",
             "鼠标悬停在背包/箱子/商店/装备栏/重铸槽中的饰品、护甲或武器上时，实时预览相对当前手持武器的理论 DPS 差值、攻速帧数变化及险恶/幸运/暴力词缀重铸收益。");
