@@ -66,8 +66,34 @@ namespace JueMingR.TerrariaHost.F5
             anchor = new Vector2((pixels.Left - native.M41) / native.M11, (pixels.Bottom - native.M42) / native.M22 + 32);
             return true;
         }
+        // Tracks the most recently drawn full-width feature row panel within a frame so
+        // static F5 pages AND dynamic pages (Items / Recovery / Fishing / Misc / Blueprint)
+        // automatically receive the same 3px Emerald/Slate left status lamp bar.
+        private static SpriteBatch lastRowBatch;
+        private static F5Rect lastRowRect;
+        private static bool lastRowLampDrawn;
+
+        internal static void TrackRowPanel(SpriteBatch batch, F5Rect rect)
+        {
+            if (rect.Width >= 360f && rect.Height >= 24f)
+            {
+                lastRowBatch = batch;
+                lastRowRect = rect;
+                lastRowLampDrawn = false;
+            }
+            else
+            {
+                lastRowBatch = null;
+                lastRowRect = default(F5Rect);
+                lastRowLampDrawn = false;
+            }
+        }
+
         internal static void Panel(SpriteBatch batch, Texture2D pixel, Texture2D skin, F5Rect rect)
-        { UiSurface.Panel(batch, pixel, rect, skin, new Color(232, 232, 232)); }
+        {
+            UiSurface.Panel(batch, pixel, rect, skin, new Color(232, 232, 232));
+            TrackRowPanel(batch, rect);
+        }
         internal static void Text(SpriteBatch batch, DynamicSpriteFont font, F5Element element, Color color, bool scaledOutline = false, float x = 0, float y = 0)
         {
             var origin = new Vector2(x + element.Rect.X - element.TextSize.OffsetX, y + element.Rect.Y - element.TextSize.OffsetY);
@@ -90,18 +116,93 @@ namespace JueMingR.TerrariaHost.F5
         internal static void Button(SpriteBatch batch, Texture2D pixel, Texture2D skin, DynamicSpriteFont font,
             F5Element element, bool hovered, bool enabled, Color? selected, float x = 0, float y = 0, bool subduedWhenDisabled = false, bool pressed = false, Matrix? transform = null, bool scaledOutline = false)
         {
-            UiSurface.Panel(batch, pixel, F5Layout.ButtonSurface(element).Offset(x, y), skin,
-                enabled && pressed ? new Color(185, 185, 185) : enabled && hovered ? Color.White : subduedWhenDisabled && !enabled ? new Color(165, 165, 165) : new Color(220, 220, 220), fractionalSurface: true);
+            F5Rect surface = F5Layout.ButtonSurface(element).Offset(x, y);
+            bool isSelectedOn = selected.HasValue && selected.Value == Color.LightGreen;
+            bool isSelectedOff = selected.HasValue && selected.Value == Color.IndianRed;
+            bool isSelectedOther = selected.HasValue && !isSelectedOn && !isSelectedOff;
+
+            Color bg;
+            Color border;
+            Color ink;
+
+            if (subduedWhenDisabled && !enabled)
+            {
+                bg = UiTheme.BtnDisabledBg;
+                border = UiTheme.BtnDisabledBorder;
+                ink = UiTheme.TextMuted * 0.72f;
+            }
+            else if (enabled && pressed)
+            {
+                bg = UiTheme.BtnPressedBg;
+                border = UiTheme.TopAccent;
+                ink = UiTheme.TitleText;
+            }
+            else if (isSelectedOn)
+            {
+                bg = hovered && enabled ? UiTheme.BtnOnHoverBg : UiTheme.BtnOnBg;
+                border = UiTheme.BtnOnBorder;
+                ink = UiTheme.BtnOnText;
+            }
+            else if (isSelectedOff)
+            {
+                bg = hovered && enabled ? UiTheme.BtnOffHoverBg : UiTheme.BtnOffBg;
+                border = UiTheme.BtnOffBorder;
+                ink = UiTheme.BtnOffText;
+            }
+            else if (isSelectedOther)
+            {
+                bg = hovered && enabled ? UiTheme.BtnOtherHoverBg : UiTheme.NavActiveBg;
+                border = selected.Value;
+                ink = UiTheme.TitleText;
+            }
+            else if (enabled && hovered)
+            {
+                bg = UiTheme.BtnHoverBg;
+                border = UiTheme.BtnHoverBorder;
+                ink = UiTheme.TitleText;
+            }
+            else
+            {
+                bg = UiTheme.BtnIdleBg;
+                border = UiTheme.BtnIdleBorder;
+                ink = UiTheme.TextNormal;
+            }
+
+            UiTheme.DrawGlassPanel(batch, pixel, surface, bg, border, topAccent: false, chamfered: true);
+
             Matrix matrix = transform ?? Main.UIScaleMatrix;
             var label = F5Layout.ButtonLabel(element, matrix.M22).Offset(x, y);
             var origin = new Vector2(label.X - element.TextSize.OffsetX, label.Y - element.TextSize.OffsetY);
-            Color ink = subduedWhenDisabled && !enabled ? Color.Gray : Color.White;
             if (scaledOutline) DrawScaledOutline(batch, font, element.Text, origin, ink, element.TextScale);
             else Utils.DrawBorderStringFourWay(batch, font, element.Text, origin.X, origin.Y, ink, Color.Black, Vector2.Zero, element.TextScale);
+
             if (!selected.HasValue) return;
             F5Rect line = F5Layout.ButtonUnderline(element, matrix, x, y);
-            batch.Draw(pixel, new Vector2(line.X, line.Y), new Rectangle(0, 0, 1, 1), selected.Value,
+            batch.Draw(pixel, new Vector2(line.X, line.Y), new Rectangle(0, 0, 1, 1),
+                isSelectedOn ? UiTheme.BtnOnBorder : (isSelectedOff ? UiTheme.BtnOffBorder : selected.Value),
                 0, Vector2.Zero, new Vector2(line.Width, line.Height), SpriteEffects.None, 0);
+
+            // Auto-paint the 3px left status lamp on the enclosing feature row card
+            // (works uniformly across all 12 F5 pages, static and dynamic alike).
+            if ((isSelectedOn || isSelectedOff) &&
+                !lastRowLampDrawn &&
+                ReferenceEquals(lastRowBatch, batch) &&
+                lastRowRect.Width >= 360f &&
+                surface.X >= lastRowRect.X &&
+                surface.Right <= lastRowRect.Right + 2f &&
+                surface.Y >= lastRowRect.Y - 2f &&
+                surface.Bottom <= lastRowRect.Bottom + 2f)
+            {
+                UiTheme.Fill(
+                    batch,
+                    pixel,
+                    lastRowRect.X + 1f,
+                    lastRowRect.Y + 4f,
+                    3f,
+                    Math.Max(8f, lastRowRect.Height - 8f),
+                    isSelectedOn ? UiTheme.StatusOnBar : UiTheme.StatusOffBar);
+                lastRowLampDrawn = true;
+            }
         }
     }
 }

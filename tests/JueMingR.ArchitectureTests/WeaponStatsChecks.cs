@@ -17,6 +17,8 @@ namespace JueMingR.ArchitectureTests
             CheckSpawnZoneDimensions1462(failures);
             CheckTownNpcPlannerAndMovePreview(failures);
             CheckBossTacticalCatalogAndPhases(failures);
+            CheckHoikSlopeClassifier(failures);
+            CheckCraftTreePlanner(failures);
             CheckPreferenceCodecRoundTrip(failures);
             CheckBossDebuffCatalogAndRefresh(failures);
         }
@@ -380,15 +382,15 @@ namespace JueMingR.ArchitectureTests
 
             WeaponStatsPreferences legacyDecoded = codec.Decode(
                 System.Text.Encoding.UTF8.GetBytes("{\"format\":\"JueMingR.WeaponStats\",\"version\":1,\"enabled\":true,\"collapsed\":false,\"sourcesExpanded\":true,\"showSummonSection\":true,\"uiScalePercent\":110}"));
-            Require(failures, legacyDecoded.UiScaleXPercent == 110 && legacyDecoded.UiScaleYPercent == 110 && !legacyDecoded.WhipSwitchEnabled && legacyDecoded.WhipCycle == string.Empty && legacyDecoded.WhipReturnToFirst && legacyDecoded.BossTacticalHudEnabled && !legacyDecoded.BossDebuffFollowBossHead && legacyDecoded.BossDebuffScalePercent == 100 && legacyDecoded.BossDebuffOpacityPercent == 100 && legacyDecoded.BossDebuffShowFrame, "Legacy migration mismatch.");
+            Require(failures, legacyDecoded.UiScaleXPercent == 110 && legacyDecoded.UiScaleYPercent == 110 && !legacyDecoded.WhipSwitchEnabled && legacyDecoded.WhipCycle == string.Empty && legacyDecoded.WhipReturnToFirst && legacyDecoded.BossTacticalHudEnabled && !legacyDecoded.BossDebuffFollowBossHead && legacyDecoded.BossDebuffScalePercent == 100 && legacyDecoded.BossDebuffOpacityPercent == 100 && legacyDecoded.BossDebuffShowFrame && legacyDecoded.HoikOverlayEnabled && !legacyDecoded.CraftTreeEnabled && legacyDecoded.CraftTreeTargetItemId == CraftTreePlanner.DefaultPresetItemId, "Legacy migration mismatch.");
 
             WeaponStatsPreferences disabledTactical = original.WithBossTacticalHudEnabled(false);
             WeaponStatsPreferences decodedTactical = codec.Decode(codec.Encode(disabledTactical));
             Require(failures, disabledTactical.Equals(decodedTactical) && !decodedTactical.BossTacticalHudEnabled, "BossTacticalHudEnabled codec round-trip mismatch.");
 
-            WeaponStatsPreferences followHead = original.WithBossDebuffFollowBossHead(true).WithBossDebuffScalePercent(70).WithBossDebuffOpacityPercent(60).WithBossDebuffShowFrame(false);
+            WeaponStatsPreferences followHead = original.WithBossDebuffFollowBossHead(true).WithBossDebuffScalePercent(70).WithBossDebuffOpacityPercent(60).WithBossDebuffShowFrame(false).WithHoikOverlayEnabled(false).WithCraftTreeEnabled(true).WithCraftTreeTargetItemId(CraftTreePlanner.ItemAnkhShield).WithCraftTreePinnedIds("5000,1613,4956");
             WeaponStatsPreferences decodedFollowHead = codec.Decode(codec.Encode(followHead));
-            Require(failures, followHead.Equals(decodedFollowHead) && decodedFollowHead.BossDebuffFollowBossHead && decodedFollowHead.BossDebuffScalePercent == 70 && decodedFollowHead.BossDebuffOpacityPercent == 60 && !decodedFollowHead.BossDebuffShowFrame, "BossDebuff display appearance codec round-trip mismatch.");
+            Require(failures, followHead.Equals(decodedFollowHead) && decodedFollowHead.BossDebuffFollowBossHead && decodedFollowHead.BossDebuffScalePercent == 70 && decodedFollowHead.BossDebuffOpacityPercent == 60 && !decodedFollowHead.BossDebuffShowFrame && !decodedFollowHead.HoikOverlayEnabled && decodedFollowHead.CraftTreeEnabled && decodedFollowHead.CraftTreeTargetItemId == CraftTreePlanner.ItemAnkhShield && decodedFollowHead.CraftTreePinnedIds == "5000,1613,4956", "BossDebuff/Hoik/CraftTree codec round-trip mismatch.");
             Require(failures, original.WithBossDebuffScalePercent(10).BossDebuffScalePercent == WeaponStatsPreferences.MinBossDebuffScalePercent && original.WithBossDebuffScalePercent(300).BossDebuffScalePercent == WeaponStatsPreferences.MaxBossDebuffScalePercent, "BossDebuffScalePercent clamp mismatch.");
             Require(failures, original.WithBossDebuffOpacityPercent(5).BossDebuffOpacityPercent == WeaponStatsPreferences.MinBossDebuffOpacityPercent && original.WithBossDebuffOpacityPercent(200).BossDebuffOpacityPercent == WeaponStatsPreferences.MaxBossDebuffOpacityPercent, "BossDebuffOpacityPercent clamp mismatch.");
 
@@ -435,6 +437,115 @@ namespace JueMingR.ArchitectureTests
             WeaponStatsPreferences decoded = codec.Decode(codec.Encode(prefs));
             Require(failures, prefs.Equals(decoded), "BossDebuff preference round-trip mismatch.");
             Require(failures, decoded.BossDebuffEnabled && decoded.OffhandDebuffSlot == 4 && decoded.OffhandDebuffBuffId == BossDebuffCatalog.BuffBetsysCurse && decoded.OffhandAutoRefresh && decoded.OffhandThresholdSeconds == 4 && !decoded.BossDebuffTrackWhipTags, "BossDebuff decoded fields mismatch.");
+        }
+
+        private static void CheckHoikSlopeClassifier(List<string> failures)
+        {
+            // Verify all 4 Terraria 1.4.6.2 slope directions (horizontal + vertical polarity)
+            HoikTileAnalysis s1 = HoikSlopeClassifier.Classify(1, false, false, false, false, true, false, false);
+            Require(failures, s1.IsValid && s1.Shape == HoikTileShape.SlopeDownRight && s1.PrimaryDirection == HoikDirection.Right && s1.SecondaryDirection == HoikDirection.Up, "Slope 1 horizontal Hoik must push Right/Up.");
+
+            HoikTileAnalysis s2 = HoikSlopeClassifier.Classify(2, false, false, false, false, true, false, false);
+            Require(failures, s2.IsValid && s2.Shape == HoikTileShape.SlopeDownLeft && s2.PrimaryDirection == HoikDirection.Left && s2.SecondaryDirection == HoikDirection.Up, "Slope 2 horizontal Hoik must push Left/Up.");
+
+            HoikTileAnalysis s3 = HoikSlopeClassifier.Classify(3, false, false, false, false, true, false, false);
+            Require(failures, s3.IsValid && s3.Shape == HoikTileShape.SlopeUpRight && s3.PrimaryDirection == HoikDirection.Right && s3.SecondaryDirection == HoikDirection.Down, "Slope 3 horizontal Hoik must push Right/Down.");
+
+            HoikTileAnalysis s4 = HoikSlopeClassifier.Classify(4, false, false, false, false, true, false, false);
+            Require(failures, s4.IsValid && s4.Shape == HoikTileShape.SlopeUpLeft && s4.PrimaryDirection == HoikDirection.Left && s4.SecondaryDirection == HoikDirection.Down, "Slope 4 horizontal Hoik must push Left/Down.");
+
+            // Vertical shaft context switches primary direction to Up (slope 1/2) or Down (slope 3/4)
+            HoikTileAnalysis s1Vert = HoikSlopeClassifier.Classify(1, false, false, false, true, false, false, false);
+            Require(failures, s1Vert.PrimaryDirection == HoikDirection.Up && s1Vert.SecondaryDirection == HoikDirection.Right, "Vertical shaft slope 1 must prioritize Up.");
+            HoikTileAnalysis s4Vert = HoikSlopeClassifier.Classify(4, false, false, false, true, false, false, false);
+            Require(failures, s4Vert.PrimaryDirection == HoikDirection.Down && s4Vert.SecondaryDirection == HoikDirection.Left, "Vertical shaft slope 4 must prioritize Down.");
+
+            // Half-brick mounting step
+            HoikTileAnalysis halfMount = HoikSlopeClassifier.Classify(0, true, false, false, false, false, true, false);
+            Require(failures, halfMount.IsValid && halfMount.Shape == HoikTileShape.HalfBrick && halfMount.PrimaryDirection == HoikDirection.Up && halfMount.SecondaryDirection == HoikDirection.Right, "Half-brick next to right tooth must show Up + Right mount.");
+
+            // Platform & actuated annotation
+            HoikTileAnalysis plat = HoikSlopeClassifier.Classify(2, false, true, true, false, false, false, false);
+            Require(failures, plat.IsValid && plat.IsPlatform && plat.IsActuated && plat.PrimaryDirection == HoikDirection.Left && plat.HoikSummary.Contains("虚化"), "Actuated hammered platform classification mismatch.");
+        }
+
+        private static void CheckCraftTreePlanner(List<string> failures)
+        {
+            var catalog = new CraftRecipeCatalog();
+            catalog.RegisterEquivalenceGroup(CraftTreePlanner.ShellphoneEquivalentIds);
+
+            // Mini Terraspark Boots tree: 5000 = 1862 (Frostspark) + 908 (LavaWaders)
+            // 1862 = 405 (SpectreBoots) + 950 (IceSkates)
+            // 405 = 54 (HermesBoots, accepts Flurry 1579) + 128 (RocketBoots)
+            // 908 = 863 (WaterWalkingBoots) + 906 (LavaCharm) + 1323 (ObsidianRose)
+            catalog.AddRecipe(new CraftRecipeSpec(5000, 1, 114, new List<CraftIngredientSpec>
+            {
+                new CraftIngredientSpec(1862, 1),
+                new CraftIngredientSpec(908, 1)
+            }));
+            catalog.AddRecipe(new CraftRecipeSpec(1862, 1, 114, new List<CraftIngredientSpec>
+            {
+                new CraftIngredientSpec(405, 1),
+                new CraftIngredientSpec(950, 1)
+            }));
+            catalog.AddRecipe(new CraftRecipeSpec(405, 1, 114, new List<CraftIngredientSpec>
+            {
+                new CraftIngredientSpec(54, 1, new[] { 54, 1579 }),
+                new CraftIngredientSpec(128, 1)
+            }));
+            catalog.AddRecipe(new CraftRecipeSpec(908, 1, 114, new List<CraftIngredientSpec>
+            {
+                new CraftIngredientSpec(863, 1),
+                new CraftIngredientSpec(906, 1),
+                new CraftIngredientSpec(1323, 1)
+            }));
+            // Shimmer: MagmaStone (1322) -> LavaCharm (906)
+            catalog.AddShimmerSource(1322, 906);
+
+            // Owning Frostspark Boots (1862) must skip Hermes/Rocket/IceSkates;
+            // owning spare MagmaStone (1322) must tag missing LavaCharm (906) with ShimmerSourceItemId=1322!
+            var inv1 = new Dictionary<int, int>
+            {
+                { 1862, 1 },
+                { 863, 1 },
+                { 1322, 1 }
+            };
+            CraftTreePlan p1 = CraftTreePlanner.Evaluate(5000, catalog, inv1);
+            Require(failures, !p1.IsCompleted && p1.MissingLeaves.Count == 2, "Owning Frostspark + WaterWalking should leave exactly 2 missing leaves (LavaCharm & ObsidianRose).");
+            CraftMissingLeaf lavaLeaf = p1.MissingLeaves.Find(l => l.ItemId == 906);
+            Require(failures, lavaLeaf != null && lavaLeaf.ShimmerSourceItemId == 1322, "Spare MagmaStone must surface Shimmer transmutation hint for LavaCharm.");
+
+            // Owning FlurryBoots (1579) + RocketBoots (128) satisfies SpectreBoots (405) via RecipeGroup and marks 405 craftable now!
+            var inv2 = new Dictionary<int, int> { { 1579, 1 }, { 128, 1 } };
+            CraftTreePlan p2 = CraftTreePlanner.Evaluate(1862, catalog, inv2);
+            Require(failures, p2.CraftableSteps.Exists(s => s.OutputItemId == 405) && p2.MissingLeaves.Count == 1 && p2.MissingLeaves[0].ItemId == 950, "RecipeGroup match should mark SpectreBoots craftable now and only miss IceSkates.");
+
+            // Alternate recipe optimization: CellPhone (3124) accepts MagicMirror (50) OR IceMirror (3199)
+            catalog.AddRecipe(new CraftRecipeSpec(3124, 1, 114, new List<CraftIngredientSpec> { new CraftIngredientSpec(3123, 1), new CraftIngredientSpec(50, 1) }));
+            catalog.AddRecipe(new CraftRecipeSpec(3124, 1, 114, new List<CraftIngredientSpec> { new CraftIngredientSpec(3123, 1), new CraftIngredientSpec(3199, 1) }));
+            CraftTreePlan p3 = CraftTreePlanner.Evaluate(3124, catalog, new Dictionary<int, int> { { 3199, 1 } });
+            Require(failures, p3.MissingLeaves.Count == 1 && p3.MissingLeaves[0].ItemId == 3123, "Alternate recipe selector must choose IceMirror branch when IceMirror is owned.");
+
+            // Shellphone 5-form equivalence: owning ShellphoneOcean (5360) completes Shellphone (5358)
+            CraftTreePlan p4 = CraftTreePlanner.Evaluate(CraftTreePlanner.ItemShellphone, catalog, new Dictionary<int, int> { { CraftTreePlanner.ItemShellphoneOcean, 1 } });
+            Require(failures, p4.IsCompleted && p4.ProgressPercent == 100, "Owning ShellphoneOcean must mark Shellphone plan completed.");
+
+            // Bidirectional QER Uses & Shimmer output lookup
+            List<CraftRecipeSpec> flurryUses;
+            Require(failures, catalog.TryGetUses(1579, out flurryUses) && flurryUses.Exists(r => r.OutputItemId == 405), "QER Uses index must map RecipeGroup member FlurryBoots(1579) -> SpectreBoots(405).");
+            int shimOut;
+            Require(failures, catalog.TryGetShimmerOutput(1322, out shimOut) && shimOut == 906, "QER Shimmer output index must map MagmaStone(1322) -> LavaCharm(906).");
+
+            // CraftPinListCodec multi-pin toggle, dedup, normalization, and max-8 cap
+            bool pinned;
+            string pins = CraftPinListCodec.Toggle("", 5000, out pinned);
+            Require(failures, pinned && pins == "5000", "First pin toggle should add 5000.");
+            pins = CraftPinListCodec.Toggle(pins, CraftTreePlanner.ItemShellphoneOcean, out pinned);
+            Require(failures, pinned && pins == "5358,5000", "ShellphoneOcean must normalize to Shellphone(5358) and prepend.");
+            pins = CraftPinListCodec.Toggle(pins, 5358, out pinned);
+            Require(failures, !pinned && pins == "5000", "Re-toggling pinned item must remove it.");
+            string capTest = CraftPinListCodec.Normalize("1,2,3,4,5,6,7,8,9,10");
+            Require(failures, CraftPinListCodec.Parse(capTest).Count == CraftPinListCodec.MaxPinnedItems, "Pin list must cap at MaxPinnedItems.");
         }
 
         private static void Require(List<string> failures, bool condition, string message)

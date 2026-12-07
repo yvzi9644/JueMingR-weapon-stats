@@ -24,8 +24,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const float TileSize = 16f;
         private const int MaxTrackedBosses = 3;
 
-        private static readonly Color StripBg = new Color(18, 24, 52, 218);
-        private static readonly Color StripBorder = new Color(86, 108, 172, 210);
+        private static Color StripBg { get { return F5.UiTheme.WinBg; } }
+        private static Color StripBorder { get { return F5.UiTheme.WinBorder; } }
         private static readonly Color NextTickColor = new Color(255, 228, 86);
         private static readonly Color FutureTickColor = new Color(240, 246, 255, 220);
         private static readonly Color PassedTickColor = new Color(138, 150, 178, 125);

@@ -50,7 +50,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static readonly Color ContentTint = new Color(200, 205, 218);
         private static readonly Color ButtonTint = new Color(180, 190, 212);
         private static readonly Color ButtonHoverTint = new Color(235, 218, 150);
-        private static readonly Color DividerColor = Color.White * 0.35f;
+        private static Color DividerColor { get { return UiTheme.Divider; } }
 
         private readonly HostWeaponStats host;
         private readonly List<HitButton> buttons = new List<HitButton>(48);
@@ -392,7 +392,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private void DrawButton(SpriteBatch batch, Texture2D pixel, Texture2D skin, DynamicSpriteFont font, F5Rect rect, string text, Color color, float mx, float my, ActionKind kind, int arg)
         {
             bool hot = rect.Contains(mx, my);
-            UiSurface.Panel(batch, pixel, rect, skin, hot ? ButtonHoverTint : ButtonTint);
+            UiTheme.DrawGlassPanel(batch, pixel, rect, hot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg, hot ? UiTheme.BtnHoverBorder : UiTheme.BtnIdleBorder, topAccent: false, chamfered: true);
             buttons.Add(new HitButton { Rect = rect, Kind = kind, Arg = arg });
             Vector2 sz = font.MeasureString(text) * 0.74f;
             DrawText(batch, font, text, rect.X + (rect.Width - sz.X) * 0.5f, rect.Y + (rect.Height - sz.Y) * 0.5f + 1f, color, 0.74f);

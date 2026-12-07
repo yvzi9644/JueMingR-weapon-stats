@@ -27,6 +27,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private uint lastChecklistTick;
         private TownNpcChecklistSummary cachedChecklist;
+        private uint lastPylonTick;
+        private PylonNetworkSummary cachedPylonNetwork;
 
         private int lastPreviewNpcIndex = -1;
         private int lastPreviewTileX = int.MinValue;
@@ -42,6 +44,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly List<NpcRoomCandidate> cachedRoomCandidates = new List<NpcRoomCandidate>(4);
 
         internal TownNpcChecklistSummary CachedChecklist { get { return cachedChecklist; } }
+        internal PylonNetworkSummary CachedPylonNetwork { get { return cachedPylonNetwork; } }
         internal NpcMovePreviewResult CachedMovePreview { get { return cachedMovePreview; } }
         internal IReadOnlyList<NpcRoomCandidate> CachedRoomCandidates { get { return cachedRoomCandidates; } }
         internal string CachedCandidateBiome { get { return cachedCandBiome; } }
@@ -50,11 +53,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal void Clear()
         {
             cachedChecklist = null;
+            cachedPylonNetwork = null;
             cachedMovePreview = null;
             cachedRoomCandidates.Clear();
             cachedCandBiome = string.Empty;
             cachedCandEvil = false;
             lastChecklistTick = 0;
+            lastPylonTick = 0;
             lastPreviewNpcIndex = -1;
             lastPreviewTileX = int.MinValue;
             lastPreviewTileY = int.MinValue;
@@ -195,6 +200,170 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             cachedChecklist = TownNpcPlanner.EvaluateArrivalChecklist(snap);
             return cachedChecklist;
+        }
+
+        internal PylonNetworkSummary RefreshPylonNetwork(Player player)
+        {
+            uint now = Main.GameUpdateCount;
+            if (cachedPylonNetwork != null && (now - lastPylonTick) < 30u)
+            {
+                return cachedPylonNetwork;
+            }
+            lastPylonTick = now;
+
+            var snap = new PylonWorldSnapshot
+            {
+                HardMode = Main.hardMode
+            };
+
+            if (Main.npc != null)
+            {
+                int limit = Math.Min(Main.maxNPCs, Main.npc.Length);
+                for (int i = 0; i < limit; i++)
+                {
+                    NPC npc = Main.npc[i];
+                    if (npc == null || !npc.active || !npc.townNPC) continue;
+                    snap.PresentNpcTypes.Add(npc.type);
+                }
+            }
+
+            try
+            {
+                BestiaryUnlockProgressReport report = Main.GetBestiaryProgressReport();
+                snap.BestiaryCompletionPercent = report.CompletionPercent * 100f;
+            }
+            catch
+            {
+                snap.BestiaryCompletionPercent = 0f;
+            }
+
+            try
+            {
+                if (Main.PylonSystem != null && Main.PylonSystem.Pylons != null)
+                {
+                    List<TeleportPylonInfo> pylons = Main.PylonSystem.Pylons;
+                    for (int i = 0; i < pylons.Count; i++)
+                    {
+                        TeleportPylonInfo info = pylons[i];
+                        PylonBiomeKind kind;
+                        if (!TryMapPylonType(info.TypeOfPylon, out kind)) continue;
+                        snap.PlacedPylons.Add(kind);
+
+                        int needed = 0;
+                        if (kind != PylonBiomeKind.Universal && player != null)
+                        {
+                            try
+                            {
+                                int req = info.TypeOfPylon == TeleportPylonType.Victory ? 0 : 2;
+                                if (req > 0 && !TeleportPylonsSystem.DoesPositionHaveEnoughNPCs(req, info.PositionInTiles))
+                                {
+                                    int presentNear = CountTownEntitiesNearPylon(info.PositionInTiles.X, info.PositionInTiles.Y);
+                                    needed = Math.Max(1, req - presentNear);
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+                        if (needed > 0)
+                        {
+                            snap.MissingNpcCountByPylon[kind] = needed;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            cachedPylonNetwork = PylonNetworkPlanner.EvaluateNetwork(snap);
+            return cachedPylonNetwork;
+        }
+
+        internal static bool TryFindHoveredPylonStatus(int tx, int ty, Player player, out string statusText)
+        {
+            statusText = null;
+            if (Main.PylonSystem == null || Main.PylonSystem.Pylons == null) return false;
+            try
+            {
+                List<TeleportPylonInfo> pylons = Main.PylonSystem.Pylons;
+                for (int i = 0; i < pylons.Count; i++)
+                {
+                    TeleportPylonInfo info = pylons[i];
+                    if (Math.Abs(info.PositionInTiles.X - tx) <= 3 && Math.Abs(info.PositionInTiles.Y - ty) <= 4)
+                    {
+                        string name = ResolvePylonDisplayName(info.TypeOfPylon);
+                        int req = info.TypeOfPylon == TeleportPylonType.Victory ? 0 : 2;
+                        if (req <= 0 || TeleportPylonsSystem.DoesPositionHaveEnoughNPCs(req, info.PositionInTiles))
+                        {
+                            statusText = "✓ " + name + "已激活（可正常传送）";
+                        }
+                        else
+                        {
+                            int near = CountTownEntitiesNearPylon(info.PositionInTiles.X, info.PositionInTiles.Y);
+                            int miss = Math.Max(1, req - near);
+                            statusText = "⚠ " + name + "未激活：附近需再搬入 " + miss.ToString(CultureInfo.InvariantCulture) + " 位城镇NPC";
+                        }
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        private static int CountTownEntitiesNearPylon(int px, int py)
+        {
+            if (Main.npc == null) return 0;
+            int cnt = 0;
+            int limit = Math.Min(Main.maxNPCs, Main.npc.Length);
+            for (int i = 0; i < limit; i++)
+            {
+                NPC n = Main.npc[i];
+                if (n == null || !n.active || !n.townNPC || n.homeless) continue;
+                if (n.type == NPCID.TravellingMerchant || n.type == NPCID.SkeletonMerchant || n.type == NPCID.OldMan) continue;
+                if (Math.Abs(n.homeTileX - px) <= 60 && Math.Abs(n.homeTileY - py) <= 45)
+                {
+                    cnt++;
+                }
+            }
+            return cnt;
+        }
+
+        private static bool TryMapPylonType(TeleportPylonType type, out PylonBiomeKind kind)
+        {
+            switch (type)
+            {
+                case TeleportPylonType.SurfacePurity: kind = PylonBiomeKind.Forest; return true;
+                case TeleportPylonType.Snow: kind = PylonBiomeKind.Snow; return true;
+                case TeleportPylonType.Desert: kind = PylonBiomeKind.Desert; return true;
+                case TeleportPylonType.Jungle: kind = PylonBiomeKind.Jungle; return true;
+                case TeleportPylonType.Beach: kind = PylonBiomeKind.Ocean; return true;
+                case TeleportPylonType.Underground: kind = PylonBiomeKind.Cavern; return true;
+                case TeleportPylonType.Hallow: kind = PylonBiomeKind.Hallow; return true;
+                case TeleportPylonType.GlowingMushroom: kind = PylonBiomeKind.Mushroom; return true;
+                case TeleportPylonType.Victory: kind = PylonBiomeKind.Universal; return true;
+                default: kind = PylonBiomeKind.Forest; return false;
+            }
+        }
+
+        private static string ResolvePylonDisplayName(TeleportPylonType type)
+        {
+            switch (type)
+            {
+                case TeleportPylonType.SurfacePurity: return "森林晶塔";
+                case TeleportPylonType.Snow: return "雪原晶塔";
+                case TeleportPylonType.Desert: return "沙漠晶塔";
+                case TeleportPylonType.Jungle: return "丛林晶塔";
+                case TeleportPylonType.Beach: return "海洋晶塔";
+                case TeleportPylonType.Underground: return "洞穴晶塔";
+                case TeleportPylonType.Hallow: return "神圣晶塔";
+                case TeleportPylonType.GlowingMushroom: return "蘑菇晶塔";
+                case TeleportPylonType.Victory: return "万能晶塔";
+                default: return "晶塔";
+            }
         }
 
         internal NpcMovePreviewResult RefreshMovePreview(

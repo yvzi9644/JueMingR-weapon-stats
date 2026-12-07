@@ -15,6 +15,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal const string PlayerMicroBarsActionId = "combat.player-micro-bars.toggle";
         internal const string FarmStatsActionId = "combat.farm-stats.toggle";
         internal const string BossTacticalActionId = "combat.boss-tactical.toggle";
+        internal const string HoikOverlayActionId = "combat.hoik-overlay.toggle";
+        internal const string CraftTreeActionId = "combat.craft-tree.toggle";
+        internal const string CraftTreePinHoverActionId = "combat.craft-tree.pin-hover";
+        internal const string ChestSearchActionId = "combat.chest-search.hover";
+        internal const string PartyStatusActionId = "combat.party-status.toggle";
 
         private static readonly F5RowDescription Description = new F5RowDescription(
             ActionId,
@@ -43,6 +48,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static readonly F5RowDescription BossTacticalDescription = new F5RowDescription(
             BossTacticalActionId,
             "直接融入原版底部 Boss 血条：在血条左上方显示仇恨目标、当前阶段、狂暴与距离，右上方显示距下阶段剩余血量，血条上绘制转阶段刻度，濒临脱战时弹出方向预警。");
+        private static readonly F5RowDescription HoikOverlayDescription = new F5RowDescription(
+            HoikOverlayActionId,
+            "建筑与机关辅助：手持锤子时在鼠标周围的斜坡砖（1~4）与半砖上实时绘制 Hoik 弹射推进方向箭头，并悬停显示精确齿向，不拿锤子时零开销。");
+        private static readonly F5RowDescription CraftTreeDescription = new F5RowDescription(
+            CraftTreeActionId,
+            "类 Quite Enough Recipes 全物品合成百科与右上角持续钉选追踪清单：支持中文输入法模糊搜索全物品、双向查询（合成路线 / 怎么合成 / 能做什么 / 掉落与微光），右键任意物品或点「钉到右上角」即可持续在右上角追踪多个目标的实时材料缺口。");
+        private static readonly F5RowDescription CraftTreePinHoverDescription = new F5RowDescription(
+            CraftTreePinHoverActionId,
+            "在右侧绑定快捷键后，游戏内将鼠标悬停在背包、箱子、商店或制作栏的任意物品上按一下，即可一键钉选/取消钉选到右上角持续追踪清单。");
+        private static readonly F5RowDescription ChestSearchDescription = new F5RowDescription(
+            ChestSearchActionId,
+            "魔法存储式箱内寻物导航：悬停任意物品按快捷键、在合成百科点「箱内寻物」或在右上角合成清单右键任意材料，即可全图高亮含该物品的箱子并显示围绕人物的指向箭头（打开目标箱自动清除；联机客机支持本局已开过箱子的会话缓存）。");
+        private static readonly F5RowDescription PartyStatusDescription = new F5RowDescription(
+            PartyStatusActionId,
+            "多人联机小队状态侧边栏：实时显示队友血条/蓝条、队伍色灯、Boss仇恨标记、耐药性状态、方位距离与阵亡复活倒计时；同队持虫洞药水可直接点击「传送」合法瞬移（单人模式下默认隐藏零开销，点「预览」可在单人测试排版与缩放）。");
 
         private readonly IWeaponStatsControls host;
 
@@ -142,6 +162,57 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 MapBossTacticalCommand,
                 BossTacticalDescription);
             AttachHotkey(elements, BossTacticalActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "Hoik斜坡方向",
+                new[] { null, "开启", "关闭", "键" },
+                MapHoikOverlayCommand,
+                HoikOverlayDescription,
+                fieldWidth: 196);
+            AttachHotkey(elements, HoikOverlayActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "合成百科与钉选",
+                new[] { "百科", "开启", "关闭", "键" },
+                MapCraftTreeCommand,
+                CraftTreeDescription);
+            AttachHotkey(elements, CraftTreeActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "一键钉住悬停物",
+                new[] { "键" },
+                _ => F5Command.None,
+                CraftTreePinHoverDescription);
+            AttachHotkey(elements, CraftTreePinHoverActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "箱内寻物导航",
+                new[] { "开启", "关闭", "键" },
+                MapChestSearchCommand,
+                ChestSearchDescription);
+            AttachHotkey(elements, ChestSearchActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "小队状态栏",
+                new[] { "预览", "开启", "关闭", "键" },
+                MapPartyStatusCommand,
+                PartyStatusDescription);
+            AttachHotkey(elements, PartyStatusActionId);
         }
 
         private static void AttachHotkey(List<F5Element> elements, string actionId)
@@ -222,6 +293,37 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return F5Command.None;
         }
 
+        private static F5Command MapHoikOverlayCommand(string label)
+        {
+            if (label == null) return F5Command.HoikOverlayOpacity;
+            if (label == "开启") return F5Command.HoikOverlayOn;
+            if (label == "关闭") return F5Command.HoikOverlayOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapCraftTreeCommand(string label)
+        {
+            if (label == "百科") return F5Command.CraftTreeOpenExplorer;
+            if (label == "开启") return F5Command.CraftTreeOn;
+            if (label == "关闭") return F5Command.CraftTreeOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapChestSearchCommand(string label)
+        {
+            if (label == "开启") return F5Command.ChestSearchOn;
+            if (label == "关闭") return F5Command.ChestSearchOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapPartyStatusCommand(string label)
+        {
+            if (label == "预览") return F5Command.PartyStatusPreview;
+            if (label == "开启") return F5Command.PartyStatusOn;
+            if (label == "关闭") return F5Command.PartyStatusOff;
+            return F5Command.None;
+        }
+
         internal static bool Owns(F5Command command)
         {
             return command == F5Command.WeaponStatsOn ||
@@ -243,7 +345,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 command == F5Command.FarmStatsOn ||
                 command == F5Command.FarmStatsOff ||
                 command == F5Command.BossTacticalOn ||
-                command == F5Command.BossTacticalOff;
+                command == F5Command.BossTacticalOff ||
+                command == F5Command.HoikOverlayOn ||
+                command == F5Command.HoikOverlayOff ||
+                command == F5Command.CraftTreeOpenExplorer ||
+                command == F5Command.CraftTreeOn ||
+                command == F5Command.CraftTreeOff ||
+                command == F5Command.ChestSearchOn ||
+                command == F5Command.ChestSearchOff ||
+                command == F5Command.PartyStatusPreview ||
+                command == F5Command.PartyStatusOn ||
+                command == F5Command.PartyStatusOff;
         }
 
         internal bool Available(F5Command command)
@@ -298,6 +410,30 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 bool on = command == F5Command.BossTacticalOn;
                 return host.BossTacticalHudEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.HoikOverlayOn || command == F5Command.HoikOverlayOff)
+            {
+                bool on = command == F5Command.HoikOverlayOn;
+                return host.HoikOverlayEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.CraftTreeOn || command == F5Command.CraftTreeOff)
+            {
+                bool on = command == F5Command.CraftTreeOn;
+                return host.CraftTreeEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.ChestSearchOn || command == F5Command.ChestSearchOff)
+            {
+                bool on = command == F5Command.ChestSearchOn;
+                return host.ChestSearchEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.PartyStatusPreview)
+            {
+                return host.PartyStatusPreviewActive ? (Color?)Color.LightGreen : null;
+            }
+            if (command == F5Command.PartyStatusOn || command == F5Command.PartyStatusOff)
+            {
+                bool on = command == F5Command.PartyStatusOn;
+                return host.PartyStatusEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
             }
             return null;
         }
@@ -358,11 +494,45 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (command == F5Command.BossTacticalOn || command == F5Command.BossTacticalOff)
             {
                 host.SetBossTacticalHudEnabled(command == F5Command.BossTacticalOn);
+                return;
+            }
+            if (command == F5Command.HoikOverlayOn || command == F5Command.HoikOverlayOff)
+            {
+                host.SetHoikOverlayEnabled(command == F5Command.HoikOverlayOn);
+                return;
+            }
+            if (command == F5Command.CraftTreeOpenExplorer)
+            {
+                host.OpenCraftExplorer();
+                return;
+            }
+            if (command == F5Command.CraftTreeOn || command == F5Command.CraftTreeOff)
+            {
+                host.SetCraftTreeEnabled(command == F5Command.CraftTreeOn);
+                return;
+            }
+            if (command == F5Command.ChestSearchOn || command == F5Command.ChestSearchOff)
+            {
+                host.SetChestSearchEnabled(command == F5Command.ChestSearchOn);
+                return;
+            }
+            if (command == F5Command.PartyStatusPreview)
+            {
+                host.TogglePartyStatusPreview();
+                return;
+            }
+            if (command == F5Command.PartyStatusOn || command == F5Command.PartyStatusOff)
+            {
+                host.SetPartyStatusEnabled(command == F5Command.PartyStatusOn);
             }
         }
 
         internal string Hint(F5Command command)
         {
+            if (command == F5Command.HoikOverlayOpacity)
+            {
+                return "Hoik 斜坡指示透明度：10%—100%。拖动滑条可调整斜坡方向箭头、轮廓与悬停提示的透明程度。";
+            }
             return Owns(command) && host != null ? host.UnavailableReason : null;
         }
     }

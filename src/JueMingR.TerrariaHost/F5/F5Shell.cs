@@ -77,7 +77,7 @@ namespace JueMingR.TerrariaHost.F5
             if (!State.Visible || State.Page != 6 || blueprint == null || !blueprint.ControlsEnabled ||
                 BlueprintUi != null && !BlueprintUi.RequestLeave()) return;
             BlueprintPlacedUi?.Close(); BlueprintMaterialsUi?.Close(); HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); MapPopup?.Suspend(); FootprintPopup?.Close();
-            FishingUi?.CloseOverlay(); CaptureUi?.Close(); CompanionUi?.Close(); RecoveryUi?.PotionPopup.Close(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel();
+            FishingUi?.CloseOverlay(); CaptureUi?.Close(); CompanionUi?.Close(); RecoveryUi?.PotionPopup.Close(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel();
             State.Layout.SetBlueprintLibraryVisible(false);
             renderer.Prepare(State, PlayerInput.OriginalScreenSize.X, PlayerInput.OriginalScreenSize.Y, Main.UIScaleMatrix.M11);
             var anchor = PopupAnchor(F5Command.BlueprintSubstitutionConfigure);
@@ -217,7 +217,23 @@ namespace JueMingR.TerrariaHost.F5
         private Combat.HostCombatObservation combatObservation;
         private Combat.HostCombatExperiments combatExperiments;
         private WeaponStats.HostWeaponStats weaponStats;
-        internal void AttachWeaponStats(WeaponStats.HostWeaponStats owner) { weaponStats = owner; renderer.WeaponStatsControls = owner == null ? null : new WeaponStats.WeaponStatsControls(owner); }
+        internal HoikOpacityDrag HoikOpacity { get; private set; }
+        internal ThemePickerPopup ThemePicker { get; private set; }
+        internal void AttachWeaponStats(WeaponStats.HostWeaponStats owner)
+        {
+            weaponStats = owner;
+            renderer.WeaponStatsControls = owner == null ? null : new WeaponStats.WeaponStatsControls(owner);
+            HoikOpacity = owner == null ? null : new HoikOpacityDrag(owner, State);
+            renderer.HoikOpacity = HoikOpacity;
+            ThemePicker = owner == null ? null : new ThemePickerPopup(State);
+            ThemePicker?.AttachWeaponStats(owner);
+            renderer.ThemePicker = ThemePicker;
+            if (HoikOpacity != null)
+            {
+                var prior = State.BeforeLeave;
+                State.BeforeLeave = page => { if (prior != null && !prior(page)) return false; HoikOpacity?.Cancel(); ThemePicker?.Close(); return true; };
+            }
+        }
         internal void AttachCombatExperiments(Combat.HostCombatExperiments owner){combatExperiments=owner;renderer.CombatExperimentControls=owner==null?null:new CombatExperimentControls(owner);}
         internal CombatRadiusDrag CombatRadius {get;private set;}
         internal void AttachCombatObservation(Combat.HostCombatObservation owner)
@@ -287,7 +303,7 @@ namespace JueMingR.TerrariaHost.F5
                 HotkeyPopup?.Visible!=true && StylePopup?.Visible!=true && DeathPopup?.Visible!=true && MapPopup?.Visible!=true && FootprintPopup?.Visible!=true &&
                 BlueprintMaterialsUi?.Visible!=true && BlueprintReplacementPopup?.Visible!=true && FishingUi?.Visible!=true && CaptureUi?.Visible!=true &&
                 RecoveryUi?.Selecting!=true && RecoveryUi?.PotionPopup.Visible!=true && items?.Selecting!=true &&
-                CombatInterval?.OwnsPointer!=true && CombatRadius?.OwnsPointer!=true && ViewZoom?.OwnsPointer!=true;}
+                CombatInterval?.OwnsPointer!=true && CombatRadius?.OwnsPointer!=true && ViewZoom?.OwnsPointer!=true && HoikOpacity?.OwnsPointer!=true && ThemePicker?.OwnsPointer!=true;}
         }
         internal void ToggleCompanionsFromHotkey(HotkeyChord chord)
         {
@@ -477,7 +493,7 @@ namespace JueMingR.TerrariaHost.F5
             // positioning without cancelling file work or leaving its parent.
             BlueprintUi?.RetireExchangeIntent();
             if (BlueprintPlacedUi?.Visible == true) BlueprintPlacedUi.PauseForMaterials();
-            BlueprintUi?.PauseForMaterials(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel();
+            BlueprintUi?.PauseForMaterials(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel(); ThemePicker?.Close();
             BlueprintMaterialsUi.OpenWorld(source, anchor);
         }
         internal void OpenBlueprintTemplateMaterials(Features.Blueprint.LibraryEntry entry, F5Rect anchor)
@@ -508,7 +524,7 @@ namespace JueMingR.TerrariaHost.F5
                 if (!success || failed || !ReferenceEquals(owner, blueprint) || !owner.HasSession || owner.UiSession != session || !owner.CanOpenPlacedList || !CanPresentNow) return;
                 BlueprintUi?.RequestLeave(); BlueprintMaterialsUi?.Close(); CloseBlueprintReplacementConfiguration();
                 HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); MapPopup?.Suspend(); FootprintPopup?.Close();
-                CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel();
+                CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel(); ThemePicker?.Close();
                 State.RestoreVisible(); State.Navigate(6); State.CancelControlCapture(); BlueprintPlacedUi.Open();
                 State.Layout.SetBlueprintLibraryVisible(true);
             };
@@ -583,7 +599,7 @@ namespace JueMingR.TerrariaHost.F5
         private bool CanTargetActions(bool requireFocus)
         { return !failed && LayersReady && biome.SharedRuntime.IsSessionActive && CanPresent(false,requireFocus) && !NativeJourneyInputBusy && !Main.blockInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !inputState.HotkeyCapture && Main.LocalPlayer != null && Main.LocalPlayer.talkNPC < 0 && Main.LocalPlayer.sign < 0 && Main.npcShop == 0 && string.IsNullOrEmpty(Main.npcChatText) && !Main.clothesWindow && !Main.hairWindow && !(information != null && information.Adjustment.Active) && !adjustmentPending; }
         internal bool BlocksMapInput { get { return failed || State.Visible || BlueprintMaterialsUi?.Visible == true || notes.OwnsPointer || HotkeyPopup != null && HotkeyPopup.Visible || StylePopup != null && StylePopup.Visible || MapPopup != null && MapPopup.Visible; } }
-        internal void CloseForMapLocate() { CloseBlueprintReplacementConfiguration(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.Suspend(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); CompanionUi?.Close(); MiningUi?.Suspend(); MapPopup?.Suspend(); State.Close(); notes.Suspend(); items?.Suspend(); RecoveryUi?.Suspend(); ReforgeUi?.Suspend(); Browser?.Suspend(); }
+        internal void CloseForMapLocate() { CloseBlueprintReplacementConfiguration(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel(); ThemePicker?.Close(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.Suspend(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); CompanionUi?.Close(); MiningUi?.Suspend(); MapPopup?.Suspend(); State.Close(); notes.Suspend(); items?.Suspend(); RecoveryUi?.Suspend(); ReforgeUi?.Suspend(); Browser?.Suspend(); }
         internal void OpenHotkey(string id, F5Rect rect)
         {
             if(HotkeyPopup==null)return;
@@ -655,10 +671,10 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (failed || !State.Visible && CompanionUi?.Visible != true && CompanionUi?.Captured != true && BlueprintMaterialsUi?.Visible != true && BlueprintReplacementPopup?.Captured != true || !CanPresentNow) return false;
             if (companionHotkeyPopup && HotkeyPopup?.Visible == true) return true;
-            return CompanionUi != null && (CompanionUi.ClaimsMappedPointer || CompanionUi.Contains(point.X,point.Y)) || BlueprintReplacementPopup != null && (BlueprintReplacementPopup.Captured || BlueprintReplacementPopup.Contains(point.X, point.Y)) || BlueprintMaterialsUi != null && (BlueprintMaterialsUi.Captured || BlueprintMaterialsUi.Contains(point.X, point.Y)) || (CombatInterval?.OwnsPointer==true || CombatRadius?.OwnsPointer==true || ViewZoom?.OwnsPointer==true) || FishingUi != null && (FishingUi.Captured || FishingUi.Contains(point.X,point.Y)) || CaptureUi != null && (CaptureUi.Captured || CaptureUi.Contains(point.X,point.Y)) || RecoveryUi != null && (RecoveryUi.PotionPopup.Captured || RecoveryUi.PotionPopup.Contains(point.X,point.Y)) || StylePopup != null && (StylePopup.HasCapture || StylePopup.ContainsPointer(point.X, point.Y)) || HotkeyPopup != null && HotkeyPopup.ContainsPointer(point.X, point.Y) || DeathPopup != null && (DeathPopup.Pressed >= 0 || DeathPopup.ContainsPointer(point.X, point.Y)) || MapPopup != null && (MapPopup.Pressed >= 0 || MapPopup.ContainsPointer(point.X, point.Y)) || FootprintPopup != null && (FootprintPopup.Pressed >= 0 || FootprintPopup.ContainsPointer(point.X, point.Y));
+            return CompanionUi != null && (CompanionUi.ClaimsMappedPointer || CompanionUi.Contains(point.X,point.Y)) || BlueprintReplacementPopup != null && (BlueprintReplacementPopup.Captured || BlueprintReplacementPopup.Contains(point.X, point.Y)) || BlueprintMaterialsUi != null && (BlueprintMaterialsUi.Captured || BlueprintMaterialsUi.Contains(point.X, point.Y)) || (CombatInterval?.OwnsPointer==true || CombatRadius?.OwnsPointer==true || ViewZoom?.OwnsPointer==true || HoikOpacity?.OwnsPointer==true || ThemePicker?.OwnsPointer==true) || FishingUi != null && (FishingUi.Captured || FishingUi.Contains(point.X,point.Y)) || CaptureUi != null && (CaptureUi.Captured || CaptureUi.Contains(point.X,point.Y)) || RecoveryUi != null && (RecoveryUi.PotionPopup.Captured || RecoveryUi.PotionPopup.Contains(point.X,point.Y)) || StylePopup != null && (StylePopup.HasCapture || StylePopup.ContainsPointer(point.X, point.Y)) || HotkeyPopup != null && HotkeyPopup.ContainsPointer(point.X, point.Y) || DeathPopup != null && (DeathPopup.Pressed >= 0 || DeathPopup.ContainsPointer(point.X, point.Y)) || MapPopup != null && (MapPopup.Pressed >= 0 || MapPopup.ContainsPointer(point.X, point.Y)) || FootprintPopup != null && (FootprintPopup.Pressed >= 0 || FootprintPopup.ContainsPointer(point.X, point.Y));
         }
-        private bool OtherBasePointerOwner { get { return CompanionUi?.OwnsPointer == true || information != null && information.Adjustment.Dragging || BlueprintReplacementPopup?.BlockPointer == true || inputState.HotkeyPointerOwned || BlueprintMaterialsUi != null && BlueprintMaterialsUi.OwnsPointer || (CombatInterval?.OwnsPointer==true || CombatRadius?.OwnsPointer==true || ViewZoom?.OwnsPointer==true) || BlueprintPlacedUi?.OwnsPointer == true || BlueprintUi != null && BlueprintUi.OwnsPointer || FishingUi != null && FishingUi.OwnsPointer || CaptureUi != null && CaptureUi.OwnsPointer || MiningUi != null && MiningUi.OwnsPointer || MiscUi != null && MiscUi.OwnsPointer || Browser != null && Browser.OwnsPointer || notes.OwnsPointer || ReforgeUi != null && ReforgeUi.OwnsPointer || RecoveryUi != null && RecoveryUi.OwnsPointer || items != null && items.OwnsPointer || HotkeyPopup != null && HotkeyPopup.OwnsPointer || StylePopup != null && StylePopup.OwnsPointer || DeathPopup != null && DeathPopup.OwnsPointer || MapPopup != null && MapPopup.OwnsPointer || FootprintPopup != null && FootprintPopup.OwnsPointer; } }
-        private bool OtherPointerOwner { get { return OtherBasePointerOwner || weaponStats?.Hud.OwnsPointer == true || weaponStats?.WhipConfigPanel.OwnsPointer == true || weaponStats?.BossDebuffHud.OwnsPointer == true || weaponStats?.BossDebuffConfigPanel.OwnsPointer == true || weaponStats?.BossDamageRefHud.OwnsPointer == true || weaponStats?.SpawnZoneHud.OwnsPointer == true || weaponStats?.FarmStatsHud.OwnsPointer == true || weaponStats?.BossTacticalHud.OwnsPointer == true || weaponStats?.HousingAssistantHud.OwnsPointer == true; } }
+        private bool OtherBasePointerOwner { get { return CompanionUi?.OwnsPointer == true || information != null && information.Adjustment.Dragging || BlueprintReplacementPopup?.BlockPointer == true || inputState.HotkeyPointerOwned || BlueprintMaterialsUi != null && BlueprintMaterialsUi.OwnsPointer || (CombatInterval?.OwnsPointer==true || CombatRadius?.OwnsPointer==true || ViewZoom?.OwnsPointer==true || HoikOpacity?.OwnsPointer==true || ThemePicker?.OwnsPointer==true) || BlueprintPlacedUi?.OwnsPointer == true || BlueprintUi != null && BlueprintUi.OwnsPointer || FishingUi != null && FishingUi.OwnsPointer || CaptureUi != null && CaptureUi.OwnsPointer || MiningUi != null && MiningUi.OwnsPointer || MiscUi != null && MiscUi.OwnsPointer || Browser != null && Browser.OwnsPointer || notes.OwnsPointer || ReforgeUi != null && ReforgeUi.OwnsPointer || RecoveryUi != null && RecoveryUi.OwnsPointer || items != null && items.OwnsPointer || HotkeyPopup != null && HotkeyPopup.OwnsPointer || StylePopup != null && StylePopup.OwnsPointer || DeathPopup != null && DeathPopup.OwnsPointer || MapPopup != null && MapPopup.OwnsPointer || FootprintPopup != null && FootprintPopup.OwnsPointer; } }
+        private bool OtherPointerOwner { get { return OtherBasePointerOwner || weaponStats?.Hud.OwnsPointer == true || weaponStats?.WhipConfigPanel.OwnsPointer == true || weaponStats?.BossDebuffHud.OwnsPointer == true || weaponStats?.BossDebuffConfigPanel.OwnsPointer == true || weaponStats?.BossDamageRefHud.OwnsPointer == true || weaponStats?.SpawnZoneHud.OwnsPointer == true || weaponStats?.FarmStatsHud.OwnsPointer == true || weaponStats?.BossTacticalHud.OwnsPointer == true || weaponStats?.HousingAssistantHud.OwnsPointer == true || weaponStats?.CraftTreeHud.OwnsPointer == true || weaponStats?.ChestSearchHud.OwnsPointer == true || weaponStats?.PartyStatusHud.OwnsPointer == true; } }
         internal bool OwnsPointer { get { return !failed && CanPresentNow && (State.OwnsPointer || OtherPointerOwner); } }
         internal bool TargetPointerOwned
         {
@@ -691,6 +707,7 @@ namespace JueMingR.TerrariaHost.F5
                     MiningUi?.ConsumeLeft == true || MiningUi?.ConsumeRight == true || MiscUi?.ConsumeLeft == true || MiscUi?.ConsumeRight == true || MiscUi?.OwnsTextToken == true ||
                     Browser?.ConsumeLeft == true || Browser?.ConsumeRight == true || Browser?.OwnsTextToken == true ||
                     ReforgeUi?.ConsumeLeft == true || ReforgeUi?.ConsumeRight == true || ReforgeUi?.OwnsTextToken == true ||
+                    weaponStats?.CraftTreeHud.OwnsTextToken == true ||
                     RecoveryUi?.ConsumeLeft == true || RecoveryUi?.ConsumeRight == true || RecoveryUi?.Selecting == true ||
                     items?.ConsumeLeft == true || items?.ConsumeRight == true || items?.Selecting == true;
         }
@@ -768,7 +785,7 @@ namespace JueMingR.TerrariaHost.F5
                     (!requireFocus || inputState.IsFocused) && !PlayerInput.UsingGamepad && !PlayerInput.ShouldFastUseItem &&
                     (!Main.mapFullscreen || allowMap) && !Main.hideUI && !Main.onlyDrawFancyUI && !Main.ingameOptionsWindow &&
                     !Main.inFancyUI && capture != null && !capture.Active &&
-                    (!notes.OtherTextOwner || (CompanionUi?.OwnsTextToken == true || BlueprintUi != null && BlueprintUi.OwnsTextToken || FishingUi != null && FishingUi.OwnsTextToken || ReforgeUi != null && ReforgeUi.OwnsTextToken || MiscUi?.OwnsTextToken == true || Browser != null && Browser.OwnsTextToken || StylePopup != null && StylePopup.TextInput.OwnsTextToken || MapPopup != null && MapPopup.TextInput.OwnsTextToken) && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest);
+                    (!notes.OtherTextOwner || (CompanionUi?.OwnsTextToken == true || BlueprintUi != null && BlueprintUi.OwnsTextToken || FishingUi != null && FishingUi.OwnsTextToken || ReforgeUi != null && ReforgeUi.OwnsTextToken || MiscUi?.OwnsTextToken == true || Browser != null && Browser.OwnsTextToken || StylePopup != null && StylePopup.TextInput.OwnsTextToken || MapPopup != null && MapPopup.TextInput.OwnsTextToken || weaponStats?.CraftTreeHud.OwnsTextToken == true) && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest);
             }
 
         // Input may be taken over by vanilla after this frame's button release.
@@ -784,7 +801,7 @@ namespace JueMingR.TerrariaHost.F5
         }
 
         internal void BeforeInput()
-        { if (biome.SharedRuntime.HasFailed) { FailClosed(); return; } try { CompanionUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); hotkeys?.PollHiddenRegistration(); CheckLabelSession(); BlueprintUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText && BlueprintMaterialsUi?.Visible != true); FishingUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); MapPopup?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); StylePopup?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); notes.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); ReforgeUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); MiscUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText && !SecondaryModalVisible); items?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); Browser?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); } catch (Exception exception) { FailClosed("before-input",exception); } }
+        { if (biome.SharedRuntime.HasFailed) { FailClosed(); return; } try { CompanionUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); hotkeys?.PollHiddenRegistration(); CheckLabelSession(); BlueprintUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText && BlueprintMaterialsUi?.Visible != true); FishingUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); MapPopup?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); StylePopup?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); notes.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); ReforgeUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); MiscUi?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText && !SecondaryModalVisible); items?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); Browser?.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); weaponStats?.CraftTreeHud.BeforeInput(!failed && CanPresentNow && inputState.CanPrepareText); } catch (Exception exception) { FailClosed("before-input",exception); } }
 
         internal void ProcessInput()
         {
@@ -900,7 +917,7 @@ namespace JueMingR.TerrariaHost.F5
                 // its edge. Freeze the remaining Items intent before the shared
                 // barrier clears edges; never ask the child to replay raw keys.
                 bool cancelItems=inputActive && State.Visible && State.Page==0 && items?.Selecting==true && cancelGesture;
-                if(inputActive && (CombatInterval?.Captured==true || CombatRadius?.Captured==true || ViewZoom?.Captured==true || cancelItems) && cancelGesture)
+                if(inputActive && (CombatInterval?.Captured==true || CombatRadius?.Captured==true || ViewZoom?.Captured==true || HoikOpacity?.Captured==true || ThemePicker?.Visible==true || cancelItems) && cancelGesture)
                 {
                     // Claim Escape before child cancellation exposes controls
                     // underneath it; the input owner consumes native actions
@@ -917,7 +934,9 @@ namespace JueMingR.TerrariaHost.F5
                 ViewZoom?.Process(inputActive && !higherPointer && !inputState.HotkeyCapture && !inputState.HotkeyPointerOwned,
                     inputState.SampleFocused, PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed, inputState.Hotkeys.IsNew(256),
                     f5 || cancelGesture, pointer.X, pointer.Y, matrix, renderer.FontIdentity, renderer.SkinGeneration);
-                popupPointer|=(CombatInterval?.OwnsPointer==true || CombatRadius?.OwnsPointer==true || ViewZoom?.OwnsPointer==true);
+                HoikOpacity?.Process(inputActive && !higherPointer, inputState.SampleFocused, PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed, inputState.Hotkeys.IsNew(256), f5 || cancelGesture, pointer.X, pointer.Y, matrix, renderer.FontIdentity, renderer.SkinGeneration);
+                ThemePicker?.Process(inputActive, inputState.SampleFocused, higherPointer, PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed, inputState.Hotkeys.IsNew(256), PlayerInput.MouseInfo.RightButton == ButtonState.Pressed, inputState.Hotkeys.IsNew(257), f5 || cancelGesture, pointer.X, pointer.Y);
+                popupPointer|=(CombatInterval?.OwnsPointer==true || CombatRadius?.OwnsPointer==true || ViewZoom?.OwnsPointer==true || HoikOpacity?.OwnsPointer==true || ThemePicker?.OwnsPointer==true);
                 bool closeFromInventory = false;
                 if (inputActive && State.Ready && (State.Visible || f5) && !inventoryCloseBlocked &&
                     !SecondaryModalVisible && !adjusting && !adjustmentPending && !(TargetGestureBusy?.Invoke() ?? false) &&
@@ -950,7 +969,7 @@ namespace JueMingR.TerrariaHost.F5
                     BlockPointer = popupPointer,
                     SecondaryEntry = secondaryEntry,
                     Wheel = PlayerInput.ScrollWheelDeltaForUI,
-                    PageWheelHandled = CompanionUi?.ConsumeWheel == true || CompanionUi?.OwnsPointer == true || BlueprintReplacementPopup?.ConsumeWheel == true || materialsWasVisible || BlueprintMaterialsUi?.ConsumeWheel == true || (CombatInterval?.ConsumeWheel==true || CombatRadius?.ConsumeWheel==true || ViewZoom?.ConsumeWheel==true) || FishingUi!=null && FishingUi.BlocksPageWheel || CaptureUi != null && CaptureUi.OwnsPointer || RecoveryUi != null && RecoveryUi.ConsumeWheel || HotkeyPopup != null && HotkeyPopup.ConsumeWheel || StylePopup != null && StylePopup.ConsumeWheel || DeathPopup != null && DeathPopup.Visible || MapPopup != null && MapPopup.Visible || FootprintPopup != null && FootprintPopup.Visible || inputActive && (notes.Wheel(pointer.X, pointer.Y, PlayerInput.ScrollWheelDeltaForUI) || Browser != null && Browser.Wheel(pointer.X, pointer.Y, PlayerInput.ScrollWheelDeltaForUI))
+                    PageWheelHandled = CompanionUi?.ConsumeWheel == true || CompanionUi?.OwnsPointer == true || BlueprintReplacementPopup?.ConsumeWheel == true || materialsWasVisible || BlueprintMaterialsUi?.ConsumeWheel == true || (CombatInterval?.ConsumeWheel==true || CombatRadius?.ConsumeWheel==true || ViewZoom?.ConsumeWheel==true || HoikOpacity?.ConsumeWheel==true || ThemePicker?.ConsumeWheel==true) || FishingUi!=null && FishingUi.BlocksPageWheel || CaptureUi != null && CaptureUi.OwnsPointer || RecoveryUi != null && RecoveryUi.ConsumeWheel || HotkeyPopup != null && HotkeyPopup.ConsumeWheel || StylePopup != null && StylePopup.ConsumeWheel || DeathPopup != null && DeathPopup.Visible || MapPopup != null && MapPopup.Visible || FootprintPopup != null && FootprintPopup.Visible || inputActive && (notes.Wheel(pointer.X, pointer.Y, PlayerInput.ScrollWheelDeltaForUI) || Browser != null && Browser.Wheel(pointer.X, pointer.Y, PlayerInput.ScrollWheelDeltaForUI))
                 });
                 // Blueprint's ProcessInput below owns hidden-view teardown and
                 // distinguishes focus suspension from an explicit departure.
@@ -1003,15 +1022,33 @@ namespace JueMingR.TerrariaHost.F5
                 if(State.ClickedControl!=null && EntityLabelControls.IsStyle(State.Command) && renderer.EntityControls?.Available(State.Command)==true)
                     { var target=EntityLabelControls.Target(State.Command).Value;var command=State.Command;LeaveMapForSecondary(()=>{HotkeyPopup?.Close();StylePopup.Click(target,PopupAnchor(command),State.Page);}); }
                 weaponStats?.WhipConfigPanel.UpdateInteraction(inputActive && !State.Visible && !OtherBasePointerOwner);
-                bool weaponModalOpen = weaponStats?.WhipConfigPanel.Visible == true || weaponStats?.BossDebuffConfigPanel.Visible == true;
-                weaponStats?.Hud.UpdateInteraction(inputActive && !State.Visible && !OtherBasePointerOwner && !weaponModalOpen);
-                weaponStats?.BossDebuffHud.UpdateInteraction(inputActive && !State.Visible && !OtherBasePointerOwner && weaponStats?.Hud.OwnsPointer != true && weaponStats?.WhipConfigPanel.Visible != true);
-                weaponStats?.BossDebuffConfigPanel.UpdateInteraction(inputActive && !State.Visible && !OtherBasePointerOwner && weaponStats?.WhipConfigPanel.Visible != true, weaponStats?.BossDebuffHud.OwnsPointer == true);
-                weaponStats?.BossDamageRefHud.UpdateInteraction(inputActive && !State.Visible && !OtherBasePointerOwner && !weaponModalOpen && weaponStats?.Hud.OwnsPointer != true && weaponStats?.BossDebuffHud.OwnsPointer != true);
-                weaponStats?.SpawnZoneHud.UpdateInteraction(inputActive && !State.Visible && !OtherBasePointerOwner && !weaponModalOpen && weaponStats?.Hud.OwnsPointer != true && weaponStats?.BossDebuffHud.OwnsPointer != true && weaponStats?.BossDamageRefHud.OwnsPointer != true);
-                weaponStats?.FarmStatsHud.UpdateInteraction(inputActive && !State.Visible && !OtherBasePointerOwner && !weaponModalOpen && weaponStats?.Hud.OwnsPointer != true && weaponStats?.BossDebuffHud.OwnsPointer != true && weaponStats?.BossDamageRefHud.OwnsPointer != true && weaponStats?.SpawnZoneHud.OwnsPointer != true);
-                weaponStats?.BossTacticalHud.UpdateInteraction(inputActive && !State.Visible && !OtherBasePointerOwner && !weaponModalOpen && weaponStats?.Hud.OwnsPointer != true && weaponStats?.BossDebuffHud.OwnsPointer != true && weaponStats?.BossDamageRefHud.OwnsPointer != true && weaponStats?.SpawnZoneHud.OwnsPointer != true && weaponStats?.FarmStatsHud.OwnsPointer != true);
-                weaponStats?.HousingAssistantHud.UpdateInteraction(inputActive && !State.Visible && !OtherBasePointerOwner && !weaponModalOpen && weaponStats?.Hud.OwnsPointer != true && weaponStats?.BossDebuffHud.OwnsPointer != true && weaponStats?.BossDamageRefHud.OwnsPointer != true && weaponStats?.SpawnZoneHud.OwnsPointer != true && weaponStats?.FarmStatsHud.OwnsPointer != true && weaponStats?.BossTacticalHud.OwnsPointer != true);
+                bool weaponModalOpen = weaponStats?.WhipConfigPanel.Visible == true || weaponStats?.BossDebuffConfigPanel.Visible == true || weaponStats?.CraftTreeHud.ExplorerVisible == true;
+                bool baseWeaponInput = inputActive && !State.Visible && !OtherBasePointerOwner;
+                // Input priority matches visual Z-order (front-to-back):
+                // Open modals > ChestSearchHud > PartyStatusHud > CraftTreeHud (pinned) > HousingAssistant > BossTactical > FarmStats > SpawnZone > BossDamageRef > BossDebuffHud > WeaponStatsHud.
+                weaponStats?.ChestSearchHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen);
+                bool chestSearchOwns = weaponStats?.ChestSearchHud.OwnsPointer == true;
+                weaponStats?.PartyStatusHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns);
+                bool partyOwns = weaponStats?.PartyStatusHud.OwnsPointer == true;
+                weaponStats?.CraftTreeHud.UpdateInteraction(
+                    baseWeaponInput && weaponStats?.WhipConfigPanel.Visible != true && weaponStats?.BossDebuffConfigPanel.Visible != true &&
+                    (weaponStats?.CraftTreeHud.ExplorerVisible == true || (!chestSearchOwns && !partyOwns)),
+                    inputState.KeyboardSample, inputState.SampleFocused);
+                bool craftOwns = weaponStats?.CraftTreeHud.OwnsPointer == true;
+                weaponStats?.HousingAssistantHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !partyOwns && !craftOwns);
+                bool housingOwns = weaponStats?.HousingAssistantHud.OwnsPointer == true;
+                weaponStats?.BossTacticalHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !partyOwns && !craftOwns && !housingOwns);
+                bool bossTacOwns = weaponStats?.BossTacticalHud.OwnsPointer == true;
+                weaponStats?.FarmStatsHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !partyOwns && !craftOwns && !housingOwns && !bossTacOwns);
+                bool farmOwns = weaponStats?.FarmStatsHud.OwnsPointer == true;
+                weaponStats?.SpawnZoneHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !partyOwns && !craftOwns && !housingOwns && !bossTacOwns && !farmOwns);
+                bool spawnOwns = weaponStats?.SpawnZoneHud.OwnsPointer == true;
+                weaponStats?.BossDamageRefHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !partyOwns && !craftOwns && !housingOwns && !bossTacOwns && !farmOwns && !spawnOwns);
+                bool bossRefOwns = weaponStats?.BossDamageRefHud.OwnsPointer == true;
+                bool upperNonModalOwns = chestSearchOwns || partyOwns || craftOwns || housingOwns || bossTacOwns || farmOwns || spawnOwns || bossRefOwns;
+                weaponStats?.BossDebuffHud.UpdateInteraction(baseWeaponInput && weaponStats?.WhipConfigPanel.Visible != true && weaponStats?.CraftTreeHud.ExplorerVisible != true && !upperNonModalOwns);
+                weaponStats?.BossDebuffConfigPanel.UpdateInteraction(baseWeaponInput && weaponStats?.WhipConfigPanel.Visible != true && weaponStats?.CraftTreeHud.ExplorerVisible != true, weaponStats?.BossDebuffHud.OwnsPointer == true);
+                weaponStats?.Hud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !upperNonModalOwns && weaponStats?.BossDebuffHud.OwnsPointer != true);
                 if (weaponStats != null)
                 {
                     bool combatActionAllowed = inputActive && !OwnsPointer && !weaponModalOpen;
@@ -1020,7 +1057,7 @@ namespace JueMingR.TerrariaHost.F5
                 }
                 if (OwnsPointer) LeaseMouseInterface();
                 bool uiWheelOwner = PlayerInput.ScrollWheelDeltaForUI != 0 &&
-                    (State.ConsumeWheel || notes.ConsumeWheel || Browser?.ConsumeWheel == true || items?.ConsumeWheel == true);
+                    (State.ConsumeWheel || notes.ConsumeWheel || Browser?.ConsumeWheel == true || items?.ConsumeWheel == true || weaponStats?.CraftTreeHud.ConsumeWheel == true || weaponStats?.ChestSearchHud.ConsumeWheel == true || weaponStats?.PartyStatusHud.ConsumeWheel == true);
                 ConsumeSample();
                 SubmitPosition();
                 // Settings owns intent; the Feature still owns actual state and
@@ -1125,8 +1162,8 @@ namespace JueMingR.TerrariaHost.F5
                 blueprint.NativeUiBusy || notes.OwnsPointer || notes.OtherTextOwner || State.PointerBlocked || State.ConsumeLeft || State.ConsumeRight ||
                 materialsWasVisible || BlueprintMaterialsUi?.Visible == true || BlueprintReplacementPopup?.Visible == true || BlueprintContent != BlueprintContentMode.None || FishingUi?.Visible == true ||
                 HotkeyPopup?.Visible == true || StylePopup?.Visible == true || DeathPopup?.Visible == true || MapPopup?.Visible == true || FootprintPopup?.Visible == true ||
-                RecoveryUi?.Selecting == true || items?.Selecting == true || CombatInterval?.OwnsPointer == true || CombatRadius?.OwnsPointer == true || ViewZoom?.OwnsPointer == true ||
-                Browser?.OwnsTextToken == true || CaptureUi?.Visible == true) return false;
+                RecoveryUi?.Selecting == true || items?.Selecting == true || CombatInterval?.OwnsPointer == true || CombatRadius?.OwnsPointer == true || ViewZoom?.OwnsPointer == true || HoikOpacity?.OwnsPointer == true || ThemePicker?.OwnsPointer == true ||
+                Browser?.OwnsTextToken == true || weaponStats?.CraftTreeHud.OwnsTextToken == true || CaptureUi?.Visible == true) return false;
             // Ordinary F5 hover is the only relaxed pointer owner. A foreign
             // native lease, an actual UI gesture, or a world overlay still wins.
             if (State.Visible)
@@ -1150,6 +1187,8 @@ namespace JueMingR.TerrariaHost.F5
             // vanilla interactive inventory/hotbar/chest slots (mouseInterface == true).
             // Mouse-bound hotkeys (MainKey >= 256), quick-use world item slots, and
             // dedicated target/blueprint/map actions retain their stricter gates.
+            if ((action.Id == WeaponStats.WeaponStatsControls.CraftTreePinHoverActionId || action.Id == WeaponStats.WeaponStatsControls.ChestSearchActionId) && (dispatchOrdinaryKeyboard || dispatchGameplay))
+                return true;
             if (dispatchOrdinaryKeyboard && chord != null && chord.MainKey < 256 &&
                 action.Id != AnnouncementControls.SendActionId &&
                 action.Id != "item-browser.query" &&
@@ -1162,21 +1201,21 @@ namespace JueMingR.TerrariaHost.F5
 
         private void ConsumeSample()
         {
-            if (CompanionUi?.ConsumeLeft == true || BlueprintReplacementPopup?.ConsumeLeft == true || (CombatInterval?.ConsumeLeft==true || CombatRadius?.ConsumeLeft==true || ViewZoom?.ConsumeLeft==true) || BlueprintMaterialsUi != null && BlueprintMaterialsUi.ConsumeLeft || BlueprintPlacedUi?.ConsumeLeft == true || BlueprintUi != null && BlueprintUi.ConsumeLeft || FishingUi != null && FishingUi.ConsumeLeft || CaptureUi != null && CaptureUi.ConsumeLeft || MiningUi != null && MiningUi.ConsumeLeft || MiscUi != null && MiscUi.ConsumeLeft || State.ConsumeLeft || Browser != null && Browser.ConsumeLeft || notes.ConsumeLeft || ReforgeUi != null && ReforgeUi.ConsumeLeft || RecoveryUi != null && RecoveryUi.ConsumeLeft || items != null && items.ConsumeLeft || information != null && information.Adjustment.ConsumeLeft || weaponStats?.Hud.ConsumeLeft == true || weaponStats?.WhipConfigPanel.ConsumeLeft == true || weaponStats?.BossDebuffHud.ConsumeLeft == true || weaponStats?.BossDebuffConfigPanel.ConsumeLeft == true || weaponStats?.BossDamageRefHud.ConsumeLeft == true || weaponStats?.SpawnZoneHud.ConsumeLeft == true || weaponStats?.FarmStatsHud.ConsumeLeft == true || weaponStats?.BossTacticalHud.ConsumeLeft == true || weaponStats?.HousingAssistantHud.ConsumeLeft == true)
+            if (CompanionUi?.ConsumeLeft == true || BlueprintReplacementPopup?.ConsumeLeft == true || (CombatInterval?.ConsumeLeft==true || CombatRadius?.ConsumeLeft==true || ViewZoom?.ConsumeLeft==true || HoikOpacity?.ConsumeLeft==true || ThemePicker?.ConsumeLeft==true) || BlueprintMaterialsUi != null && BlueprintMaterialsUi.ConsumeLeft || BlueprintPlacedUi?.ConsumeLeft == true || BlueprintUi != null && BlueprintUi.ConsumeLeft || FishingUi != null && FishingUi.ConsumeLeft || CaptureUi != null && CaptureUi.ConsumeLeft || MiningUi != null && MiningUi.ConsumeLeft || MiscUi != null && MiscUi.ConsumeLeft || State.ConsumeLeft || Browser != null && Browser.ConsumeLeft || notes.ConsumeLeft || ReforgeUi != null && ReforgeUi.ConsumeLeft || RecoveryUi != null && RecoveryUi.ConsumeLeft || items != null && items.ConsumeLeft || information != null && information.Adjustment.ConsumeLeft || weaponStats?.Hud.ConsumeLeft == true || weaponStats?.WhipConfigPanel.ConsumeLeft == true || weaponStats?.BossDebuffHud.ConsumeLeft == true || weaponStats?.BossDebuffConfigPanel.ConsumeLeft == true || weaponStats?.BossDamageRefHud.ConsumeLeft == true || weaponStats?.SpawnZoneHud.ConsumeLeft == true || weaponStats?.FarmStatsHud.ConsumeLeft == true || weaponStats?.BossTacticalHud.ConsumeLeft == true || weaponStats?.HousingAssistantHud.ConsumeLeft == true || weaponStats?.CraftTreeHud.ConsumeLeft == true || weaponStats?.ChestSearchHud.ConsumeLeft == true || weaponStats?.PartyStatusHud.ConsumeLeft == true)
             {
                 PlayerInput.Triggers.Current.MouseLeft = false;
                 PlayerInput.Triggers.JustPressed.MouseLeft = false;
                 PlayerInput.Triggers.JustReleased.MouseLeft = false;
                 Main.mouseLeft = false;
             }
-            if (CompanionUi?.ConsumeRight == true || BlueprintReplacementPopup?.ConsumeRight == true || BlueprintMaterialsUi != null && BlueprintMaterialsUi.ConsumeRight || BlueprintPlacedUi?.ConsumeRight == true || BlueprintUi != null && BlueprintUi.ConsumeRight || FishingUi != null && FishingUi.ConsumeRight || CaptureUi != null && CaptureUi.ConsumeRight || MiningUi != null && MiningUi.ConsumeRight || MiscUi != null && MiscUi.ConsumeRight || State.ConsumeRight || Browser != null && Browser.ConsumeRight || notes.ConsumeRight || ReforgeUi != null && ReforgeUi.ConsumeRight || RecoveryUi != null && RecoveryUi.ConsumeRight || items != null && items.ConsumeRight)
+            if (CompanionUi?.ConsumeRight == true || BlueprintReplacementPopup?.ConsumeRight == true || ThemePicker?.ConsumeRight == true || BlueprintMaterialsUi != null && BlueprintMaterialsUi.ConsumeRight || BlueprintPlacedUi?.ConsumeRight == true || BlueprintUi != null && BlueprintUi.ConsumeRight || FishingUi != null && FishingUi.ConsumeRight || CaptureUi != null && CaptureUi.ConsumeRight || MiningUi != null && MiningUi.ConsumeRight || MiscUi != null && MiscUi.ConsumeRight || State.ConsumeRight || Browser != null && Browser.ConsumeRight || notes.ConsumeRight || ReforgeUi != null && ReforgeUi.ConsumeRight || RecoveryUi != null && RecoveryUi.ConsumeRight || items != null && items.ConsumeRight || weaponStats?.CraftTreeHud.ConsumeRight == true || weaponStats?.ChestSearchHud.ConsumeRight == true || weaponStats?.PartyStatusHud.ConsumeRight == true)
             {
                 PlayerInput.Triggers.Current.MouseRight = false;
                 PlayerInput.Triggers.JustPressed.MouseRight = false;
                 PlayerInput.Triggers.JustReleased.MouseRight = false;
                 Main.mouseRight = false;
             }
-            if (CompanionUi?.ConsumeWheel == true || BlueprintReplacementPopup?.ConsumeWheel == true || (CombatInterval?.ConsumeWheel==true || CombatRadius?.ConsumeWheel==true || ViewZoom?.ConsumeWheel==true) || BlueprintMaterialsUi != null && BlueprintMaterialsUi.ConsumeWheel || BlueprintPlacedUi?.ConsumeWheel == true || BlueprintUi != null && BlueprintUi.ConsumeWheel || FishingUi != null && FishingUi.ConsumeWheel || CaptureUi != null && CaptureUi.OwnsPointer || State.ConsumeWheel || Browser != null && Browser.ConsumeWheel || notes.ConsumeWheel || RecoveryUi != null && RecoveryUi.ConsumeWheel || items != null && items.ConsumeWheel || HotkeyPopup != null && HotkeyPopup.ConsumeWheel || StylePopup != null && StylePopup.ConsumeWheel || DeathPopup != null && DeathPopup.ConsumeWheel || MapPopup != null && MapPopup.ConsumeWheel || FootprintPopup != null && FootprintPopup.OwnsPointer)
+            if (CompanionUi?.ConsumeWheel == true || BlueprintReplacementPopup?.ConsumeWheel == true || (CombatInterval?.ConsumeWheel==true || CombatRadius?.ConsumeWheel==true || ViewZoom?.ConsumeWheel==true || HoikOpacity?.ConsumeWheel==true || ThemePicker?.ConsumeWheel==true) || BlueprintMaterialsUi != null && BlueprintMaterialsUi.ConsumeWheel || BlueprintPlacedUi?.ConsumeWheel == true || BlueprintUi != null && BlueprintUi.ConsumeWheel || FishingUi != null && FishingUi.ConsumeWheel || CaptureUi != null && CaptureUi.OwnsPointer || State.ConsumeWheel || Browser != null && Browser.ConsumeWheel || notes.ConsumeWheel || RecoveryUi != null && RecoveryUi.ConsumeWheel || items != null && items.ConsumeWheel || HotkeyPopup != null && HotkeyPopup.ConsumeWheel || StylePopup != null && StylePopup.ConsumeWheel || DeathPopup != null && DeathPopup.ConsumeWheel || MapPopup != null && MapPopup.ConsumeWheel || FootprintPopup != null && FootprintPopup.OwnsPointer || weaponStats?.CraftTreeHud.ConsumeWheel == true || weaponStats?.ChestSearchHud.ConsumeWheel == true || weaponStats?.PartyStatusHud.ConsumeWheel == true)
             { PlayerInput.ScrollWheelDelta = 0; PlayerInput.ScrollWheelDeltaForUI = 0; }
             // Absolute wheel and physical MouseInfo are never changed. Consumed
             // button transitions/deltas are never restored or replayed later.
@@ -1332,7 +1371,7 @@ namespace JueMingR.TerrariaHost.F5
                         // FrameSkip.Off can draw after an outer Update with no
                         // HandleInput call. That revokes actions, not a focused
                         // hover's read-only text; focus quarantine still applies.
-                        bool hintsBlocked = CompanionUi?.Visible == true || !inputState.CanPrepareText || BlueprintMaterialsUi?.Visible == true || HotkeyPopup != null && HotkeyPopup.Visible || StylePopup != null && StylePopup.Visible || DeathPopup != null && DeathPopup.Visible || MapPopup != null && MapPopup.Visible || FootprintPopup != null && FootprintPopup.Visible;
+                        bool hintsBlocked = CompanionUi?.Visible == true || !inputState.CanPrepareText || BlueprintMaterialsUi?.Visible == true || HotkeyPopup != null && HotkeyPopup.Visible || StylePopup != null && StylePopup.Visible || DeathPopup != null && DeathPopup.Visible || MapPopup != null && MapPopup.Visible || FootprintPopup != null && FootprintPopup.Visible || ThemePicker?.Visible == true;
                         items?.Draw(drawKeyboard);
                         RecoveryUi?.Draw(drawKeyboard,!hintsBlocked && State.CanShowHint);
                         ReforgeUi?.Draw(drawKeyboard);
@@ -1353,6 +1392,7 @@ namespace JueMingR.TerrariaHost.F5
                         if (DeathPopup != null) renderer.DrawDeathPopup(DeathPopup);
                         if (MapPopup != null) renderer.DrawMapPopup(MapPopup);
                         if (FootprintPopup != null) renderer.DrawFootprintPopup(FootprintPopup);
+                        if (ThemePicker != null) renderer.DrawThemePicker(ThemePicker, State);
                     }
                     BlueprintMaterialsUi?.Draw();
                     CompanionUi?.Draw();
@@ -1467,7 +1507,7 @@ namespace JueMingR.TerrariaHost.F5
             if(!SecondaryModalVisible || !State.Visible || !inputState.SampleFocused || !State.Layout.Matches(screen.X,screen.Y,matrix.M11,State.Page))return null;
             if(HotkeyPopup?.ContainsPointer(pointer.X,pointer.Y)==true || StylePopup?.ContainsPointer(pointer.X,pointer.Y)==true || DeathPopup?.ContainsPointer(pointer.X,pointer.Y)==true || MapPopup?.ContainsPointer(pointer.X,pointer.Y)==true || FootprintPopup?.ContainsPointer(pointer.X,pointer.Y)==true || BlueprintMaterialsUi?.Contains(pointer.X,pointer.Y)==true)return null;
             if(CompanionUi?.Contains(pointer.X,pointer.Y)==true || CompanionUi?.Captured==true || CaptureUi?.Contains(pointer.X,pointer.Y)==true || RecoveryUi?.PotionPopup.Contains(pointer.X,pointer.Y)==true || BlueprintReplacementPopup?.Contains(pointer.X,pointer.Y)==true || FishingUi?.Contains(pointer.X,pointer.Y)==true)return null;
-            if(StylePopup?.HasCapture==true || DeathPopup?.Pressed>=0 || MapPopup?.Pressed>=0 || FootprintPopup?.Pressed>=0 || CaptureUi?.Captured==true || RecoveryUi?.PotionPopup.Captured==true || CombatInterval?.Captured==true || CombatRadius?.Captured==true || ViewZoom?.Captured==true || BlueprintMaterialsUi?.Captured==true)return null;
+            if(StylePopup?.HasCapture==true || DeathPopup?.Pressed>=0 || MapPopup?.Pressed>=0 || FootprintPopup?.Pressed>=0 || CaptureUi?.Captured==true || RecoveryUi?.PotionPopup.Captured==true || CombatInterval?.Captured==true || CombatRadius?.Captured==true || ViewZoom?.Captured==true || HoikOpacity?.Captured==true || BlueprintMaterialsUi?.Captured==true)return null;
             var entry=State.HitButton(pointer.X-State.X,pointer.Y-State.Y); if(entry==null)return null;
             var command=entry.Command;
             bool legal=entry.HotkeyTarget!=null || command==F5Command.MarkerManage || command==F5Command.ExplorationDetails || command==F5Command.DeathDetails || command==F5Command.DeathConfigure || command==F5Command.FootprintConfigure || command==F5Command.BlueprintMaterials || command==F5Command.BlueprintSubstitutionConfigure || EntityLabelControls.IsStyle(command) || WorldTargetControls.IsStyle(command) || WorldObjectControls.IsStyle(command) || Information.InformationControls.IsStyle(command) || GuidanceControls.IsStyle(command);
@@ -1543,7 +1583,7 @@ namespace JueMingR.TerrariaHost.F5
         internal void CloseAndSubmitPosition() => CloseShellAndSubmitPosition(keepCompanion:false);
 
         private void CloseShellAndSubmitPosition(bool keepCompanion)
-        { secondaryNavigation++; CloseBlueprintReplacementConfiguration(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.Suspend(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); if(!keepCompanion)CompanionUi?.Close(); MiningUi?.Suspend(); CancelInformationAdjustment(false); HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); MapPopup?.Suspend(); FootprintPopup?.Close(); State.Close(); notes.Suspend(); items?.Suspend(); RecoveryUi?.Suspend(); ReforgeUi?.Suspend(); Browser?.Suspend(); SubmitPosition(); }
+        { secondaryNavigation++; CloseBlueprintReplacementConfiguration(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel(); ThemePicker?.Close(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.Suspend(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); if(!keepCompanion)CompanionUi?.Close(); MiningUi?.Suspend(); CancelInformationAdjustment(false); HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); MapPopup?.Suspend(); FootprintPopup?.Close(); State.Close(); notes.Suspend(); items?.Suspend(); RecoveryUi?.Suspend(); ReforgeUi?.Suspend(); Browser?.Suspend(); SubmitPosition(); }
 
         internal void CancelForFocusLoss()
         {
@@ -1551,7 +1591,7 @@ namespace JueMingR.TerrariaHost.F5
         private void SuspendForTemporaryUnavailability(bool focusLost)
         {
             if(focusLost)CompanionUi?.CancelForFocusLoss();
-            CloseBlueprintReplacementConfiguration(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.LoseFocus(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); CompanionUi?.Close(); MiningUi?.Suspend(); CancelInformationAdjustment(false); HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); MapPopup?.Suspend(); FootprintPopup?.Close();
+            CloseBlueprintReplacementConfiguration(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel(); ThemePicker?.Close(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.LoseFocus(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); CompanionUi?.Close(); MiningUi?.Suspend(); CancelInformationAdjustment(false); HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); MapPopup?.Suspend(); FootprintPopup?.Close();
             // Later update/draw gates may clean a focused modal's consumed
             // neutral frame after State.Update received a non-action sample.
             // Physical F5 history remains with HostInputState.Hotkeys.
@@ -1577,6 +1617,8 @@ namespace JueMingR.TerrariaHost.F5
             AttemptFailureCleanup(() => CombatInterval?.Cancel());
             AttemptFailureCleanup(() => CombatRadius?.Cancel());
             AttemptFailureCleanup(() => ViewZoom?.Cancel());
+            AttemptFailureCleanup(() => HoikOpacity?.Cancel());
+            AttemptFailureCleanup(() => ThemePicker?.Close());
             AttemptFailureCleanup(() => BlueprintMaterialsUi?.Close());
             AttemptFailureCleanup(() => BlueprintPlacedUi?.Close());
             AttemptFailureCleanup(() => BlueprintUi?.Suspend());

@@ -34,6 +34,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
         void SetFarmStatsEnabled(bool enabled);
         bool BossTacticalHudEnabled { get; }
         void SetBossTacticalHudEnabled(bool enabled);
+        bool HoikOverlayEnabled { get; }
+        void SetHoikOverlayEnabled(bool enabled);
+        int HoikOverlayOpacityPercent { get; }
+        void SetHoikOverlayOpacityPercent(int percent);
+        string UiThemeId { get; }
+        void SetUiThemeId(string themeId);
+        bool CraftTreeEnabled { get; }
+        void SetCraftTreeEnabled(bool enabled);
+        void OpenCraftExplorer();
+        bool ChestSearchEnabled { get; }
+        void SetChestSearchEnabled(bool enabled);
+        bool PartyStatusEnabled { get; }
+        void SetPartyStatusEnabled(bool enabled);
+        bool PartyStatusPreviewActive { get; }
+        void TogglePartyStatusPreview();
         string UnavailableReason { get; }
     }
 
@@ -47,6 +62,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly PreferenceDocument<WindowPosition> bossRefPosition;
         private readonly PreferenceDocument<WindowPosition> spawnZonePosition;
         private readonly PreferenceDocument<WindowPosition> farmStatsPosition;
+        private readonly PreferenceDocument<WindowPosition> craftTreePosition;
+        private readonly PreferenceDocument<WindowPosition> chestSearchPosition;
+        private readonly PreferenceDocument<WindowPosition> partyStatusPosition;
         private readonly WeaponStatsTracker tracker = new WeaponStatsTracker();
         private readonly BossDebuffTracker debuffTracker = new BossDebuffTracker();
         private readonly HoverDpsPreviewTracker hoverTracker = new HoverDpsPreviewTracker();
@@ -56,6 +74,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private WindowPosition draftBossRefPosition;
         private WindowPosition draftSpawnZonePosition;
         private WindowPosition draftFarmStatsPosition;
+        private WindowPosition draftCraftTreePosition;
+        private WindowPosition draftChestSearchPosition;
+        private int? draftChestSearchScalePercent;
+        private WindowPosition draftPartyStatusPosition;
+        private int? draftPartyStatusScalePercent;
         private int? draftUiScaleXPercent;
         private int? draftUiScaleYPercent;
         private bool stopping;
@@ -73,6 +96,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal readonly FarmStatsHud FarmStatsHud;
         internal readonly BossTacticalHud BossTacticalHud;
         internal readonly VanillaHousingAssistantHud HousingAssistantHud = new VanillaHousingAssistantHud();
+        internal readonly HoikOverlayHud HoikHud;
+        internal readonly CraftTreeTrackerHud CraftTreeHud;
+        internal readonly ChestSearchHud ChestSearchHud;
+        internal readonly PartyStatusHud PartyStatusHud;
 
         internal WeaponStatsViewModel CurrentViewModel { get; private set; }
         internal BossDebuffViewModel CurrentDebuffViewModel { get; private set; }
@@ -105,6 +132,18 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 new AtomicFileDocument(Path.Combine(config, "farm-stats-window.json"), 65536, true),
                 new UiPreferenceCodec(),
                 null);
+            craftTreePosition = new PreferenceDocument<WindowPosition>(
+                new AtomicFileDocument(Path.Combine(config, "craft-tree-window.json"), 65536, true),
+                new UiPreferenceCodec(),
+                null);
+            chestSearchPosition = new PreferenceDocument<WindowPosition>(
+                new AtomicFileDocument(Path.Combine(config, "chest-search-window.json"), 65536, true),
+                new UiPreferenceCodec(),
+                null);
+            partyStatusPosition = new PreferenceDocument<WindowPosition>(
+                new AtomicFileDocument(Path.Combine(config, "party-status-window.json"), 65536, true),
+                new UiPreferenceCodec(),
+                null);
             Hud = new WeaponStatsHud(this);
             WhipConfigPanel = new WhipSwitchConfigPanel(this);
             BossDebuffHud = new BossDebuffHud(this);
@@ -114,6 +153,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             SpawnZoneHud = new SpawnZoneOverlayHud(this);
             FarmStatsHud = new FarmStatsHud(this);
             BossTacticalHud = new BossTacticalHud(this);
+            HoikHud = new HoikOverlayHud(this);
+            CraftTreeHud = new CraftTreeTrackerHud(this);
+            ChestSearchHud = new ChestSearchHud(this);
+            PartyStatusHud = new PartyStatusHud(this);
             OffhandTrigger.OnLocalBuffCast = debuffTracker.NotifyLocalOffhandCast;
             AppDomain.CurrentDomain.ProcessExit += OnExit;
         }
@@ -184,6 +227,51 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 HotkeyContext.Gameplay,
                 () => CanConfigure,
                 feedback == null ? toggleBossTactical : feedback.Immediate(WeaponStatsControls.BossTacticalActionId, "Boss战况条", toggleBossTactical, () => BossTacticalHudEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action toggleHoik = () => { if (CanConfigure) SetHoikOverlayEnabled(!HoikOverlayEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.HoikOverlayActionId,
+                "Hoik斜坡方向",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleHoik : feedback.Immediate(WeaponStatsControls.HoikOverlayActionId, "Hoik斜坡方向", toggleHoik, () => HoikOverlayEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action toggleCraftTree = () => { if (CanConfigure) CraftTreeHud.ToggleExplorerOrFeature(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.CraftTreeActionId,
+                "合成百科与钉选",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                toggleCraftTree));
+
+            Action pinHoveredCraft = () => { if (CanConfigure) CraftTreeHud.PinHoveredOrShowFeedback(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.CraftTreePinHoverActionId,
+                "一键钉住悬停物",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                pinHoveredCraft));
+
+            Action searchHoveredChest = () =>
+            {
+                if (!CanConfigure) return;
+                int id = CraftTreeHud.ResolveHoveredItemIdForExternal(true);
+                ChestSearchHud.SearchItem(id);
+            };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.ChestSearchActionId,
+                "箱内寻物导航",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                searchHoveredChest));
+
+            Action togglePartyStatus = () => { if (CanConfigure) SetPartyStatusEnabled(!PartyStatusEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.PartyStatusActionId,
+                "小队状态栏",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? togglePartyStatus : feedback.Immediate(WeaponStatsControls.PartyStatusActionId, "小队状态栏", togglePartyStatus, () => PartyStatusEnabled ? 1 : 0, () => CanConfigure)));
         }
 
         internal void TriggerOffhandDebuffFromHotkey()
@@ -294,6 +382,276 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (!enabled)
             {
                 BossTacticalHud.Clear();
+            }
+        }
+
+        public bool HoikOverlayEnabled
+        {
+            get { return Preferences.Value.HoikOverlayEnabled; }
+        }
+
+        public void SetHoikOverlayEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithHoikOverlayEnabled(enabled));
+            if (!enabled)
+            {
+                HoikHud.Clear();
+            }
+        }
+
+        public int HoikOverlayOpacityPercent
+        {
+            get { return Preferences.Value.HoikOverlayOpacityPercent; }
+        }
+
+        public void SetHoikOverlayOpacityPercent(int percent)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithHoikOverlayOpacityPercent(percent));
+        }
+
+        public string UiThemeId
+        {
+            get { return Preferences.Value.UiThemeId; }
+        }
+
+        public void SetUiThemeId(string themeId)
+        {
+            string normalized = WeaponStatsPreferences.NormalizeUiThemeId(themeId);
+            F5.UiTheme.SetTheme(normalized);
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithUiThemeId(normalized));
+        }
+
+        public bool CraftTreeEnabled
+        {
+            get { return Preferences.Value.CraftTreeEnabled; }
+        }
+
+        public bool ChestSearchEnabled
+        {
+            get { return Preferences.Value.ChestSearchEnabled; }
+        }
+
+        public void SetChestSearchEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithChestSearchEnabled(enabled));
+            if (!enabled)
+            {
+                ChestSearchHud.ClearActiveTarget();
+            }
+        }
+
+        internal WindowPosition CurrentChestSearchPosition
+        {
+            get { return draftChestSearchPosition ?? chestSearchPosition.Snapshot.Value; }
+        }
+
+        internal int ActiveChestSearchScalePercent
+        {
+            get { return draftChestSearchScalePercent ?? Preferences.Value.ChestSearchScalePercent; }
+        }
+
+        internal void SetDraftChestSearchPosition(WindowPosition draft)
+        {
+            draftChestSearchPosition = draft;
+        }
+
+        internal void SaveChestSearchPosition(WindowPosition saved)
+        {
+            draftChestSearchPosition = null;
+            if (!stopping && chestSearchPosition.Snapshot.IsLoaded && saved != null)
+            {
+                chestSearchPosition.Set(saved);
+            }
+        }
+
+        internal void ResetChestSearchPosition()
+        {
+            draftChestSearchPosition = null;
+            if (!stopping && chestSearchPosition.Snapshot.IsLoaded)
+            {
+                chestSearchPosition.Set(null);
+            }
+        }
+
+        internal void SetDraftChestSearchScale(int percent)
+        {
+            draftChestSearchScalePercent = WeaponStatsPreferences.ClampChestSearchScalePercent(percent);
+        }
+
+        internal void SaveChestSearchScale(int percent)
+        {
+            draftChestSearchScalePercent = null;
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithChestSearchScalePercent(percent));
+        }
+
+        public bool PartyStatusEnabled
+        {
+            get { return Preferences.Value.PartyStatusEnabled; }
+        }
+
+        public bool PartyStatusPreviewActive
+        {
+            get { return PartyStatusHud.PreviewInSinglePlayer; }
+        }
+
+        internal bool PartyStatusTeamOnly
+        {
+            get { return Preferences.Value.PartyStatusTeamOnly; }
+        }
+
+        internal bool PartyStatusBossOnly
+        {
+            get { return Preferences.Value.PartyStatusBossOnly; }
+        }
+
+        public void SetPartyStatusEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithPartyStatusEnabled(enabled));
+            if (!enabled)
+            {
+                PartyStatusHud.Clear();
+            }
+        }
+
+        public void TogglePartyStatusPreview()
+        {
+            if (!CanConfigure) return;
+            PartyStatusHud.ToggleSinglePlayerPreview();
+        }
+
+        internal void TogglePartyStatusTeamOnly()
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithPartyStatusTeamOnly(!Preferences.Value.PartyStatusTeamOnly));
+        }
+
+        internal void TogglePartyStatusBossOnly()
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithPartyStatusBossOnly(!Preferences.Value.PartyStatusBossOnly));
+        }
+
+        internal WindowPosition CurrentPartyStatusPosition
+        {
+            get { return draftPartyStatusPosition ?? partyStatusPosition.Snapshot.Value; }
+        }
+
+        internal int ActivePartyStatusScalePercent
+        {
+            get { return draftPartyStatusScalePercent ?? Preferences.Value.PartyStatusScalePercent; }
+        }
+
+        internal void SetDraftPartyStatusPosition(WindowPosition draft)
+        {
+            draftPartyStatusPosition = draft;
+        }
+
+        internal void SavePartyStatusPosition(WindowPosition saved)
+        {
+            draftPartyStatusPosition = null;
+            if (!stopping && partyStatusPosition.Snapshot.IsLoaded && saved != null)
+            {
+                partyStatusPosition.Set(saved);
+            }
+        }
+
+        internal void ResetPartyStatusPosition()
+        {
+            draftPartyStatusPosition = null;
+            if (!stopping && partyStatusPosition.Snapshot.IsLoaded)
+            {
+                partyStatusPosition.Set(null);
+            }
+        }
+
+        internal void SetDraftPartyStatusScale(int percent)
+        {
+            draftPartyStatusScalePercent = WeaponStatsPreferences.ClampPartyStatusScalePercent(percent);
+        }
+
+        internal void SavePartyStatusScale(int percent)
+        {
+            draftPartyStatusScalePercent = null;
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithPartyStatusScalePercent(percent));
+        }
+
+        internal WindowPosition CurrentCraftTreePosition
+        {
+            get { return draftCraftTreePosition ?? craftTreePosition.Snapshot.Value; }
+        }
+
+        public void SetCraftTreeEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithCraftTreeEnabled(enabled));
+            if (!enabled)
+            {
+                CraftTreeHud.Clear();
+            }
+            else if (string.IsNullOrEmpty(Preferences.Value.CraftTreePinnedIds))
+            {
+                // When enabling with no items pinned yet, open the QER explorer so the player can search & pin immediately
+                CraftTreeHud.OpenExplorer();
+            }
+        }
+
+        public void OpenCraftExplorer()
+        {
+            if (!CanConfigure) return;
+            WhipConfigPanel.Close();
+            BossDebuffConfigPanel.Close();
+            CraftTreeHud.OpenExplorer();
+        }
+
+        internal void SetCraftTreeTargetItemId(int itemId)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithCraftTreeTargetItemId(itemId));
+        }
+
+        internal bool ToggleCraftTreePin(int itemId)
+        {
+            if (!CanConfigure) return false;
+            bool pinnedNow;
+            string updated = CraftPinListCodec.Toggle(Preferences.Value.CraftTreePinnedIds, itemId, out pinnedNow);
+            preferences.Set(Preferences.Value.WithCraftTreePinnedIds(updated));
+            return pinnedNow;
+        }
+
+        internal void RemoveCraftTreePin(int itemId)
+        {
+            if (!CanConfigure) return;
+            string updated = CraftPinListCodec.Remove(Preferences.Value.CraftTreePinnedIds, itemId);
+            preferences.Set(Preferences.Value.WithCraftTreePinnedIds(updated));
+        }
+
+        internal void SetDraftCraftTreePosition(WindowPosition draft)
+        {
+            draftCraftTreePosition = draft;
+        }
+
+        internal void SaveCraftTreePosition(WindowPosition saved)
+        {
+            draftCraftTreePosition = null;
+            if (!stopping && craftTreePosition.Snapshot.IsLoaded && saved != null)
+            {
+                craftTreePosition.Set(saved);
+            }
+        }
+
+        internal void ResetCraftTreePosition()
+        {
+            draftCraftTreePosition = null;
+            if (!stopping && craftTreePosition.Snapshot.IsLoaded)
+            {
+                craftTreePosition.Set(null);
             }
         }
 
@@ -691,6 +1049,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (!bossRefPosition.Snapshot.IsLoaded) bossRefPosition.AbandonSlowLoad();
                 if (!spawnZonePosition.Snapshot.IsLoaded) spawnZonePosition.AbandonSlowLoad();
                 if (!farmStatsPosition.Snapshot.IsLoaded) farmStatsPosition.AbandonSlowLoad();
+                if (!craftTreePosition.Snapshot.IsLoaded) craftTreePosition.AbandonSlowLoad();
+                if (!chestSearchPosition.Snapshot.IsLoaded) chestSearchPosition.AbandonSlowLoad();
+                if (!partyStatusPosition.Snapshot.IsLoaded) partyStatusPosition.AbandonSlowLoad();
+            }
+            if (Preferences.IsLoaded)
+            {
+                string desired = Preferences.Value.UiThemeId;
+                if (!string.Equals(F5.UiTheme.CurrentId, desired, StringComparison.OrdinalIgnoreCase))
+                {
+                    F5.UiTheme.SetTheme(desired);
+                }
             }
         }
 
@@ -702,6 +1071,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftBossRefPosition = null;
             draftSpawnZonePosition = null;
             draftFarmStatsPosition = null;
+            draftCraftTreePosition = null;
+            draftChestSearchPosition = null;
+            draftChestSearchScalePercent = null;
+            draftPartyStatusPosition = null;
+            draftPartyStatusScalePercent = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
             tracker.Clear();
@@ -717,6 +1091,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             FarmStatsHud.Clear();
             BossTacticalHud.Clear();
             HousingAssistantHud.Clear();
+            HoikHud.Clear();
+            CraftTreeHud.Clear();
+            ChestSearchHud.Clear();
+            PartyStatusHud.Clear();
             SpawnZoneHud.ResetAnchor();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
@@ -732,6 +1110,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftBossRefPosition = null;
             draftSpawnZonePosition = null;
             draftFarmStatsPosition = null;
+            draftCraftTreePosition = null;
+            draftChestSearchPosition = null;
+            draftChestSearchScalePercent = null;
+            draftPartyStatusPosition = null;
+            draftPartyStatusScalePercent = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
             tracker.Clear();
@@ -747,6 +1130,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             FarmStatsHud.Clear();
             BossTacticalHud.Clear();
             HousingAssistantHud.Clear();
+            HoikHud.Clear();
+            CraftTreeHud.Clear();
+            ChestSearchHud.Clear();
+            PartyStatusHud.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
             OffhandTrigger.Reset();
@@ -765,6 +1152,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (FarmStatsHud.Visible) FarmStatsHud.Clear();
                 if (BossTacticalHud.Visible) BossTacticalHud.Clear();
                 if (HousingAssistantHud.Visible) HousingAssistantHud.Clear();
+                if (CraftTreeHud.Visible) CraftTreeHud.Clear();
                 return;
             }
 
@@ -812,6 +1200,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             FarmStatsHud.Clear();
             }
 
+            CraftTreeHud.ObserveHoverTick();
+            ChestSearchHud.ObserveTick(player);
+            PartyStatusHud.SampleTick(player);
+
             if (HoverDpsPreviewEnabled && Main.HoverItem != null && !Main.HoverItem.IsAir && Main.HoverItem.type > 0)
             {
                 if (latestSnapshot == null)
@@ -855,6 +1247,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftBossRefPosition = null;
             draftSpawnZonePosition = null;
             draftFarmStatsPosition = null;
+            draftCraftTreePosition = null;
+            draftChestSearchPosition = null;
+            draftChestSearchScalePercent = null;
+            draftPartyStatusPosition = null;
+            draftPartyStatusScalePercent = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
             tracker.Clear();
@@ -870,6 +1267,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             FarmStatsHud.Clear();
             BossTacticalHud.Clear();
             HousingAssistantHud.Clear();
+            HoikHud.Clear();
+            CraftTreeHud.Clear();
+            ChestSearchHud.Clear();
+            PartyStatusHud.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
             OffhandTrigger.Reset();
@@ -891,6 +1292,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             position.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             debuffPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             bossRefPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
+            craftTreePosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
+            chestSearchPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
+            partyStatusPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
         }
     }
 }

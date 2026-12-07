@@ -45,6 +45,7 @@ namespace JueMingR.TerrariaHost.F5
         internal BlueprintReplacementPopup BlueprintReplacementPopup { get; set; }
         internal CombatControls CombatControls {get;set;}
         internal WeaponStats.WeaponStatsControls WeaponStatsControls { get; set; }
+        internal ThemePickerPopup ThemePicker { get; set; }
         internal CombatExperimentControls CombatExperimentControls {get;set;}
         internal CombatObservationControls CombatObservationControls {get;set;}
         internal CombatRadiusDrag CombatRadius {get;set;}
@@ -53,6 +54,9 @@ namespace JueMingR.TerrariaHost.F5
         internal CombatIntervalDrag CombatInterval {get;set;}
         private readonly string[] intervalLabels=new string[31];
         private readonly F5Size[] intervalSizes=new F5Size[31];
+        internal HoikOpacityDrag HoikOpacity { get; set; }
+        private readonly string[] hoikOpacityLabels = new string[101];
+        private readonly F5Size[] hoikOpacitySizes = new F5Size[101];
         private object intervalFont;
         internal DeathControls DeathControls { get; set; }
         internal MapControls MapControls { get; set; }
@@ -235,7 +239,7 @@ namespace JueMingR.TerrariaHost.F5
             state.Layout.Ensure(width, height, scale, state.Page, font, measure);
             if (state.Page == 2 && ViewZoom != null) PrepareZoomValue(state.Layout);
             if(state.Page==8 && !ReferenceEquals(intervalFont,font))
-            {for(int i=0;i<=30;i++){intervalLabels[i]="间隔 "+i;intervalSizes[i]=state.Layout.TextSize(intervalLabels[i],.65f);}for(int i=0;i<=50;i++){radiusLabels[i]="鼠标半径："+i+"格";radiusSizes[i]=state.Layout.TextSize(radiusLabels[i],.70f);}intervalFont=font;}
+            {for(int i=0;i<=30;i++){intervalLabels[i]="间隔 "+i;intervalSizes[i]=state.Layout.TextSize(intervalLabels[i],.65f);}for(int i=0;i<=50;i++){radiusLabels[i]="鼠标半径："+i+"格";radiusSizes[i]=state.Layout.TextSize(radiusLabels[i],.70f);}for(int i=0;i<=100;i++){hoikOpacityLabels[i]="透明 "+i+"%";hoikOpacitySizes[i]=state.Layout.TextSize(hoikOpacityLabels[i],.65f);}intervalFont=font;}
             // Dynamic pages clamp after committing their real content height.
             // Ensure's temporary empty height must not reset their offset.
             if (state.Page != 0 && state.Page != 1 && state.Page != 4 && (state.Page != 6 || !(BlueprintControls?.LibraryVisible ?? false)) && !(FishingUi!=null && state.Page==7) && !(RecoveryUi!=null && state.Page==10)) state.ClampScroll();
@@ -334,28 +338,40 @@ namespace JueMingR.TerrariaHost.F5
                     F5Element element = layout.Elements[i];
                     F5Rect rect = element.Rect.Offset(view.X, view.Y - state.Scroll);
                     if (rect.Bottom <= view.Y || rect.Y >= view.Bottom) continue;
-                    if (element.Kind == F5ElementKind.Panel) F5ControlRenderer.Panel(batch, pixel, row, rect);
+                    if (element.Kind == F5ElementKind.Panel)
+                    {
+                        bool rowHovered = !state.PointerBlocked && rect.Contains(state.PointerX, state.PointerY) && view.Contains(state.PointerX, state.PointerY);
+                        UiTheme.DrawGlassPanel(batch, pixel, rect, rowHovered ? UiTheme.RowHoverBg : UiTheme.RowBg, rowHovered ? UiTheme.BtnHoverBorder * 0.72f : UiTheme.RowBorder, topAccent: false, chamfered: true);
+                        F5ControlRenderer.TrackRowPanel(batch, rect);
+                    }
                     else if (ViewZoomControl.Owns(element.Command)) DrawZoomControl(batch, element, rect, state, matrix);
                     else if (element.Kind == F5ElementKind.Field)
                     {
                         Panel(batch, rect, row, new Color(180, 180, 180));
-                        if(element.Command==F5Command.CombatInterval && CombatInterval!=null)
+                        if (element.Command == F5Command.CombatInterval && CombatInterval != null)
                         {
-                            int value=CombatInterval.Value;var track=CombatIntervalDrag.TrackIn(rect);var size=intervalSizes[value];
-                            Color tint=CombatInterval.Available?Color.LightSkyBlue:Color.Gray;
-                            Text(batch,intervalLabels[value],new Vector2(rect.X+4,rect.Y+(rect.Height-size.Height)/2),.65f,Color.White,size);
-                            Decoration(batch,new F5Rect(track.X,track.Y+6,track.Width,2),Color.Gray);
-                            Decoration(batch,new F5Rect(track.X,track.Y+6,track.Width*value/30,2),tint);
-                            Decoration(batch,new F5Rect(track.X+track.Width*value/30-3,track.Y,6,14),tint);
+                            int value = CombatInterval.Value;
+                            var track = CombatIntervalDrag.TrackIn(rect);
+                            var size = intervalSizes[value];
+                            Text(batch, intervalLabels[value], new Vector2(rect.X + 4, rect.Y + (rect.Height - size.Height) / 2), .65f, CombatInterval.Available ? UiTheme.TopAccent : UiTheme.TextMuted, size);
+                            UiTheme.DrawSlider(batch, pixel, track, value / 30f, CombatInterval.Available);
                         }
-                        if(element.Command==F5Command.ObservationRadius && CombatRadius!=null)
+                        if (element.Command == F5Command.ObservationRadius && CombatRadius != null)
                         {
-                            int value=CombatRadius.Value;var track=CombatRadiusDrag.TrackIn(rect,element.TextSize.Width);var size=radiusSizes[value];
-                            Color tint=CombatRadius.Available?Color.LightSkyBlue:Color.Gray;
-                            Text(batch,radiusLabels[value],new Vector2(rect.X+4,rect.Y+(rect.Height-size.Height)/2),.70f,tint,size);
-                            Decoration(batch,new F5Rect(track.X,track.Y+6,track.Width,2),Color.Gray);
-                            Decoration(batch,new F5Rect(track.X,track.Y+6,track.Width*value/50,2),tint);
-                            Decoration(batch,new F5Rect(track.X+track.Width*value/50-3,track.Y,6,14),tint);
+                            int value = CombatRadius.Value;
+                            var track = CombatRadiusDrag.TrackIn(rect, element.TextSize.Width);
+                            var size = radiusSizes[value];
+                            Text(batch, radiusLabels[value], new Vector2(rect.X + 4, rect.Y + (rect.Height - size.Height) / 2), .70f, CombatRadius.Available ? UiTheme.TopAccent : UiTheme.TextMuted, size);
+                            UiTheme.DrawSlider(batch, pixel, track, value / 50f, CombatRadius.Available);
+                        }
+                        if (element.Command == F5Command.HoikOverlayOpacity && HoikOpacity != null)
+                        {
+                            int value = Math.Max(10, Math.Min(100, HoikOpacity.Value));
+                            var track = HoikOpacityDrag.TrackIn(rect);
+                            var size = hoikOpacitySizes[value];
+                            float frac = (value - 10f) / 90f;
+                            Text(batch, hoikOpacityLabels[value], new Vector2(rect.X + 4, rect.Y + (rect.Height - size.Height) / 2), .65f, HoikOpacity.Available ? UiTheme.TopAccent : UiTheme.TextMuted, size);
+                            UiTheme.DrawSlider(batch, pixel, track, frac, HoikOpacity.Available);
                         }
                         if (element.HotkeyTarget == F5.AnnouncementControls.SendActionId)
                             Text(batch, fittedSendValue ?? "", new Vector2(rect.X + (rect.Width - sendValueSize.Width) / 2, rect.Y + (rect.Height - sendValueSize.Height) / 2), element.TextScale, Color.White, sendValueSize);
@@ -367,14 +383,18 @@ namespace JueMingR.TerrariaHost.F5
                     else if (element.Kind == F5ElementKind.Text || element.Kind == F5ElementKind.AboutHeading || element.Kind == F5ElementKind.AboutMuted)
                         Text(batch, element.Text, new Vector2(rect.X, rect.Y), element.TextScale, TextColor(element), element.TextSize);
                     else if (element.Kind == F5ElementKind.AboutCard) aboutPainter.Card(batch, pixel, rect, element.Text, element.TextScale > 0 ? element.TextScale : 1);
-                    else if (element.Kind == F5ElementKind.Divider) Decoration(batch, rect, Color.White * 0.35f);
+                    else if (element.Kind == F5ElementKind.Divider) Decoration(batch, rect, UiTheme.Divider);
                     else if (element.Kind == F5ElementKind.Image)
                     {
                         aboutPainter.QrFrame(batch, pixel, rect, element.TextScale, element.Text == "wechat.png");
                         sponsorImages.Draw(batch, pixel, rect, element.Text, element.TextScale);
                         state.Layout.About.SetImageFailure(sponsorImages.Failed);
                     }
-                    else if (element.Kind == F5ElementKind.Hotkey) Keyboard(batch, rect);
+                    else if (element.Kind == F5ElementKind.Hotkey)
+                    {
+                        bool hkHover = !state.PointerBlocked && rect.Contains(state.PointerX, state.PointerY) && view.Contains(state.PointerX, state.PointerY);
+                        Keyboard(batch, rect, hkHover);
+                    }
                     else
                     {
                         bool entity = EntityLabelControls.Target(element.Command).HasValue;
@@ -399,9 +419,9 @@ namespace JueMingR.TerrariaHost.F5
                             Text(batch, element.Text, new Vector2(rect.X + (rect.Width - element.TextSize.Width) / 2, rect.Y + (rect.Height - element.TextSize.Height) / 2), element.TextScale, new Color(255, 226, 150), element.TextSize);
                             continue;
                         }
+                        Color? selectedColor = ResolveElementSelection(element, biomeEnabled, biomeFailed);
                         F5ControlRenderer.Button(batch, pixel, button, font, element, hovered, enabled,
-                            weaponStats ? WeaponStatsControls?.Selected(element.Command) : experiment ? CombatExperimentControls?.Selected(element.Command) : blueprint ? BlueprintControls?.Selected(element.Command) : F5.MovementControls.Owns(element.Command) ? MovementControls?.Selected(element.Command) : F5.ViewControls.Owns(element.Command) ? ViewControls?.Selected(element.Command) : journey ? JourneyControls?.Selected(element.Command) : entity ? EntityControls?.Selected(element.Command) : world ? WorldControls?.Selected(element.Command) : objects ? ObjectControls?.Selected(element.Command) :
-                            observation ? CombatObservationControls?.Selected(element.Command) : combat ? CombatControls?.Selected(element.Command) : information && !legacyBiome ? InformationControls?.Selected(element.Command) : guidance ? GuidanceControls?.Selected(element.Command) : F5.FootprintControls.Owns(element.Command) ? FootprintControls?.Selected(element.Command) : F5.MapControls.Owns(element.Command) ? MapControls?.Selected(element.Command) : F5.AnnouncementControls.Owns(element.Command) ? AnnouncementControls?.Selected(element.Command) : F5.DeathControls.Owns(element.Command) ? DeathControls?.Selected(element.Command) : F5Layout.IsSelected(element, biomeEnabled, biomeFailed) ? (Color?)(biomeEnabled ? Color.LightGreen : Color.IndianRed) : null,
+                            selectedColor,
                             view.X, view.Y - state.Scroll, subduedWhenDisabled: blueprint, transform: matrix);
                     }
                 }
@@ -435,6 +455,13 @@ namespace JueMingR.TerrariaHost.F5
                 return state.Visible && CaptureUi.CanHint && !blocked?CaptureUi.Hint(state.PointerX,state.PointerY,out target):null;
             if(FishingUi!=null && state.Page==7 && FishingUi.Visible && FishingUi.Contains(state.PointerX,state.PointerY))
                 return state.Visible && FishingUi.CanHint && !blocked?FishingUi.Hint(state.PointerX,state.PointerY,out target):null;
+            if (ThemePicker != null && ThemePicker.Visible) return null;
+            F5Rect themePill = layoutPillRect(state);
+            if (themePill.Width > 0 && themePill.Contains(state.PointerX, state.PointerY))
+            {
+                target = themePill;
+                return "点击展开 10 套界面配色方案（右键可快速切换下一套）。";
+            }
             if (!state.CanShowHint || blocked) return null;
             if(FishingUi!=null && state.Page==7)return FishingUi.Hint(state.PointerX,state.PointerY,out target,contentClip);
             if(ReforgeUi!=null && state.Page==1)
@@ -459,6 +486,9 @@ namespace JueMingR.TerrariaHost.F5
             if(state.Page==8 && CombatObservationControls!=null)
                 foreach(var element in state.Layout.Elements)if(element.Command==F5Command.ObservationRadius)
                 {var field=F5HintLayout.Intersect(element.Rect.Offset(view.X,view.Y-state.Scroll),visible);if(field.Contains(state.PointerX,state.PointerY)){target=field;return CombatObservationControls.Hint(element.Command);}}
+            if (state.Page == 8 && WeaponStatsControls != null)
+                foreach (var element in state.Layout.Elements) if (element.Command == F5Command.HoikOverlayOpacity)
+                { var field = F5HintLayout.Intersect(element.Rect.Offset(view.X, view.Y - state.Scroll), visible); if (field.Contains(state.PointerX, state.PointerY)) { target = field; return WeaponStatsControls.Hint(element.Command); } }
             F5Element hover = state.HitButton(state.PointerX - state.X, state.PointerY - state.Y);
             if (hover == null) return null;
             if (About.AboutPage.Owns(hover.Command))
@@ -541,9 +571,10 @@ namespace JueMingR.TerrariaHost.F5
                 batch.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp,
                     DepthStencilState.None, clipped, null, matrix);
                 began = true;
-                var panel = HintLayout.Panel; Panel(batch, panel, background, Color.White);
+                var panel = HintLayout.Panel;
+                UiTheme.DrawGlassPanel(batch, pixel, panel, UiTheme.TooltipBg, UiTheme.TooltipBorder, topAccent: false, chamfered: true);
                 foreach (var line in HintLayout.Lines)
-                    Text(batch, line.Text, new Vector2(panel.X + 8, panel.Y + 8 + line.Rect.Y), line.TextScale, Color.White, line.TextSize);
+                    Text(batch, line.Text, new Vector2(panel.X + 8, panel.Y + 8 + line.Rect.Y), line.TextScale, UiTheme.TitleText, line.TextSize);
             }
             finally
             {
@@ -557,41 +588,114 @@ namespace JueMingR.TerrariaHost.F5
             }
         }
 
+        private Color? ResolveElementSelection(F5Element element, bool biomeEnabled, bool biomeFailed)
+        {
+            F5Command cmd = element.Command;
+            if (cmd == F5Command.None) return null;
+            if (WeaponStats.WeaponStatsControls.Owns(cmd)) return WeaponStatsControls?.Selected(cmd);
+            if (F5.CombatExperimentControls.Owns(cmd)) return CombatExperimentControls?.Selected(cmd);
+            if (F5.BlueprintControls.Owns(cmd)) return BlueprintControls?.Selected(cmd);
+            if (F5.MovementControls.Owns(cmd)) return MovementControls?.Selected(cmd);
+            if (F5.ViewControls.Owns(cmd)) return ViewControls?.Selected(cmd);
+            if (F5.JourneyControls.Owns(cmd)) return JourneyControls?.Selected(cmd);
+            if (EntityLabelControls.Target(cmd).HasValue) return EntityControls?.Selected(cmd);
+            if (WorldTargetControls.Target(cmd).HasValue) return WorldControls?.Selected(cmd);
+            if (WorldObjectControls.Target(cmd).HasValue) return ObjectControls?.Selected(cmd);
+            if (F5.CombatObservationControls.Owns(cmd)) return CombatObservationControls?.Selected(cmd);
+            if (F5.CombatControls.Owns(cmd)) return CombatControls?.Selected(cmd);
+            bool legacyBiome = cmd == F5Command.EnableBiome || cmd == F5Command.DisableBiome;
+            if ((Information.InformationControls.Target(cmd).HasValue || cmd == F5Command.AdjustInformation) && !legacyBiome) return InformationControls?.Selected(cmd);
+            if (F5.GuidanceControls.Owns(cmd)) return GuidanceControls?.Selected(cmd);
+            if (F5.FootprintControls.Owns(cmd)) return FootprintControls?.Selected(cmd);
+            if (F5.MapControls.Owns(cmd)) return MapControls?.Selected(cmd);
+            if (F5.AnnouncementControls.Owns(cmd)) return AnnouncementControls?.Selected(cmd);
+            if (F5.DeathControls.Owns(cmd)) return DeathControls?.Selected(cmd);
+            return F5Layout.IsSelected(element, biomeEnabled, biomeFailed) ? (Color?)(biomeEnabled ? Color.LightGreen : Color.IndianRed) : null;
+        }
+
+        private F5Rect layoutPillRect(F5Interaction state)
+        {
+            if (ThemePicker == null || !state.Visible) return default(F5Rect);
+            return ThemePicker.TitlePillBounds();
+        }
+
+        internal void DrawThemePicker(ThemePickerPopup popup, F5Interaction state)
+        {
+            if (popup == null || !popup.Visible || !RefreshResources()) return;
+            popup.Draw(Main.spriteBatch, pixel, font, state.PointerX, state.PointerY);
+        }
+
         private void DrawChrome(SpriteBatch batch, F5Interaction state, Matrix matrix)
         {
             F5Layout layout = state.Layout;
             Panel(batch, layout.Window.Offset(state.X, state.Y), background, new Color(235, 235, 235), true);
-            Text(batch, F5Layout.DisplayTitle, new Vector2(state.X + 14,
+            // Theme accent jewel next to window title
+            float titleCenterY = state.Y + layout.Title.Y + layout.Title.Height * 0.5f;
+            UiTheme.Fill(batch, pixel, state.X + 12f, titleCenterY - 3f, 6f, 6f, UiTheme.TopAccent);
+            Text(batch, F5Layout.DisplayTitle, new Vector2(state.X + 23f,
                 state.Y + layout.Title.Y + (layout.Title.Height - layout.TitleSize.Height) / 2),
-                0.75f, Color.White, layout.TitleSize);
-            Decoration(batch, layout.TitleDivider.Offset(state.X, state.Y), Color.White * 0.35f);
+                0.75f, UiTheme.TitleText, layout.TitleSize);
+
+            // Title-bar Theme Selector Pill
+            if (ThemePicker != null && ThemePicker.Visible || WeaponStatsControls != null)
+            {
+                F5Rect pill = layout.ThemePill.Offset(state.X, state.Y);
+                bool pillHot = !state.PointerBlocked && pill.Contains(state.PointerX, state.PointerY);
+                bool pillOpen = ThemePicker != null && ThemePicker.Visible;
+                UiTheme.DrawGlassPanel(
+                    batch,
+                    pixel,
+                    pill,
+                    pillOpen ? UiTheme.NavActiveBg : (pillHot ? UiTheme.BtnHoverBg : UiTheme.RowBg),
+                    pillOpen || pillHot ? UiTheme.NavActiveBorder : UiTheme.RowBorder,
+                    topAccent: false,
+                    chamfered: true);
+                UiThemePalette pal = UiTheme.Current;
+                UiTheme.DrawGlassPanel(batch, pixel, new F5Rect(pill.X + 6f, pill.Y + 6f, 9f, 9f), pal.SwatchPrimary, Color.White * 0.40f, false, false);
+                UiTheme.DrawGlassPanel(batch, pixel, new F5Rect(pill.X + 17f, pill.Y + 6f, 9f, 9f), pal.SwatchAccent, Color.White * 0.50f, false, false);
+                string pillLabel = "配色:" + pal.ShortName + (pillOpen ? " ▲" : " ▾");
+                Utils.DrawBorderStringFourWay(batch, font, pillLabel, pill.X + 30f, pill.Y + 3f,
+                    pillOpen || pillHot ? UiTheme.TitleText : UiTheme.TextNormal, Color.Black, Vector2.Zero, 0.54f);
+            }
+
+            Decoration(batch, layout.TitleDivider.Offset(state.X, state.Y), UiTheme.Divider);
             for (int i = 0; i < F5Layout.Pages.Length; i++)
             {
                 F5Rect nav = layout.Navigation(i).Offset(state.X, state.Y);
                 bool selected = state.Page == i;
                 bool hovered = !state.PointerBlocked && nav.Contains(state.PointerX, state.PointerY);
-                Panel(batch, nav, button, selected || hovered ? Color.White : new Color(220, 220, 220));
+                UiTheme.DrawGlassPanel(
+                    batch,
+                    pixel,
+                    nav,
+                    selected ? UiTheme.NavActiveBg : (hovered ? UiTheme.NavHoverBg : UiTheme.NavIdleBg),
+                    selected ? UiTheme.NavActiveBorder : (hovered ? UiTheme.BtnHoverBorder : UiTheme.PaneBorder),
+                    topAccent: false,
+                    chamfered: true);
                 F5Size size = layout.NavigationSize(i);
-                Color foreground = selected ? Color.Gold : Color.White;
-                icons.Draw(batch, i, layout.NavigationIcon(i).Offset(state.X, state.Y), foreground);
+                Color foreground = selected ? UiTheme.TitleText : (hovered ? Color.White : UiTheme.TextNormal);
+                icons.Draw(batch, i, layout.NavigationIcon(i).Offset(state.X, state.Y), selected ? UiTheme.TopAccent : foreground);
                 F5Rect label = layout.NavigationLabel(i).Offset(state.X, state.Y);
                 Text(batch, F5Layout.Pages[i], new Vector2(label.X, label.Y), 0.75f, foreground, size);
-                if (selected) Decoration(batch, layout.NavigationUnderline(i, matrix, state.X, state.Y), Color.Gold);
+                if (selected) Decoration(batch, layout.NavigationUnderline(i, matrix, state.X, state.Y), UiTheme.TopAccent);
             }
             Panel(batch, layout.ContentPanel.Offset(state.X, state.Y), row, new Color(205, 205, 205));
-            RoundBar(batch, layout.ScrollTrackVisual.Offset(state.X, state.Y), Color.Black * 0.4f);
+            RoundBar(batch, layout.ScrollTrackVisual.Offset(state.X, state.Y), UiTheme.FieldBg);
             bool hover = layout.ScrollTrack.Offset(state.X, state.Y).Contains(state.PointerX, state.PointerY);
             RoundBar(batch, layout.ScrollThumbVisual(state.Scroll).Offset(state.X, state.Y),
-                Color.White * (layout.MaxScroll <= 0 ? 0.25f : hover || state.DraggingScroll ? 0.85f : 0.6f));
+                layout.MaxScroll <= 0 ? UiTheme.TextMuted * 0.25f : (hover || state.DraggingScroll ? UiTheme.TopAccent : UiTheme.TopAccent * 0.62f));
         }
 
-        internal void Keyboard(SpriteBatch batch, F5Rect slot)
+        internal void Keyboard(SpriteBatch batch, F5Rect slot, bool hovered = false)
         {
-            // One shell-owned atlas serves real entries and inert placeholders.
-            // Independent windows can draw a key without drawing the main F5.
+            // One shell-owned atlas serves real entries and inert placeholders across all 12 pages.
+            if (pixel != null && !pixel.IsDisposed)
+            {
+                UiTheme.DrawKeycap(batch, pixel, slot, hovered);
+            }
             icons.Ensure(batch.GraphicsDevice);
             icons.Draw(batch, F5IconAtlas.KeyboardIndex, new F5Rect(slot.X + (slot.Width - 14) / 2,
-                slot.Y + (slot.Height - 14) / 2, 14, 14), Color.White);
+                slot.Y + (slot.Height - 14) / 2, 14, 14), hovered ? UiTheme.TitleText : UiTheme.TextNormal);
         }
 
         private void Decoration(SpriteBatch batch, F5Rect rect, Color color)

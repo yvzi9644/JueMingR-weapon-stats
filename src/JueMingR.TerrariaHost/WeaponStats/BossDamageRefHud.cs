@@ -25,24 +25,24 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const float TitleHeight = 28f;
         private const float RowHeight = 19f;
 
-        private static readonly Color PanelBg = new Color(36, 42, 92, 226);
-        private static readonly Color TitleBg = new Color(28, 34, 78, 242);
-        private static readonly Color PanelBorder = new Color(16, 20, 42, 248);
-        private static readonly Color DividerColor = new Color(110, 128, 195, 115);
-        private static readonly Color PillBg = new Color(24, 30, 68, 225);
-        private static readonly Color PillHoverBg = new Color(52, 64, 130, 240);
-        private static readonly Color PillActiveBg = new Color(46, 76, 136, 245);
-        private static readonly Color FtwActiveBg = new Color(128, 48, 38, 240);
-        private static readonly Color FtwBoxBg = new Color(58, 30, 48, 200);
-        private static readonly Color HintColor = new Color(190, 202, 226);
-        private static readonly Color MutedColor = new Color(150, 162, 188);
-        private static readonly Color LabelColor = new Color(228, 235, 248);
-        private static readonly Color ValueWhite = Color.White;
-        private static readonly Color ValueGreen = Color.LightGreen;
-        private static readonly Color ValueCyan = Color.LightSkyBlue;
-        private static readonly Color ValueGold = Color.Gold;
-        private static readonly Color ValueOrange = new Color(255, 130, 110);
-        private static readonly Color ValueRed = new Color(255, 96, 96);
+        private static Color PanelBg { get { return UiTheme.WinBg; } }
+        private static Color TitleBg { get { return UiTheme.FieldBg; } }
+        private static Color PanelBorder { get { return UiTheme.WinBorder; } }
+        private static Color DividerColor { get { return UiTheme.Divider; } }
+        private static Color PillBg { get { return UiTheme.BtnIdleBg; } }
+        private static Color PillHoverBg { get { return UiTheme.BtnHoverBg; } }
+        private static Color PillActiveBg { get { return UiTheme.NavActiveBg; } }
+        private static Color FtwActiveBg { get { return UiTheme.BtnOffBg; } }
+        private static Color FtwBoxBg { get { return UiTheme.DangerBg; } }
+        private static Color HintColor { get { return UiTheme.TextMuted; } }
+        private static Color MutedColor { get { return UiTheme.TextMuted; } }
+        private static Color LabelColor { get { return UiTheme.TextNormal; } }
+        private static Color ValueWhite { get { return UiTheme.TitleText; } }
+        private static Color ValueGreen { get { return UiTheme.BtnOnText; } }
+        private static Color ValueCyan { get { return UiTheme.TopAccent; } }
+        private static Color ValueGold { get { return UiTheme.Gold; } }
+        private static readonly Color ValueOrange = new Color(255, 148, 116);
+        private static Color ValueRed { get { return UiTheme.BtnOffText; } }
         private static readonly Color FtwTagColor = new Color(255, 178, 92);
 
         private static readonly string[] StageLabels = new[] { "肉前 (1-8)", "肉后 (9-12)", "花后 (13-16)", "月前 (17-18)" };

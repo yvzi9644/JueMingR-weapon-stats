@@ -170,7 +170,7 @@ namespace JueMingR.TerrariaHost.F5
                         armed = null;
                         if (input.BlockPointer)
                         { armed=input.SecondaryEntry;armedGeneration=Layout.Generation; }
-                        else if (Layout.Title.Contains(localX, localY))
+                        else if (Layout.Title.Contains(localX, localY) && !Layout.ThemePill.Contains(localX, localY))
                         {
                             CancelTitleGesture();
                             capture = 1; grabX = localX; grabY = localY;

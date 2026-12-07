@@ -105,6 +105,16 @@ namespace JueMingR.Features.WeaponStats
         public const int MinBossDebuffOpacityPercent = 20;
         public const int MaxBossDebuffOpacityPercent = 100;
         public const int DefaultBossDebuffOpacityPercent = 100;
+        public const int MinHoikOverlayOpacityPercent = 10;
+        public const int MaxHoikOverlayOpacityPercent = 100;
+        public const int DefaultHoikOverlayOpacityPercent = 100;
+        public const int MinChestSearchScalePercent = 70;
+        public const int MaxChestSearchScalePercent = 160;
+        public const int DefaultChestSearchScalePercent = 100;
+        public const int MinPartyStatusScalePercent = 70;
+        public const int MaxPartyStatusScalePercent = 150;
+        public const int DefaultPartyStatusScalePercent = 100;
+        public const string DefaultUiThemeId = "obsidian";
         public const int SectionSpeed = 1 << 0;
         public const int SectionDamage = 1 << 1;
         public const int SectionDot = 1 << 2;
@@ -178,6 +188,18 @@ namespace JueMingR.Features.WeaponStats
         public readonly int BossDebuffScalePercent;
         public readonly int BossDebuffOpacityPercent;
         public readonly bool BossDebuffShowFrame;
+        public readonly bool HoikOverlayEnabled;
+        public readonly bool CraftTreeEnabled;
+        public readonly int CraftTreeTargetItemId;
+        public readonly string CraftTreePinnedIds;
+        public readonly int HoikOverlayOpacityPercent;
+        public readonly string UiThemeId;
+        public readonly bool ChestSearchEnabled;
+        public readonly int ChestSearchScalePercent;
+        public readonly bool PartyStatusEnabled;
+        public readonly bool PartyStatusTeamOnly;
+        public readonly bool PartyStatusBossOnly;
+        public readonly int PartyStatusScalePercent;
 
         public WeaponStatsPreferences(
             bool enabled,
@@ -213,7 +235,19 @@ namespace JueMingR.Features.WeaponStats
             bool bossDebuffFollowBossHead = false,
             int bossDebuffScalePercent = DefaultBossDebuffScalePercent,
             int bossDebuffOpacityPercent = DefaultBossDebuffOpacityPercent,
-            bool bossDebuffShowFrame = true)
+            bool bossDebuffShowFrame = true,
+            bool hoikOverlayEnabled = true,
+            bool craftTreeEnabled = false,
+            int craftTreeTargetItemId = CraftTreePlanner.DefaultPresetItemId,
+            string craftTreePinnedIds = "",
+            int hoikOverlayOpacityPercent = DefaultHoikOverlayOpacityPercent,
+            string uiThemeId = DefaultUiThemeId,
+            bool chestSearchEnabled = true,
+            int chestSearchScalePercent = DefaultChestSearchScalePercent,
+            bool partyStatusEnabled = true,
+            bool partyStatusTeamOnly = false,
+            bool partyStatusBossOnly = false,
+            int partyStatusScalePercent = DefaultPartyStatusScalePercent)
         {
             Enabled = enabled;
             Collapsed = collapsed;
@@ -249,6 +283,61 @@ namespace JueMingR.Features.WeaponStats
             BossDebuffScalePercent = ClampBossDebuffScalePercent(bossDebuffScalePercent);
             BossDebuffOpacityPercent = ClampBossDebuffOpacityPercent(bossDebuffOpacityPercent);
             BossDebuffShowFrame = bossDebuffShowFrame;
+            HoikOverlayEnabled = hoikOverlayEnabled;
+            CraftTreeEnabled = craftTreeEnabled;
+            CraftTreeTargetItemId = CraftTreePlanner.NormalizeTargetItemId(craftTreeTargetItemId);
+            CraftTreePinnedIds = CraftPinListCodec.Normalize(craftTreePinnedIds);
+            HoikOverlayOpacityPercent = ClampHoikOverlayOpacityPercent(hoikOverlayOpacityPercent);
+            UiThemeId = NormalizeUiThemeId(uiThemeId);
+            ChestSearchEnabled = chestSearchEnabled;
+            ChestSearchScalePercent = ClampChestSearchScalePercent(chestSearchScalePercent);
+            PartyStatusEnabled = partyStatusEnabled;
+            PartyStatusTeamOnly = partyStatusTeamOnly;
+            PartyStatusBossOnly = partyStatusBossOnly;
+            PartyStatusScalePercent = ClampPartyStatusScalePercent(partyStatusScalePercent);
+        }
+
+        public static int ClampPartyStatusScalePercent(int value)
+        {
+            return value < MinPartyStatusScalePercent
+                ? MinPartyStatusScalePercent
+                : (value > MaxPartyStatusScalePercent ? MaxPartyStatusScalePercent : value);
+        }
+
+        public static int ClampChestSearchScalePercent(int value)
+        {
+            return value < MinChestSearchScalePercent
+                ? MinChestSearchScalePercent
+                : (value > MaxChestSearchScalePercent ? MaxChestSearchScalePercent : value);
+        }
+
+        public static string NormalizeUiThemeId(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return DefaultUiThemeId;
+            string trimmed = value.Trim().ToLowerInvariant();
+            switch (trimmed)
+            {
+                case "obsidian":
+                case "mithril":
+                case "nebula":
+                case "forest":
+                case "gilded":
+                case "amber":
+                case "graphite":
+                case "boreal":
+                case "crimson":
+                case "stardust":
+                    return trimmed;
+                default:
+                    return DefaultUiThemeId;
+            }
+        }
+
+        public static int ClampHoikOverlayOpacityPercent(int value)
+        {
+            return value < MinHoikOverlayOpacityPercent
+                ? MinHoikOverlayOpacityPercent
+                : (value > MaxHoikOverlayOpacityPercent ? MaxHoikOverlayOpacityPercent : value);
         }
 
         public static int ClampBossDebuffScalePercent(int value)
@@ -319,132 +408,132 @@ namespace JueMingR.Features.WeaponStats
 
         public WeaponStatsPreferences WithEnabled(bool value)
         {
-            return new WeaponStatsPreferences(value, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(value, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithCollapsed(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, value, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, value, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithSourcesExpanded(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, value, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, value, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithShowSummonSection(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, value, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, value, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithUiScalePercent(int xPercent, int yPercent)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, ClampScale(xPercent), ClampScale(yPercent), WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, ClampScale(xPercent), ClampScale(yPercent), WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithWhipSwitchEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, value, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, value, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithWhipSwitchEveryHits(int value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, ClampWhipHits(value), WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, ClampWhipHits(value), WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithWhipCycle(string cycle)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycleCodec.Normalize(cycle), WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycleCodec.Normalize(cycle), WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithWhipReturnToFirst(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, value, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, value, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossDebuffEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, value, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, value, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithOffhandDebuffSlot(int slot)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, ClampOffhandSlot(slot), OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, ClampOffhandSlot(slot), OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithOffhandDebuffBuffId(int buffId)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, BossDebuffCatalog.NormalizeTargetBuffId(buffId), OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, BossDebuffCatalog.NormalizeTargetBuffId(buffId), OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithOffhandDebuffMask(int mask)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, BossDebuffCatalog.NormalizeTargetMask(mask), BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, BossDebuffCatalog.NormalizeTargetMask(mask), BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithOffhandAutoRefresh(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, value, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, value, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithOffhandThresholdSeconds(int seconds)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, ClampOffhandThresholdSeconds(seconds), BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, ClampOffhandThresholdSeconds(seconds), BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossDebuffTrackWhipTags(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, value, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, value, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossDebuffMultiPartMode(int mode)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, mode == 1 ? 1 : 0, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, mode == 1 ? 1 : 0, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossDebuffTrackRegularMobs(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, value, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, value, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithHoverDpsPreviewEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, value, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, value, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithCollapsedSectionsMask(int mask)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, ClampSectionMask(mask), BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, ClampSectionMask(mask), BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossRefPresetIndex(int index)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, ClampBossRefPresetIndex(index), BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, ClampBossRefPresetIndex(index), BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossRefHudEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, value, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, value, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossRefHudCollapsed(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, value, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, value, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossRefFtwMode(int mode)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, ClampBossRefFtwMode(mode), SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, ClampBossRefFtwMode(mode), SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithSpawnZoneEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, value, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, value, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithSpawnZoneLayerMask(int mask)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, ClampSpawnZoneLayerMask(mask), PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, ClampSpawnZoneLayerMask(mask), PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences ToggleSpawnZoneLayer(int layerBit)
@@ -454,37 +543,97 @@ namespace JueMingR.Features.WeaponStats
 
         public WeaponStatsPreferences WithPlayerMicroBarsEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, value, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, value, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithFarmStatsEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, value, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, value, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossTacticalHudEnabled(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, value, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, value, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossDebuffFollowBossHead(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, value, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, value, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossDebuffScalePercent(int value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, ClampBossDebuffScalePercent(value), BossDebuffOpacityPercent, BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, ClampBossDebuffScalePercent(value), BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossDebuffOpacityPercent(int value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, ClampBossDebuffOpacityPercent(value), BossDebuffShowFrame);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, ClampBossDebuffOpacityPercent(value), BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
         }
 
         public WeaponStatsPreferences WithBossDebuffShowFrame(bool value)
         {
-            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, value);
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, value, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithHoikOverlayEnabled(bool value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, value, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithCraftTreeEnabled(bool value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, value, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithCraftTreeTargetItemId(int itemId)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreePlanner.NormalizeTargetItemId(itemId), CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithCraftTreePinnedIds(string pinnedIds)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftPinListCodec.Normalize(pinnedIds), HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithHoikOverlayOpacityPercent(int value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, ClampHoikOverlayOpacityPercent(value), UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithUiThemeId(string value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, NormalizeUiThemeId(value), ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithChestSearchEnabled(bool value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, value, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithChestSearchScalePercent(int value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ClampChestSearchScalePercent(value), PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithPartyStatusEnabled(bool value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, value, PartyStatusTeamOnly, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithPartyStatusTeamOnly(bool value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, value, PartyStatusBossOnly, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithPartyStatusBossOnly(bool value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, value, PartyStatusScalePercent);
+        }
+
+        public WeaponStatsPreferences WithPartyStatusScalePercent(int value)
+        {
+            return new WeaponStatsPreferences(Enabled, Collapsed, SourcesExpanded, ShowSummonSection, UiScaleXPercent, UiScaleYPercent, WhipSwitchEnabled, WhipSwitchEveryHits, WhipCycle, WhipReturnToFirst, BossDebuffEnabled, OffhandDebuffSlot, OffhandDebuffBuffId, OffhandAutoRefresh, OffhandThresholdSeconds, BossDebuffTrackWhipTags, OffhandDebuffMask, BossDebuffMultiPartMode, BossDebuffTrackRegularMobs, HoverDpsPreviewEnabled, CollapsedSectionsMask, BossRefPresetIndex, BossRefHudEnabled, BossRefHudCollapsed, BossRefFtwMode, SpawnZoneEnabled, SpawnZoneLayerMask, PlayerMicroBarsEnabled, FarmStatsEnabled, BossTacticalHudEnabled, BossDebuffFollowBossHead, BossDebuffScalePercent, BossDebuffOpacityPercent, BossDebuffShowFrame, HoikOverlayEnabled, CraftTreeEnabled, CraftTreeTargetItemId, CraftTreePinnedIds, HoikOverlayOpacityPercent, UiThemeId, ChestSearchEnabled, ChestSearchScalePercent, PartyStatusEnabled, PartyStatusTeamOnly, PartyStatusBossOnly, ClampPartyStatusScalePercent(value));
         }
 
         public bool Equals(WeaponStatsPreferences other)
@@ -523,7 +672,19 @@ namespace JueMingR.Features.WeaponStats
                 BossDebuffFollowBossHead == other.BossDebuffFollowBossHead &&
                 BossDebuffScalePercent == other.BossDebuffScalePercent &&
                 BossDebuffOpacityPercent == other.BossDebuffOpacityPercent &&
-                BossDebuffShowFrame == other.BossDebuffShowFrame;
+                BossDebuffShowFrame == other.BossDebuffShowFrame &&
+                HoikOverlayEnabled == other.HoikOverlayEnabled &&
+                CraftTreeEnabled == other.CraftTreeEnabled &&
+                CraftTreeTargetItemId == other.CraftTreeTargetItemId &&
+                string.Equals(CraftTreePinnedIds, other.CraftTreePinnedIds, StringComparison.Ordinal) &&
+                HoikOverlayOpacityPercent == other.HoikOverlayOpacityPercent &&
+                string.Equals(UiThemeId, other.UiThemeId, StringComparison.Ordinal) &&
+                ChestSearchEnabled == other.ChestSearchEnabled &&
+                ChestSearchScalePercent == other.ChestSearchScalePercent &&
+                PartyStatusEnabled == other.PartyStatusEnabled &&
+                PartyStatusTeamOnly == other.PartyStatusTeamOnly &&
+                PartyStatusBossOnly == other.PartyStatusBossOnly &&
+                PartyStatusScalePercent == other.PartyStatusScalePercent;
         }
 
         public override bool Equals(object obj)
@@ -567,6 +728,18 @@ namespace JueMingR.Features.WeaponStats
             hash = (hash * 397) ^ BossDebuffScalePercent;
             hash = (hash * 397) ^ BossDebuffOpacityPercent;
             hash = (hash << 1) | (BossDebuffShowFrame ? 1 : 0);
+            hash = (hash << 1) | (HoikOverlayEnabled ? 1 : 0);
+            hash = (hash << 1) | (CraftTreeEnabled ? 1 : 0);
+            hash = (hash * 397) ^ CraftTreeTargetItemId;
+            hash = (hash * 397) ^ (CraftTreePinnedIds != null ? CraftTreePinnedIds.GetHashCode() : 0);
+            hash = (hash * 397) ^ HoikOverlayOpacityPercent;
+            hash = (hash * 397) ^ (UiThemeId != null ? UiThemeId.GetHashCode() : 0);
+            hash = (hash << 1) | (ChestSearchEnabled ? 1 : 0);
+            hash = (hash * 397) ^ ChestSearchScalePercent;
+            hash = (hash << 1) | (PartyStatusEnabled ? 1 : 0);
+            hash = (hash << 1) | (PartyStatusTeamOnly ? 1 : 0);
+            hash = (hash << 1) | (PartyStatusBossOnly ? 1 : 0);
+            hash = (hash * 397) ^ PartyStatusScalePercent;
             return hash;
         }
     }
@@ -594,7 +767,7 @@ namespace JueMingR.Features.WeaponStats
             "bossDebuffTrackRegularMobs",
             "hoverDpsPreviewEnabled",
             "collapsedSectionsMask",
-            "bossRefPresetIndex", "bossRefHudEnabled", "bossRefHudCollapsed", "bossRefFtwMode", "spawnZoneEnabled", "spawnZoneLayerMask", "playerMicroBarsEnabled", "farmStatsEnabled", "bossTacticalHudEnabled", "bossDebuffFollowBossHead", "bossDebuffScalePercent", "bossDebuffOpacityPercent", "bossDebuffShowFrame"
+            "bossRefPresetIndex", "bossRefHudEnabled", "bossRefHudCollapsed", "bossRefFtwMode", "spawnZoneEnabled", "spawnZoneLayerMask", "playerMicroBarsEnabled", "farmStatsEnabled", "bossTacticalHudEnabled", "bossDebuffFollowBossHead", "bossDebuffScalePercent", "bossDebuffOpacityPercent", "bossDebuffShowFrame", "hoikOverlayEnabled", "hoikOverlayOpacityPercent", "uiThemeId", "chestSearchEnabled", "chestSearchScalePercent", "partyStatusEnabled", "partyStatusTeamOnly", "partyStatusBossOnly", "partyStatusScalePercent", "craftTreeEnabled", "craftTreeTargetItemId", "craftTreePinnedIds"
         };
 
         public WeaponStatsPreferences Decode(byte[] contents)
@@ -654,10 +827,22 @@ namespace JueMingR.Features.WeaponStats
             int bossDebuffScalePercent = ReadOptionalInt(root, "bossDebuffScalePercent", WeaponStatsPreferences.DefaultBossDebuffScalePercent, WeaponStatsPreferences.ClampBossDebuffScalePercent);
             int bossDebuffOpacityPercent = ReadOptionalInt(root, "bossDebuffOpacityPercent", WeaponStatsPreferences.DefaultBossDebuffOpacityPercent, WeaponStatsPreferences.ClampBossDebuffOpacityPercent);
             bool bossDebuffShowFrame = ReadOptionalBoolean(root, "bossDebuffShowFrame", true);
+            bool hoikOverlayEnabled = ReadOptionalBoolean(root, "hoikOverlayEnabled", true);
+            int hoikOverlayOpacityPercent = ReadOptionalInt(root, "hoikOverlayOpacityPercent", WeaponStatsPreferences.DefaultHoikOverlayOpacityPercent, WeaponStatsPreferences.ClampHoikOverlayOpacityPercent);
+            string uiThemeId = ReadOptionalNormalizedString(root, "uiThemeId", WeaponStatsPreferences.DefaultUiThemeId, WeaponStatsPreferences.NormalizeUiThemeId);
+            bool chestSearchEnabled = ReadOptionalBoolean(root, "chestSearchEnabled", true);
+            int chestSearchScalePercent = ReadOptionalInt(root, "chestSearchScalePercent", WeaponStatsPreferences.DefaultChestSearchScalePercent, WeaponStatsPreferences.ClampChestSearchScalePercent);
+            bool partyStatusEnabled = ReadOptionalBoolean(root, "partyStatusEnabled", true);
+            bool partyStatusTeamOnly = ReadOptionalBoolean(root, "partyStatusTeamOnly", false);
+            bool partyStatusBossOnly = ReadOptionalBoolean(root, "partyStatusBossOnly", false);
+            int partyStatusScalePercent = ReadOptionalInt(root, "partyStatusScalePercent", WeaponStatsPreferences.DefaultPartyStatusScalePercent, WeaponStatsPreferences.ClampPartyStatusScalePercent);
+            bool craftTreeEnabled = ReadOptionalBoolean(root, "craftTreeEnabled", false);
+            int craftTreeTargetItemId = ReadOptionalInt(root, "craftTreeTargetItemId", CraftTreePlanner.DefaultPresetItemId, CraftTreePlanner.NormalizeTargetItemId);
+            string craftTreePinnedIds = ReadOptionalNormalizedString(root, "craftTreePinnedIds", string.Empty, CraftPinListCodec.Normalize);
             return new WeaponStatsPreferences(
                 enabled, collapsed, sourcesExpanded, showSummon, scaleX, scaleY,
                 whipEnabled, whipHits, whipCycle, whipReturnToFirst,
-                bossDebuffEnabled, offhandSlot, offhandBuffId, offhandAutoRefresh, offhandThreshold, trackWhipTags, offhandMask, multiPartMode, trackMobs, hoverDpsPreview, collapsedSectionsMask, bossRefPresetIndex, bossRefHudEnabled, bossRefHudCollapsed, bossRefFtwMode, spawnZoneEnabled, spawnZoneLayerMask, playerMicroBarsEnabled, farmStatsEnabled, bossTacticalHudEnabled, bossDebuffFollowBossHead, bossDebuffScalePercent, bossDebuffOpacityPercent, bossDebuffShowFrame);
+                bossDebuffEnabled, offhandSlot, offhandBuffId, offhandAutoRefresh, offhandThreshold, trackWhipTags, offhandMask, multiPartMode, trackMobs, hoverDpsPreview, collapsedSectionsMask, bossRefPresetIndex, bossRefHudEnabled, bossRefHudCollapsed, bossRefFtwMode, spawnZoneEnabled, spawnZoneLayerMask, playerMicroBarsEnabled, farmStatsEnabled, bossTacticalHudEnabled, bossDebuffFollowBossHead, bossDebuffScalePercent, bossDebuffOpacityPercent, bossDebuffShowFrame, hoikOverlayEnabled, craftTreeEnabled, craftTreeTargetItemId, craftTreePinnedIds, hoikOverlayOpacityPercent, uiThemeId, chestSearchEnabled, chestSearchScalePercent, partyStatusEnabled, partyStatusTeamOnly, partyStatusBossOnly, partyStatusScalePercent);
         }
 
         public byte[] Encode(WeaponStatsPreferences value)
@@ -700,7 +885,19 @@ namespace JueMingR.Features.WeaponStats
                 "\"bossDebuffFollowBossHead\":" + BoolJson(current.BossDebuffFollowBossHead) + "," +
                 "\"bossDebuffScalePercent\":" + current.BossDebuffScalePercent.ToString(CultureInfo.InvariantCulture) + "," +
                 "\"bossDebuffOpacityPercent\":" + current.BossDebuffOpacityPercent.ToString(CultureInfo.InvariantCulture) + "," +
-                "\"bossDebuffShowFrame\":" + BoolJson(current.BossDebuffShowFrame) +
+                "\"bossDebuffShowFrame\":" + BoolJson(current.BossDebuffShowFrame) + "," +
+                "\"hoikOverlayEnabled\":" + BoolJson(current.HoikOverlayEnabled) + "," +
+                "\"hoikOverlayOpacityPercent\":" + current.HoikOverlayOpacityPercent.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"uiThemeId\":\"" + EscapeJsonString(current.UiThemeId ?? WeaponStatsPreferences.DefaultUiThemeId) + "\"," +
+                "\"chestSearchEnabled\":" + BoolJson(current.ChestSearchEnabled) + "," +
+                "\"chestSearchScalePercent\":" + current.ChestSearchScalePercent.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"partyStatusEnabled\":" + BoolJson(current.PartyStatusEnabled) + "," +
+                "\"partyStatusTeamOnly\":" + BoolJson(current.PartyStatusTeamOnly) + "," +
+                "\"partyStatusBossOnly\":" + BoolJson(current.PartyStatusBossOnly) + "," +
+                "\"partyStatusScalePercent\":" + current.PartyStatusScalePercent.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"craftTreeEnabled\":" + BoolJson(current.CraftTreeEnabled) + "," +
+                "\"craftTreeTargetItemId\":" + current.CraftTreeTargetItemId.ToString(CultureInfo.InvariantCulture) + "," +
+                "\"craftTreePinnedIds\":\"" + EscapeJsonString(current.CraftTreePinnedIds ?? string.Empty) + "\"" +
                 "}\n";
             return new UTF8Encoding(false, true).GetBytes(json);
         }
@@ -712,10 +909,16 @@ namespace JueMingR.Features.WeaponStats
 
         private static string ReadOptionalString(XElement root, string name, string fallback)
         {
+            return ReadOptionalNormalizedString(root, name, fallback, WhipCycleCodec.Normalize);
+        }
+
+        private static string ReadOptionalNormalizedString(XElement root, string name, string fallback, Func<string, string> normalize)
+        {
             XElement node = root.Element(name);
             if (node == null) return fallback;
             if ((string)node.Attribute("type") != "string") throw PreferenceJson.Invalid();
-            return WhipCycleCodec.Normalize(node.Value ?? string.Empty);
+            string raw = node.Value ?? string.Empty;
+            return normalize != null ? normalize(raw) : raw;
         }
 
         private static int ReadOptionalInt(XElement root, string name, int fallback, Func<int, int> clamp)

@@ -56,9 +56,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static readonly Color WindowTint = new Color(235, 235, 235);
         private static readonly Color ContentTint = new Color(205, 205, 205);
         private static readonly Color RowTint = new Color(232, 232, 232);
-        private static readonly Color ButtonTint = new Color(220, 220, 220);
-        private static readonly Color ButtonHoverTint = Color.White;
-        private static readonly Color DividerColor = Color.White * 0.35f;
+        private static Color DividerColor { get { return UiTheme.Divider; } }
 
         private readonly HostWeaponStats host;
         private readonly List<HitButton> buttons = new List<HitButton>(32);
@@ -522,20 +520,28 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Color? underlineColor)
         {
             bool hot = rect.Contains(mx, my);
-            UiSurface.Panel(batch, pixel, rect, skin, hot ? ButtonHoverTint : ButtonTint, fractionalSurface: true);
+            bool isOn = underlineColor.HasValue && underlineColor.Value == Color.LightGreen;
+            bool isOff = underlineColor.HasValue && underlineColor.Value == Color.IndianRed;
+            Color bg = isOn ? (hot ? UiTheme.BtnOnHoverBg : UiTheme.BtnOnBg)
+                : (isOff ? (hot ? UiTheme.BtnOffHoverBg : UiTheme.BtnOffBg)
+                : (underlineColor.HasValue ? UiTheme.NavActiveBg : (hot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg)));
+            Color bd = isOn ? UiTheme.BtnOnBorder
+                : (isOff ? UiTheme.BtnOffBorder
+                : (underlineColor.HasValue ? underlineColor.Value : (hot ? UiTheme.BtnHoverBorder : UiTheme.BtnIdleBorder)));
+            UiTheme.DrawGlassPanel(batch, pixel, rect, bg, bd, topAccent: false, chamfered: true);
             buttons.Add(new HitButton { Rect = rect, Kind = kind, Arg = arg });
 
             Vector2 sz = font.MeasureString(text) * 0.72f;
             float tx = rect.X + (rect.Width - sz.X) * 0.5f;
             float ty = rect.Y + (rect.Height - sz.Y) * 0.5f + 1f;
-            DrawText(batch, font, text, tx, ty, color, 0.72f);
+            DrawText(batch, font, text, tx, ty, isOn ? UiTheme.BtnOnText : (isOff ? UiTheme.BtnOffText : color), 0.72f);
 
             if (underlineColor.HasValue)
             {
                 float uw = Math.Max(14f, Math.Min(rect.Width - 14f, sz.X));
                 float ux = rect.X + (rect.Width - uw) * 0.5f;
-                float uy = rect.Bottom - 4f;
-                batch.Draw(pixel, new Vector2(ux, uy), new Rectangle(0, 0, 1, 1), underlineColor.Value,
+                float uy = rect.Bottom - 3f;
+                batch.Draw(pixel, new Vector2(ux, uy), new Rectangle(0, 0, 1, 1), bd,
                     0f, Vector2.Zero, new Vector2(uw, 2f), SpriteEffects.None, 0f);
             }
         }

@@ -45,18 +45,18 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const int MaxIcons = 12;
         private const float ScreenMargin = 6f;
 
-        private static readonly Color PanelBg = new Color(18, 24, 52, 212);
-        private static readonly Color PanelBorder = new Color(86, 108, 172, 208);
-        private static readonly Color HeadPanelBg = new Color(14, 18, 36, 118);
-        private static readonly Color HeadPanelBorder = new Color(86, 108, 172, 92);
-        private static readonly Color TooltipBg = new Color(14, 20, 42, 236);
-        private static readonly Color DefenseBarColor = new Color(255, 208, 76);
-        private static readonly Color DotBarColor = new Color(110, 224, 138);
-        private static readonly Color WhipTagBarColor = new Color(122, 204, 255);
+        private static Color PanelBg { get { return UiTheme.WinBg; } }
+        private static Color PanelBorder { get { return UiTheme.WinBorder; } }
+        private static Color HeadPanelBg { get { return UiTheme.WinBg * 0.56f; } }
+        private static Color HeadPanelBorder { get { return UiTheme.WinBorder * 0.52f; } }
+        private static Color TooltipBg { get { return UiTheme.TooltipBg; } }
+        private static Color DefenseBarColor { get { return UiTheme.Gold; } }
+        private static Color DotBarColor { get { return UiTheme.BtnOnBorder; } }
+        private static Color WhipTagBarColor { get { return UiTheme.TopAccent; } }
         private static readonly Color LowColor = new Color(255, 166, 76);
         private static readonly Color MissingColor = new Color(255, 86, 86);
         private static readonly Color ImmuneTextColor = new Color(165, 175, 195);
-        private static readonly Color MutedColor = new Color(188, 202, 226);
+        private static Color MutedColor { get { return UiTheme.TextMuted; } }
 
         // Maps enemy-only debuffs that lack unique vanilla Buff icons to their iconic native Terraria weapon sprite
         // so players recognize them at a glance without tiny unreadable text.

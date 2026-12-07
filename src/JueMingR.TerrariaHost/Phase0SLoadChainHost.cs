@@ -639,7 +639,7 @@ namespace JueMingR.TerrariaHost
             try { if(entityLayerStatus==Rendering.WorldLayerStatus.Ready)postfixContext?.Tools?.Mining.Draw(); } catch { postfixContext?.Tools?.Mining.DisplayFailed(); }
             try { if (entityLayerStatus == Rendering.WorldLayerStatus.Ready) postfixContext?.Browser?.Locator.Draw(); } catch { postfixContext?.Browser?.Locator.Clear(); }
             try { if (entityLayerStatus == Rendering.WorldLayerStatus.Ready) postfixContext?.Blueprint?.World.Draw(); } catch { postfixContext?.Blueprint?.State.Interrupt(); }
-            try { if (entityLayerStatus == Rendering.WorldLayerStatus.Ready) { postfixContext?.WeaponStats?.SpawnZoneHud.DrawWorld(); postfixContext?.WeaponStats?.HousingAssistantHud.DrawWorld(); } } catch { postfixContext?.WeaponStats?.SpawnZoneHud.Clear(); postfixContext?.WeaponStats?.HousingAssistantHud.Clear(); }
+            try { if (entityLayerStatus == Rendering.WorldLayerStatus.Ready) { postfixContext?.WeaponStats?.SpawnZoneHud.DrawWorld(); postfixContext?.WeaponStats?.HousingAssistantHud.DrawWorld(); postfixContext?.WeaponStats?.HoikHud.DrawWorld(); postfixContext?.WeaponStats?.ChestSearchHud.DrawWorld(); } } catch { postfixContext?.WeaponStats?.SpawnZoneHud.Clear(); postfixContext?.WeaponStats?.HousingAssistantHud.Clear(); postfixContext?.WeaponStats?.HoikHud.Clear(); postfixContext?.WeaponStats?.ChestSearchHud.Clear(); }
             return true;
         }
 
@@ -780,7 +780,32 @@ namespace JueMingR.TerrariaHost
                 var weaponStats = postfixContext?.WeaponStats;
                 if (weaponStats != null)
                 {
-                    try { weaponStats.Hud.Draw(Terraria.Main.spriteBatch); weaponStats.WhipConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffConfigPanel.Draw(Terraria.Main.spriteBatch); weaponStats.BossDebuffHud.Draw(Terraria.Main.spriteBatch); weaponStats.BossDamageRefHud.Draw(Terraria.Main.spriteBatch); weaponStats.SpawnZoneHud.DrawUi(Terraria.Main.spriteBatch); weaponStats.FarmStatsHud.DrawUi(Terraria.Main.spriteBatch); weaponStats.BossTacticalHud.DrawUi(Terraria.Main.spriteBatch); weaponStats.HousingAssistantHud.DrawUi(Terraria.Main.spriteBatch); }
+                    try
+                    {
+                        // Draw order matches inverse input priority (back-to-front):
+                        // Non-modal HUDs (bottom -> top) followed by ChestSearchHud (top non-modal) and any open modal panels on top.
+                        weaponStats.Hud.Draw(Terraria.Main.spriteBatch);
+                        weaponStats.BossDebuffHud.Draw(Terraria.Main.spriteBatch);
+                        weaponStats.BossDamageRefHud.Draw(Terraria.Main.spriteBatch);
+                        weaponStats.SpawnZoneHud.DrawUi(Terraria.Main.spriteBatch);
+                        weaponStats.FarmStatsHud.DrawUi(Terraria.Main.spriteBatch);
+                        weaponStats.BossTacticalHud.DrawUi(Terraria.Main.spriteBatch);
+                        weaponStats.HousingAssistantHud.DrawUi(Terraria.Main.spriteBatch);
+                        if (weaponStats.CraftTreeHud.ExplorerVisible)
+                        {
+                            weaponStats.PartyStatusHud.DrawUi(Terraria.Main.spriteBatch);
+                            weaponStats.ChestSearchHud.DrawUi(Terraria.Main.spriteBatch);
+                            weaponStats.CraftTreeHud.DrawUi(Terraria.Main.spriteBatch);
+                        }
+                        else
+                        {
+                            weaponStats.CraftTreeHud.DrawUi(Terraria.Main.spriteBatch);
+                            weaponStats.PartyStatusHud.DrawUi(Terraria.Main.spriteBatch);
+                            weaponStats.ChestSearchHud.DrawUi(Terraria.Main.spriteBatch);
+                        }
+                        weaponStats.WhipConfigPanel.Draw(Terraria.Main.spriteBatch);
+                        weaponStats.BossDebuffConfigPanel.Draw(Terraria.Main.spriteBatch);
+                    }
                     catch { weaponStats.DisplayFailed(); }
                 }
             }

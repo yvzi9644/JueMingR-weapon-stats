@@ -38,19 +38,19 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const float ScreenMargin = 4f;
 
         private static readonly Color WindowTint = new Color(235, 235, 235);
-        private static readonly Color ContentTint = new Color(200, 205, 218);
-        private static readonly Color FooterTint = new Color(215, 220, 235);
-        private static readonly Color DividerColor = Color.White * 0.35f;
+        private static readonly Color ContentTint = new Color(205, 205, 205);
+        private static readonly Color FooterTint = new Color(210, 210, 210);
+        private static Color DividerColor { get { return UiTheme.Divider; } }
 
-        private static readonly Color TitleTextColor = Color.White;
-        private static readonly Color HintTextColor = new Color(205, 215, 232);
-        private static readonly Color SectionTitleColor = Color.Gold;
-        private static readonly Color LabelColor = new Color(225, 232, 244);
-        private static readonly Color ValueWhite = Color.White;
-        private static readonly Color ValueGreen = Color.LightGreen;
-        private static readonly Color ValueCyan = Color.LightSkyBlue;
-        private static readonly Color ValueGold = Color.Gold;
-        private static readonly Color ValueOrange = new Color(255, 115, 115);
+        private static Color TitleTextColor { get { return UiTheme.TitleText; } }
+        private static Color HintTextColor { get { return UiTheme.TextMuted; } }
+        private static Color SectionTitleColor { get { return UiTheme.Gold; } }
+        private static Color LabelColor { get { return UiTheme.TextNormal; } }
+        private static Color ValueWhite { get { return UiTheme.TitleText; } }
+        private static Color ValueGreen { get { return UiTheme.BtnOnText; } }
+        private static Color ValueCyan { get { return UiTheme.TopAccent; } }
+        private static Color ValueGold { get { return UiTheme.Gold; } }
+        private static Color ValueOrange { get { return UiTheme.BtnOffText; } }
 
         private readonly HostWeaponStats host;
         private readonly Dictionary<int, Texture2D> itemIconCache = new Dictionary<int, Texture2D>();

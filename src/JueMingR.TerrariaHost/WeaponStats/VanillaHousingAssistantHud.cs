@@ -25,7 +25,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
     // Zero per-frame cost outside vanilla Housing UI / housing banner drag.
     internal sealed class VanillaHousingAssistantHud
     {
-        private const float PanelWidth = 286f;
+        private const float PanelWidth = 304f;
         private const float PadX = 10f;
         private const float PadY = 7f;
         private const float RowH = 17f;
@@ -38,15 +38,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const int MaxLockedRows = 8;
 
         private static readonly Color WindowTint = new Color(224, 232, 248);
-        private static readonly Color DividerColor = new Color(110, 134, 200, 120);
-        private static readonly Color TitleColor = new Color(255, 226, 118);
-        private static readonly Color ReadyColor = new Color(124, 244, 168);
-        private static readonly Color ActionableNameColor = new Color(156, 224, 255);
-        private static readonly Color ActionableHintColor = new Color(222, 232, 248);
-        private static readonly Color LockedColor = new Color(166, 178, 204);
-        private static readonly Color HintColor = new Color(176, 192, 220);
-        private static readonly Color PillBg = new Color(28, 40, 78, 225);
-        private static readonly Color PillActiveBg = new Color(56, 86, 152, 240);
+        private static Color DividerColor { get { return UiTheme.Divider; } }
+        private static Color TitleColor { get { return UiTheme.Gold; } }
+        private static Color ReadyColor { get { return UiTheme.BtnOnText; } }
+        private static Color ActionableNameColor { get { return UiTheme.TopAccent; } }
+        private static Color ActionableHintColor { get { return UiTheme.TextNormal; } }
+        private static Color LockedColor { get { return UiTheme.TextMuted; } }
+        private static Color HintColor { get { return UiTheme.TextMuted; } }
+        private static Color PillBg { get { return UiTheme.BtnIdleBg; } }
+        private static Color PillActiveBg { get { return UiTheme.NavActiveBg; } }
 
         private static bool mainFieldInit;
         private static FieldInfo mainMhField;
@@ -54,12 +54,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private readonly TownNpcHousingObserver observer = new TownNpcHousingObserver();
         private bool collapsed;
+        private bool showPylonTab;
         private bool showLockedExpanded;
         private bool prevLeftDown;
         private bool leftTail;
         private F5Rect lastBounds;
         private F5Rect headerToggleRect;
         private F5Rect lockedToggleRect;
+        private F5Rect npcTabRect;
+        private F5Rect pylonTabRect;
 
         internal bool Visible { get; private set; }
         internal bool OwnsPointer { get; private set; }
@@ -75,6 +78,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             lastBounds = default(F5Rect);
             headerToggleRect = default(F5Rect);
             lockedToggleRect = default(F5Rect);
+            npcTabRect = default(F5Rect);
+            pylonTabRect = default(F5Rect);
             observer.Clear();
         }
 
@@ -103,7 +108,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (leftPressed && inside)
             {
                 leftTail = true;
-                if (lockedToggleRect.Width > 0f && lockedToggleRect.Contains(mx, my))
+                if (npcTabRect.Width > 0f && npcTabRect.Contains(mx, my))
+                {
+                    showPylonTab = false;
+                    collapsed = false;
+                }
+                else if (pylonTabRect.Width > 0f && pylonTabRect.Contains(mx, my))
+                {
+                    showPylonTab = true;
+                    collapsed = false;
+                }
+                else if (!showPylonTab && lockedToggleRect.Width > 0f && lockedToggleRect.Contains(mx, my))
                 {
                     showLockedExpanded = !showLockedExpanded;
                 }
@@ -172,7 +187,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 observer.ClearMovePreview();
                 IReadOnlyList<NpcRoomCandidate> candidates = observer.RefreshRoomCandidates(player, tx, ty, 3);
-                DrawQueryRecommendationCard(Main.spriteBatch, pixel, font, tx, ty, mw, candidates, observer.CachedCandidateBiome, observer.CachedCandidateIsEvil, lineThick, gravity, labelScale);
+                string hoveredPylonStatus;
+                TownNpcHousingObserver.TryFindHoveredPylonStatus(tx, ty, player, out hoveredPylonStatus);
+                DrawQueryRecommendationCard(Main.spriteBatch, pixel, font, tx, ty, mw, candidates, observer.CachedCandidateBiome, observer.CachedCandidateIsEvil, hoveredPylonStatus, lineThick, gravity, labelScale);
             }
         }
 
@@ -206,6 +223,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
 
             TownNpcChecklistSummary summary = observer.RefreshChecklist(player);
+            PylonNetworkSummary pylonSummary = observer.RefreshPylonNetwork(player);
             if (summary == null)
             {
                 Visible = false;
@@ -237,9 +255,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 panelH = HeaderH + PadY * 2f - 4f;
             }
+            else if (showPylonTab)
+            {
+                int pRows = pylonSummary != null ? pylonSummary.Rows.Count : 0;
+                panelH = PadY + HeaderH + 26f + 6f + pRows * RowH + 8f + RowH + 5f + FooterH + PadY;
+            }
             else
             {
-                float h = PadY + HeaderH + 6f;
+                float h = PadY + HeaderH + 26f + 6f;
                 // Ready section
                 h += Math.Max(1, readyLines.Count) * RowH + 4f;
                 // Actionable section
@@ -276,12 +299,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             // Header bar: title (click to collapse) + [后续] toggle pill
             string foldGlyph = collapsed ? "[+] " : "[-] ";
-            string title = foldGlyph + "待入住 NPC (" +
-                summary.PresentCount.ToString(CultureInfo.InvariantCulture) + "/" +
-                summary.TotalStandardCount.ToString(CultureInfo.InvariantCulture) + ")";
+            string title = showPylonTab
+                ? (foldGlyph + "晶塔网络 (" + (pylonSummary != null ? pylonSummary.WorkingBiomeCount : 0).ToString(CultureInfo.InvariantCulture) + "/8)")
+                : (foldGlyph + "房屋与NPC (" + summary.PresentCount.ToString(CultureInfo.InvariantCulture) + "/" + summary.TotalStandardCount.ToString(CultureInfo.InvariantCulture) + ")");
             DrawText(batch, font, title, x + PadX, y + PadY + 1f, TitleColor, 0.70f);
 
-            if (!collapsed && summary.LockedEntries.Count > 0)
+            if (!collapsed && !showPylonTab && summary.LockedEntries.Count > 0)
             {
                 string lockBtnTxt = showLockedExpanded
                     ? ("隐藏后续(" + summary.LockedEntries.Count.ToString(CultureInfo.InvariantCulture) + ")")
@@ -292,9 +315,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 lockedToggleRect = new F5Rect(x + PanelWidth - PadX - bw, y + PadY, bw, bh);
                 headerToggleRect = new F5Rect(x, y, lockedToggleRect.X - x - 4f, HeaderH + 4f);
 
-                batch.Draw(pixel, new Rectangle((int)lockedToggleRect.X, (int)lockedToggleRect.Y, (int)lockedToggleRect.Width, (int)lockedToggleRect.Height),
-                    new Rectangle(0, 0, 1, 1), showLockedExpanded ? PillActiveBg : PillBg);
-                DrawText(batch, font, lockBtnTxt, lockedToggleRect.X + 5f, lockedToggleRect.Y + 2f, showLockedExpanded ? Color.White : LockedColor, 0.56f);
+                UiTheme.DrawGlassPanel(batch, pixel, lockedToggleRect, showLockedExpanded ? PillActiveBg : PillBg, showLockedExpanded ? UiTheme.NavActiveBorder : UiTheme.BtnIdleBorder, false, true);
+                DrawText(batch, font, lockBtnTxt, lockedToggleRect.X + 5f, lockedToggleRect.Y + 2f, showLockedExpanded ? UiTheme.TitleText : LockedColor, 0.56f);
             }
             else
             {
@@ -302,11 +324,42 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 headerToggleRect = new F5Rect(x, y, PanelWidth, HeaderH + 4f);
             }
 
-            if (collapsed) return;
+            if (collapsed)
+            {
+                npcTabRect = default(F5Rect);
+                pylonTabRect = default(F5Rect);
+                return;
+            }
 
-            float curY = y + PadY + HeaderH;
-            batch.Draw(pixel, new Rectangle((int)(x + PadX), (int)curY, (int)(PanelWidth - PadX * 2f), 1), new Rectangle(0, 0, 1, 1), DividerColor);
+            // Mode switch tabs: [待入住 NPC] / [晶塔配对 (X/8)]
+            float innerW = PanelWidth - PadX * 2f;
+            float tabY = y + PadY + HeaderH;
+            float tabGap = 6f;
+            float tabW = (innerW - tabGap) * 0.5f;
+            npcTabRect = new F5Rect(x + PadX, tabY, tabW, 20f);
+            pylonTabRect = new F5Rect(npcTabRect.Right + tabGap, tabY, tabW, 20f);
+
+            UiTheme.DrawGlassPanel(batch, pixel, npcTabRect, !showPylonTab ? PillActiveBg : PillBg, !showPylonTab ? UiTheme.NavActiveBorder : UiTheme.BtnIdleBorder, false, true);
+            string npcTabTxt = "待入住 (" + summary.PresentCount.ToString(CultureInfo.InvariantCulture) + "/" + summary.TotalStandardCount.ToString(CultureInfo.InvariantCulture) + ")";
+            Vector2 ntSz = font.MeasureString(npcTabTxt) * 0.56f;
+            DrawText(batch, font, npcTabTxt, npcTabRect.X + (tabW - ntSz.X) * 0.5f, npcTabRect.Y + 3f, !showPylonTab ? UiTheme.TitleText : LockedColor, 0.56f);
+
+            int pWork = pylonSummary != null ? pylonSummary.WorkingBiomeCount : 0;
+            int pBroken = pylonSummary != null ? pylonSummary.BrokenCount : 0;
+            string pyTabTxt = "晶塔配对 (" + pWork.ToString(CultureInfo.InvariantCulture) + "/8" + (pBroken > 0 ? "!" : string.Empty) + ")";
+            UiTheme.DrawGlassPanel(batch, pixel, pylonTabRect, showPylonTab ? PillActiveBg : PillBg, showPylonTab ? UiTheme.NavActiveBorder : (pBroken > 0 ? UiTheme.BtnOffBorder : UiTheme.BtnIdleBorder), false, true);
+            Vector2 ptSz = font.MeasureString(pyTabTxt) * 0.56f;
+            DrawText(batch, font, pyTabTxt, pylonTabRect.X + (tabW - ptSz.X) * 0.5f, pylonTabRect.Y + 3f, showPylonTab ? UiTheme.TitleText : (pBroken > 0 ? UiTheme.Gold : LockedColor), 0.56f);
+
+            float curY = tabY + 24f;
+            batch.Draw(pixel, new Rectangle((int)(x + PadX), (int)curY, (int)innerW, 1), new Rectangle(0, 0, 1, 1), DividerColor);
             curY += 5f;
+
+            if (showPylonTab)
+            {
+                DrawPylonTabBody(batch, pixel, font, pylonSummary, x + PadX, curY, innerW);
+                return;
+            }
 
             // Section 1: Ready to move in (missing empty house)
             if (readyLines.Count > 0)
@@ -330,7 +383,6 @@ namespace JueMingR.TerrariaHost.WeaponStats
             curY += 4f;
 
             // Section 2: Actionable now (missing concrete item/rescue/bestiary condition)
-            float innerW = PanelWidth - PadX * 2f;
             if (summary.ActionableEntries.Count > 0)
             {
                 DrawText(batch, font, "当前可补齐 (" + summary.ActionableEntries.Count.ToString(CultureInfo.InvariantCulture) + "位):", x + PadX, curY, TitleColor * 0.92f, 0.58f);
@@ -391,7 +443,62 @@ namespace JueMingR.TerrariaHost.WeaponStats
             // Footer usage hint
             batch.Draw(pixel, new Rectangle((int)(x + PadX), (int)curY, (int)innerW, 1), new Rectangle(0, 0, 1, 1), DividerColor);
             curY += 4f;
-            DrawText(batch, font, "拖旗悬停: 预览搬家快乐度 · 选\"?\": 推荐NPC", x + PadX, curY, HintColor * 0.92f, 0.53f);
+            DrawText(batch, font, "拖旗悬停: 预览搬家与偏好 · 选\"?\": 推荐NPC/查晶塔", x + PadX, curY, HintColor * 0.92f, 0.52f);
+        }
+
+        private static void DrawPylonTabBody(
+            SpriteBatch batch,
+            Texture2D pixel,
+            DynamicSpriteFont font,
+            PylonNetworkSummary pylon,
+            float x,
+            float curY,
+            float innerW)
+        {
+            if (pylon == null) return;
+
+            for (int i = 0; i < pylon.Rows.Count; i++)
+            {
+                PylonPlanRow row = pylon.Rows[i];
+                string badge;
+                Color badgeCol;
+                Color hintCol;
+                if (row.Status == PylonSlotStatus.Working)
+                {
+                    badge = "✓";
+                    badgeCol = ReadyColor;
+                    hintCol = ReadyColor * 0.90f;
+                }
+                else if (row.Status == PylonSlotStatus.NeedsNpc)
+                {
+                    badge = "!";
+                    badgeCol = new Color(255, 170, 82);
+                    hintCol = new Color(255, 178, 96);
+                }
+                else
+                {
+                    badge = "·";
+                    badgeCol = row.PairReadyNow ? TitleColor : LockedColor;
+                    hintCol = row.PairReadyNow ? ActionableNameColor : LockedColor;
+                }
+
+                string leftTxt = badge + " " + row.BiomeName;
+                DrawText(batch, font, leftTxt, x + 2f, curY, badgeCol, 0.56f);
+                string rightTxt = TrimToWidth(font, row.ActionHint, 0.54f, innerW - 72f);
+                Vector2 rSz = font.MeasureString(rightTxt) * 0.54f;
+                DrawText(batch, font, rightTxt, x + innerW - rSz.X, curY, hintCol, 0.54f);
+                curY += RowH;
+            }
+
+            curY += 4f;
+            batch.Draw(pixel, new Rectangle((int)x, (int)curY, (int)innerW, 1), new Rectangle(0, 0, 1, 1), DividerColor);
+            curY += 4f;
+            if (!string.IsNullOrEmpty(pylon.NextRelocationTip))
+            {
+                DrawText(batch, font, TrimToWidth(font, pylon.NextRelocationTip, 0.54f, innerW), x, curY, TitleColor, 0.54f);
+                curY += RowH;
+            }
+            DrawText(batch, font, "提示: 拖NPC旗可实时看25格近邻、偏好与晶塔门槛", x, curY + 2f, HintColor * 0.92f, 0.51f);
         }
 
         private static void DrawMovePreviewCard(
@@ -449,7 +556,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 line3 = "邻居影响: " + string.Join(" · ", imp.ToArray());
             }
 
-            DrawWorldFloatingCard(batch, pixel, font, targetWorld, ringColor, line1, line2, line3, gravity, labelScale);
+            string prefSummary = PylonNetworkPlanner.GetNpcPreferenceSummary(preview.NpcType);
+            string line4 = !string.IsNullOrEmpty(prefSummary) ? ("偏好: " + prefSummary) : null;
+            DrawWorldFloatingCard(batch, pixel, font, targetWorld, ringColor, line1, line2, line3, line4, gravity, labelScale);
         }
 
         private static void DrawQueryRecommendationCard(
@@ -462,6 +571,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             IReadOnlyList<NpcRoomCandidate> candidates,
             string biomeLabel,
             bool isEvil,
+            string hoveredPylonStatus,
             int lineThick,
             float gravity,
             float labelScale)
@@ -505,7 +615,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 (near25 > 2 ? " (拥挤!)" : string.Empty) +
                 " · 120格远邻 " + far120.ToString(CultureInfo.InvariantCulture) + "/3";
 
-            DrawWorldFloatingCard(batch, pixel, font, targetWorld, ringColor, line1, line2, null, gravity, labelScale);
+            DrawWorldFloatingCard(batch, pixel, font, targetWorld, ringColor, line1, line2, hoveredPylonStatus, null, gravity, labelScale);
         }
 
         private static void DrawWorldFloatingCard(
@@ -517,6 +627,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             string line1,
             string line2,
             string line3,
+            string line4,
             float gravity,
             float labelScale)
         {
@@ -524,10 +635,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Vector2 s1 = font.MeasureString(line1) * sc;
             Vector2 s2 = !string.IsNullOrEmpty(line2) ? font.MeasureString(line2) * (sc * 0.92f) : Vector2.Zero;
             Vector2 s3 = !string.IsNullOrEmpty(line3) ? font.MeasureString(line3) * (sc * 0.90f) : Vector2.Zero;
+            Vector2 s4 = !string.IsNullOrEmpty(line4) ? font.MeasureString(line4) * (sc * 0.88f) : Vector2.Zero;
 
-            float maxW = Math.Max(s1.X, Math.Max(s2.X, s3.X));
+            float maxW = Math.Max(Math.Max(s1.X, s2.X), Math.Max(s3.X, s4.X));
             float lineH = Math.Max(15f, s1.Y + 2f);
-            int rows = 1 + (!string.IsNullOrEmpty(line2) ? 1 : 0) + (!string.IsNullOrEmpty(line3) ? 1 : 0);
+            int rows = 1 + (!string.IsNullOrEmpty(line2) ? 1 : 0) + (!string.IsNullOrEmpty(line3) ? 1 : 0) + (!string.IsNullOrEmpty(line4) ? 1 : 0);
             int boxW = (int)Math.Ceiling(maxW) + 14;
             int boxH = (int)Math.Ceiling(rows * lineH) + 8;
 
@@ -535,21 +647,25 @@ namespace JueMingR.TerrariaHost.WeaponStats
             int bx = (int)(cardPos.X - boxW * 0.5f);
             int by = (int)(cardPos.Y - boxH);
 
-            batch.Draw(pixel, new Rectangle(bx, by, boxW, boxH), new Rectangle(0, 0, 1, 1), new Color(14, 20, 42, 232));
-            batch.Draw(pixel, new Rectangle(bx, by, boxW, 2), new Rectangle(0, 0, 1, 1), accentColor * 0.92f);
-            batch.Draw(pixel, new Rectangle(bx, by + boxH - 1, boxW, 1), new Rectangle(0, 0, 1, 1), accentColor * 0.55f);
+            UiTheme.DrawGlassPanel(batch, pixel, new F5Rect(bx, by, boxW, boxH), UiTheme.TooltipBg, accentColor * 0.85f, false, true);
+            batch.Draw(pixel, new Rectangle(bx + 1, by + 1, boxW - 2, 2), new Rectangle(0, 0, 1, 1), accentColor * 0.92f);
 
             float y = by + 4f;
             DrawText(batch, font, line1, bx + 7f, y, accentColor, sc);
             if (!string.IsNullOrEmpty(line2))
             {
                 y += lineH;
-                DrawText(batch, font, line2, bx + 7f, y, new Color(216, 230, 248), sc * 0.92f);
+                DrawText(batch, font, line2, bx + 7f, y, UiTheme.TextNormal, sc * 0.92f);
             }
             if (!string.IsNullOrEmpty(line3))
             {
                 y += lineH;
                 DrawText(batch, font, line3, bx + 7f, y, new Color(255, 206, 130), sc * 0.90f);
+            }
+            if (!string.IsNullOrEmpty(line4))
+            {
+                y += lineH;
+                DrawText(batch, font, line4, bx + 7f, y, UiTheme.TopAccent, sc * 0.88f);
             }
         }
 

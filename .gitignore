@@ -33,18 +33,3 @@ artifacts/
 /JueMingRData/
 /.env
 /.env.local
-
-# Raw review artifacts belong in .local/
-/review-materials/**/*.png
-/review-materials/**/*.jpg
-/review-materials/**/*.jpeg
-/review-materials/**/*.gif
-/review-materials/**/*.webp
-/review-materials/**/*.mp4
-/review-materials/**/*.mov
-/review-materials/**/*.webm
-/review-materials/**/*.zip
-/review-materials/**/*.jsonl
-/review-materials/**/*.ndjson
-/review-materials/**/delivery-receipt.json
-/review-materials/**/raw-manifest.json

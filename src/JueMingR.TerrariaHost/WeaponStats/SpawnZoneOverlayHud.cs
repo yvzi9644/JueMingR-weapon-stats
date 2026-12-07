@@ -48,13 +48,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const float ScreenMargin = 8f;
         private const int MaxOffscreenIndicators = 12;
 
-        private static readonly Color WindowTint = new Color(18, 26, 48, 218);
-        private static readonly Color TitleColor = new Color(130, 232, 255);
-        private static readonly Color HintColor = new Color(165, 182, 210);
-        private static readonly Color DividerColor = new Color(95, 130, 185, 140);
-        private static readonly Color BtnIdleBg = new Color(36, 48, 78, 220);
-        private static readonly Color BtnIdleBorder = new Color(105, 130, 175, 180);
-        private static readonly Color BtnIdleText = new Color(175, 190, 212);
+        private static readonly Color WindowTint = new Color(235, 235, 235, 238);
+        private static Color TitleColor { get { return UiTheme.TopAccent; } }
+        private static Color HintColor { get { return UiTheme.TextMuted; } }
+        private static Color DividerColor { get { return UiTheme.Divider; } }
+        private static Color BtnIdleBg { get { return UiTheme.BtnIdleBg; } }
+        private static Color BtnIdleBorder { get { return UiTheme.BtnIdleBorder; } }
+        private static Color BtnIdleText { get { return UiTheme.TextMuted; } }
 
         private static readonly Color SafeColor = new Color(70, 230, 160);
         private static readonly Color SpawnColor = new Color(255, 155, 56);
@@ -7024,12 +7024,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private static void DrawToggleBtn(SpriteBatch batch, Texture2D pixel, DynamicSpriteFont font, F5Rect rect, string text, bool active, Color activeColor)
         {
-            Rectangle r = new Rectangle((int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height);
-            Color bg = active ? new Color((int)(activeColor.R * 0.25f), (int)(activeColor.G * 0.25f), (int)(activeColor.B * 0.25f), 232) : BtnIdleBg;
-            Color border = active ? activeColor : BtnIdleBorder;
+            Color bg = active ? UiTheme.Premul((int)(activeColor.R * 0.24f), (int)(activeColor.G * 0.24f), (int)(activeColor.B * 0.24f), 236) : BtnIdleBg;
+            Color border = active ? activeColor * 0.92f : BtnIdleBorder;
             Color txt = active ? activeColor : BtnIdleText;
-            batch.Draw(pixel, r, bg);
-            DrawBorderRect(batch, pixel, r, border, 1);
+            UiTheme.DrawGlassPanel(batch, pixel, rect, bg, border, topAccent: false, chamfered: true);
+            if (active)
+            {
+                UiTheme.Fill(batch, pixel, rect.X + 1f, rect.Y + 3f, 2f, Math.Max(4f, rect.Height - 6f), activeColor);
+            }
             Vector2 sz = font.MeasureString(text) * 0.64f;
             DrawText(batch, font, text, rect.X + (rect.Width - sz.X) * 0.5f, rect.Y + (rect.Height - sz.Y) * 0.5f + 1f, txt, 0.64f);
         }
