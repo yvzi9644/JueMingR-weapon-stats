@@ -525,7 +525,7 @@ namespace JueMingR.TerrariaHost.Companions
         private CompanionTaskOutcome RecallTask(TaskExecution execution)
         {
             if (!execution.Beginning) return TaskOutcome("waiting", "正在等待原版召回结果。");
-            TryRecall(execution.Actor.Profile.Id, automatic: false, chatResult: (state, message, waitingForNative) =>
+            TryPaidRecall(execution.Actor.Profile.Id, (state, message, waitingForNative) =>
             {
                 if (state == "running" || state == "succeeded" || state == "unconfirmed") execution.MarkSubmitted();
                 execution.Settle(TaskOutcome(state == "running" ? "waiting" : state, message));

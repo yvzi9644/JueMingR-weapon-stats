@@ -28,11 +28,14 @@ namespace NativeWorldTextProbe
             var savedOther = ((CompanionProfile)Get(otherActor, "Profile")).Behavior;
             var originalTiles = Main.tile;
             var previousPause = Main.gamePaused;
+            var originalHumanSlot = human.inventory[Slot];
+            var originalBodySlot = body.inventory[Slot];
+            var originalOtherSlot = other.inventory[Slot];
             try
             {
                 Main.gamePaused = false;
-                // Local() ended after a paid, native partial failure. Advance
-                // the real simulation clock through its full known delay.
+                // The preceding native-entry failure owns the full cooldown.
+                // Advance the real simulation clock rather than clearing it.
                 for (int i = 0; i < 901; i++) NativeQuickItemChecks.BeginWorldStep();
                 LocalPassages(host);
                 Main.tile = (Tile[,])originalTiles.Clone();
@@ -48,10 +51,12 @@ namespace NativeWorldTextProbe
                 human.inventory[Slot] = Bottle(2);
 
                 int admissions = Counter(host, "AutoTeleportAdmissions");
+                int visits = Counter(host, "WormholePaymentInventoryVisits");
                 SetBehavior(host, first, Preferences(enabled: false));
                 for (int i = 0; i < 75; i++) Step(host, human, body, i);
                 Require(GetOptional(actor, "AutoTeleport") == null && Counter(host, "AutoTeleportAdmissions") == admissions &&
-                    human.inventory[Slot].stack == 2, "closed automatic setting has no observer or payer visit");
+                    Counter(host, "WormholePaymentInventoryVisits") == visits && human.inventory[Slot].stack == 2,
+                    "closed automatic setting has no observer, admission or payment visit");
 
                 SetBehavior(host, first, Preferences(blocked: false));
                 for (int i = 0; i < 135; i++) Step(host, human, body, i);
@@ -59,38 +64,46 @@ namespace NativeWorldTextProbe
                     "both conditions can be unticked without attempting the original action");
 
                 human.inventory[Slot] = new Item();
+                // Keep the actual follower against the wall, but deny all landing alternatives.
+                for (int x = 63; x < 76; x++) Tile(x, Floor - 3, true);
+                object[] query = { first, null };
+                Require(!(bool)Call(host, "QueryManualRecall", query) && (string)query[1] == "玩家身边没有安全的传送位置。",
+                    "the short-retry scene has a genuinely unsafe landing, not a missing potion");
                 SetBehavior(host, first, Preferences());
                 var nav = Get(Get(actor, "Behavior"), "Navigator");
                 long observedCpu = 0;
-                int emptyVisits = Counter(host, "AutoTeleportInventoryVisits");
-                int loops = 0;
-                for (; loops < 185; loops++)
+                uint scheduled = (uint)Get(actor, "AutoTeleportDelayedAt");
+                int firstTry = -1, secondTry = -1;
+                for (int i = 0; i < 185 && secondTry < 0; i++)
                 {
                     long now = Stopwatch.GetTimestamp();
-                    Step(host, human, body, loops);
+                    Step(host, human, body, i);
                     observedCpu += Stopwatch.GetTimestamp() - now;
-                    if (GetOptional(host, "AutoTeleportAdmissions") != null && Counter(host, "AutoTeleportAdmissions") >= admissions + 2)
-                        break;
+                    uint latest = (uint)Get(actor, "AutoTeleportDelayedAt");
+                    if (latest == scheduled) continue;
+                    scheduled = latest;
+                    if (firstTry < 0) firstTry = i;
+                    else secondTry = i;
                 }
-                int emptyAdmissions = Counter(host, "AutoTeleportAdmissions") - admissions;
-                int inventoryVisits = Counter(host, "AutoTeleportInventoryVisits") - emptyVisits;
+                int rejectedAdmissions = Counter(host, "AutoTeleportAdmissions") - admissions;
+                int inventoryVisits = Counter(host, "WormholePaymentInventoryVisits") - visits;
                 Require((bool)Get(Get(actor, "AutoTeleport"), "HasCandidate") && body.Right.X <= Wall * 16 + 1 &&
-                    !(bool)Get(actor, "Faulted") && (GetOptional(host, "AutoTeleportAdmissions") == null ||
-                        loops >= 119 && emptyAdmissions == 2 && inventoryVisits == 2 * CompanionBehavior.MainInventorySlots * 2),
-                    $"native wall stop meets one simulated second while a moving owner stays outside, with bounded empty-slot probes: ticks={loops} tries={emptyAdmissions} slots={inventoryVisits} body={body.Bottom}");
-                Console.WriteLine($"AUTO TELEPORT empty ticks={loops + 1} admissions={emptyAdmissions} inventoryVisits={inventoryVisits} " +
+                    !(bool)Get(actor, "Faulted") && firstTry >= 59 && secondTry - firstTry == 60 && inventoryVisits == 0 &&
+                    (GetOptional(host, "AutoTeleportAdmissions") == null || rejectedAdmissions == 2),
+                    $"unsafe landing retries after 60 ticks with zero payment visits: first={firstTry} second={secondTry} tries={rejectedAdmissions} slots={inventoryVisits} body={body.Bottom}");
+                Console.WriteLine($"AUTO TELEPORT blocked landing ticks={secondTry + 1} admissions={rejectedAdmissions} paymentVisits={inventoryVisits} " +
                     $"samples={Counter(Get(actor, "AutoTeleport"), "Samples")} passageComparisons={Counter(Get(actor, "AutoTeleport"), "PassageComparisons")} query={Get(nav, "QueryStatus")}/{Get(nav, "QueryGeneration")} bodyAndHostMs={1000d * observedCpu / Stopwatch.Frequency:F2}");
 
                 WallTiles(false);
-                // Put the moving owner farther along the genuinely opened
-                // floor, so the AI starts walking well before it can settle.
+                for (int x = 63; x < 76; x++) Tile(x, Floor - 3, false);
+                // Actual restored floor travel must retire the candidate before the retry.
                 human.Bottom = new Vector2(77 * 16, Floor * 16);
                 var start = body.Bottom;
-                human.inventory[Slot] = Bottle(2);
+                var lastSubmission = (uint)Get(actor, "LastRecallSubmission");
                 for (int i = 0; i < 75; i++) Step(host, human, body, i);
-                Require(body.Bottom.X > start.X + 52 && human.inventory[Slot].stack == 2 &&
+                Require(body.Bottom.X > start.X + 52 && (uint)Get(actor, "LastRecallSubmission") == lastSubmission &&
                     !(bool)Get(Get(actor, "AutoTeleport"), "HasCandidate"),
-                    $"after a due empty attempt, actual restored floor travel retires the candidate before the restocked bottle can be charged: body={body.Bottom} start={start}");
+                    $"restored floor travel retires the candidate without another submission: body={body.Bottom} start={start}");
 
                 SetBehavior(host, first, Preferences(enabled: false));
                 WallTiles(true);
@@ -98,74 +111,81 @@ namespace NativeWorldTextProbe
                 Place(other, otherActor, Wall * 16 - 11);
                 SetBehavior(host, first, Preferences(distance: true));
                 SetBehavior(host, second, Preferences(distance: true));
-                human.inventory[Slot] = Bottle(1);
+                var ownerPotion = human.inventory[Slot] = Bottle(1);
+                bool OwnerPotionUntouched() => ReferenceEquals(human.inventory[Slot], ownerPotion) && ownerPotion.stack == 1;
                 for (int i = 0; i < 58; i++) Step(host, human, body, i, other);
-                Require(human.inventory[Slot].stack == 1 && body.Right.X <= Wall * 16 + 1,
-                    "continuous blocked time cannot spend before the configured 60 updates");
+                Require(body.Right.X <= Wall * 16 + 1 && other.Right.X <= Wall * 16 + 1,
+                    "neither blocked follower can teleport before the configured 60 updates");
                 Main.gamePaused = true;
                 var paused = Main.GameUpdateCount;
                 for (int i = 0; i < 80; i++) Call(host, "Update", (ulong)Main.GameUpdateCount);
-                Require(Main.GameUpdateCount == paused && human.inventory[Slot].stack == 1,
-                    "outer updates on a genuinely unadvanced paused clock leave the candidate unpaid");
+                Require(Main.GameUpdateCount == paused && body.Right.X <= Wall * 16 + 1 && other.Right.X <= Wall * 16 + 1,
+                    "outer updates on a genuinely unadvanced paused clock cannot submit a recall");
                 Main.gamePaused = false;
                 Step(host, human, body, 58, other);
                 NativeQuickItemChecks.BeginWorldStep();
                 body.Update(body.whoAmI);
                 other.Update(other.whoAmI);
                 Require((bool)Get(Get(actor, "AutoTeleport"), "HasCandidate") &&
-                    (bool)Get(Get(otherActor, "AutoTeleport"), "HasCandidate") && human.inventory[Slot].stack == 1,
-                    "both actual bodies hand off an unpaid candidate when the shorter blocked branch of OR reaches 60 updates");
+                    (bool)Get(Get(otherActor, "AutoTeleport"), "HasCandidate") && body.Bottom != human.Bottom && other.Bottom != human.Bottom,
+                    "both bodies hand off a candidate when the shorter blocked branch of OR reaches 60 updates");
                 Call(host, "Update", (ulong)Main.GameUpdateCount);
-                bool firstArrived = body.teleportStyle == 3 && body.Bottom == human.Bottom;
-                bool secondArrived = other.teleportStyle == 3 && other.Bottom == human.Bottom;
-                Require(human.inventory[Slot].IsAir && firstArrived != secondArrived,
-                    "one blocked trigger wins the OR before the two-second distance edge and only one AI gets the shared last bottle");
-                Guid arrived = firstArrived ? first : second;
-                var landed = firstArrived ? body : other;
-                var landedActor = firstArrived ? actor : otherActor;
+                Require(body.teleportStyle == 3 && body.Bottom == human.Bottom && other.teleportStyle == 3 && other.Bottom == human.Bottom &&
+                    OwnerPotionUntouched() && Counter(host, "WormholePaymentInventoryVisits") == visits,
+                    "both blocked followers can land before the distance edge without competing for the owner's only potion");
                 human.position.X += 48f;
-                human.inventory[Slot] = Bottle(2);
-                Require(!(bool)Call(host, "TryManualRecall", arrived) && human.inventory[Slot].stack == 2 &&
-                    (uint)Get(landedActor, "AutoTeleportDelay") >= 600 && landed.Bottom != human.Bottom,
-                    "manual activation later in the same update cannot consume again after synchronous automatic arrival");
+                Require(!(bool)Call(host, "TryManualRecall", first) && OwnerPotionUntouched() &&
+                    (uint)Get(actor, "AutoTeleportDelay") >= 600 && body.Bottom != human.Bottom,
+                    "manual activation in the same update cannot submit again after automatic arrival");
                 NativeQuickItemChecks.BeginWorldStep();
-                Require((bool)Call(host, "TryManualRecall", arrived) && human.inventory[Slot].stack == 1 && landed.Bottom == human.Bottom,
-                    "a new explicit manual activation remains allowed during the automatic cooldown");
+                Require((bool)Call(host, "TryManualRecall", first) && OwnerPotionUntouched() && body.Bottom == human.Bottom,
+                    "a fresh explicit manual activation remains allowed during the automatic cooldown");
 
                 SetBehavior(host, first, Preferences(enabled: false));
                 SetBehavior(host, second, Preferences(blocked: false, distance: true));
                 for (int i = 0; i < 601; i++) NativeQuickItemChecks.BeginWorldStep();
+                human.inventory[Slot] = new Item();
                 Place(other, otherActor, 51 * 16);
                 var otherProfile = (CompanionProfile)Get(otherActor, "Profile");
+                lastSubmission = (uint)Get(otherActor, "LastRecallSubmission");
                 Require((bool)Call(host, "SetFishing", otherProfile.OwnerId, second, true), "actual fishing activity starts while Follow remains persisted");
                 for (int i = 0; i < 130; i++) Step(host, human, other, i);
-                Require(human.inventory[Slot].stack == 1 && (bool)Call(host, "IsFishing", otherProfile.OwnerId, second),
+                Require((uint)Get(otherActor, "LastRecallSubmission") == lastSubmission && (bool)Call(host, "IsFishing", otherProfile.OwnerId, second),
                     "a distance-only timer cannot run or teleport a body actively fishing");
                 Require((bool)Call(host, "SetFishing", otherProfile.OwnerId, second, false), "actual fishing activity exits back to follow");
                 Place(other, otherActor, 51 * 16);
                 for (int i = 0; i < 119; i++) Step(host, human, other, i);
-                Require(human.inventory[Slot].stack == 1, "distance-only requires a fresh full two seconds after fishing");
+                Require((uint)Get(otherActor, "LastRecallSubmission") == lastSubmission && other.Bottom != human.Bottom,
+                    "distance-only requires a fresh full two seconds after fishing");
                 Step(host, human, other, 119);
-                Require(human.inventory[Slot].IsAir && other.Bottom == human.Bottom, "distance-only performs the same original arrival and debit at 120 completed updates");
+                Require((uint)Get(otherActor, "LastRecallSubmission") == Main.GameUpdateCount && other.Bottom == human.Bottom &&
+                    human.inventory[Slot].IsAir && other.inventory[Slot].IsAir,
+                    "distance-only performs the original arrival at 120 completed updates with both backpacks empty of potions");
 
                 for (int i = 0; i < 601; i++) NativeQuickItemChecks.BeginWorldStep();
                 SetBehavior(host, first, Preferences(blocked: false, distance: true));
                 Place(body, actor, Wall * 16 - 11);
-                body.inventory[Slot] = Bottle(2);
+                var bodyPotion = body.inventory[Slot] = Bottle(2);
                 for (int i = 0; i < 119; i++) Step(host, human, body, i);
                 NativeQuickItemChecks.BeginWorldStep();
                 body.Update(body.whoAmI);
-                Require((bool)Get(Get(actor, "AutoTeleport"), "HasCandidate") && (bool)Call(host, "TryManualRecall", first),
-                    "a manual entry can consume an unpaid due candidate before outer Host submission");
+                Require((bool)Get(Get(actor, "AutoTeleport"), "HasCandidate") && (bool)Call(host, "TryManualRecall", first) && body.Bottom == human.Bottom,
+                    "a manual entry can take over a due candidate before outer Host submission");
+                Vector2 manualArrival = body.Bottom;
                 human.position.X += 48f;
                 Call(host, "Update", (ulong)Main.GameUpdateCount);
-                Require(body.inventory[Slot].stack == 1 && body.Bottom != human.Bottom, "an earlier manual submission prevents automatic second payment");
-                Console.WriteLine("PASS automatic original movement and Host: total off, no conditions, physical wall stall, restocked recovery, pause, OR, final bottle race, both same-update submission orders, and active fishing versus distance-only follow.");
+                Require(ReferenceEquals(body.inventory[Slot], bodyPotion) && bodyPotion.stack == 2 &&
+                    Counter(host, "WormholePaymentInventoryVisits") == visits && body.Bottom == manualArrival && !(bool)Get(actor, "LastRecallWasAutomatic"),
+                    "an earlier manual submission prevents a second automatic teleport in the same update");
+                Console.WriteLine("PASS automatic original movement and Host: total off, no conditions, unsafe landing retry, restored travel, pause, OR, two actors, both same-update orders, and distance-only follow after fishing.");
             }
             finally
             {
                 SetBehavior(host, first, saved);
                 SetBehavior(host, second, savedOther);
+                human.inventory[Slot] = originalHumanSlot;
+                body.inventory[Slot] = originalBodySlot;
+                other.inventory[Slot] = originalOtherSlot;
                 Main.tile = originalTiles;
                 Main.gamePaused = previousPause;
                 NativeQuickItemChecks.BeginWorldStep();

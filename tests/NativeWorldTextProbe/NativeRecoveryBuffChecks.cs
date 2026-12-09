@@ -39,9 +39,35 @@ namespace NativeWorldTextProbe
             p.ClearBuff(BuffID.Ironskin);Call(host,"Poll");Require(s.Value.BuffAllowed(ItemID.IronskinPotion),"natural/generic removal does not unlearn");
             p.AddBuff(BuffID.Regeneration,3600);Call(host,"Poll");Require(!s.Value.BuffAllowed(ItemID.RegenerationPotion),"unrelated AddBuff is not manual learning");
             NativeRecoveryChecks.Save(s,new RecoveryOptions());
+            VoidBag(host,input,s,p);
             TemporaryCooldown(host,input,s,p);
             NativeRecoveryPetChecks.Run(context);
             Console.WriteLine("PASS G07 buffs: real multi-target completion, existing effects, immune provider and independent progress.");
+        }
+        private static void VoidBag(object host,object input,RecoverySettings settings,Player player)
+        {
+            foreach(var item in player.inventory)item.TurnToAir();
+            foreach(var item in player.bank4.item)item.TurnToAir();
+            Array.Clear(player.buffType,0,player.buffType.Length);
+            Array.Clear(player.buffTime,0,player.buffTime.Length);
+            player.inventory[20].SetDefaults(ItemID.VoidLens);
+            player.bank4.item[7].SetDefaults(ItemID.IronskinPotion);
+            player.bank4.item[7].stack=2;
+            Require(player.useVoidBag(),"the native open void bag makes its real bank4 buff source accessible");
+            NativeRecoveryChecks.Save(settings,new RecoveryOptions(buffs:true,allowedBuffs:new[]{(int)ItemID.IronskinPotion}));
+            NativeRecoveryChecks.Frame(host,input,180);
+            Require(player.FindBuffIndex(BuffID.Ironskin)>=0 && player.bank4.item[7].stack==1,
+                "player automatic buff uses and debits the exact item from the accessible native void bag");
+
+            player.ClearBuff(BuffID.Ironskin);
+            player.inventory[20].SetDefaults(ItemID.ClosedVoidBag);
+            player.bank4.item[7].stack=2;
+            Require(!player.useVoidBag(),"the native closed void bag makes bank4 unavailable to automatic buffs");
+            NativeRecoveryChecks.Save(settings,new RecoveryOptions(buffs:true,allowedBuffs:new[]{(int)ItemID.IronskinPotion}));
+            NativeRecoveryChecks.Frame(host,input,210);
+            Require(player.FindBuffIndex(BuffID.Ironskin)<0 && player.bank4.item[7].stack==2,
+                "inaccessible void stock is neither consumed nor applied to the player");
+            NativeRecoveryChecks.Save(settings,new RecoveryOptions());
         }
         private static void TemporaryCooldown(object host,object input,RecoverySettings s,Player p)
         {

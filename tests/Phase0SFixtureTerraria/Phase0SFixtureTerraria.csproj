@@ -65,6 +65,9 @@
     <Compile Include="..\Phase0U\*.cs" />
     <Compile Include="..\..\src\JueMingR.TerrariaHost\F5\ViewControls.cs" />
     <Compile Include="..\..\src\JueMingR.TerrariaHost\F5\MovementControls.cs" />
+    <Compile Include="..\..\src\JueMingR.TerrariaHost\F5\ViewZoomControl.cs" />
+    <Compile Include="..\..\src\JueMingR.TerrariaHost\F5\ChatDraftLayout.cs" />
+    <Compile Include="..\..\src\JueMingR.TerrariaHost\F5\SmartFallConfigurationPopup.cs" />
     <Compile Include="..\..\src\JueMingR.TerrariaHost\Input\*.cs" Link="Production\Input\%(Filename)%(Extension)" />
     <Compile Include="..\Phase0V\SettingsHostChecks.cs" />
     <Compile Include="..\Phase0V\PreferenceFeedbackChecks.cs" />

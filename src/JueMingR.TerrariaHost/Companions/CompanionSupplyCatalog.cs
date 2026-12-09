@@ -17,17 +17,20 @@ namespace JueMingR.TerrariaHost.Companions
             ItemID.ArtisanLoaf, ItemID.AegisCrystal, ItemID.AegisFruit, ItemID.ArcaneCrystal,
             ItemID.GalaxyPearl, ItemID.GummyWorm, ItemID.Ambrosia, ItemID.TorchGodsFavor, ItemID.MinecartPowerup
         };
+
+        internal static int[] NewCompanionGrowthDefaults()
+        {
+            return GrowthTypes.Select(type => (int)type).ToArray();
+        }
+
         internal sealed class Option
         {
             internal readonly Item Icon;
             internal readonly int[] Types;
-            internal readonly int Effect;
 
-            internal Option(Item icon, int[] types, int effect = 0)
-            { Icon = icon; Types = types; Effect = effect; }
+            internal Option(Item icon) { Icon = icon; Types = new[] { icon.type }; }
 
-            internal string Name => Effect == BuffID.WellFed ? "饱食" :
-                Effect > 0 ? Lang.GetBuffName(Effect) : Icon.Name;
+            internal string Name => Icon.Name;
         }
 
         private static readonly IReadOnlyList<Option>[] Catalog = new IReadOnlyList<Option>[4];
@@ -49,23 +52,16 @@ namespace JueMingR.TerrariaHost.Companions
                 IEnumerable<Item> items = kind == CompanionSupplyKind.Growth
                     ? GrowthTypes.Where(type => definitions.ContainsKey(type)).Select(type => definitions[type])
                     : definitions.Values.Where(item => Candidate(kind, item)).OrderBy(item => item.type);
-                Catalog[index] = kind == CompanionSupplyKind.Buff ? BuffOptions(items) :
-                    items.Select(item => new Option(item, new[] { item.type })).ToArray();
+                if (kind == CompanionSupplyKind.Buff)
+                {
+                    // Deduplicate only aliases of the same item. Native effect
+                    // equivalence governs consumption, not configuration.
+                    var seen = new HashSet<int>();
+                    items = items.Where(item => seen.Add(item.type));
+                }
+                Catalog[index] = items.Select(item => new Option(item)).ToArray();
             }
             return Catalog[index];
-        }
-
-        private static Option[] BuffOptions(IEnumerable<Item> items)
-        {
-            // All food shares one permission control. Luck potions share one
-            // native effect but expose distinct strengths. Saves and QuickBuff
-            // continue to authorize concrete item types in both cases.
-            var groups = items.GroupBy(item => BuffID.Sets.IsWellFed[item.buffType] ? BuffID.WellFed :
-                item.buffType == BuffID.Lucky ? -item.type : item.buffType);
-            return groups.OrderBy(group => group.Key == BuffID.WellFed ? 0 : group.Key < 0 ? 1 : 2)
-                .ThenBy(group => Math.Abs(group.Key))
-                .Select(group => new Option(group.First(), group.Select(item => item.type).ToArray(), Math.Max(0, group.Key)))
-                .ToArray();
         }
 
         internal static bool PotionAllowedByDefault(CompanionSupplyKind kind, int type)

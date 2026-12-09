@@ -63,6 +63,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionWorldReceiptChecks.cs'=@('native-CompanionSwitchCpu','native-BlueprintAuthorityCpu')
         'tests/NativeWorldTextProbe/NativeCompanionChatClearChecks.cs'=@('native-CompanionChatClearCpu')
         'tests/NativeWorldTextProbe/NativeCompanionSharedRosterChecks.cs'=@('native-CompanionSharedRosterCpu')
+        'tests/NativeWorldTextProbe/NativeCombatWhipSwitchChecks.cs'=@('native-CombatWhipSwitchCpu')
         'tests/NativeWorldTextProbe/NativeCombatFoxsparksChecks.cs'=@('native-CombatFoxsparksCpu')
         'tests/NativeWorldTextProbe/NativeCompanionServiceTaskChecks.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionShimmerTaskChecks.cs'=@('native-CompanionFishingLineCpu')
@@ -760,6 +761,11 @@ function Get-WorkloadLeafChecks {
         'native-CompanionSwitchCpu','native-BlueprintAuthorityCpu','native-CombatFoxsparksCpu')
     $leaves['tests/NativeWorldTextProbe/NativeCompanionCoreLifecycleChecks.cs']+=@('native-CompanionSharedRosterCpu','native-CompanionCraftDeathCpu',
         'native-CompanionCraftQuitCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu','native-CompanionSwitchCpu')
+    foreach($path in @('tests/NativeWorldTextProbe/NativeQuickItemChecks.cs','tests/NativeWorldTextProbe/NativeCombatAimFixture.cs',
+        'tests/NativeWorldTextProbe/NativeCombatCadenceChecks.cs','tests/NativeWorldTextProbe/NativeToolExecutionChecks.cs',
+        'tests/NativeWorldTextProbe/NativeHiddenEntryChecks.cs')){
+        $leaves[$path]=@($leaves[$path] | Where-Object {$_})+@('native-CombatWhipSwitchCpu')
+    }
     return $leaves
 }
 function Get-WorkloadNativeScopes {
@@ -792,6 +798,7 @@ function Get-WorkloadNativeScopes {
         'CompanionManualModelCpu'=@('companion-host','llm-host','shared-host');
         'CompanionSwitchCpu'=@('companion-host','fishing-host','shared-host');
         'BlueprintAuthorityCpu'=@('blueprint-host','companion-host','fishing-host','shared-host');
+        'CombatWhipSwitchCpu'=@('combat-host','tools-host','shared-host','hotkeys','input-boundary','blueprint-host');
         'CombatFoxsparksCpu'=@('combat-host','tools-host','shared-host');
         'CompanionEnvironmentCpu'=@('companion-host','shared-host','biomes','combat-host');
         'CompanionFishingLineCpu'=@('llm-host','companion-host','fishing-host','items','recovery-host','shared-host');

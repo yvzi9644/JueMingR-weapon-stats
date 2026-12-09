@@ -445,6 +445,7 @@ leaf	CompanionManualModelCpu	companions-manual-model
 leaf	CompanionSwitchCpu	companions-switch
 leaf	BlueprintAuthorityCpu	blueprint-authority
 leaf	CombatFoxsparksCpu	combat-foxsparks
+leaf	CombatWhipSwitchCpu	combat-whip-switch
 leaf	CompanionEnvironmentCpu	companions-environment
 override	JUEMINGR_COMPANION_ENVIRONMENT_CANDIDATE
 leaf	CompanionFishingUiCpu	companions-fishing-ui

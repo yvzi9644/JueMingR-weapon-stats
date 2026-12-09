@@ -69,6 +69,7 @@ namespace JueMingR.TerrariaHost.Input
         internal bool HotkeyCapture { get; set; }
         internal Func<bool> ClaimsHotkeyPointer { get; set; }
         internal Func<bool> ClaimsMapPointer { get; set; }
+        internal Func<int, int> ClaimsSmartFallMouse { get; set; }
         internal Func<int, int, int> ClaimsReadOnlyGesture { get; set; }
         internal Func<bool> ReadOnlyGestureDemand { get; set; }
         internal int ReadOnlyMouseMask { get; private set; }
@@ -97,16 +98,26 @@ namespace JueMingR.TerrariaHost.Input
                 (sample.MiddleButton == ButtonState.Pressed ? 4 : 0) | (sample.XButton1 == ButtonState.Pressed ? 8 : 0) | (sample.XButton2 == ButtonState.Pressed ? 16 : 0);
             bool reliable = IsFocused && FocusHelper.IsSelectedApplication && !rearming && !ExternalModalBusy;
             bool claims = reliable && ClaimsMapPointer != null && ClaimsMapPointer();
-            if (claims) mouseTail |= down & ~previousMouse;
+            int pressed = down & ~previousMouse;
+            if (claims) mouseTail |= pressed;
+            int uiPresses = 0;
+            if (reliable && !claims && !HotkeyCapture && (pressed & 3) != 0 && ClaimsSmartFallMouse != null)
+            {
+                // Filter only this popup's physical source before the mapper
+                // merges bindings. The popup still reads its raw mouse sample.
+                uiPresses = ClaimsSmartFallMouse(pressed & 3) & pressed & 3;
+                uiMouseTail |= uiPresses;
+            }
             if (reliable && !claims && ClaimsReadOnlyGesture != null && (ReadOnlyGestureDemand == null || ReadOnlyGestureDemand()))
             {
-                if ((down & ~previousMouse) != 0)
+                int readOnlyPresses = pressed & ~uiPresses;
+                if (readOnlyPresses != 0)
                 {
                     KeyboardState early = ReadOnlyKeyboardSource();
                     ReadOnlyModifiers = Modifiers(early);
                     ReadOnlySystemModifier = early.IsKeyDown(Keys.LeftWindows) || early.IsKeyDown(Keys.RightWindows);
                 }
-                readOnlyTail |= ClaimsReadOnlyGesture(down, down & ~previousMouse) & down & ~previousMouse & 31;
+                readOnlyTail |= ClaimsReadOnlyGesture(down & ~uiPresses, readOnlyPresses) & readOnlyPresses & 31;
             }
             OwnedMouseMask = mouseTail; mapWheelOwned = claims;
             ReadOnlyMouseMask = readOnlyTail;

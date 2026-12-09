@@ -405,7 +405,7 @@ namespace JueMingR.TerrariaHost
                 method.GetMethodBody() == null)
             {
                 throw new InvalidOperationException(
-                    "Terraria 1.4.5.8 SetupDrawInterfaceLayers does not match the fixed Phase 0-T shape.");
+                    "Terraria SetupDrawInterfaceLayers does not match the fixed Phase 0-T shape.");
             }
 
             byte[] il = method.GetMethodBody().GetILAsByteArray();

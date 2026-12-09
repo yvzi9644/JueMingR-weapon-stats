@@ -89,7 +89,7 @@ namespace NativeWorldTextProbe
                 if (result == 0) NativeScopeDispatch.Enter("companions-craft-quit");
                 return result;
             }
-            if (scope == "CompanionChatClearCpu" || scope == "CompanionSharedRosterCpu" || scope == "CombatFoxsparksCpu" ||
+            if (scope == "CompanionChatClearCpu" || scope == "CompanionSharedRosterCpu" || scope == "CombatFoxsparksCpu" || scope == "CombatWhipSwitchCpu" ||
                 scope == "CompanionCountedMiningCpu" || scope == "CompanionManualModelCpu" ||
                 scope == "CompanionCraftDeathCpu" || scope == "CompanionSwitchCpu" || scope == "BlueprintAuthorityCpu")
             {
@@ -102,6 +102,10 @@ namespace NativeWorldTextProbe
                 {
                     case "CompanionChatClearCpu": leaf = "companions-chat-clear"; check = NativeCompanionChatClearChecks.Run; break;
                     case "CompanionSharedRosterCpu": leaf = "companions-shared-roster"; check = NativeCompanionSharedRosterChecks.Run; break;
+                    case "CombatWhipSwitchCpu":
+                        leaf = "combat-whip-switch";
+                        check = context => { NativeCombatAimChecks.Initialize(); NativeCombatWhipSwitchChecks.Run(context); };
+                        break;
                     case "CombatFoxsparksCpu":
                         leaf = "combat-foxsparks";
                         check = context => { NativeCombatAimChecks.Initialize(); NativeCombatFoxsparksChecks.Run(context); };

@@ -27,6 +27,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal TaskExecution Task;
             internal Action<string, string, bool> ChatResult;
             internal bool Automatic, Paid, OwnerPaid, Waiting = true, Open, EndQueued, ReplySeen, LocalEntered, Moved, AckQueued;
+            internal bool Submitted => LocalEntered || Moved || Send != RecallSend.None;
         }
 
         // At most one live command per activation. Timed-out windows keep only
@@ -37,12 +38,18 @@ namespace JueMingR.TerrariaHost.Companions
         private long wormholeSequence;
         private WormholeRecall submittingWormhole, decodingWormhole;
         internal Action<Guid, string, bool> ManualRecallFeedback;
+#if DEBUG
+        internal int WormholePaymentInventoryVisits { get; private set; }
+#endif
 
         internal bool QueryManualRecall(Guid profileId, out string reason) =>
-            PrepareWormhole(profileId, out _, out _, out _, out reason);
+            PrepareWormhole(profileId, out _, out _, out _, out reason, automatic: false, requiresPotion: false);
+
+        private bool QueryPaidRecall(Guid profileId, out string reason) =>
+            PrepareWormhole(profileId, out _, out _, out _, out reason, automatic: false, requiresPotion: true);
 
         private bool PrepareWormhole(Guid id, out Actor actor, out Vector2 destination, out RecoverySource source, out string reason,
-            bool automatic = false)
+            bool automatic, bool requiresPotion)
         {
             actor = null;
             source = default(RecoverySource);
@@ -56,14 +63,14 @@ namespace JueMingR.TerrariaHost.Companions
             else if (Main.netMode != 0 && (Main.netMode != 1 || actor.Connection == null || actor.Connection.Finished))
                 reason = "队友连接不可用。";
             else if (automatic && WormholeForbiddenForGoal(actor))
-                reason = "当前任务要求不使用虫洞药水。";
+                reason = "当前任务不允许自动传送。";
             else if (ReferenceEquals(submittingWormhole?.Actor, actor) || HasWaitingWormhole(actor) ||
                 automatic && wormholeWindows.ContainsKey(actor) ||
                 (automatic || actor.LastRecallWasAutomatic) && RecalledThisUpdate(actor))
                 reason = "正在等待传送结果。";
             else if (actor.Body.Bottom == owner.Bottom)
                 reason = "队友已在目标位置。";
-            else if (!FindWormholeSource(actor, out source, automatic))
+            else if (requiresPotion && !FindWormholeSource(actor, out source))
                 reason = "需要消耗虫洞药水";
             else if (!WormholeDestination(actor.Body, owner, out destination))
                 reason = "玩家身边没有安全的传送位置。";
@@ -100,13 +107,14 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private bool FindWormholeSource(Actor actor, out RecoverySource source, bool automatic)
+        // Only the historical/chat potion contract looks at an inventory.
+        private bool FindWormholeSource(Actor actor, out RecoverySource source)
         {
             var inventory = actor.Body.inventory;
             for (int slot = 0; slot < CompanionBehavior.MainInventorySlots; slot++)
             {
 #if DEBUG
-                if (automatic) AutoTeleportInventoryVisits++;
+                WormholePaymentInventoryVisits++;
 #endif
                 if (WormholePotion(inventory[slot]) && SupplyAdmitted(actor, inventory, 0, slot))
                 { source = SupplySource(actor, inventory, 0, slot); return true; }
@@ -117,7 +125,7 @@ namespace JueMingR.TerrariaHost.Companions
                 for (int slot = 0; slot < CompanionBehavior.MainInventorySlots; slot++)
                 {
 #if DEBUG
-                    if (automatic) AutoTeleportInventoryVisits++;
+                    WormholePaymentInventoryVisits++;
 #endif
                     if (WormholePotion(inventory[slot]) && OwnerWormholeSlot(owner, inventory, slot))
                     {
@@ -141,7 +149,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool TryManualRecall(Guid profileId)
         {
             if (Find(profileId) != null) InvalidateChatAction(profileId, "已采用手动召回指令。");
-            bool issued = TryRecall(profileId, automatic: false);
+            bool issued = TryRecall(profileId, automatic: false, requiresPotion: false);
             if (issued && actors.TryGetValue(profileId, out var actor) && wormholeWindows.TryGetValue(actor, out var windows))
             {
                 foreach (var window in windows)
@@ -169,17 +177,21 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private bool TryRecall(Guid profileId, bool automatic, Action<string, string, bool> chatResult = null,
-            TaskExecution task = null)
+        private bool TryPaidRecall(Guid profileId, Action<string, string, bool> chatResult, TaskExecution task = null) =>
+            TryRecall(profileId, automatic: false, requiresPotion: true, chatResult: chatResult, task: task);
+
+        private bool TryRecall(Guid profileId, bool automatic, bool requiresPotion,
+            Action<string, string, bool> chatResult = null, TaskExecution task = null)
         {
-            if (!PrepareWormhole(profileId, out var actor, out var destination, out var source, out string reason, automatic))
+            if (!PrepareWormhole(profileId, out var actor, out var destination, out var source, out string reason, automatic, requiresPotion))
                 return RejectRecallAdmission(profileId, automatic, reason, chatResult);
 
-            bool fromOwner = ReferenceEquals(source.Player, owner);
-            var operations = OwnerOperations;
+            bool fromOwner = requiresPotion && ReferenceEquals(source.Player, owner);
+            var operations = fromOwner ? OwnerOperations : null;
             ulong[] ownerSlots = null;
             long lease = 0;
-            ulong sourceBit = 1UL << source.Slot;
+            ulong sourceBit = requiresPotion ? 1UL << source.Slot : 0;
+            // An ordinary recall shares the native attempt, not this payment lease.
             if (fromOwner)
             {
                 if (!ReferenceEquals(source.Items, owner.inventory) || !ReferenceEquals(source.Item, source.Items[source.Slot]) ||
@@ -190,7 +202,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!operations.TryBeginRecovery(source.Session, ownerSlots, lease))
                     return RejectRecallAdmission(profileId, automatic, "玩家的物品正在使用。", chatResult);
             }
-            else
+            else if (requiresPotion)
             {
                 if (!SourceCurrent(actor, source) || !SupplyAdmitted(actor, source.Items, 0, source.Slot))
                     return RejectRecallAdmission(profileId, automatic, "虫洞药水已变动，请重试。", chatResult);
@@ -209,14 +221,15 @@ namespace JueMingR.TerrariaHost.Companions
             submittingWormhole = attempt;
             try
             {
-                // The local write and native submission are synchronous and
-                // protected by the exact payer's slot. Record an uncertain
-                // wire write in the send hook before it touches the transport.
                 if (attempt.Connection != null && !OpenWormhole(attempt)) return false;
-                debit = source.Stack == 1 ? new Item() : source.Item.Clone();
-                if (source.Stack > 1) debit.stack--;
-                source.Items[source.Slot] = debit;
-                attempt.Paid = true;
+                if (requiresPotion)
+                {
+                    debit = source.Stack == 1 ? new Item() : source.Item.Clone();
+                    if (source.Stack > 1) debit.stack--;
+                    source.Items[source.Slot] = debit;
+                    attempt.Paid = true;
+                }
+                // The send hook records uncertainty before the native write can reach the transport.
                 using (var scope = CompanionHooks.Enter(actor, actor.Aim))
                 {
                     actor.Body.UnityTeleport(destination);
@@ -230,15 +243,18 @@ namespace JueMingR.TerrariaHost.Companions
             finally
             {
                 submittingWormhole = null;
-                if (!attempt.LocalEntered && !attempt.Moved && attempt.Send == RecallSend.None && attempt.Paid &&
+                // A paid request can restore only its exact provisional debit
+                // and only when native execution definitely did not begin.
+                if (attempt.Paid && !attempt.Submitted &&
                     ReferenceEquals(source.Items, source.Player.inventory) && ReferenceEquals(source.Items[source.Slot], debit))
                 {
                     source.Items[source.Slot] = source.Item;
                     attempt.Paid = false;
                 }
                 if (fromOwner) operations.EndRecovery(source.Session, ownerSlots, lease, false);
-                else actor.Supplies.PaymentSlots[0] &= ~sourceBit;
-                if (attempt.Paid || attempt.LocalEntered || attempt.Moved || attempt.Send != RecallSend.None)
+                else if (requiresPotion) actor.Supplies.PaymentSlots[0] &= ~sourceBit;
+                // A legacy debit that could not be rolled back still owns its old guard.
+                if (attempt.Paid || attempt.Submitted)
                 {
                     actor.LastRecallGeneration = attempt.Generation;
                     actor.LastRecallSubmission = Main.GameUpdateCount;
@@ -248,15 +264,15 @@ namespace JueMingR.TerrariaHost.Companions
                 if (attempt.Connection != null && attempt.Before != 0) QueueWormholeEnd(attempt);
                 if (attempt.Paid) RecordWormholePayment(attempt, source, debit);
                 if (attempt.Moved) CompleteWormhole(attempt, true);
-                else if (attempt.LocalEntered) CompleteWormhole(attempt, false, "传送结果未确认，已消耗 1 瓶虫洞药水。");
-                else if (attempt.Send == RecallSend.None) CompleteWormhole(attempt, false, "未能提交传送。");
+                else if (attempt.LocalEntered) CompleteWormhole(attempt, false, RecallUnconfirmed(attempt, "传送结果未确认"));
+                else if (!attempt.Submitted) CompleteWormhole(attempt, false, "未能提交传送。");
                 else if (!automatic)
                 {
                     ShowWormholeResult(profileId, "正在等待传送结果。", true);
                     attempt.ChatResult?.Invoke("running", "已提交传送" + ChatRecallPayment(attempt) + "，正在等待原版结果。", false);
                 }
             }
-            return attempt.LocalEntered || attempt.Moved || attempt.Send != RecallSend.None;
+            return attempt.Submitted;
         }
 
         private bool RejectRecallAdmission(Guid profile, bool automatic, string reason, Action<string, string, bool> chatResult)
@@ -311,7 +327,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (now < attempt.RetryFenceAt) return;
             bool first = attempt.RetryFenceAt == 0;
             // Only the original ordering probe is retried, at a bounded rate.
-            // A slow queue never reruns the teleport or the inventory debit.
+            // A slow queue never reruns the teleport or repeats a paid debit.
             attempt.RetryFenceAt = now + Stopwatch.Frequency;
             try { attempt.EndQueued = SendWormholeFence(attempt.Actor, attempt.After); }
             catch (Exception e) when (e is System.IO.IOException || attempt.Connection.Finished)
@@ -348,8 +364,10 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void SetAutoTeleportFailureDelay(WormholeRecall attempt)
         {
-            if (!attempt.Moved && attempt.Paid && WormholeActivationCurrent(attempt))
-                DelayAutoTeleport(attempt.Actor, PaidFailureAutoTeleportDelay);
+            // An ordinary recall earns the longer backoff only after native entry or submission.
+            // A retained legacy debit also keeps its previous retry protection.
+            if (!attempt.Moved && (attempt.Submitted || attempt.Paid) && WormholeActivationCurrent(attempt))
+                DelayAutoTeleport(attempt.Actor, SubmittedAutoTeleportFailureDelay);
         }
 
         private WormholeRecall MatchWormholeReply(Actor actor, byte[] packet)
@@ -437,7 +455,7 @@ namespace JueMingR.TerrariaHost.Companions
                 latest.Waiting = false;
             }
             else if (Stopwatch.GetTimestamp() >= latest.Deadline)
-                CompleteWormhole(latest, false, "等待传送结果超时，已消耗 1 瓶虫洞药水。", preserveLateChat: true);
+                CompleteWormhole(latest, false, RecallUnconfirmed(latest, "等待传送结果超时"), preserveLateChat: true);
         }
 
         private void RetireWormholes(Actor actor)
@@ -462,13 +480,13 @@ namespace JueMingR.TerrariaHost.Companions
             FinishChatRecall(attempt, moved && WormholeActivationCurrent(attempt), failure, preserveLateChat);
             if (moved && !WormholeActivationCurrent(attempt)) return;
             if (!moved && attempt.Actor.Generation != attempt.Generation) return;
-            string payer = attempt.OwnerPaid ? "玩家" : "队友";
             if (!moved && attempt.Paid)
                 Trace.TraceInformation("Companion wormhole {0}/{1} paid from {2} inventory slot {3}; local entry {4}, wire submission {5}, moved {6}, ACK queued {7}.",
                     attempt.Profile, attempt.Generation, attempt.OwnerPaid ? "owner" : "actor", attempt.PayerSlot,
                     attempt.LocalEntered, attempt.Send, attempt.Moved, attempt.AckQueued);
-            if (attempt.Automatic && !moved && !attempt.Paid) return;
-            ShowWormholeResult(attempt.Profile, moved ? attempt.Body.name + " · 已传送，消耗" + payer + "虫洞药水 1 瓶" : failure, moved);
+            if (attempt.Automatic && !moved && !attempt.Submitted) return;
+            string payment = moved && attempt.Paid ? "，消耗" + (attempt.OwnerPaid ? "玩家" : "队友") + "虫洞药水 1 瓶" : "";
+            ShowWormholeResult(attempt.Profile, moved ? attempt.Body.name + " · 已传送" + payment : failure, moved);
         }
 
         private static void FinishChatRecall(WormholeRecall attempt, bool moved, string failure, bool preserveLateChat = false)
@@ -483,12 +501,14 @@ namespace JueMingR.TerrariaHost.Companions
                 attempt.ChatResult = null;
                 attempt.Task = null;
             }
-            bool submitted = attempt.Send != RecallSend.None || attempt.LocalEntered;
             string payer = ChatRecallPayment(attempt);
             if (moved) callback("succeeded", "队友已传送到玩家附近" + payer + "。", false);
-            else if (submitted || attempt.Paid) callback("unconfirmed", "传送已提交，最终结果未确认" + payer + "。", preserveLateChat);
+            else if (attempt.Submitted || attempt.Paid) callback("unconfirmed", "传送已提交，最终结果未确认" + payer + "。", preserveLateChat);
             else callback("failed", failure ?? "本次传送未提交。", preserveLateChat);
         }
+
+        private static string RecallUnconfirmed(WormholeRecall attempt, string reason) =>
+            reason + (attempt.Paid ? "，已消耗 1 瓶虫洞药水。" : "。");
 
         private static string ChatRecallPayment(WormholeRecall attempt) => !attempt.Paid ? "" :
             attempt.OwnerPaid ? "，已消耗玩家的虫洞药水 1 瓶" : "，已消耗队友的虫洞药水 1 瓶";

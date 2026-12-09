@@ -256,12 +256,13 @@ namespace NativeWorldTextProbe
                 var settings = ((CompanionProfile)Get(role, "Profile")).Behavior;
                 settings.TeleportStopsFishing = false;
                 Require((bool)Call(host, "SetBehavior", profile.Id, settings), "retain-fishing recall preference saved through its normal entry");
-                actor.inventory[38].SetDefaults(ItemID.WormholePotion); actor.inventory[38].stack = 2;
-                Require((bool)Call(host, "TryManualRecall", profile.Id), "real paid recall moves the fishing actor");
+                var potion = actor.inventory[38] = new Item(ItemID.WormholePotion) { stack = 2 };
+                Require((bool)Call(host, "TryManualRecall", profile.Id) && actor.teleportStyle == 3,
+                    "ordinary recall moves the fishing actor through the original teleport");
                 object relocated = Get(role, "Fishing");
                 Require(!ReferenceEquals(relocated, activity) && (Vector2)Get(relocated, "RequestedFeet") == actor.Bottom &&
-                    GetOptional(relocated, "Seat") == null && actor.inventory[38].stack == 1,
-                    "retaining the mode starts new fishing from the real wormhole arrival and drops the old chair");
+                    GetOptional(relocated, "Seat") == null && ReferenceEquals(actor.inventory[38], potion) && potion.stack == 2,
+                    "retaining the mode starts new fishing at the actual landing and drops the old chair without consuming the potion");
                 Projectile atLanding = null;
                 for (int frame = 0; frame < 300; frame++)
                 {
@@ -281,10 +282,11 @@ namespace NativeWorldTextProbe
                 settings.TeleportStopsFishing = true;
                 Require((bool)Call(host, "SetBehavior", profile.Id, settings), "stop-fishing recall preference saved through its normal entry");
                 owner.Bottom -= new Vector2(64, 0);
-                Require((bool)Call(host, "TryManualRecall", profile.Id) && GetOptional(role, "Fishing") == null &&
-                    ((CompanionProfile)Get(role, "Profile")).Behavior.Follow && actor.inventory[38].IsAir,
-                    "second real paid recall stops fishing and resumes owner follow");
-                Console.WriteLine("PASS AI fishing both real paid wormhole arrivals, new landing request and stop-to-follow.");
+                var beforeStopRecall = actor.position;
+                Require((bool)Call(host, "TryManualRecall", profile.Id) && actor.position != beforeStopRecall && GetOptional(role, "Fishing") == null &&
+                    ((CompanionProfile)Get(role, "Profile")).Behavior.Follow && ReferenceEquals(actor.inventory[38], potion) && potion.stack == 2,
+                    "second ordinary recall stops fishing and resumes owner follow with the potion still untouched");
+                Console.WriteLine("PASS AI fishing both ordinary recall arrivals, new landing request and stop-to-follow.");
 
                 Require(Toggle(profile.OwnerId, profile.Id, true), "start another ordinary standing activity for the death boundary");
                 Projectile beforeDeath = null;

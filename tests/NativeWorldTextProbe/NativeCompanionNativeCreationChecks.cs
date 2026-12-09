@@ -569,8 +569,10 @@ namespace NativeWorldTextProbe
                 body.respawnTimer=61;Call(window,"Prepare",Main.UIScaleMatrix,screen);Require(RespawnLabel(window)=="复活倒计时 2 秒"&&GetOptional(window,"armedKey")!=null,"real timer text refresh leaves the valid configuration press armed");
                 NativeToolsUiChecks.Mouse(point,false);Call(window,"Process",true,new Microsoft.Xna.Framework.Input.KeyboardState(),point,Main.UIScaleMatrix,screen,true,0);
                 var disabled=original.Clone();disabled.AutoRespawn=false;Require((bool)Call(host,"SetBehavior",id,disabled),"existing behavior owner accepts auto-respawn preference");Call(window,"Prepare",Main.UIScaleMatrix,screen);
-                Require(RespawnLabel(window)=="复活倒计时 2 秒 · 自动复活已关闭","configuration combines countdown with the actual disabled preference");
+                Require(RespawnLabel(window)=="还剩 2 秒","manual revival presents only the real remaining time");
                 graphics.Image(Path.Combine(output,"companion-config-respawn-off.png"),()=>Call(window,"Draw"),Main.UIScaleMatrix,Main.screenWidth,Main.screenHeight);
+                body.respawnTimer=0;Call(window,"Prepare",Main.UIScaleMatrix,screen);
+                Require(RespawnLabel(window)=="","manual revival no longer displays the obsolete instruction to enable automatic revival");
                 Set(actor,"PermanentDeathPending",true);Call(window,"Prepare",Main.UIScaleMatrix,screen);Require(RespawnLabel(window)=="已永久死亡","terminal actor predicate suppresses false configuration countdown");
                 Console.WriteLine("PASS configuration live countdown/off/terminal binding and timer refresh preserves pressed control; UI projection only, no death matrix rerun.");
             }

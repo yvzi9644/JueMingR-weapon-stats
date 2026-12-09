@@ -153,11 +153,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (profile.PermanentlyDead || actors.TryGetValue(id, out a) && a.PermanentDeathPending)
                 return "已永久死亡";
             if (!actors.TryGetValue(id, out a) || !a.Ready || a.Closing || !a.Body.dead) return "";
-            int seconds=(Math.Max(0,a.Body.respawnTimer)+59)/60;
-            bool automatic = a.Preferences.AutoRespawn;
-            if (seconds == 0) return automatic ? "等待复活" : "自动复活已关闭，等待手动开启";
-            string remaining = "复活倒计时 " + seconds + " 秒";
-            return automatic ? remaining : remaining + " · 自动复活已关闭";
+            int seconds = RespawnSeconds(a.Body);
+            if (a.Preferences.AutoRespawn) return seconds == 0 ? "等待复活" : "复活倒计时 " + seconds + " 秒";
+            // The ready action owns its prompt; no second header asks to change the setting.
+            return seconds == 0 ? "" : ManualReviveCountdown(seconds);
         }
         internal bool SetTeam(Guid id,int team)
         {

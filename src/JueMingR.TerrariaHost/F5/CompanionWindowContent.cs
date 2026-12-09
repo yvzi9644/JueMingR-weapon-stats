@@ -81,7 +81,7 @@ namespace JueMingR.TerrariaHost.F5
             return row+20+header+6+(8+26+6+2*GridHeight(pane,10))+6+row+6+
                 (4+GridHeight(pane,50))+6+(4+GridHeight(pane,8))+8;
         }
-        private float RespawnTextWidth() => Math.Max(120, measure("复活倒计时 99 秒 · 自动复活已关闭", .65f).Width + 8);
+        private float RespawnTextWidth() => Math.Max(120, measure("复活倒计时 99 秒", .65f).Width + 8);
         private void BuildActor(Player body, bool owner, F5Rect view, int offset, float row)
         {
             // The same final rectangles determine visible cells, clipping and hit

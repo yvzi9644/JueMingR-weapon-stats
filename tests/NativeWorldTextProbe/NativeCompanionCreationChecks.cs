@@ -77,6 +77,9 @@ namespace NativeWorldTextProbe
             Require(((IEnumerable)Get(host,"Profiles")).Cast<object>().Count()==originalCount && discarded.inventory.All(i=>i.IsAir),"draft edits/cancel do not publish a profile or issue resources");
             bool oldJourney=Main.GameMode==3;
             var ids=new Guid[4];
+            int[] expectedGrowthTypes={ItemID.LifeCrystal,ItemID.ManaCrystal,ItemID.LifeFruit,ItemID.DemonHeart,
+                ItemID.ArtisanLoaf,ItemID.AegisCrystal,ItemID.AegisFruit,ItemID.ArcaneCrystal,ItemID.GalaxyPearl,
+                ItemID.GummyWorm,ItemID.Ambrosia,ItemID.TorchGodsFavor,ItemID.MinecartPowerup};
             for(byte difficulty=0;difficulty<4;difficulty++)
             {
                 var draft=(Player)Call(host,"NewCreationDraft");draft.name="创建难度"+difficulty;draft.difficulty=difficulty;
@@ -96,6 +99,8 @@ namespace NativeWorldTextProbe
                 }
                 NativeQuickItemChecks.Until(()=>{Call(host,"Update",0UL);return ((IEnumerable)Get(host,"Profiles")).Cast<CompanionProfile>().Any(p=>p.Name==draft.name);});
                 ids[difficulty]=((IEnumerable)Get(host,"Profiles")).Cast<CompanionProfile>().Single(p=>p.Name==draft.name).Id;Saved(host,ids[difficulty]);
+                Require(Profile(host,ids[difficulty]).Behavior.AllowedGrowthTypes.SequenceEqual(expectedGrowthTypes),
+                    "a genuinely new profile saves all 13 concrete growth permissions for every difficulty");
                 Require((string)Get(host,"Feedback")!="正在保存新人物。","completed creation retires only its pending progress message");
                 var body=(Player)Call(profiles,"LoadBody",Profile(host,ids[difficulty]));AssertAppearance(body,draft);
                 Require(body.difficulty==difficulty && body.statLifeMax==100 && body.statManaMax==20 && body.inventory[0].type==(difficulty==3?6:3507),"native start resources and difficulty survive serialization");
@@ -136,7 +141,8 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(()=>{Call(host,"Update",0UL);return !((IDictionary)Get(host,"actors")).Contains(ids[2]);});
                 Require(Profile(host,ids[2]).PermanentlyDead && !(bool)Call(host,"Join",ids[2]),"actual terminal exit persists and blocks ordinary Join");
                 Require(File.ReadAllText(sentinel)=="human-sentinel" && File.ReadAllText(backup)=="human-backup" && ReferenceEquals(Main.ActivePlayerFileData,humanFile),"AI terminal death leaves isolated human file, backup and active file identity untouched");
-                Require((bool)Call(host,"RestoreBehavior",ids[2]),"behavior restoration remains available");Saved(host,ids[2]);Require(Profile(host,ids[2]).PermanentlyDead,"behavior restoration cannot revive a dead profile");
+                Require((bool)Call(host,"RestoreBehavior",ids[2]),"behavior restoration remains available");Saved(host,ids[2]);Require(Profile(host,ids[2]).PermanentlyDead,
+                    "behavior restoration cannot revive a permanently dead profile");
                 var archive=Get(Get(profiles,"manager"),"archive");
                 string game=Directory.GetParent(Directory.GetParent((string)Get(archive,"root")).FullName).FullName;
                 string isolated=Path.Combine(Path.GetFullPath(output),"terminal-reader");

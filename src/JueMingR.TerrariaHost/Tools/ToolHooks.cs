@@ -296,7 +296,7 @@ namespace JueMingR.TerrariaHost.Tools
         {if(__exception!=null && ReferenceEquals(__instance,host?.Player)){deferredSync=null;host.Combat?.Handoff.Interrupted();host.Combat?.Use.Stop();}return __exception;}
         private static void Started(Player __instance,Item __0)
         {
-            host?.Use.Started(__instance);host?.Fishing.ObserveCast(__instance,__0);host?.FishingStarted?.Invoke(__instance,__0);host?.Combat?.Use.Started(__instance,__0);
+            host?.Use.Started(__instance);host?.Fishing.ObserveCast(__instance,__0);host?.FishingStarted?.Invoke(__instance,__0);host?.Combat?.Use.Started(__instance,__0);host?.Combat?.WhipSwitch.Started(__instance,__0);
             host?.Afk?.Started(__instance,__0);
             try{host?.Combat?.Attack?.StartedHand(__instance,__0);}catch(Exception error){host?.Combat?.Attack?.FailLocal(error);}
         }
@@ -306,7 +306,7 @@ namespace JueMingR.TerrariaHost.Tools
             Combat.Prediction.AimLightTrace.PrismBirth(__instance,__0);
 #endif
             // Preserve construction's former priority-first birth observer.
-            host?.BuildProjectile?.Invoke(__instance,__0);host?.Use.ObserveProjectile(__instance,__0);host?.FishingProjectile?.Invoke(__instance,__0);host?.Combat?.Use.Created(__instance,__0);host?.Afk?.Created(__instance,__0);host?.Combat?.Attack?.Control.Created(__instance,__0);}
+            host?.BuildProjectile?.Invoke(__instance,__0);host?.Use.ObserveProjectile(__instance,__0);host?.FishingProjectile?.Invoke(__instance,__0);host?.Combat?.Use.Created(__instance,__0);host?.Combat?.WhipSwitch.Created(__instance,__0);host?.Afk?.Created(__instance,__0);host?.Combat?.Attack?.Control.Created(__instance,__0);}
         // Vanilla has finished ALL NPC slots here, but has not advanced any
         // projectile. Finite held volleys must capture their full receiver and
         // chase scene at this boundary, once; individual AI only consumes it.
@@ -418,11 +418,12 @@ namespace JueMingR.TerrariaHost.Tools
         private static bool PreparationSelection {get{return Items.ItemMaterialPreparation.Current?.HasWork==true;}}
         private static bool SelectionPlayer(Player p)
         { return host != null && (ReferenceEquals(p, host.Player) || Items.ItemMaterialPreparation.Current?.ObservesRetainedSelection(host, p) == true); }
-        private static void Select(Player ___player,int __0){if(host!=null && (host.Enabled || host.Combat?.Enabled==true || host.Afk?.Running==true || PreparationSelection) && SelectionPlayer(___player) && !host.Use.Returning && !host.Items.ReturningSelection && !(host.Combat?.Use.Selecting??false)){manualBuffered=true;host.Afk?.ManualSelection(__0);host.ManualSelection();}}
+        private static void Select(Player ___player,int __0){if(host!=null && (host.Enabled || host.Combat?.Enabled==true || host.Afk?.Running==true || PreparationSelection) && SelectionPlayer(___player) && !host.Use.Returning && !host.Items.ReturningSelection && !(host.Combat?.Use.Selecting??false) && !(host.Combat?.WhipSwitch.Selecting??false)){manualBuffered=true;host.Afk?.ManualSelection(__0);host.ManualSelection();}}
         private static void SelectionUpdate(Player ___player)
         {
             host?.Afk?.BeforeSelection(___player);
             host?.Combat?.Handoff.BeforeSelection(___player);
+            host?.Combat?.WhipSwitch.BeforeSelection(___player);
             if(!SelectionPlayer(___player))return;
             // Use.Active can keep Enabled true during failed Using cleanup.
             // A retained player only needs buffer handoff bookkeeping; never
@@ -435,7 +436,7 @@ namespace JueMingR.TerrariaHost.Tools
             if(!___player.selectedItemState.HasBufferedChange)manualBuffered=false;
             else if(manualBuffered)host.ManualSelectionFrame=host.Input.Frame;
         }
-        private static void SelectionAfter(Player ___player){host?.Combat?.Handoff.AfterSelection(___player);}
+        private static void SelectionAfter(Player ___player){host?.Combat?.Handoff.AfterSelection(___player);host?.Combat?.WhipSwitch.SelectionApplied(___player);}
         // Pets and other projectile consumers also call Player.PickTile. Only
         // the exact native held-tool scope may establish a manual first hit.
         private static void MiningEnter(Player __instance,Item __0,int __2,int __3,out NativeMiningScope __state)

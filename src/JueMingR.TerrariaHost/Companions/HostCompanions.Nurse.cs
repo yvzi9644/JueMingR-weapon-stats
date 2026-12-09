@@ -95,7 +95,7 @@ namespace JueMingR.TerrariaHost.Companions
             finally { Main.npc = observed; }
         }
 
-        private static bool UsesPlayerCoins(Actor actor) => actor.Supplies.NurseCoinPermissionActivation == actor.Generation;
+        private static bool UsesPlayerCoins(Actor actor) => actor.Supplies.NurseCoinDenialActivation != actor.Generation;
 
         internal bool? NursePlayerCoins(Guid id) => actors.TryGetValue(id, out var actor) && SupplyActorReady(actor)
             ? UsesPlayerCoins(actor) : (bool?)null;
@@ -108,7 +108,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Feedback = "队友已不在当前世界，未更改护士补差设置。";
                 return false;
             }
-            actor.Supplies.NurseCoinPermissionActivation = enabled ? activation : (long?)null;
+            actor.Supplies.NurseCoinDenialActivation = enabled ? (long?)null : activation;
             return true;
         }
 
@@ -194,8 +194,8 @@ namespace JueMingR.TerrariaHost.Companions
                     long firstShare = Math.Min(patientBalance, quote);
                     long shortfall = quote - firstShare;
                     long ownerBalance = 0;
-                    // Do not even read the owner's wallet unless they opted
-                    // in and the patient actually needs the difference.
+                    // Read the owner's wallet only for a real shortfall and
+                    // only while this activation allows player funding.
                     if (shortfall > 0 && (!UsesPlayerCoins(actor) ||
                         !CompanionNurseWallet.TryBalance(payer, out ownerBalance) || ownerBalance < shortfall))
                         return CompanionNurseOutcome.Unpaid;

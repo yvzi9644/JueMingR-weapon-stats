@@ -19,18 +19,33 @@ try {
     . (Join-Path $PSScriptRoot 'workload/Workload.Support.ps1')
     $repositoryRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     Start-WorkloadReadWindow
-    $retained=Initialize-WorkloadWorkspace $repositoryRoot $ApprovedRetainedAssets
     $zip=[IO.Path]::GetFullPath($ZipPath); $recordPath=[IO.Path]::GetFullPath($BuildRecordPath)
     $zipHash=(Get-WorkloadFileHash -LiteralPath $zip -Algorithm SHA256).Hash
     if ($zipHash -cne $ExpectedZipSha256.ToUpperInvariant()) {throw 'ZIP_IDENTITY_MISMATCH'}
     $recordHash=(Get-WorkloadFileHash -LiteralPath $recordPath -Algorithm SHA256).Hash
     $record=Read-WorkloadJson $recordPath
     if($null -eq $record){throw 'BUILD_RECORD_DAMAGED'}
+    $manual=$null -ne $record.PSObject.Properties['packageMode'] -and $record.packageMode -ceq 'MANUAL_TEST'
+    $manualId=$null -ne $record.PSObject.Properties['packageId'] -and $record.packageId -clike 'continuous-processing-m-*'
     $stage=$null -ne $record.PSObject.Properties['workload'] -and $record.workload.status -ceq 'STAGE_DEVELOPMENT'
     if($stage -and ($record.workload.fullQualification -cne 'INCOMPLETE' -or $record.workload.releaseEligible -ne $false -or $record.releaseEligible -ne $false)){throw 'STAGE_QUALIFICATION_MISMATCH'}
-    $workspaceValid=$record.clean -eq $true
-    if(-not $workspaceValid -and $null -ne $retained){$workspaceValid=(Test-WorkloadHistoricalPackageWorkspace $record $retained) -or
-        ($record.committedProductSourceClean -eq $true -and $record.workspaceDirty -eq $true -and $record.releaseEligible -eq $false -and (Test-WorkloadRestrictedRecord $record $retained))}
+    if($manual -or $manualId){
+        # The runtime package ID and receipt must agree even for a clean tree.
+        # A manual artifact has no retained-assets or workload admission.
+        if(-not ($manual -and $manualId) -or $record.distributionFormat -cne 'two-file-1' -or
+            $record.releaseEligible -isnot [bool] -or $record.releaseEligible -or
+            $record.workload.status -cne 'MANUAL_TEST' -or $record.workload.fullQualification -cne 'INCOMPLETE' -or
+            $record.workload.releaseEligible -isnot [bool] -or $record.workload.releaseEligible -or
+            $record.workload.productChecks -cne 'NOT_EXECUTED' -or
+            $record.sourceFingerprint -cnotmatch '^[0-9A-F]{64}$' -or
+            (Get-WorkloadHash @($record.packageInputs)) -cne $record.sourceFingerprint){throw 'MANUAL_TEST_QUALIFICATION_MISMATCH'}
+        $workspaceValid=$record.clean -is [bool] -and $record.workspaceDirty -is [bool] -and $record.clean -ne $record.workspaceDirty
+    } else {
+        $retained=Initialize-WorkloadWorkspace $repositoryRoot $ApprovedRetainedAssets
+        $workspaceValid=$record.clean -eq $true
+        if(-not $workspaceValid -and $null -ne $retained){$workspaceValid=(Test-WorkloadHistoricalPackageWorkspace $record $retained) -or
+            ($record.committedProductSourceClean -eq $true -and $record.workspaceDirty -eq $true -and $record.releaseEligible -eq $false -and (Test-WorkloadRestrictedRecord $record $retained))}
+    }
     if ($record.schemaVersion -ne 1 -or -not $workspaceValid -or $record.sourceCommit -cne $ExpectedSourceCommit -or
         $record.configuration -cne 'Release' -or $record.targetFramework -cne 'net472' -or $record.platformTarget -cne 'x86' -or
         $record.archive.sha256 -cne $zipHash -or $record.archive.length -ne (Get-Item -LiteralPath $zip).Length) {throw 'BUILD_RECORD_IDENTITY_MISMATCH'}
@@ -60,12 +75,12 @@ try {
     [ordered]@{status='PASS';scope='archive-and-package-identity';sourceCommit=$package.sourceCommit;packageId=$package.packageId;
         zipSha256=$zipHash;zipBytes=(Get-Item -LiteralPath $zip).Length;buildRecordSha256=$recordHash;fileCount=$count;
         payloadCount=@($package.payload).Count;tools=@($tools);milliseconds=$watch.ElapsedMilliseconds;
-        clean=$record.clean;releaseEligible=($record.clean -eq $true -and -not $stage);workspace=$(if($stage){'explicit-stage-development-artifact'}elseif($record.clean){'clean-source-artifact'}else{'explicit-restricted-development-artifact'});
-        fullQualification=$(if($stage){'INCOMPLETE'}else{'UNCHANGED_ORIGINAL_RECORD'});
+        clean=$record.clean;releaseEligible=($record.clean -eq $true -and -not $stage -and -not $manual);workspace=$(if($manual){'manual-test-artifact'}elseif($stage){'explicit-stage-development-artifact'}elseif($record.clean){'clean-source-artifact'}else{'explicit-restricted-development-artifact'});
+        fullQualification=$(if($stage -or $manual){'INCOMPLETE'}else{'UNCHANGED_ORIGINAL_RECORD'});
         taskAcceptance=$(if($stage -and $null -ne $record.workload.PSObject.Properties['taskAcceptance']){$record.workload.taskAcceptance}else{$null});
         regressionObservations=$(if($stage -and $null -ne $record.workload.PSObject.Properties['regressionObservations']){@($record.workload.regressionObservations)}else{@()});
         distributionFormat=$(if($twoFile){'two-file-1'}else{'historical-phase0s'});
-        productVersion=$(if($twoFile){$package.productVersion});setupVerified=$twoFile;realGameLoad='NOT_EXECUTED';productChecks='NOT_RERUN'} | ConvertTo-Json -Depth 5
+        productVersion=$(if($twoFile){$package.productVersion});setupVerified=$twoFile;realGameLoad='NOT_EXECUTED';productChecks=$(if($manual){'NOT_EXECUTED'}else{'NOT_RERUN'})} | ConvertTo-Json -Depth 5
 } catch {
     [Console]::Out.WriteLine(([ordered]@{status='FAIL';scope='archive-and-package-identity';error=$_.Exception.Message;milliseconds=$watch.ElapsedMilliseconds}|ConvertTo-Json -Compress))
     exit 1

@@ -148,10 +148,11 @@ namespace NativeWorldTextProbe
                 string recallId = firstKeys + "wormhole";
                 var recallIcon = icons.Single(icon => (string)Get(icon, "HotkeyId") == recallId);
                 Require(icons.Length == 11 && icons.Any(icon => (string)Get(icon, "HotkeyId") == autoTeleport) &&
+                    icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "nurse") &&
                     icons.Where(icon => icon != recallIcon).All(icon =>
                     (string)Get(icon, "Hint") == "双击设置功能开关快捷键") &&
                     (string)Get(recallIcon, "Hint") == "双击设置传送AI到玩家快捷键",
-                    "ten switch controls retain the switch hint and recall describes the separate one-shot action");
+                    "the ten switches include the original nurse bind, while recall describes the separate one-shot action");
                 NativeToolsUiChecks.UiFrame(context, NativeToolsUiChecks.Point(Get(icons[0], "Rect")), false);
                 var hint = Get(window, "hint");
                 Require((bool)Get(hint, "Visible") && (string)Get(hint, "text") == "双击设置功能开关快捷键",
@@ -169,43 +170,46 @@ namespace NativeWorldTextProbe
                     var recallButton = ((IEnumerable)Get(window, "controls")).Cast<object>()
                         .Single(c => ((string)Get(c, "Key")).StartsWith(button, StringComparison.Ordinal));
                     string displayId = "companions.wormhole." + first.ToString("N");
-                    Require(!(bool)Get(recallButton, "Enabled") && (string)Get(recallButton, "Hint") == "需要消耗虫洞药水" &&
-                        (bool)Get(recallIcon, "Enabled"), "no-potion portal button is disabled with a live bind control");
+                    Require((bool)Get(recallButton, "Enabled") && (string)Get(recallButton, "Hint") == "传送AI到玩家" &&
+                        (bool)Get(recallIcon, "Enabled"), "teleport is available without requiring a potion and keeps its bind control");
                     NativeToolsUiChecks.UiFrame(context, NativeToolsUiChecks.Point(Get(recallButton, "Rect")), false);
-                    Require((bool)Get(hint, "Visible") && (string)Get(hint, "text") == "需要消耗虫洞药水",
-                        "disabled recall exposes the exact resource reason through actual hover");
-                    graphics.Image(Path.Combine(output, "companion-wormhole-config.png"), () => Call(window, "Draw"), Matrix.Identity, Main.screenWidth, Main.screenHeight);
+                    Require((bool)Get(hint, "Visible") && (string)Get(hint, "text") == "传送AI到玩家",
+                        "the actual hover shows only the teleport action");
+                    graphics.Image(Path.Combine(output, "companion-teleport-config.png"), () => Call(window, "Draw"), Matrix.Identity, Main.screenWidth, Main.screenHeight);
                     int layouts = (int)Get(window, "LayoutBuilds");
-                    actorBody.inventory[slot] = new Item(ItemID.WormholePotion);
+                    var potion = new Item(ItemID.WormholePotion) { stack = 2 };
+                    actorBody.inventory[slot] = potion;
+                    int ownerPotions = Main.LocalPlayer.inventory.Where(item => item.type == ItemID.WormholePotion).Sum(item => item.stack);
                     release();
                     Require((bool)Get(recallButton, "Enabled") && (int)Get(window, "LayoutBuilds") == layouts,
-                        "potion arrival activates the existing control without rebuilding the window");
+                        "potion arrival changes neither admission nor layout");
                     click(button);
                     var latest = NativeShortFeedbackChecks.Entries(display).Where(e => (string)Get(e, "Id") == displayId).ToArray();
-                    Require(actorBody.Bottom == Main.LocalPlayer.Bottom && actorBody.inventory[slot].IsAir &&
+                    Require(actorBody.Bottom == Main.LocalPlayer.Bottom && ReferenceEquals(actorBody.inventory[slot], potion) && potion.stack == 2 &&
+                        Main.LocalPlayer.inventory.Where(item => item.type == ItemID.WormholePotion).Sum(item => item.stack) == ownerPotions &&
                         latest.Count(e => ((string)Get(e, "Text")).Contains("已传送")) == 1,
-                        "a physical configuration click executes original recall and displays exactly one success result. AI=" + actorBody.Bottom +
-                        " owner=" + Main.LocalPlayer.Bottom + " stock=" + actorBody.inventory[slot].stack + " result=" +
-                        String.Join("|", latest.Select(e => (string)Get(e, "Text"))));
-                    actorBody.position = Main.LocalPlayer.position + new Vector2(96, 0);
+                        "one configuration click executes original recall, retains both stocks and displays one success");
+                    Vector2 distant = Main.LocalPlayer.position + new Vector2(96, 0);
+                    actorBody.position = distant;
                     release();
-                    Require(!(bool)Get(recallButton, "Enabled") && (int)Get(window, "LayoutBuilds") == layouts,
-                        "the exhausted slot immediately disables the same control without rebuilding it");
                     Call(display, "Remove", displayId);
                     bind(recallId, WormholeKey);
                     click("binding-" + recallId + "/"); click("binding-" + recallId + "/");
-                    Require((bool)Get(Get(shell, "HotkeyPopup"), "Visible"), "the recall bind opens the actual shared popup while unavailable");
+                    Require((bool)Get(Get(shell, "HotkeyPopup"), "Visible"), "the recall bind opens the actual shared popup");
                     press(WormholeKey); release();
-                    Require(!NativeShortFeedbackChecks.Entries(display).Any(e => (string)Get(e, "Id") == displayId),
-                        "the original binding popup consumed the recall edge");
+                    Require(!NativeShortFeedbackChecks.Entries(display).Any(e => (string)Get(e, "Id") == displayId) && actorBody.position == distant,
+                        "the binding popup consumed the recall edge without teleporting");
                     press(Keys.Escape); release();
                     click("profile:" + second + "/"); Call(window, "Close"); release();
                     press(WormholeKey);
                     var one = NativeShortFeedbackChecks.Entries(display).Single(entry => (string)Get(entry, "Id") == displayId);
+                    Require(actorBody.Bottom == Main.LocalPlayer.Bottom && ((string)Get(one, "Text")).Contains("已传送"),
+                        "the old gameplay binding teleports its own AI while the panel is closed");
+                    actorBody.position = distant;
                     press(WormholeKey);
-                    Require((string)Get(one, "Text") == "需要消耗虫洞药水" &&
+                    Require(actorBody.position == distant && ReferenceEquals(actorBody.inventory[slot], potion) && potion.stack == 2 &&
                         ReferenceEquals(one, NativeShortFeedbackChecks.Entries(display).Single(e => (string)Get(e, "Id") == displayId)),
-                        "real gameplay key identifies the named AI while the panel is closed and a held key does not repeat the no-potion result");
+                        "holding the same physical key does not repeat teleport or replace its feedback");
                     release();
                     Call(shell, "OpenCompanions", Get(Get(Get(shell, "State"), "Layout"), "Viewport"));
                     release(); click("profile:" + first + "/"); release();

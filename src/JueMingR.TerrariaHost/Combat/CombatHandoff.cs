@@ -49,6 +49,7 @@ namespace JueMingR.TerrariaHost.Combat
             return player!=null && ReferenceEquals(player,host.Player) && session==host.Runtime.Generation && selection==host.Tools.SelectionIntent &&
                 ReferenceEquals(player.inventory[slot],weapon) && weapon.type==type && weapon.stack>0;
         }
+        // Only the five held-input features can lend their residual buttons.
         private bool Valid()
         {
             return !CombatUse.NativeHoldBlocked(player) && !revoked && Identity() && host.Tools.Input.CanRetainIntent && host.Settings.CanRun && (host.Settings.Value.EnabledMask & 31)!=0 &&

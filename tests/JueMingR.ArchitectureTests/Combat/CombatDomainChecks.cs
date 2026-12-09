@@ -22,8 +22,25 @@ namespace JueMingR.ArchitectureTests
             }
             using(var reload=new CombatSettings(new Storage{Bytes=storage.Bytes}))
             {Wait(reload,()=>reload.Loaded);Require(reload.Ready && reload.Value.EnabledMask==255 && reload.Value.SwitchInterval==30,"all independent settings reload");}
+            storage=new Storage{Bytes=storage.Bytes};
+            using(var legacy=new CombatSettings(storage))
+            {
+                Wait(legacy,()=>legacy.Loaded);
+                Require(!legacy.Value.Enabled(CombatOptions.WhipAutoSwitchFeature),"old mask leaves auto whip switch off");
+                Require(legacy.Set(legacy.Value.Toggle(CombatOptions.WhipAutoSwitchFeature)),"old config accepts the new feature");
+                Wait(legacy,()=>!legacy.Busy);
+                Require(legacy.CompletionSucceeded && legacy.Value.EnabledMask==511,"new bit preserves every older bit");
+            }
+            Require(Encoding.UTF8.GetString(storage.Bytes)=="{\"format\":\"JueMingR.Combat\",\"version\":1,\"enabledMask\":511,\"switchInterval\":30}\n",
+                "persisted config retains its four fields and schema version");
+            using(var reload=new CombatSettings(new Storage{Bytes=storage.Bytes}))
+            {
+                Wait(reload,()=>reload.Loaded);
+                Require(reload.Ready && reload.Value.Enabled(CombatOptions.WhipAutoSwitchFeature) &&
+                    reload.Value.Toggle(CombatOptions.WhipAutoSwitchFeature).EnabledMask==255,"new bit survives reload and can be removed independently");
+            }
             string valid=Encoding.UTF8.GetString(storage.Bytes);
-            foreach(string bad in new[]{"{",valid.Replace("\"version\":1","\"version\":2"),valid.Replace("255","256"),valid.Replace("30","31"),valid.Replace("255","1.0"),valid.Replace("}",",\"unexpected\":true}")})
+            foreach(string bad in new[]{"{",valid.Replace("\"version\":1","\"version\":2"),valid.Replace("511","512"),valid.Replace("30","31"),valid.Replace("511","1.0"),valid.Replace("}",",\"unexpected\":true}")})
                 using(var settings=new CombatSettings(new Storage{Bytes=Encoding.UTF8.GetBytes(bad)}))
                 {Wait(settings,()=>settings.Loaded);Require(settings.Protected && !settings.Ready && !settings.Set(new CombatOptions()),"bad/future config is protected, never normalized over the source");}
             foreach(bool unknown in new[]{false,true})

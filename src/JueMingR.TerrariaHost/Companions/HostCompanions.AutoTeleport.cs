@@ -4,13 +4,12 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
-        private const int UnpaidAutoTeleportDelay = 60;
+        private const int AutoTeleportRetryDelay = 60;
         private const int ArrivedAutoTeleportDelay = 600;
-        private const int PaidFailureAutoTeleportDelay = 900;
+        private const int SubmittedAutoTeleportFailureDelay = 900;
 
 #if DEBUG
         internal int AutoTeleportAdmissions { get; private set; }
-        internal int AutoTeleportInventoryVisits { get; private set; }
 #endif
 
         private bool AutoTeleportFollowing(Actor a) =>
@@ -58,7 +57,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (Main.gamePaused || !Main.CanUpdateGameplay || Main.GameUpdateCount - a.AutoTeleportDelayedAt < a.AutoTeleportDelay) return;
             var observer = AutoTeleportObservation(a);
             // The handoff can cross the normal update boundary, but a
-            // stopped native body or stale candidate can't spend inventory.
+            // stopped native body or stale candidate can't submit a recall.
             if (observer?.HasCandidate != true || Main.GameUpdateCount - observer.ObservedAt > 1) return;
             if (wormholeWindows.ContainsKey(a) || RecalledThisUpdate(a)) return;
             bool settled = a.Preferences.AutoTeleportBlockedEnabled && a.Behavior.Navigator.WithinOwnerFollowBand(a.Body);
@@ -66,10 +65,9 @@ namespace JueMingR.TerrariaHost.Companions
 #if DEBUG
             AutoTeleportAdmissions++;
 #endif
-            // Prepare/commit share the real wormhole slot lease and late
-            // activation checks. A failed admission earns only a short retry.
-            DelayAutoTeleport(a, UnpaidAutoTeleportDelay);
-            TryRecall(a.Profile.Id, automatic: true);
+            // Native receipt owns the longer cooldown; admission alone only throttles retries.
+            DelayAutoTeleport(a, AutoTeleportRetryDelay);
+            TryRecall(a.Profile.Id, automatic: true, requiresPotion: false);
         }
 
         private static void DelayAutoTeleport(Actor actor, uint ticks)

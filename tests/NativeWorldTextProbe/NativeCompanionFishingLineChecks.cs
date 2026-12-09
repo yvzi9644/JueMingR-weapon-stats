@@ -10,6 +10,7 @@ using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
+using Terraria.UI;
 using Terraria.Utilities;
 using static NativeWorldTextProbe.NativeInformationChecks;
 
@@ -135,6 +136,12 @@ namespace NativeWorldTextProbe
                 first.inventory[12].SetDefaults(ItemID.AnglerEarring);
                 var earring = first.inventory[12];
                 var oldWear = first.armor[4];
+                first.armor[0].SetDefaults(ItemID.CopperHelmet);
+                var oldHead = first.armor[0];
+                first.armor[10].SetDefaults(ItemID.DivingHelmet);
+                var vanityHat = first.armor[10];
+                first.inventory[13].SetDefaults(ItemID.AnglerHat);
+                var backpackHat = first.inventory[13];
                 second.Loadouts[1].Armor[3].SetDefaults(ItemID.AnglerEarring);
                 var loadoutEarring = second.Loadouts[1].Armor[3];
                 first.inventory[14].SetDefaults(ItemID.Bass);
@@ -169,6 +176,11 @@ namespace NativeWorldTextProbe
                 Require(first.armor.Any(item => ReferenceEquals(item, earring)) && first.inventory[10].stack == 1 &&
                     first.FindBuffIndex(BuffID.Sonar) >= 0 && first.inventory[11].type == ItemID.FishingPotion,
                     "active loadout applies the actual loan and QuickBuff alone grants actor's permitted sonar");
+                Require(ReferenceEquals(first.armor[0],backpackHat) && ReferenceEquals(first.inventory[13],oldHead) &&
+                    ReferenceEquals(first.armor[10],vanityHat),
+                    "native fishing equips the backpack hat in the functional slot and leaves ordinary vanity unchanged. Observed armor0=" + first.armor[0].type +
+                    " inventory13=" + first.inventory[13].type + " vanity=" + first.armor[10].type + " expected=" + backpackHat.type +
+                    " loans=" + string.Join(",", ((IEnumerable)Get(Get(Get(Call(host,"Owned",first),"FishingLine"),"Gear"),"Loans")).Cast<object>().Select(loan => Get(loan,"BorrowedType") + "@" + Get(loan,"WearSlot"))));
                 Require(first.GetFishingConditions().BaitItemType == ItemID.Worm && human.GetFishingConditions().BaitItemType == ItemID.TruffleWorm,
                     "actual native bait lookup excludes only the actor's Truffle Worm and retains earlier native bait slots");
                 MeasureStableLines(context, input, first, second, active: true);
@@ -234,7 +246,9 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < 160 && (first.armor.Any(item => ReferenceEquals(item, earring)) || OwnedBobber(first) != null); i++)
                     Step(context, input, first, second);
                 Require(OwnedBobber(first) == null && ReferenceEquals(first.inventory[12], earring) &&
-                    ReferenceEquals(first.armor[4], oldWear), "ordinary stop retires the native bobber and restores exact borrowed references");
+                    ReferenceEquals(first.armor[4], oldWear) && ReferenceEquals(first.armor[0],oldHead) &&
+                    ReferenceEquals(first.inventory[13],backpackHat) && ReferenceEquals(first.armor[10],vanityHat),
+                    "ordinary stop retires the native bobber and restores exact carried gear without changing vanity");
                 Console.WriteLine("PASS AI fishing: two real wet casts, pause, one native pull/bait debit/fish, chest source, recast, separate quests, sonar and exact loadout return.");
                 NativeCompanionFishingOpeningChecks.Run(context, host, input, first, second, a, b);
                 if (siteOnly)
@@ -267,7 +281,6 @@ namespace NativeWorldTextProbe
                 audit.UnpatchAll(audit.Id);
             }
         }
-
         private static void VerifyWaterAndStop(object context, object host, object input, Player human, Player first,
             Player second, CompanionProfile profile, Projectile bobber, Item earring, Item originalWear)
         {

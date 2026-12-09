@@ -173,8 +173,10 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var p = a.Body;
             if (FishingGearSourceHeld(a, array, slot)) return false;
-            if (ReferenceEquals(array, p.armor))
-                return slot >= 10 && p.IsItemSlotUnlockedAndUsable(slot) && SupplyAdmitted(a, array, -1, slot);
+            // Automatic fishing loans come from the companion's carried stock.
+            // Vanity slots are presentation-only and must never be exchanged
+            // with functional armor as a planning shortcut.
+            if (ReferenceEquals(array, p.armor)) return false;
             if (ReferenceEquals(array, p.inventory)) return slot < 50 && !TaskChestSourceHeld(a, slot) && SupplyAdmitted(a, array, 0, slot);
             return ReferenceEquals(array, p.bank4.item) && p.useVoidBag() && SupplyAdmitted(a, array, 4, slot);
         }
@@ -276,6 +278,15 @@ namespace JueMingR.TerrariaHost.Companions
                 int account = ReferenceEquals(source, p.inventory) ? 0 : ReferenceEquals(source, p.bank4.item) ? 4 : -1;
                 if (!retiring && (!SupplyAdmitted(a, source, account, loan.SourceSlot, ownsSelected: true) ||
                     !SupplyAdmitted(a, wear, -1, loan.WearSlot))) return false;
+                if (!FishingEquipmentPlan.CanSwap(p, source, loan.SourceSlot, loan.WearSlot))
+                {
+                    // Keep both real items in their current legal locations
+                    // when a later accessory choice makes the return invalid.
+                    // Retiring this one loan lets the user choose the next move.
+                    gear.ProtectedSlots |= 1 << loan.WearSlot;
+                    gear.Loans.RemoveAt(i);
+                    continue;
+                }
                 Utils.Swap(ref source[loan.SourceSlot], ref wear[loan.WearSlot]);
                 gear.Loans.RemoveAt(i);
                 if (current) FishingGearChanged(a, source, loan.SourceSlot, loan.WearSlot);

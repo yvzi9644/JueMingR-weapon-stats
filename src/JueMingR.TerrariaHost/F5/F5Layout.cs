@@ -36,18 +36,12 @@ namespace JueMingR.TerrariaHost.F5
         AboutCopyGroup, AboutRevealHidden, EnableJourney, DisableJourney,
         CombatAutoClickOn, CombatAutoClickOff, CombatFlailOn, CombatFlailOff, CombatSwitchOn, CombatSwitchOff,
         CombatRevolverOn, CombatRevolverOff, CombatStringOn, CombatStringOff, CombatFacingOn, CombatFacingOff,
-        CombatReportOn, CombatReportOff, CombatGoblinOn, CombatGoblinOff, CombatInterval,
+        CombatReportOn, CombatReportOff, CombatGoblinOn, CombatGoblinOff, CombatWhipAutoSwitchOn, CombatWhipAutoSwitchOff, CombatInterval, CombatWhipTagSlots,
         ObservationPolicy,ObservationCenter,ObservationDummy,ObservationRadius,
         ObservationCollisionOn,ObservationCollisionOff,ObservationPathOn,ObservationPathOff,ObservationMarker,ObservationAimOn,ObservationAimOff,
         EnableViewUnlock, DisableViewUnlock, ViewZoomMinus, ViewZoomTrack, ViewZoomPlus, ViewZoomValue,
         MovementJumpOn, MovementJumpOff, MovementDashOn, MovementDashOff, MovementTeleportOn, MovementTeleportOff, MovementDashMode,
         MovementFallOn, MovementFallOff, MovementFallConfigure,
-        MovementFallAllow0, MovementFallDeny0, MovementFallAllow1, MovementFallDeny1,
-        MovementFallAllow2, MovementFallDeny2, MovementFallAllow3, MovementFallDeny3,
-        MovementFallAllow4, MovementFallDeny4, MovementFallAllow5, MovementFallDeny5,
-        MovementFallAllow6, MovementFallDeny6, MovementFallAllow7, MovementFallDeny7,
-        MovementFallAllow8, MovementFallDeny8, MovementFallAllow9, MovementFallDeny9,
-        MovementFallAllow10, MovementFallDeny10, MovementFallAllow11, MovementFallDeny11, MovementFallAllow12, MovementFallDeny12,
         BlueprintCapture, BlueprintSave, BlueprintToolbarOn, BlueprintToolbarOff, BlueprintLibrary, BlueprintMove, BlueprintRemove,
         BlueprintMirror, BlueprintTrim, BlueprintConfirmTrim, BlueprintAutoBuildOn, BlueprintAutoBuildOff, BlueprintMaterials,
         BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, WeaponStatsOn, WeaponStatsOff, WhipSwitchConfigure, WhipSwitchOn, WhipSwitchOff, BossDebuffConfigure, BossDebuffOn, BossDebuffOff, HoverDpsPreviewOn, HoverDpsPreviewOff, BossRefDamageOn, BossRefDamageOff, SpawnZoneOn, SpawnZoneOff, PlayerMicroBarsOn, PlayerMicroBarsOff, FarmStatsOn, FarmStatsOff, BossTacticalOn, BossTacticalOff, HoikOverlayOn, HoikOverlayOff, HoikOverlayOpacity, CraftTreeOpenExplorer, CraftTreeOn, CraftTreeOff, ChestSearchOn, ChestSearchOff, PartyStatusPreview, PartyStatusOn, PartyStatusOff, RareDropRadarOn, RareDropRadarOff, TravelingMerchantOn, TravelingMerchantOff, MapWorldHintsOn, MapWorldHintsOff }
@@ -102,8 +96,6 @@ namespace JueMingR.TerrariaHost.F5
         internal void SetBlueprintLibraryVisible(bool value) { blueprintLibraryVisible = value; }
         internal void SetBlueprintContentHeight(float height) { if (page == 6) ContentHeight = Math.Max(0, height); }
         internal void SetMovementMode(Features.Movement.ContinuousDashMode value) { movementMode = value; }
-        private bool movementConfiguration, builtMovementConfiguration;
-        internal void SetMovementConfiguration(bool expanded) { movementConfiguration = expanded; }
         internal void SetObservationOptions(Features.Combat.ObservationOptions value)
         {
             if(observation.ClearLine!=value.ClearLine || observation.MouseCenter!=value.MouseCenter || observation.Dummy!=value.Dummy || observation.Marker!=value.Marker || observation.Aim!=value.Aim)observationRevision++;
@@ -184,7 +176,7 @@ namespace JueMingR.TerrariaHost.F5
         // Qualification changes affect both pages that own hidden names. A
         // stable qualification remains a cache hit even while the pointer moves.
         internal bool Matches(float width, float height, float scale, int currentPage)
-        { return Generation > 0 && width == screenWidth && height == screenHeight && scale == uiScale && page == currentPage && (currentPage != 6 || builtBlueprintActive == blueprintActive && builtBlueprintOperation == blueprintOperation && builtBlueprintPreviewRevision == blueprintPreviewRevision && builtBlueprintAttached == BlueprintAttached && builtBlueprintLibraryVisible == blueprintLibraryVisible) && (currentPage != 11 || builtMovementMode == movementMode && builtMovementConfiguration == movementConfiguration) && (currentPage != 1 && currentPage != 8 || builtHiddenVisible == hiddenVisible) && (currentPage != 8 || builtObservationRevision == observationRevision) && (currentPage != 9 || builtInformationRevision == informationRevision) && (currentPage != 2 || builtDeathRevision == deathRevision && builtAnnouncementWidth == announcementWidth) && (currentPage != 5 || builtAboutRevision == About.Revision); }
+        { return Generation > 0 && width == screenWidth && height == screenHeight && scale == uiScale && page == currentPage && (currentPage != 6 || builtBlueprintActive == blueprintActive && builtBlueprintOperation == blueprintOperation && builtBlueprintPreviewRevision == blueprintPreviewRevision && builtBlueprintAttached == BlueprintAttached && builtBlueprintLibraryVisible == blueprintLibraryVisible) && (currentPage != 11 || builtMovementMode == movementMode) && (currentPage != 1 && currentPage != 8 || builtHiddenVisible == hiddenVisible) && (currentPage != 8 || builtObservationRevision == observationRevision) && (currentPage != 9 || builtInformationRevision == informationRevision) && (currentPage != 2 || builtDeathRevision == deathRevision && builtAnnouncementWidth == announcementWidth) && (currentPage != 5 || builtAboutRevision == About.Revision); }
 
         internal void Ensure(float width, float height, float scale, int currentPage,
             object font, Func<string, F5Size> measureText)
@@ -245,7 +237,7 @@ namespace JueMingR.TerrariaHost.F5
                 CombatObservationControls.AddRows(elements,TextSize,observation,ref y);
                 CombatObservationControls.AddHiddenPathRow(elements,TextSize,ref y,hiddenVisible);
                 CombatExperimentControls.AddRows(elements,TextSize,ref y,hiddenVisible);
-                WeaponStats.WeaponStatsControls.AddCombatRows(elements,TextSize,ref y);CombatControls.AddRows(elements,TextSize,ref y,0,6);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,6,2);
+                WeaponStats.WeaponStatsControls.AddCombatRows(elements,TextSize,ref y);CombatControls.AddRows(elements,TextSize,ref y,0,7);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,7,CombatControls.Names.Length-7);
             }
             else if (currentPage == 1 || currentPage == 2) GuidanceControls.AddRows(elements, TextSize, ref y, currentPage, hiddenVisible);
             if (currentPage == 1) JourneyControls.AddRows(elements, TextSize, ref y, hiddenVisible);
@@ -255,7 +247,7 @@ namespace JueMingR.TerrariaHost.F5
             if (currentPage == 2) FootprintControls.AddRows(elements, TextSize, ref y);
             if (currentPage == 2) AnnouncementControls.AddRows(elements, TextSize, ref y, announcementWidth);
             if (currentPage == 2) WeaponStats.WeaponStatsControls.AddMapRows(elements, TextSize, ref y);
-            if (currentPage == 11 && MovementAttached) MovementControls.AddRows(elements, TextSize, ref y, movementMode, movementConfiguration);
+            if (currentPage == 11 && MovementAttached) MovementControls.AddRows(elements, TextSize, ref y, movementMode);
             builtMovementMode = movementMode;
             // Capture XOR edits do not affect these rows. The editor source and
             // preview revision retire held confirmation targets before release.
@@ -264,7 +256,6 @@ namespace JueMingR.TerrariaHost.F5
             builtBlueprintPreviewRevision = blueprintPreviewRevision;
             builtBlueprintAttached = BlueprintAttached;
             builtBlueprintLibraryVisible = blueprintLibraryVisible;
-            builtMovementConfiguration = movementConfiguration;
             ContentHeight = Math.Max(0, y - 6);
             screenWidth = width; screenHeight = height; uiScale = scale; page = currentPage;
             builtInformationRevision = informationRevision;

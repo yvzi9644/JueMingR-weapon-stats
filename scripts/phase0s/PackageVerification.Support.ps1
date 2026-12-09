@@ -103,10 +103,11 @@ function Read-TwoFilePackage {
         $ordinary=$runtime.packageId.StartsWith('continuous-processing-',[StringComparison]::OrdinalIgnoreCase) -and
             $runtime.packageId -cne ('continuous-processing-s-'+$runtime.sourceCommit)
         if($ordinary){
-            if($runtime.packageId -cne ('continuous-processing-'+$runtime.sourceCommit)){throw 'Runtime packageId does not identify the versioned source commit.'}
+            $manual=$runtime.packageId -ceq ('continuous-processing-m-'+$runtime.sourceCommit)
+            if(-not $manual -and $runtime.packageId -cne ('continuous-processing-'+$runtime.sourceCommit)){throw 'Runtime packageId does not identify the versioned source commit.'}
             $versionProperty=$Record.PSObject.Properties['productVersion']
             if($null -eq $versionProperty){
-                if($ExpectedProductVersion){throw 'Build record productVersion is missing or invalid.'}
+                if($ExpectedProductVersion -or $manual){throw 'Build record productVersion is missing or invalid.'}
                 # The original 0.1.6 writer omitted productVersion; its Host still
                 # carries the commit-bound informational version from Directory.Build.props.
                 $legacyHost=Read-PackageMetadataAssembly $hostBytes

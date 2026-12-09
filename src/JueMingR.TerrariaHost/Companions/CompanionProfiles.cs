@@ -114,7 +114,13 @@ namespace JueMingR.TerrariaHost.Companions
             }
             Player body = NewCharacter(name, draft.difficulty);
             CompanionCreation.CopyAppearance(draft, body);
-            profile = new CompanionProfile(Guid.NewGuid(), OwnerId, name, 1, 1, new CompanionBehavior(), Capture(body));
+            // Creation owns this default. Archive loads and general behavior
+            // normalization keep the saved allow-list exactly as written.
+            var behavior = new CompanionBehavior
+            {
+                AllowedGrowthTypes = CompanionSupplyCatalog.NewCompanionGrowthDefaults()
+            };
+            profile = new CompanionProfile(Guid.NewGuid(), OwnerId, name, 1, 1, behavior, Capture(body));
             manager.Add(profile); return true;
         }
 

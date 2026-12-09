@@ -465,10 +465,14 @@ namespace NativeWorldTextProbe
             PutCoin(human.bank4.item, 7, ItemID.GoldCoin, 1);
             int quote = Quote(host, first, nurse);
             long original = NativeRecoveryServiceChecks.Total(human);
+            var firstId = ((CompanionProfile)Get(first, "Profile")).Id;
+            Require(Equals(Call(host, "NursePlayerCoins", firstId), true),
+                "a ready activation allows player funding by default");
+            SetNursePlayerCoins(host, first, false);
             AdvanceClock();
             Require(quote > 12 && Call(host, "TryCompanionNurse", first).ToString() == "Unpaid" &&
                 NativeRecoveryServiceChecks.Total(body) == 12 && NativeRecoveryServiceChecks.Total(human) == original &&
-                body.statLife == bodyLife - 120, "the default nurse switch never authorizes a player-funded shortfall");
+                body.statLife == bodyLife - 120, "explicitly turning off player funding leaves both wallets untouched");
             SetNursePlayerCoins(host, first, true);
             Require(body.statLife == bodyLife - 120 && NativeRecoveryServiceChecks.Total(human) == original,
                 "manual permission is not an immediate purchase");
@@ -506,9 +510,12 @@ namespace NativeWorldTextProbe
             Configure(host, second, new CompanionBehavior { HealthRecoveryEnabled = false, AllowNurse = true });
             original = NativeRecoveryServiceChecks.Total(human);
             quote = Quote(host, second, nurse);
+            SetNursePlayerCoins(host, second, false);
+            AdvanceClock();
             Call(host, "TryCompanionLife", second);
-            Require(NativeRecoveryServiceChecks.Total(human) == original && other.FindBuffIndex(BuffID.Poisoned) >= 0,
-                "the first companion's explicit shortfall permission does not authorize a second companion");
+            Require(NativeRecoveryServiceChecks.Total(human) == original && other.FindBuffIndex(BuffID.Poisoned) >= 0 &&
+                Equals(Call(host, "NursePlayerCoins", firstId), true),
+                "denying funding for one companion blocks their treatment without disabling the other companion's funding");
             SetNursePlayerCoins(host, second, true);
             AdvanceClock();
             Call(host, "TryCompanionLife", second);
@@ -688,8 +695,8 @@ namespace NativeWorldTextProbe
             var profiles = Get(host, "profiles");
             long before = (long)Get(actor, "Generation");
             var position = body.position;
-            SetNursePlayerCoins(host, actor, true);
-            Require(Equals(Call(host, "NursePlayerCoins", profile.Id), true), "F5 projects the current activation's explicit permission");
+            SetNursePlayerCoins(host, actor, false);
+            Require(Equals(Call(host, "NursePlayerCoins", profile.Id), false), "F5 projects the current activation's explicit denial");
             body.KillMe(PlayerDeathReason.ByCustomReason("isolated nurse wallet activation fixture"), 999, 0);
             long after = (long)Get(actor, "Generation");
             Require(body.dead && after != before && ReferenceEquals(Call(host, "Owned", body), actor) &&
@@ -703,7 +710,10 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.BeginWorldStep();
                 body.Update(body.whoAmI);
             }
-            Require(!body.dead && Equals(Call(host, "NursePlayerCoins", profile.Id), false), "F5 returns enabled but off on the revived activation");
+            Require(!body.dead && Equals(Call(host, "NursePlayerCoins", profile.Id), true) &&
+                !(bool)Call(host, "SetNursePlayerCoins", profile.OwnerId, profile.Id, Get(host, "CreationSessionToken"),
+                    before, profile.DataEpoch, false) && Equals(Call(host, "NursePlayerCoins", profile.Id), true),
+                "the revived activation uses the default and rejects an old click attempting to deny funding");
             body.position = position;
             body.statLife = Math.Max(1, body.statLifeMax2 - 60);
             int hurt = body.statLife;
@@ -711,13 +721,10 @@ namespace NativeWorldTextProbe
             long patientWallet = NativeRecoveryServiceChecks.Total(body), ownerWallet = NativeRecoveryServiceChecks.Total(human);
             int quote = Quote(host, actor, nurse);
             AdvanceClock();
-            Require(quote > patientWallet && patientWallet + ownerWallet >= quote && Call(host, "TryCompanionNurse", actor).ToString() == "Unpaid" &&
-                body.statLife == hurt && NativeRecoveryServiceChecks.Total(body) == patientWallet && NativeRecoveryServiceChecks.Total(human) == ownerWallet,
-                "the revived patient has a real shortfall but neither wallet can use the retired consent");
-            SetNursePlayerCoins(host, actor, true);
-            AdvanceClock();
-            Require(Call(host, "TryCompanionNurse", actor).ToString() == "Treated" && NativeRecoveryServiceChecks.Total(human) < ownerWallet,
-                "a fresh manual permission makes the same live treatment payable again");
+            Require(quote > patientWallet && patientWallet + ownerWallet >= quote && Call(host, "TryCompanionNurse", actor).ToString() == "Treated" &&
+                body.statLife > hurt && NativeRecoveryServiceChecks.Total(body) == 0 &&
+                NativeRecoveryServiceChecks.Total(human) == ownerWallet - (quote - patientWallet),
+                "the revived patient pays its own share and only the actual shortfall uses the default player funding");
         }
 
         private static void CheckNurseCaptureRetry(object host, object actor, Harmony harness)
@@ -764,10 +771,10 @@ namespace NativeWorldTextProbe
             var reopened = (Player)Call(host, "GetBody", id);
             var reopenedActor = Call(host, "Owned", reopened);
             reopened.statLife = Math.Max(1, reopened.statLifeMax2 - 50);
-            Require(Equals(Call(host, "NursePlayerCoins", id), false) &&
+            Require(Equals(Call(host, "NursePlayerCoins", id), true) &&
                 !(bool)Call(host, "SetNursePlayerCoins", patient.OwnerId, id, Get(host, "CreationSessionToken"),
-                    Get(actor, "Generation"), patient.DataEpoch, true),
-                "rejoined activation starts with player funding off and rejects the old activation's click");
+                    Get(actor, "Generation"), patient.DataEpoch, false) && Equals(Call(host, "NursePlayerCoins", id), true),
+                "the rejoined activation uses default funding and rejects the old activation's click");
             Require(NativeRecoveryServiceChecks.Total(reopened) == committed &&
                 Call(host, "TryCompanionNurse", reopenedActor).ToString() == "NotRun",
                 "uncertain nurse receipt survives ordinary restore and retry without repeating payment");

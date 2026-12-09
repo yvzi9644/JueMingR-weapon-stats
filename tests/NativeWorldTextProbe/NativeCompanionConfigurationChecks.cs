@@ -216,10 +216,12 @@ namespace NativeWorldTextProbe
                     "once mode goes back to the main inventory without a weapon draft");
                 click("once-cancel/");
                 click("configuration/");
-                Require(Get(window,"panel").Equals(panel) &&
-                    Controls(window).Cast<object>().Count(c=>GetOptional(c,"HotkeyId")!=null)==11 &&
+                var bindingIds = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
+                var generalActions = new[] { "follow", "attack", "life", "mana", "nurse", "buff", "furniture", "growth", "respawn", "auto-warp", "wormhole" };
+                Require(Get(window,"panel").Equals(panel) && bindingIds.Length == generalActions.Length &&
+                    generalActions.All(action => bindingIds.Any(key => key.EndsWith("." + action, StringComparison.Ordinal))) &&
                     !Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("config-tab:",StringComparison.Ordinal)),
-                    "ten toggle shortcut entries and the separate recall shortcut share the fixed backpack envelope");
+                    "every general toggle and the distinct recall binding share the original fixed envelope: " + String.Join(", ", bindingIds));
                 Require(!Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("actor-state/",StringComparison.Ordinal)||((string)Get(c,"Key")).StartsWith("team:",StringComparison.Ordinal)),"team and membership actions stay on the backpack page");
                 image("companion-config-behavior");
                 click("configuration-fishing/");
@@ -228,6 +230,9 @@ namespace NativeWorldTextProbe
                     "six actual fishing bindings render inside the same companion envelope");
                 image("companion-config-fishing");
                 click("configuration-general/");
+                CheckNursePaymentUnderline(window, graphics, click, frame, matrix, screen);
+                var supplyMenus = new NativeCompanionSupplyMenuChecks(window, host, id, frame, click, prepare, capture);
+                supplyMenus.CheckBuff(body);
                 CheckAutoTeleportPopup(window, host, input, id, other, click, frame, image);
                 int builds=(int)Get(window,"LayoutBuilds");for(int i=0;i<100;i++)prepare();Require((int)Get(window,"LayoutBuilds")==builds,"stable configuration prepares rebuild no controls");
                 CheckHotkeyOwnership(context, window, host, shell, id, other, click, rest,
@@ -237,7 +242,6 @@ namespace NativeWorldTextProbe
                 click("config-Attack/关闭/");Require(!Profile(host,id).Behavior.AttackEnabled&&Profile(host,id).Behavior.Follow,"one explicit switch edits its real field and preserves neighbors");
                 click("config-Follow/关闭/");Require(!Profile(host,id).Behavior.Follow,"real follow setting preserves stationary behavior");
                 click("config-Respawn/关闭/");Require(!Profile(host,id).Behavior.AutoRespawn,"real auto-respawn setting uses its existing owner");
-                var supplyMenus = new NativeCompanionSupplyMenuChecks(window, host, id, frame, click, prepare, capture);
                 supplyMenus.CheckWide(body);
                 scrollTo("request-reset/");
                 long beforeConfirmation=Profile(host,id).DataEpoch;click("request-reset/");scrollTo("cancel-reset/");
@@ -349,6 +353,41 @@ namespace NativeWorldTextProbe
             finally {Call(window,"Close");imeField.SetValue(text,originalIme);owner.name=ownerName;NativeToolsUiChecks.Mouse(Vector2.Zero,false);}
         }
 
+        private static void CheckNursePaymentUnderline(object window, ProbeGraphics graphics, Action<string> click,
+            Action<Vector2, bool, Keys[], int> frame, Matrix matrix, Vector2 screen)
+        {
+            click("config-Nurse/配置/");
+            var popup = Get(window, "nursePaymentPopup");
+            var toggle = Get(popup, "toggle");
+            var point = NativeToolsUiChecks.Point(toggle);
+            int width = (int)screen.X, height = (int)screen.Y;
+            // The click helper uses the left inset; the shared underline is centered.
+            float center = (float)Get(toggle, "X") + (float)Get(toggle, "Width") / 2;
+            int x = (int)Math.Round(center * matrix.M11 + matrix.M41);
+            int bottom = (int)Math.Round((float)Get(toggle, "Bottom") * matrix.M22 + matrix.M42);
+            bool Underline(Color color)
+            {
+                var pixels = graphics.Pixels(() => Call(window, "Draw"), matrix, width, height);
+                for (int y = Math.Max(0, bottom - 10); y < Math.Min(bottom, height); y++)
+                    if (pixels[y * width + x] == color) return true;
+                return false;
+            }
+            void ClickAt(Vector2 target)
+            {
+                frame(target, false, Array.Empty<Keys>(), 0);
+                frame(target, true, Array.Empty<Keys>(), 0);
+                frame(target, false, Array.Empty<Keys>(), 0);
+            }
+
+            frame(point, false, Array.Empty<Keys>(), 0);
+            Require(Underline(Color.LightGreen), "default nurse funding paints the shared enabled underline");
+            ClickAt(point);
+            Require(Underline(Color.IndianRed) && !Underline(Color.LightGreen), "the same nurse tile paints red after it is turned off");
+            ClickAt(point);
+            ClickAt(NativeToolsUiChecks.Point(Get(popup, "close")));
+            Console.WriteLine("PASS native nurse popup shows green by default and red after the same physical toggle is turned off.");
+        }
+
         private static void CheckBackpackTeleport(object context, object window, object host, Guid id, Player body,
             Action<string> click, Action rest)
         {
@@ -362,15 +401,16 @@ namespace NativeWorldTextProbe
             try
             {
                 body.position = owner.position + new Vector2(96, 0);
+                body.inventory[potionSlot] = new Item();
                 rest();
                 var button = Control(window, entry);
-                Require(!(bool)Get(button, "Enabled") && (string)Get(button, "Hint") == "需要消耗虫洞药水",
-                    "backpack teleport uses the shared disabled resource reason");
+                Require((bool)Get(button, "Enabled") && (string)Get(button, "Hint") == "传送AI到玩家",
+                    "backpack teleport with an empty potion slot shows only the available action");
                 body.inventory[potionSlot] = new Item(ItemID.WormholePotion) { stack = 2 };
                 rest();
                 button = Control(window, entry);
-                Require((bool)Get(button, "Enabled") && (string)Get(button, "Hint") == "把AI队友传送到玩家，消耗虫洞药水",
-                    "available backpack teleport shows the exact shared action and cost");
+                Require((bool)Get(button, "Enabled") && (string)Get(button, "Hint") == "传送AI到玩家",
+                    "carrying potions does not change the same action or hint");
                 var point = NativeToolsUiChecks.Point(Get(button, "Rect"));
                 NativeToolsUiChecks.UiFrame(context, point, true);
                 Require(GetOptional(window, "armedKey") != null, "the real backpack button captures its original press");
@@ -381,8 +421,8 @@ namespace NativeWorldTextProbe
                 Set(actor, "Generation", activation);
                 rest();
                 click(entry);
-                Require(body.inventory[potionSlot].stack == 1 && body.Bottom == owner.Bottom && body.teleportStyle == 3 &&
-                    (bool)Call(host, "IsJoined", id), "one physical backpack click executes original-style teleport and consumes exactly one bottle");
+                Require(body.inventory[potionSlot].stack == 2 && body.Bottom == owner.Bottom && body.teleportStyle == 3 &&
+                    (bool)Call(host, "IsJoined", id), "one physical backpack click executes original-style teleport without spending stock");
             }
             finally
             {

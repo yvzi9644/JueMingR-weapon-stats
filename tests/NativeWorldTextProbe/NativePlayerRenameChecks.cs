@@ -8,6 +8,8 @@ using System.Threading;
 using System.Collections;
 using System.Runtime.Remoting.Messaging;
 using System.Runtime.Remoting.Proxies;
+using System.Security.Cryptography;
+using System.Text;
 using HarmonyLib;
 using Terraria;
 using Terraria.IO;
@@ -43,6 +45,12 @@ namespace NativeWorldTextProbe
             Require(!Main.anglerQuestFinished && Main.anglerWhoFinishedToday.SequenceEqual(new[]{"Test009"}),"new runtime name refreshes angler eligibility without clearing native today list");
             Require(File.Exists(Path.Combine(Terraria.Program.SavePath,"achievements.dat")),"actual outer native achievement save ran in isolated root");
             var copy=Player.LoadPlayer(path,false);Require(copy.Player.loadStatus==Terraria.ID.StatusID.Ok && copy.Player.name=="Test010" && copy.Player.inventory[12].type==8 && copy.Player.inventory[12].stack==7 && copy.Player.inventory[12].favorited && ReferenceEquals(p.inventory[12],retained),"test-only native reload validates real player content without replacing runtime player");
+            var savedBytes=File.ReadAllBytes(path);
+            Verify(owner,RewriteFormat(owner,savedBytes,329,null),p.name,true,"verified 1.4.6.x player format is accepted");
+            Verify(owner,RewriteFormat(owner,savedBytes,326,null),p.name,true,"verified 1.4.5.8 player format remains accepted");
+            Verify(owner,RewriteFormat(owner,savedBytes,328,null),p.name,false,"unknown player format remains unconfirmed");
+            Verify(owner,RewriteFormat(owner,savedBytes,null,FileType.World),p.name,false,"non-player metadata is rejected");
+            Verify(owner,savedBytes,p.name+"错误",false,"a saved name other than the requested name is rejected");
             Require((bool)Call(owner,"Rename","  钓鱼009\r\n\t ") && p.name=="钓鱼009","Chinese name normalization through actual native save");
             var before=File.ReadAllBytes(path);Require(!(bool)Call(owner,"Rename",new string('x',21)) && File.ReadAllBytes(path).SequenceEqual(before) && p.name=="钓鱼009" && !(bool)Get(owner,"RuntimeNameApplied") && !(bool)Get(owner,"NativeWriteCompleted") && !(bool)Get(owner,"PersistedVerified"),"invalid name never enters native write or inherits the prior success receipt");
             NativeFishingNetworkChecks.Rename(context,owner);
@@ -109,6 +117,24 @@ namespace NativeWorldTextProbe
             internal Clipboard(Type type):base(type){}
             public override IMessage Invoke(IMessage message)
             {var call=(IMethodCallMessage)message;return new ReturnMessage(true,call.MethodName=="TryPaste"?new object[]{Text}:null,call.MethodName=="TryPaste"?1:0,call.LogicalCallContext,call);}
+        }
+        private static byte[] RewriteFormat(object owner,byte[] encrypted,int? version,FileType? type)
+        {
+            var key=(byte[])Get(owner,"nativeKey");byte[] plain;
+            using(var cipher=new RijndaelManaged())using(var decryptor=cipher.CreateDecryptor(key,key))
+                plain=decryptor.TransformFinalBlock(encrypted,0,encrypted.Length);
+            if(version.HasValue)Buffer.BlockCopy(BitConverter.GetBytes(version.Value),0,plain,0,sizeof(int));
+            if(type.HasValue)plain[11]=(byte)type.Value;
+            using(var cipher=new RijndaelManaged())using(var encryptor=cipher.CreateEncryptor(key,key))
+                return encryptor.TransformFinalBlock(plain,0,plain.Length);
+        }
+        private static void Verify(object rename,byte[] encrypted,string name,bool succeeds,string reason)
+        {
+            var method=rename.GetType().GetMethod("Verify",Flags);
+            try{method.Invoke(rename,new object[]{encrypted,name});}
+            catch(TargetInvocationException error) when(error.InnerException is IOException || error.InnerException is FormatException)
+            {Require(!succeeds,reason+"; unexpected rejection: "+error.InnerException.Message);return;}
+            Require(succeeds,reason+"; unexpected acceptance");
         }
         // Only the external cloud service is replaced. Serialization, native
         // Rename/SavePlayer and production write/result observers remain real.

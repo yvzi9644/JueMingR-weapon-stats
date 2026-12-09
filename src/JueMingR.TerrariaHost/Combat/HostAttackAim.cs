@@ -55,6 +55,15 @@ namespace JueMingR.TerrariaHost.Combat
             if(Prediction.AimLightTrace.PrismConsuming)return PrismReceiver();
 #endif
             return observation.Selection.HasTarget && CombatSelection.Valid(observation.Selection.Target,observation.Session) && CombatSelection.Receives(Main.npc[observation.Selection.Target.Slot],observation.Options.Dummy);}}
+        // This is the receiver already selected by aim, independent of the
+        // current weapon's predicted contact. Marker/path alone grant no lock.
+        internal bool TryWhipReceiver(out NpcIdentity target)
+        {
+            target=default(NpcIdentity);
+            if(!observation.Settings.CanRun || !observation.Options.Aim || !CurrentReceiver)return false;
+            target=observation.Selection.Target;
+            return true;
+        }
         internal AttackContact ExpectedImpact {get{if(!OriginalAttackPredictionAllowed)return null;if(!CurrentReceiver){ClearExecution();return null;}return Valid(false)?(Main.GameUpdateCount==prepared?current:next):Control.ExpectedImpact;}}
         internal void BindPresentation(AttackContact result)
         {presentation=result;presentationStep=Main.GameUpdateCount;presentationOrdinary=ReferenceEquals(result,current) || ReferenceEquals(result,next);if(!presentationOrdinary)Control.BindPresentation(result);}

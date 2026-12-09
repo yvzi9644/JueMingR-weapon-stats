@@ -53,6 +53,10 @@ namespace JueMingR.TerrariaHost.Combat
         }
         internal bool CanYield {get{return !NativeHoldBlocked(player) && Active && Identity() && slot<10 && pendingSlot<0 && used && WeaponCatalog.Ready(player) && player.selectedItemState.CanChangeSelectedItemImmediately && (kind!=2 || releaseObserved) && CanLeaveProjectile();}}
         internal bool CanOffer {get{return CanYield || !NativeHoldBlocked(player) && Active && Identity() && slot<10 && used && (kind==0 || kind==3) && player.itemAnimation<=2 && player.itemTime<=2 && player.reuseDelay<=1;}}
+        // An authorized selection can release only the ordinary physical
+        // cadence for this actual item. Sync will qualify the new slot itself.
+        internal bool CanLendWhipSelection(Player p)
+        {return kind==0 && !yielding && ReferenceEquals(player,p) && Identity() && host.Tools.Items.Ownership.OwnsUse(session,token);}
         internal void RequestYield(){yielding=true;decided=false;}
         internal void CancelYield(){yielding=false;decided=false;}
         internal long Operation {get{return token;}}
@@ -134,6 +138,7 @@ namespace JueMingR.TerrariaHost.Combat
             if(!host.Left && !host.Right)blockedGesture=false;
             host.Handoff.BeforeSync(p);
             if(host.Handoff.Waiting && !host.Handoff.Releasing)return;
+            // Bits 0 through 4 own held input. Whip selection owns no pulse.
             if(!Active && (!host.Settings.CanRun || (host.Settings.Value.EnabledMask & 31)==0 || !host.Left && !host.Right))return;
             if(NativeHoldBlocked(p) || blockedGesture || !host.Admitted(p,p.selectedItem==58)){Stop();return;}
             if(!host.Left && host.Right && p.tileInteractionHappened){Stop();return;}

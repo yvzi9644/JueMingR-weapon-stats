@@ -275,14 +275,15 @@ namespace NativeWorldTextProbe
             var profile = (CompanionProfile)Get(run.Actor, "Profile");
             Vector2 start = body.Bottom;
             bool receives = kind == "ack", distance = kind == "distance";
-            body.inventory[slot] = new Item(ItemID.WormholePotion);
+            var potion = body.inventory[slot] = new Item(ItemID.WormholePotion);
             Require((bool)Call(host, "SetBehavior", profile.Id, NativeCompanionAutoTeleportChecks.Preferences(blocked: !distance, distance: distance)),
                 "the genuine guest actor enables only the configured automatic recall branch");
             var query = AccessTools.Method(host.GetType(), "QueryManualRecall");
             var args = new object[] { profile.Id, null };
             Require((bool)query.Invoke(host, args), "a known legal adjacent wormhole destination really exists: " + args[1]);
-            int debit = -1, waits = 0, settled = 0;
-            for (int frame = 0; frame < (receives ? 270 : 190) && debit < 0 && settled < 12; frame++)
+            int sentAt = -1, waits = 0, settled = 0;
+            int nextPacket = packets.Count;
+            for (int frame = 0; frame < (receives ? 270 : 190) && sentAt < 0 && settled < 12; frame++)
             {
                 if (receives && frame == 85) R5ReceiveTerrain(1);
                 run.Step();
@@ -293,26 +294,32 @@ namespace NativeWorldTextProbe
                         $"controlled={Get(navigator, "controlWithheld")} ownerCell={GetOptional(navigator, "ownerContactUnknown")} " +
                         $"route={Get(navigator, "QueryStatus")} status={Get(run.Actor, "Status")} action={RouteStep(run.Actor)}");
                 if (GetOptional(navigator, "AwaitingCell") is Point cell && cell.X == 200) waits++;
-                if (body.inventory[slot].IsAir) debit = frame;
+                for (; nextPacket < packets.Count; nextPacket++)
+                    if (IsRecall(packets[nextPacket])) sentAt = frame;
                 bool near = receives && frame >= 85 && body.Bottom.X > start.X + 36f &&
                     Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing;
                 settled = near ? settled + 1 : 0;
             }
-            var submissions = packets.FindAll(bytes => bytes[2] == MessageID.TeleportEntity && bytes[3] == 2);
+            var submissions = packets.FindAll(IsRecall);
             bool requested = r5TerrainRequests.Exists(p => Netplay.GetSectionX(p.X) == 1);
-            Console.WriteLine($"R5 wormhole owner-contact kind={kind} waits={waits} requested={requested} debit={debit} " +
+            Console.WriteLine($"R5 wormhole owner-contact kind={kind} waits={waits} requested={requested} sentAt={sentAt} " +
                 $"submissions={submissions.Count} stable={settled} feet={body.Bottom}/{human.Bottom}");
             if (!receives)
             {
                 R5ReceiveTerrain(1);
                 Call(host, "RequestSharedTerrain");
             }
-            Require((distance || requested) && waits >= 60 && (receives ? debit < 0 && submissions.Count == 0 && settled == 12 :
-                debit == (distance ? 119 : 179) && submissions.Count == 1),
-                "blocked-only grants the contact receipt a bounded wait, distance still uses its own timer, and the native payer is charged once only when due");
+            Require((distance || requested) && waits >= 60 && (receives ? sentAt < 0 && submissions.Count == 0 && settled == 12 :
+                sentAt == (distance ? 119 : 179) && submissions.Count == 1),
+                "blocked-only grants the contact receipt a bounded wait, distance uses its own timer, and a due attempt emits exactly one native command");
+            Require(ReferenceEquals(body.inventory[slot], potion) && potion.stack == 1 &&
+                !packets.Exists(bytes => bytes[2] == MessageID.SyncEquipment && BitConverter.ToInt16(bytes, 4) == slot),
+                "automatic recall neither changes nor synchronizes the potion slot");
             if (submissions.Count == 1)
                 Require(Math.Abs(BitConverter.ToSingle(submissions[0], 6) + body.width * .5f - (human.Bottom.X - 16f)) <= 1f,
-                    "the real paid style-3 request uses the known adjacent fallback while owner contact is still unknown");
+                    "the original style-3 request uses the known adjacent fallback while owner contact is still unknown");
+
+            bool IsRecall(byte[] frame) => frame[2] == MessageID.TeleportEntity && frame[3] == 2;
         }
 
         private static void R5OwnerAndEscapeSections(object host, Player human, NativeFollowWorld run)

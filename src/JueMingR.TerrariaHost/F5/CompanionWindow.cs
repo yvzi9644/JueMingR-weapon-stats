@@ -21,7 +21,7 @@ namespace JueMingR.TerrariaHost.F5
         internal const string ActionId = "companions.manage";
         private sealed class Control
         {
-            internal string Key, Text, HotkeyId;
+            internal string Key, Text, HotkeyId, ManualActionBaseKey, ManualActionReason;
             internal F5Rect Rect;
             internal bool Enabled = true, Selected, Off;
             internal Action Execute;
@@ -34,7 +34,11 @@ namespace JueMingR.TerrariaHost.F5
             internal int SwitchLoadout = -1;
             internal bool IsSlot, Owner;
             internal bool WeaponCandidate, ActiveWeapon;
-            internal bool ActorOverlay,ActorState,ManualRecall;
+            internal bool ActorOverlay,ActorState,ManualRecall,ManualRevive,ManualActionEnabled;
+            internal long ActionVersion, ManualActionSession, ManualActionActivation, ManualActionEpoch;
+            internal bool ManualActionMode;
+            internal Func<bool,Action> ManualActionFactory;
+            internal Player ManualActionBody;
             internal bool ModelSelector, TextOnly;
             internal int TeamIcon=-1;
             internal CompanionInventoryArea Area;
@@ -83,6 +87,8 @@ namespace JueMingR.TerrariaHost.F5
         private F5Element editElement;
         private TextEditBuffer editor;
         private string armedKey, notice;
+        private Action armedExecute;
+        private long armedActionVersion, manualActionVersion;
         private F5Rect panel, listView, bodyView, field;
         private F5Rect titleBar, ownerView, companionView;
         private int ownerOffset, ownerMaximum, ownerGearPage, companionGearPage;
@@ -117,7 +123,8 @@ namespace JueMingR.TerrariaHost.F5
         // acquire only its own masked buffer.
         TextEditBuffer ITextEditSession.Editor => editor;
         internal bool Visible { get; private set; }
-        internal bool Captured => dragging || armedKey != null || leftTail || rightTail || ModelDropdownOpen || fishingPane?.Captured == true;
+        internal bool Captured => dragging || armedKey != null || leftTail || rightTail || ModelDropdownOpen ||
+            fishingPane?.Captured == true || nursePaymentPopup?.Captured == true;
         // A retired auto-teleport click is already filtered by physical source.
         // Retain its pointer tail without blanking co-bound keyboard actions.
         internal bool ClaimsMappedPointer => dragging || armedKey != null || leftTail && !autoTeleportLeftTail ||
@@ -136,14 +143,14 @@ namespace JueMingR.TerrariaHost.F5
         internal Guid HotkeyProfile => Visible && page == 1 ? selected : Guid.Empty;
         internal int HotkeyGeneration => generation;
         internal bool HasHotkeyAnchor(string id, F5Rect bounds) => Visible && ready && page == 1 && !PasswordPromptVisible && !SupplyPopupVisible &&
-            !autoTeleportPopup.Visible && fishingPane?.Visible != true &&
+            !autoTeleportPopup.Visible && !nursePaymentPopup.Visible && fishingPane?.Visible != true &&
             hotkeyAnchorSession != 0 && hotkeyAnchorSession == host.DeletionViewSession &&
             (CurrentProfile()?.DataEpoch ?? 0) == viewDataEpoch &&
             controls.Exists(c => c.HotkeyId == id && c.Rect.Equals(bounds));
         internal void BlockForHotkeyPopup(Vector2 point, int wheel)
         {
             pointer = point; OwnsPointer = true; ConsumeWheel = wheel != 0;
-            armedKey = null; rightSlot = null; rightRepeat = 0;
+            armedKey = null; armedExecute = null; armedActionVersion = 0; rightSlot = null; rightRepeat = 0;
             previousLeft = PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed;
             previousRight = PlayerInput.MouseInfo.RightButton == ButtonState.Pressed;
             leftTail |= previousLeft; rightTail |= previousRight;
@@ -158,6 +165,7 @@ namespace JueMingR.TerrariaHost.F5
             textInput = new TextEditInput(this, new PasswordClipboard());
             aiInput = new CompanionAiInput(this);
             autoTeleportPopup = new AutoTeleportPopup(this);
+            nursePaymentPopup = new NursePaymentPopup(this);
         }
         internal void Toggle(F5Rect anchor)
         { ToggleCore(false); }
@@ -177,7 +185,7 @@ namespace JueMingR.TerrariaHost.F5
             // become a fresh slot press when this upper surface appears.
             previousLeft = PlayerInput.MouseInfo.LeftButton == ButtonState.Pressed;
             previousRight = PlayerInput.MouseInfo.RightButton == ButtonState.Pressed; rightRepeat=0; rightSlot=null;
-            armedKey = null; generation++;
+            armedKey = null; armedExecute = null; armedActionVersion = 0; generation++;
         }
         internal bool Contains(float x, float y) => Visible && ready &&
             (panel.Contains(x, y) || SupplyPopupVisible && supplyPanel.Contains(x, y) || autoTeleportPopup.Contains(x, y) ||
@@ -243,7 +251,8 @@ namespace JueMingR.TerrariaHost.F5
             CloseAiPresentation();
             RetireFishingPane();
             autoTeleportPopup.Close();
-            Visible = false; ready = false; armedKey = null; confirmingReset = false; deletionTarget = null; CloseSupplyPopup();
+            nursePaymentPopup.Close();
+            Visible = false; ready = false; armedKey = null; armedExecute = null; armedActionVersion = 0; confirmingReset = false; deletionTarget = null; CloseSupplyPopup();
             CancelSelectionModes();
             SelectStorage(CompanionInventoryArea.Inventory, false);
             ResetPasswordPresentation();
@@ -259,6 +268,7 @@ namespace JueMingR.TerrariaHost.F5
             if (Visible && ready && !PasswordPromptVisible && page >= ChatPage) PrepareAiInput();
             if (SupplyPopupVisible) PrepareSupplyPopup(resources);
             autoTeleportPopup.Prepare();
+            nursePaymentPopup.Prepare();
             PrepareFishingPane(transform, physical, resources);
         }
         private void PrepareWindow(Matrix transform, Vector2 physical, bool resources)
@@ -302,7 +312,7 @@ namespace JueMingR.TerrariaHost.F5
                 RefreshItemPresentation(resources); RefreshDynamicPresentation(); RefreshNotice(); return;
             }
             if (!panel.Equals(next) || matrix != transform || screen != physical || skin != renderer.Generation)
-            { host.CancelItemGesture(); armedKey = null; rightSlot = null; generation++; }
+            { host.CancelItemGesture(); armedKey = null; armedExecute = null; armedActionVersion = 0; rightSlot = null; generation++; }
             panel = next; matrix = transform; screen = physical; skin = renderer.Generation;
             float row = rowHeight;
             titleBar = new F5Rect(panel.X + 8, panel.Y + 4, width - 56, row);
@@ -316,7 +326,7 @@ namespace JueMingR.TerrariaHost.F5
             // Only a structural projection/identity change retires an armed button.
             // Visible item values refresh in place on the fast path above.
             var pressed=armedKey==null?null:controls.Find(c=>c.Key==armedKey);
-            controls.Clear(); labels.Clear(); groups.Clear(); actorHeaders.Clear(); supplyAnchor=null; autoTeleportAnchor=null;
+            controls.Clear(); labels.Clear(); groups.Clear(); actorHeaders.Clear(); supplyAnchor=null; autoTeleportAnchor=null; nursePaymentAnchor=null;
             configurationNameRect=default(F5Rect); configurationViewport=bodyView; selectedStatusLabel=respawnLabel=-1; icons.BeginVisibleSet();
             Text("AI 队友", new F5Rect(panel.X + 12, panel.Y + 4, width - 64, row));
             Button("close", "×", new F5Rect(panel.Right - 40, panel.Y + 4, 30, row), Close);
@@ -335,7 +345,7 @@ namespace JueMingR.TerrariaHost.F5
                 // replace those cells now, before hit testing or caching its epoch.
                 controls.RemoveRange(bodyControlStart, controls.Count - bodyControlStart);
                 labels.RemoveRange(bodyLabelStart, labels.Count - bodyLabelStart);
-                icons.BeginVisibleSet(); groups.Clear(); actorHeaders.Clear(); supplyAnchor=null; autoTeleportAnchor=null;
+                icons.BeginVisibleSet(); groups.Clear(); actorHeaders.Clear(); supplyAnchor=null; autoTeleportAnchor=null; nursePaymentAnchor=null;
                 selectedStatusLabel=respawnLabel=-1; bodyOffsetClamped = false;
                 BuildSelected(row);
             }
@@ -347,7 +357,7 @@ namespace JueMingR.TerrariaHost.F5
                     host.RetryArchive);
                 retry.Hint = host.ArchiveNotice;
             }
-            icons.EndVisibleSet(); if (resources) icons.Prepare(); if(pressed!=null) { var replacement=controls.Find(c=>c.Key==pressed.Key); if(replacement==null||!replacement.Enabled||!replacement.Rect.Equals(pressed.Rect)){armedKey=null;generation++;} }
+            icons.EndVisibleSet(); if (resources) icons.Prepare(); if(pressed!=null) { var replacement=controls.Find(c=>c.Key==pressed.Key); if(replacement==null||!replacement.Enabled||!replacement.Rect.Equals(pressed.Rect)){armedKey=null;armedExecute=null;armedActionVersion=0;generation++;} }
             ready = true; LayoutBuilds++; contentInvalidated=false; CaptureView(); RefreshDynamicPresentation(); RefreshNotice(); PrepareEditPresentation();
         }
         private void BuildList(float row)
@@ -395,7 +405,7 @@ namespace JueMingR.TerrariaHost.F5
             if (value >= ChatPage && (!showCompanionAiPages || page == value)) return;
             host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); LeaveAiPage(); page = value; bodyOffset = 0; notice = null; Invalidate();
         }
-        private void Invalidate() { armedKey = null; generation++; }
+        private void Invalidate() { armedKey = null; armedExecute = null; armedActionVersion = 0; generation++; }
         private void Translate(float x, float y)
         {
             panel = panel.Offset(x, y); listView = listView.Offset(x, y); bodyView = bodyView.Offset(x, y);
@@ -555,7 +565,8 @@ namespace JueMingR.TerrariaHost.F5
             if (!panel.Contains(point.X, point.Y)) host.CancelItemGesture();
             bool hadModelDropdown = ModelDropdownOpen;
             if (!hadSupplyPopup) PrepareCore(transform, physical, resources);
-            if (autoTeleportPopup.Process(keys, point, left, right, wheel)) return;
+            if (autoTeleportPopup.Process(keys, point, left, right, wheel) ||
+                nursePaymentPopup.Process(point, left, right, wheel)) return;
             if (ProcessFishingPane(keys, point, focused, wheel, left, right)) return;
             bool escape = !wasEditing && Editor == null && input.Hotkeys.IsNew((int)Keys.Escape);
             if (ProcessModelDropdown(point, left, right, wheel, escape))
@@ -604,17 +615,21 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     dragStartPosition = requestedPosition; dragStartPositioned = userPositioned;
                     requestedPosition = new Vector2(panel.X, panel.Y); grabOffset = point - requestedPosition;
-                    dragging = userPositioned = true; armedKey = null;
+                    dragging = userPositioned = true; armedKey = null; armedExecute = null; armedActionVersion = 0;
                 }
                 else
                 {
                     armedKey = hit?.Key; armedGeneration = generation;
+                    armedExecute = hit?.Execute;
+                    armedActionVersion = hit?.ActionVersion ?? 0;
                     if (hit == null && aiInput.Editor != null) BlurAiInput();
                 }
             }
-            if (!wasDragging && !left && previousLeft && armedKey != null && armedGeneration == generation && hit?.Key == armedKey)
+            if (!wasDragging && !left && previousLeft && armedKey != null && armedGeneration == generation &&
+                hit?.Key == armedKey && hit.ActionVersion == armedActionVersion)
             {
-                var execute = hit.Execute; armedKey = null; execute?.Invoke();
+                var execute = armedExecute; armedKey = null; armedExecute = null; armedActionVersion = 0;
+                execute?.Invoke();
                 if (Visible) PrepareCore(transform, physical, resources);
             }
             ReleaseTails(left, right, true); previousLeft = left; previousRight = right; PrepareHint();
@@ -623,7 +638,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             ConsumeLeft = leftTail; ConsumeRight = rightTail;
             if (!focused) return;
-            if (!left) { leftTail = autoTeleportLeftTail = false; armedKey = null; }
+            if (!left) { leftTail = autoTeleportLeftTail = false; armedKey = null; armedExecute = null; armedActionVersion = 0; }
             if (!right) rightTail = autoTeleportRightTail = false;
         }
         public bool RequestFinish()
@@ -756,6 +771,7 @@ namespace JueMingR.TerrariaHost.F5
                 });
             if (SupplyPopupVisible) DrawSupplyPopup();
             autoTeleportPopup.Draw();
+            nursePaymentPopup.Draw();
             fishingPane?.DrawPopup(null);
             if (page == ModelPage) DrawModelDropdown();
             if (hint.Visible && Editor == null && !Captured) renderer.Pass(matrix, hint.Panel, () => { renderer.Panel(hint.Panel); foreach (var line in hint.Lines) renderer.Label(new F5Element(F5ElementKind.Text,line.Rect.Offset(hint.Panel.X+8,hint.Panel.Y+8),line.Text,line.TextSize,line.TextScale,F5Command.None)); });

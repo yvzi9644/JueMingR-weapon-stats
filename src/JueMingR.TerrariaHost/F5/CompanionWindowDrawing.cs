@@ -26,10 +26,49 @@ namespace JueMingR.TerrariaHost.F5
                     c.Enabled = host.CanChangeCompanionPresence(selected, recall, out string reason);
                     c.Hint = reason ?? (recall ? "退出当前世界并保存人物" : "加入当前世界");
                 }
-                if (c.ManualRecall)
+                if (c.ManualRecall || c.ManualRevive)
                 {
-                    c.Enabled = host.QueryManualRecall(selected, out string reason);
-                    c.Hint = reason ?? "把AI队友传送到玩家，消耗虫洞药水";
+                    bool showRevive = host.ManualReviveState(c.ProfileId, out bool canRevive, out string reviveReason);
+                    string reason = reviveReason;
+                    bool enabled = canRevive;
+                    if (!showRevive) enabled = host.QueryManualRecall(c.ProfileId, out reason);
+                    var profile = CurrentProfile();
+                    long currentSession = host.CreationSessionToken;
+                    long currentActivation = host.ActivationGeneration(c.ProfileId);
+                    long currentEpoch = profile?.DataEpoch ?? 0;
+                    Player currentBody = host.GetBody(c.ProfileId);
+                    bool actionChanged = c.ManualActionMode != showRevive || c.ManualActionEnabled != enabled ||
+                        !String.Equals(c.ManualActionReason, reason, StringComparison.Ordinal) ||
+                        c.ManualActionSession != currentSession || c.ManualActionActivation != currentActivation ||
+                        c.ManualActionEpoch != currentEpoch || !ReferenceEquals(c.ManualActionBody, currentBody);
+                    if (c.ManualRevive != showRevive)
+                    {
+                        c.ManualRevive = showRevive;
+                        c.ManualRecall = !showRevive;
+                        c.Text = showRevive ? "复活" : "传送";
+                        c.Element = new F5Element(F5ElementKind.Button, c.Rect, c.Text,
+                            measure(c.Text, .7f), .7f, F5Command.None);
+                    }
+                    if (actionChanged)
+                    {
+                        // The current Execute follows the visible mode, while a
+                        // physical press retains its own delegate and version.
+                        // A monotonic version prevents a revive→recall→revive
+                        // transition from re-matching an older armed release.
+                        c.ManualActionMode = showRevive;
+                        c.Execute = c.ManualActionFactory(showRevive);
+                        c.ManualActionEnabled = enabled;
+                        c.ManualActionReason = reason;
+                        c.ManualActionSession = currentSession;
+                        c.ManualActionActivation = currentActivation;
+                        c.ManualActionEpoch = currentEpoch;
+                        c.ManualActionBody = currentBody;
+                        c.ActionVersion = ++manualActionVersion;
+                        c.Key = c.ManualActionBaseKey + "/" + currentSession + "/" + currentActivation + "/" +
+                            currentEpoch + "/manual/" + c.ActionVersion;
+                    }
+                    c.Enabled = enabled;
+                    c.Hint = reason ?? (showRevive ? "点击复活" : "传送AI到玩家");
                 }
                 if(c.TeamIcon>=0)c.Selected=body!=null&&body.team==c.TeamIcon;
             }

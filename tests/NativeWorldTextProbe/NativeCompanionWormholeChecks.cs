@@ -107,16 +107,22 @@ namespace NativeWorldTextProbe
             human.position = new Vector2(960, 820); body.position = new Vector2(510, 820); other.position = new Vector2(380, 820);
             body.team = 2; human.team = 4;
             Put(body.inventory, PotionSlot, 2); Put(human.inventory, PotionSlot, 1);
+            var aiPotion = body.inventory[PotionSlot];
+            var ownerPotion = human.inventory[PotionSlot];
+            var start = body.position;
+            int visits = PaymentVisits(host);
             Require((bool)Call(host, "SetBehavior", first, new CompanionBehavior { Follow = false }), "the actual AI starts with Follow off");
             var mobility = Get(actor, "Mobility");
             object previous = Get(mobility, "PositionRevision");
             Set(mobility, "Result", Enum.Parse(Get(mobility, "Result").GetType(), "Started"));
             Set(mobility, "DoorNeedsClose", true);
-            Require(Query(host, first, out _) && body.inventory[PotionSlot].stack == 2 && feedback.Count == 0,
-                "read-only query changes neither payer nor position");
-            Require(Recall(host, first) && body.Bottom == human.Bottom && body.teleportStyle == 3 && body.inventory[PotionSlot].stack == 1 &&
-                human.inventory[PotionSlot].stack == 1 && Main.screenPosition == oldCamera && human.team == 4 && body.team == 2,
-                "singleplayer applies original style 3, charges AI first, and leaves human camera and teams unchanged");
+            Require(Query(host, first, out _) && body.position == start && PaymentVisits(host) == visits && feedback.Count == 0,
+                "ordinary availability neither scans payment slots nor moves the body");
+            Require(Recall(host, first) && body.Bottom == human.Bottom && body.teleportStyle == 3 &&
+                ReferenceEquals(body.inventory[PotionSlot], aiPotion) && aiPotion.stack == 2 &&
+                ReferenceEquals(human.inventory[PotionSlot], ownerPotion) && ownerPotion.stack == 1 && PaymentVisits(host) == visits &&
+                Main.screenPosition == oldCamera && human.team == 4 && body.team == 2,
+                "singleplayer style 3 preserves both potion stacks, human camera and teams");
             var behavior = Get(actor, "Behavior");
             Vector2 anchor = (Vector2)Get(behavior, "anchor");
             var navigator = Get(behavior, "Navigator");
@@ -125,19 +131,24 @@ namespace NativeWorldTextProbe
                 (long)Get(navigator, "ActionId") == 0 && Get(navigator, "QueryStatus").ToString() == "Idle" &&
                 !((CompanionProfile)Get(actor, "Profile")).Behavior.Follow,
                 "real landing retires position action and reanchors the still-disabled Follow");
-            Require(!Recall(host, first) && body.inventory[PotionSlot].stack == 1, "same landing cannot be charged twice");
-            Require(feedback.Count == 2 && feedback[0].Text.Contains("队友虫洞药水") && !feedback[1].Result,
-                "the backend emits one action result per entry");
+            Require(!Recall(host, first) && ReferenceEquals(body.inventory[PotionSlot], aiPotion) && aiPotion.stack == 2,
+                "a second action targeting the same landing is still rejected");
+            Require(feedback.Count == 2 && feedback[0].Result && feedback[0].Text == body.name + " · 已传送" &&
+                !feedback[1].Result && feedback[1].Text == "队友已在目标位置。",
+                "the backend emits one accurate action result per entry");
 
             body.position -= new Vector2(70, 0);
-            body.inventory[PotionSlot] = new Item(); Put(body.bank4.item, 0, 2);
-            Require(Recall(host, second) && other.Bottom == human.Bottom && human.inventory[PotionSlot].IsAir,
-                "another AI uses the human's exact final bottle from ordinary inventory");
-            Require(!Query(host, first, out string reason) && reason == "需要消耗虫洞药水" && !Recall(host, first) && body.bank4.item[0].stack == 2,
-                "an available void-bag bottle does not count when the normal shared backpacks are empty");
+            body.inventory[PotionSlot] = new Item(); human.inventory[PotionSlot] = new Item(); Put(body.bank4.item, 0, 2);
+            Require(Query(host, second, out _) && Recall(host, second) && other.Bottom == human.Bottom && human.inventory[PotionSlot].IsAir,
+                "another AI lands with no potion in either main backpack");
+            object[] paidQuery = { first, null };
+            Require(Query(host, first, out _) && !(bool)Call(host, "QueryPaidRecall", paidQuery) &&
+                (string)paidQuery[1] == "需要消耗虫洞药水" && body.bank4.item[0].stack == 2,
+                "ordinary admission ignores supplies but the explicit paid path still rejects a void-bag-only potion");
             human.dead = true;
             Put(body.inventory, PotionSlot, 1);
-            Require(!Recall(host, first) && body.inventory[PotionSlot].stack == 1, "a dead target cannot be assigned a paid recall");
+            Require(!Recall(host, first) && body.inventory[PotionSlot].stack == 1 && feedback.Last().Text == "需要存活的当前玩家。",
+                "a dead target still prevents ordinary recall");
             human.dead = false;
             var position = body.position;
             var pot = body.inventory[PotionSlot];
@@ -150,22 +161,33 @@ namespace NativeWorldTextProbe
             {
                 var teleport = AccessTools.Method(typeof(Player), nameof(Player.Teleport));
                 patch.Patch(teleport, prefix: new HarmonyMethod(typeof(NativeCompanionWormholeChecks), nameof(SkipLocalTeleport)) { priority = Priority.First });
-                Require(!Recall(host, first) && ReferenceEquals(body.inventory[PotionSlot], pot) && body.environmentBuffImmunityTimer == 0 &&
-                    body.shimmering && feedback.Last().Text == "未能提交传送。", "an actual Harmony skip before the native body releases the exact provisional slot");
+                int paidVisits = PaymentVisits(host);
+                Require(!Recall(host, first) && body.position == position && ReferenceEquals(body.inventory[PotionSlot], pot) && pot.stack == 1 &&
+                    PaymentVisits(host) == paidVisits && body.environmentBuffImmunityTimer == 0 && body.shimmering &&
+                    feedback.Last().Text == "未能提交传送。" && !feedback.Last().Result,
+                    "a skipped native body is not submitted and ordinary recall does not even look for payment");
+                Require(!PaidRecall(host, first) && body.position == position && ReferenceEquals(body.inventory[PotionSlot], pot) && pot.stack == 1 &&
+                    (GetOptional(host, "WormholePaymentInventoryVisits") == null || PaymentVisits(host) > paidVisits) &&
+                    body.environmentBuffImmunityTimer == 0 && body.shimmering && feedback.Last().Text == "未能提交传送。",
+                    "the same skip on an explicitly paid request restores the exact provisional potion");
                 patch.Unpatch(teleport, HarmonyPatchType.Prefix, patch.Id);
                 patch.Patch(AccessTools.Method(typeof(Terraria.GameContent.PressurePlateHelper), "UpdatePlayerPosition"),
                     prefix: new HarmonyMethod(typeof(NativeCompanionWormholeChecks), nameof(InterruptLocalTeleport)));
-                bool accepted = Recall(host, first);
-                Require(accepted && body.position == position && body.inventory[PotionSlot].IsAir &&
+                Require(Recall(host, first) && body.position == position && ReferenceEquals(body.inventory[PotionSlot], pot) && pot.stack == 1 &&
+                    body.environmentBuffImmunityTimer == 4 && !body.shimmering && !body.shimmerWet && !body.wet &&
+                    (int)Get(mobility, "PositionRevision") == localRevision && (uint)Get(actor, "AutoTeleportDelay") == 900 &&
+                    feedback.Last().Text == "传送结果未确认。" && !feedback.Last().Result,
+                    "an entered local call keeps native side effects and long backoff but reports unconfirmed with no move or debit");
+                body.environmentBuffImmunityTimer = 0;
+                body.shimmering = body.shimmerWet = body.wet = true;
+                Require(PaidRecall(host, first) && body.position == position && body.inventory[PotionSlot].IsAir &&
                     body.environmentBuffImmunityTimer == 4 && !body.shimmering && !body.shimmerWet && !body.wet &&
                     (int)Get(mobility, "PositionRevision") == localRevision && feedback.Last().Text == "传送结果未确认，已消耗 1 瓶虫洞药水。",
-                    "an original caught failure before position preserves prior original environment effects and the debit, with an immediate unconfirmed result; " +
-                    "accepted=" + accepted + ", immunity=" + body.environmentBuffImmunityTimer + ", count=" + body.inventory[PotionSlot].stack +
-                    ", result=" + feedback.Last().Text);
+                    "the same entered local failure on the paid path retains its debit and reports it as unconfirmed");
             }
             finally { interruptedLocalBody = null; patch.UnpatchAll(patch.Id); }
-            Console.WriteLine("PASS local original style 3, exact AI then human payer, no duplicate or void bag, dead owner, standby anchor and actual motion state.");
-            Console.WriteLine("PASS original SP skip restores the exact bottle, while a later native fault preserves actual environmental side effects and the charge.");
+            Console.WriteLine("PASS local original style 3 without payment, dead-owner and duplicate rejection, standby anchor and actual motion state.");
+            Console.WriteLine("PASS original SP skip versus entered failure, including exact refund and retained debit on the explicitly paid path.");
         }
 
         private static void TransportBoundary(object host, object actor, Guid id, Player body, Type connectionType,
@@ -187,11 +209,11 @@ namespace NativeWorldTextProbe
                     Require((bool)Call(blocked, "TrySend", frame), "fill real direct TCP queue through native-format framed admission");
                     remaining -= size;
                 }
-                bool accepted = Recall(host, id);
-                Require(!accepted && ReferenceEquals(body.inventory[PotionSlot], potion) && body.position == position &&
+                bool accepted = PaidRecall(host, id);
+                Require(!accepted && ReferenceEquals(body.inventory[PotionSlot], potion) && potion.stack == 2 && body.position == position &&
                     (long)Get(blocked, "sentPings") == 2 && (int)Get(blocked, "outgoingBytes") == 4 * 1024 * 1024 - 2 &&
-                    feedback.Last().Text == "未能提交传送。",
-                    "real capacity accepts both three-byte fences but rejects the native mode 2 before TCP enqueue and restores its exact source; " +
+                    feedback.Last().Text == "未能提交传送。" && !feedback.Last().Result,
+                    "real capacity accepts both fences but rejects the paid native mode 2 before enqueue and restores its exact source; " +
                     "accepted=" + accepted + ", count=" + body.inventory[PotionSlot].stack + ", bytes=" + Get(blocked, "outgoingBytes") +
                     ", result=" + feedback.Last().Text);
             }
@@ -202,29 +224,37 @@ namespace NativeWorldTextProbe
                 Set(actor, "Connection", original);
             }
 
-            var relayed = new List<byte[]>();
-            Action<byte[]> forward = frame =>
+            foreach (bool paid in new[] { false, true })
             {
-                relayed.Add(frame);
-                if (frame[2] == 65) throw new IOException("fixture failure after handing mode 2 to the relay");
-            };
-            using (var relay = (IDisposable)Activator.CreateInstance(connectionType, Fields, null, new object[] { forward, (Action)(() => { }) }, null))
-            try
-            {
-                Set(actor, "Connection", relay);
-                Require(Recall(host, id) && body.inventory[PotionSlot].stack == potion.stack - 1 && body.position == position &&
-                    relayed.Select(frame => frame[2]).Take(3).SequenceEqual(new byte[] { 154, 65, 154 }) &&
-                    feedback.Last().Text == "正在等待传送结果。",
-                    "an exception after the relay sees the real mode 2 leaves the payer charged and the position unconfirmed");
+                var relayed = new List<byte[]>();
+                Action<byte[]> forward = frame =>
+                {
+                    relayed.Add(frame);
+                    if (frame[2] == 65) throw new IOException("fixture failure after handing mode 2 to the relay");
+                };
+                using (var relay = (IDisposable)Activator.CreateInstance(connectionType, Fields, null, new object[] { forward, (Action)(() => { }) }, null))
+                try
+                {
+                    Set(actor, "Connection", relay);
+                    bool submitted = paid ? PaidRecall(host, id) : Recall(host, id);
+                    var window = ((IList)((IDictionary)Get(host, "wormholeWindows"))[actor])[0];
+                    Require(submitted && Get(window, "Send").ToString() == "Uncertain" && body.position == position &&
+                        relayed.Select(frame => frame[2]).Take(3).SequenceEqual(new byte[] { 154, 65, 154 }) &&
+                        feedback.Last().Text == "正在等待传送结果。",
+                        "an exception after the relay sees mode 2 is uncertain, not a rejected or completed move");
+                    Require(paid ? body.inventory[PotionSlot].stack == potion.stack - 1 :
+                        ReferenceEquals(body.inventory[PotionSlot], potion) && potion.stack == 2 && relayed.Count == 3,
+                        "an uncertain paid request retains its debit; the ordinary request emits no inventory frame");
+                }
+                finally
+                {
+                    Call(host, "RetireWormholes", actor);
+                    ((Queue<long>)Get(Get(actor, "WorldSource"), "Pings")).Clear();
+                    Set(actor, "Connection", original);
+                    body.inventory[PotionSlot] = potion;
+                }
             }
-            finally
-            {
-                Call(host, "RetireWormholes", actor);
-                ((Queue<long>)Get(Get(actor, "WorldSource"), "Pings")).Clear();
-                Set(actor, "Connection", original);
-                body.inventory[PotionSlot] = potion;
-            }
-            Console.WriteLine("PASS actual TCP capacity pre-write rejection restores the exact bottle and relay failure after acceptance cannot refund it.");
+            Console.WriteLine("PASS actual TCP pre-write refund on the paid path; uncertain relay submission stays distinct from arrival and payment.");
         }
 
         private static void Wire(object host, object actor, Guid id, Player human, Player body,
@@ -293,8 +323,10 @@ namespace NativeWorldTextProbe
                         try
                         {
                             rejectKind = 65;
-                            Require(!Recall(host, id) && body.inventory[PotionSlot].stack == 2 && body.position == initial &&
-                                feedback.Last().Text == "未能提交传送。", "a known original mode-2 queue rejection rolls back only the exact provisional payer slot");
+                            var potion = body.inventory[PotionSlot];
+                            Require(!Recall(host, id) && ReferenceEquals(body.inventory[PotionSlot], potion) && potion.stack == 2 &&
+                                body.position == initial && feedback.Last().Text == "未能提交传送。" && !feedback.Last().Result,
+                                "a known mode-2 queue rejection never submits, moves or changes an inventory slot for ordinary recall");
                             var rejectedFirst = ReadFrame(stream); var rejectedLast = ReadFrame(stream);
                             Require(rejectedFirst[2] == 154 && rejectedLast[2] == 154, "a rejected native command leaves just its two original fences");
                             Server(); Apply(rejectedFirst, ai); Apply(rejectedLast, ai);
@@ -304,8 +336,8 @@ namespace NativeWorldTextProbe
                             var flow = Get(actor, "WorldSource");
                             Set(flow, "Requested", true);
                             Call(host, "FlushSource", actor);
-                            Require(Recall(host, id) && !Recall(host, id) && body.position == initial && body.inventory[PotionSlot].stack == 1,
-                                "secondary submission charges exactly once while authoritative local position waits");
+                            Require(PaidRecall(host, id) && !PaidRecall(host, id) && body.position == initial && body.inventory[PotionSlot].stack == 1,
+                                "explicit paid submission charges exactly once while authoritative local position waits");
                             Require(((IList)Get(host, "pendingItemSync")).Count == 1 && rejectKind == 0,
                                 "a refusal at the actual AI inventory send leaves that exact slot pending");
                             Call(host, "FlushItemSync", true);
@@ -339,8 +371,12 @@ namespace NativeWorldTextProbe
 
                         Client(clientPlayers, player);
                         human.position += new Vector2(144, 0);
-                        Require(Recall(host, id) && body.inventory[PotionSlot].IsAir, "second explicit command pays the last AI bottle before its delayed response");
-                        begin = ReadFrame(stream); request = ReadFrame(stream); end = ReadFrame(stream); debit = ReadFrame(stream);
+                        var stalePotion = body.inventory[PotionSlot];
+                        Require(Recall(host, id) && ReferenceEquals(body.inventory[PotionSlot], stalePotion) && stalePotion.stack == 1,
+                            "the ordinary request enters flight without touching the remaining AI bottle");
+                        begin = ReadFrame(stream); request = ReadFrame(stream); end = ReadFrame(stream);
+                        Require(begin[2] == 154 && request[2] == 65 && request[3] == 2 && end[2] == 154,
+                            "ordinary recall has its own original ordered submission window");
                         long oldGeneration = (long)Get(actor, "Generation");
                         body.KillMe(PlayerDeathReason.ByCustomReason("isolated recall-generation death"), 999, 0);
                         Require(body.dead && (long)Get(actor, "Generation") != oldGeneration && ReferenceEquals(Get(actor, "Connection"), connection),
@@ -351,7 +387,7 @@ namespace NativeWorldTextProbe
                         var respawn = body.position;
                         int completed = feedback.Count(entry => entry.Text.Contains("已传送"));
                         Server();
-                        foreach (var frame in new[] { begin, request, end, debit }) Apply(frame, ai);
+                        foreach (var frame in new[] { begin, request, end }) Apply(frame, ai);
                         Client(clientPlayers, player);
                         NativeQuickItemChecks.Until(() =>
                         {
@@ -359,8 +395,9 @@ namespace NativeWorldTextProbe
                             return ((IDictionary)Get(host, "wormholeWindows")).Count == 0;
                         });
                         ack = NativeCompanionTeamChecks.ReadKind(stream, 65);
-                        Require(ack[3] == 3 && body.position == respawn && feedback.Count(entry => entry.Text.Contains("已传送")) == completed,
-                            "known old mode 0 is stopped before native displacement but still emits its native mode 3 ACK on the same transport");
+                        Require(ack[3] == 3 && body.position == respawn && feedback.Count(entry => entry.Text.Contains("已传送")) == completed &&
+                            ReferenceEquals(body.inventory[PotionSlot], stalePotion) && stalePotion.stack == 1,
+                            "ordinary recall from the old activation still ACKs without teleporting the respawned body or touching its potion");
                         Server(); Apply(ack, ai);
                         Require((int)Get(serverPlayers[ai], "unacknowledgedTeleports") == 0, "the stale displacement still releases the server position gate");
                         Client(clientPlayers, player);
@@ -404,8 +441,9 @@ namespace NativeWorldTextProbe
                             var windows = (IList)((IDictionary)Get(host, "wormholeWindows"))[actor];
                             Set(windows[0], "Deadline", Stopwatch.GetTimestamp() - 1);
                             Call(host, "PumpConnection", actor);
-                            Require(feedback.Last().Text.Contains("超时") && body.inventory[PotionSlot].IsAir && Query(host, id, out _),
-                                "the waiting deadline ends the active result without refund or a permanent busy state");
+                            Require(feedback.Last().Text == "等待传送结果超时，已消耗 1 瓶虫洞药水。" && !feedback.Last().Result &&
+                                body.inventory[PotionSlot].IsAir && Query(host, id, out _),
+                                "the explicitly paid deadline reports its retained debit without leaving the manual action permanently busy");
                             NativeQuickItemChecks.Until(() =>
                             {
                                 Call(host, "PumpChat");
@@ -418,14 +456,14 @@ namespace NativeWorldTextProbe
                             Guid oldReceipt = RecallCard().Attempts.Single().AttemptId;
                             Require((bool)Call(host, "CanStopTask", profile.OwnerId, id, oldTask),
                                 "the original task remains stoppable while its timed-out native window still owns an ACK");
-                            Require(Recall(host, id) && human.inventory[PotionSlot].IsAir, "new same-destination action revalidates and takes the actual human fallback bottle");
+                            var ownerPotion = human.inventory[PotionSlot];
+                            Require(Recall(host, id) && ReferenceEquals(human.inventory[PotionSlot], ownerPotion) && ownerPotion.stack == 1,
+                                "the new same-destination ordinary action does not take the human's final bottle");
                             var newBegin = ReadFrame(stream); var newRequest = ReadFrame(stream); var newEnd = ReadFrame(stream);
-                            // The owner's socket has the actual 5, never the AI's. The
-                            // same-destination response to the retired attempt is read
-                            // before the new attempt's first original fence response.
-                            var ownerDebit = NativeCompanionTeamChecks.ReadKind(ownerWire.Peer.GetStream(), 5);
-                            Require(ownerDebit[3] == player && BitConverter.ToInt16(ownerDebit, 4) == PotionSlot,
-                                "human fallback sends the original 5 only on the human's primary TCP connection");
+                            Require(newBegin[2] == 154 && newRequest[2] == 65 && newRequest[3] == 2 && newEnd[2] == 154,
+                                "the new ordinary action retains its own ordered window at the same destination");
+                            // The retired attempt's same-destination reply is decoded first;
+                            // the new attempt must never adopt the old move or ACK.
                             Server(); foreach (var frame in new[] { begin, request, end, debit }) Apply(frame, ai);
                             Client(clientPlayers, player);
                             NativeQuickItemChecks.Until(() => { Call(host, "PumpConnection", actor); return windows.Count == 1; });
@@ -443,14 +481,16 @@ namespace NativeWorldTextProbe
                             var mobility = Get(actor, "Mobility");
                             int movedRevision = (int)Get(mobility, "PositionRevision");
                             ack = NativeCompanionTeamChecks.ReadKind(stream, 65);
-                            Server(); Apply(ack, ai); Apply(ownerDebit, player);
+                            Server(); Apply(ack, ai);
                             foreach (var frame in new[] { newBegin, newRequest, newEnd }) Apply(frame, ai);
                             Client(clientPlayers, player);
                             NativeQuickItemChecks.Until(() => { Call(host, "PumpConnection", actor); return windows.Count == 0; });
                             ack = NativeCompanionTeamChecks.ReadKind(stream, 65);
-                            Require(ack[3] == 3 && body.inventory[PotionSlot].IsAir && human.inventory[PotionSlot].IsAir,
-                                "the newer reply remains an independent native ACK with no debit replay");
-                            Require(feedback.Last().Text == "传送结果未确认。" && feedback.Count(entry => entry.Text.Contains("已传送")) == completed &&
+                            Require(ack[3] == 3 && body.inventory[PotionSlot].IsAir &&
+                                ReferenceEquals(human.inventory[PotionSlot], ownerPotion) && ownerPotion.stack == 1,
+                                "the newer reply remains an independent native ACK without any debit to either backpack");
+                            Require(feedback.Last().Text == "传送结果未确认。" && !feedback.Last().Result &&
+                                feedback.Count(entry => entry.Text.Contains("已传送")) == completed &&
                                 (int)Get(mobility, "PositionRevision") == movedRevision,
                                 "a matching native reply which did not displace the body does not manufacture a completed movement or retire its new navigation");
                             Server(); Apply(ack, ai);
@@ -469,7 +509,7 @@ namespace NativeWorldTextProbe
                             CheckNoRecall("拿着这瓶虫洞药水等我。");
                             CheckNoRecall("不许用虫洞。现在用一瓶虫洞药水召回队友。", "现在用一瓶虫洞药水召回队友。");
                             CheckNoRecall("现在用两瓶虫洞药水召回队友。");
-                            CheckTimedRecall(boundRecall, stop: false, moveOwner: -96);
+                            CheckTimedRecall(boundRecall, stop: false, moveOwner: -96, ownerPays: true);
 
                             void CheckNoRecall(string message, string evidence = null)
                             {
@@ -492,12 +532,18 @@ namespace NativeWorldTextProbe
                                     "an ungrounded recall never submits, pays, displaces or replaces the exact original task: " + message);
                             }
 
-                            void CheckTimedRecall(string nextRequest, bool stop, int moveOwner)
+                            void CheckTimedRecall(string nextRequest, bool stop, int moveOwner, bool ownerPays = false)
                             {
                                 chat.Remote.FixturePlayerText = nextRequest;
                                 chat.Remote.FixtureMeaning = NativeCompanionChatChecks.SemanticGrant(nextRequest, "recall_to_owner");
                                 reply = null;
-                                Put(body.inventory, PotionSlot, 1);
+                                if (ownerPays)
+                                {
+                                    body.inventory[PotionSlot] = new Item();
+                                    Require(ReferenceEquals(human.inventory[PotionSlot], ownerPotion) && ownerPotion.stack == 1,
+                                        "the explicitly paid fallback can use the exact owner bottle left by ordinary recall");
+                                }
+                                else Put(body.inventory, PotionSlot, 1);
                                 human.position += new Vector2(moveOwner, 0);
                                 NativeQuickItemChecks.Until(() =>
                                 {
@@ -517,18 +563,25 @@ namespace NativeWorldTextProbe
                                 var original = RecallCard();
                                 oldTask = original.TaskId;
                                 Guid originalAttempt = original.Attempts.Single().AttemptId;
-                                var originalFrames = new[] { ReadFrame(stream), ReadFrame(stream), ReadFrame(stream), ReadFrame(stream) };
+                                var originalFrames = new[] { ReadFrame(stream), ReadFrame(stream), ReadFrame(stream) };
+                                int payerSlot = ownerPays ? player : ai;
+                                var originalDebit = ownerPays ? NativeCompanionTeamChecks.ReadKind(ownerWire.Peer.GetStream(), 5) : ReadFrame(stream);
+                                Require(originalFrames[0][2] == 154 && originalFrames[1][2] == 65 && originalFrames[2][2] == 154 &&
+                                    originalDebit[2] == 5 && originalDebit[3] == payerSlot && BitConverter.ToInt16(originalDebit, 4) == PotionSlot,
+                                    "an explicit paid recall sends its inventory frame only via the actual payer's connection");
                                 var ownedWindows = (IList)((IDictionary)Get(host, "wormholeWindows"))[actor];
                                 Set(ownedWindows[0], "Deadline", Stopwatch.GetTimestamp() - 1);
                                 Call(host, "PumpConnection", actor);
                                 var expired = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, id, (Guid?)oldTask);
-                                Require(expired.State == "unconfirmed" && body.inventory[PotionSlot].IsAir,
-                                    "the original native charge and open wire window outlive the local deadline");
+                                Require(expired.State == "unconfirmed" && body.inventory[PotionSlot].IsAir &&
+                                    (ownerPays ? human.inventory[PotionSlot].IsAir : ReferenceEquals(human.inventory[PotionSlot], ownerPotion) && ownerPotion.stack == 1),
+                                    "the exact native charge and open wire window outlive the local deadline");
                                 if (stop)
                                     Require((bool)Call(host, "StopChatTask", profile.OwnerId, id, oldTask),
                                         "actual Stop remains available until the original wire settles");
                                 Server();
                                 foreach (var frame in originalFrames) Apply(frame, ai);
+                                Apply(originalDebit, payerSlot);
                                 Client(clientPlayers, player);
                                 NativeQuickItemChecks.Until(() =>
                                 {
@@ -585,6 +638,15 @@ namespace NativeWorldTextProbe
             {
                 foreach (var scene in cases)
                 {
+                    var line = Get(actor, "FishingLine");
+                    if ((bool)Get(line, "Ending"))
+                    {
+                        // Earlier cases stop without an issued cast. Advancing
+                        // only the world clock does not process the native line tail.
+                        NativeQuickItemChecks.BeginWorldStep();
+                        Call(host, "TickFishingLine", actor, false, false, false);
+                        Require(!(bool)Get(line, "Ending"), "the previous scene's inactive fishing line settles before starting the next follow");
+                    }
                     var options = NativeCompanionAutoTeleportChecks.Preferences(blocked: false, distance: true);
                     options.TeleportStopsFishing = scene.StopPreference;
                     if (scene.Reopen) options.Fishing = new FishingOptions(equipment: true);
@@ -595,21 +657,23 @@ namespace NativeWorldTextProbe
                     body.Bottom = new Vector2(1060, 816);
                     var start = body.position;
                     Put(body.inventory, PotionSlot, 2);
+                    var potion = body.inventory[PotionSlot];
+                    var authorityPotion = authority.inventory[PotionSlot];
+                    int authorityStack = authorityPotion.stack;
                     for (int i = 0; i < 120; i++)
                     {
                         NativeQuickItemChecks.BeginWorldStep();
                         Call(host, "ObserveAutoTeleport", actor);
                         Call(host, "ConsumeAutoTeleport", actor);
                     }
-                    Require(pending.Contains(actor) && body.position == start && body.inventory[PotionSlot].stack == 1 &&
-                        (bool)Get(((IList)pending[actor])[0], "Automatic"), "the paid automatic request is already in flight before the fishing command");
+                    Require(pending.Contains(actor) && body.position == start && ReferenceEquals(body.inventory[PotionSlot], potion) &&
+                        potion.stack == 2 && (bool)Get(((IList)pending[actor])[0], "Automatic"),
+                        "the automatic request is already in flight before the fishing command, with its potion untouched");
                     var open = ReadFrame(stream);
                     var request = ReadFrame(stream);
                     var close = ReadFrame(stream);
-                    var debit = ReadFrame(stream);
-                    Require(open[2] == 154 && request[2] == 65 && request[3] == 2 && close[2] == 154 &&
-                        debit[2] == 5 && debit[3] == ai && BitConverter.ToInt16(debit, 4) == PotionSlot,
-                        "the real companion TCP stream carries ordered native fences, wormhole mode 2 and one payer slot");
+                    Require(open[2] == 154 && request[2] == 65 && request[3] == 2 && close[2] == 154,
+                        "the real companion TCP stream carries the ordered native fences around mode 2");
 
                     human.Bottom = new Vector2(1040, 816);
                     Require(Toggle(true), "the owner's normal fishing command starts while the automatic reply is pending");
@@ -637,14 +701,14 @@ namespace NativeWorldTextProbe
                     continuation?.BeforeArrival(expected);
 
                     server();
-                    foreach (var frame in new[] { open, request, close, debit }) Apply(frame, ai);
-                    Require(authority.Bottom == arrival && authority.inventory[PotionSlot].stack == 1,
-                        "the original server applies the old displacement and its real payer packet");
+                    foreach (var frame in new[] { open, request, close }) Apply(frame, ai);
+                    Require(authority.Bottom == arrival && ReferenceEquals(authority.inventory[PotionSlot], authorityPotion) &&
+                        authorityPotion.stack == authorityStack, "the original server applies the old displacement without a payer packet");
                     client();
                     NativeQuickItemChecks.Until(() => { Call(host, "PumpConnection", actor); return !pending.Contains(actor); });
                     var ack = NativeCompanionTeamChecks.ReadKind(stream, 65);
-                    Require(ack[3] == 3 && body.Bottom == arrival && body.inventory[PotionSlot].stack == 1,
-                        "the old paid displacement still applies once and returns its real native mode 3 ACK");
+                    Require(ack[3] == 3 && body.Bottom == arrival && ReferenceEquals(body.inventory[PotionSlot], potion) && potion.stack == 2,
+                        "the old movement still applies once and returns its own ACK with the potion untouched");
                     server(); Apply(ack, ai);
                     Require((int)Get(authority, "unacknowledgedTeleports") == 0, "the server consumes that native ACK");
                     client();
@@ -655,7 +719,7 @@ namespace NativeWorldTextProbe
                     if (scene.End && !scene.Reopen)
                         preservesChoice &= !((CompanionProfile)Get(actor, "Profile")).Behavior.Follow;
                     string evidence = $"late automatic fishing ({scene.Name}): expected activity={(expected != null)} anchor={requested}; " +
-                        $"actual activity={(actual != null)} anchor={(actual == null ? null : Get(actual, "RequestedFeet"))}; old arrival={body.Bottom}, paid stack={body.inventory[PotionSlot].stack}";
+                        $"actual activity={(actual != null)} anchor={(actual == null ? null : Get(actual, "RequestedFeet"))}; old arrival={body.Bottom}, potion stack={potion.stack}";
                     Console.WriteLine((preservesChoice ? "PASS " : "FAIL ") + evidence);
                     if (!preservesChoice) failures.Add(evidence);
                     else continuation?.AfterArrival(expected);
@@ -689,55 +753,54 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < 901; i++) NativeQuickItemChecks.BeginWorldStep();
                 human.position.X += 160;
                 Put(body.inventory, PotionSlot, 3);
+                var potion = body.inventory[PotionSlot];
+                bool PotionUntouched() => ReferenceEquals(body.inventory[PotionSlot], potion) && potion.stack == 3;
                 var initial = body.position;
+                int visits = PaymentVisits(host);
                 Tick(120);
-                Require(windowsByActor.Contains(actor) && body.inventory[PotionSlot].stack == 2 && body.position == initial,
-                    "automatic policy submits exactly once while the original wire has not returned a displacement");
+                Require(windowsByActor.Contains(actor) && PotionUntouched() && body.position == initial && PaymentVisits(host) == visits,
+                    "automatic policy submits exactly once without a payment search while the wire awaits displacement");
                 var orderBegin = ReadFrame(stream);
                 var request = ReadFrame(stream);
                 var orderEnd = ReadFrame(stream);
-                var payer = ReadFrame(stream);
-                Require(orderBegin[2] == 154 && request[2] == 65 && orderEnd[2] == 154 && payer[2] == 5,
-                    "the automatic attempt uses the original ordered wire and original payer packet");
+                Require(orderBegin[2] == 154 && request[2] == 65 && request[3] == 2 && orderEnd[2] == 154,
+                    "the automatic attempt submits through the original ordered native wire");
                 var windows = (IList)windowsByActor[actor];
                 Set(windows[0], "Deadline", Stopwatch.GetTimestamp() - 1);
                 Call(host, "PumpConnection", actor);
                 int admissions = (int)(GetOptional(host, "AutoTeleportAdmissions") ?? 0);
-                int visits = (int)(GetOptional(host, "AutoTeleportInventoryVisits") ?? 0);
                 Tick(1080);
-                Require(windows.Count == 1 && body.inventory[PotionSlot].stack == 2 && feedback.Last().Text.Contains("超时") &&
-                    (int)(GetOptional(host, "AutoTeleportAdmissions") ?? 0) == admissions &&
-                    (int)(GetOptional(host, "AutoTeleportInventoryVisits") ?? 0) == visits,
-                    "a timed-out result leaves the original window and blocks all automatic payer scans while waiting");
+                Require(windows.Count == 1 && PotionUntouched() && feedback.Last().Text == "等待传送结果超时。" && !feedback.Last().Result &&
+                    (int)(GetOptional(host, "AutoTeleportAdmissions") ?? 0) == admissions && PaymentVisits(host) == visits,
+                    "a timed-out ordinary result stays unconfirmed and blocks automatic resubmission until its wire closes");
 
-                // Only the real native marker echoes arrive; no mode 0 from
-                // this attempt ever applied position. The paid slot still
-                // belongs to the completed old command.
-                server(); Apply(orderBegin, ai); Apply(orderEnd, ai); Apply(payer, ai);
+                // Only the marker echoes arrive, so closing this window does not confirm movement.
+                server(); Apply(orderBegin, ai); Apply(orderEnd, ai);
                 client();
                 NativeQuickItemChecks.Until(() => { Call(host, "PumpConnection", actor); return !windowsByActor.Contains(actor); });
                 Tick(899);
-                Require(body.inventory[PotionSlot].stack == 2 && body.position == initial,
-                    "a closed paid attempt without arrival enters its bounded retry delay");
+                Require(!windowsByActor.Contains(actor) && PotionUntouched() && body.position == initial && (uint)Get(actor, "AutoTeleportDelay") == 900,
+                    "a submitted attempt without arrival keeps its full bounded retry delay despite never paying");
                 Tick(1);
-                Require(windowsByActor.Contains(actor) && body.inventory[PotionSlot].stack == 1,
-                    "actual wire closure and elapsed simulation retry delay allow a new command and one new debit");
+                Require(windowsByActor.Contains(actor) && PotionUntouched() && PaymentVisits(host) == visits,
+                    "actual wire closure and elapsed simulation retry delay allow one new command without touching inventory");
                 orderBegin = ReadFrame(stream);
                 request = ReadFrame(stream);
                 orderEnd = ReadFrame(stream);
-                payer = ReadFrame(stream);
+                Require(orderBegin[2] == 154 && request[2] == 65 && request[3] == 2 && orderEnd[2] == 154,
+                    "no inventory update was interleaved before the new ordered attempt");
                 windows = (IList)windowsByActor[actor];
                 Set(windows[0], "Deadline", Stopwatch.GetTimestamp() - 1);
                 Call(host, "PumpConnection", actor);
-                server(); Apply(orderBegin, ai); Apply(request, ai); Apply(orderEnd, ai); Apply(payer, ai);
+                server(); Apply(orderBegin, ai); Apply(request, ai); Apply(orderEnd, ai);
                 client();
                 NativeQuickItemChecks.Until(() => { Call(host, "PumpConnection", actor); return !windowsByActor.Contains(actor); });
-                var ack = NativeCompanionTeamChecks.ReadKind(stream, 65);
-                Require(ack[3] == 3 && body.Bottom == human.Bottom && body.inventory[PotionSlot].stack == 1 &&
+                var ack = ReadFrame(stream);
+                Require(ack[2] == 65 && ack[3] == 3 && body.Bottom == human.Bottom && PotionUntouched() &&
                     (uint)Get(actor, "AutoTeleportDelay") == 600 && !(bool)Get(Get(actor, "AutoTeleport"), "HasCandidate"),
-                    "late actual mode 0 still moves, clears old motion eligibility and starts success cooldown after timed-out feedback");
+                    "late mode 0 moves, queues its own ACK rather than inventory sync, clears the candidate and starts the arrival cooldown");
                 server(); Apply(ack, ai); client();
-                Console.WriteLine($"AUTO TELEPORT wire timing: wait=1080 simulated updates, extra admissions=0, extra inventory visits=0; paid failure delay=900; late arrival cooldown=600");
+                Console.WriteLine("AUTO TELEPORT wire timing: wait=1080 simulated updates, extra admissions=0, payment visits=0; submitted failure delay=900; late arrival cooldown=600");
             }
             finally { Call(host, "SetBehavior", id, saved); }
 
@@ -761,6 +824,8 @@ namespace NativeWorldTextProbe
         }
 
         private static bool Recall(object host, Guid id) => (bool)Call(host, "TryManualRecall", id);
+        private static bool PaidRecall(object host, Guid id) => (bool)Call(host, "TryPaidRecall", id, null, null);
+        private static int PaymentVisits(object host) => (int)(GetOptional(host, "WormholePaymentInventoryVisits") ?? 0);
         private static void Set(object value, string field, object content) => value.GetType().GetField(field, Fields).SetValue(value, content);
         private static void Put(Item[] items, int slot, int count) => items[slot] = new Item(ItemID.WormholePotion) { stack = count };
         private static Player Replica(Player source) => new Player { whoAmI = source.whoAmI, active = true, name = source.name, team = source.team, position = source.position };

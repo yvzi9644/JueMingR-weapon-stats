@@ -556,7 +556,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!run.Authority.Plan(steps, out var cost, player: run.Semantics))
             { RejectChatTool(command, cost.Denial); return; }
-            if (!QueryManualRecall(actor.Profile.Id, out var failure))
+            if (!QueryPaidRecall(actor.Profile.Id, out var failure))
             { RejectChatTool(command, failure); return; }
             if (job == null && end != true && !HasLiveGoal(chat) && actor.Fishing == null)
             {
@@ -569,7 +569,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (card == null) return;
             card.TaskId = job?.Id.ToString("N");
             if (job != null) job.GoalWormholePending = true;
-            bool issued = TryRecall(actor.Profile.Id, automatic: false, chatResult: (state, message, pendingLateResult) =>
+            bool issued = TryPaidRecall(actor.Profile.Id, (state, message, pendingLateResult) =>
             {
                 bool stillAwaiting = state == "running" || pendingLateResult;
                 if (job != null) job.GoalWormholePending = stillAwaiting;

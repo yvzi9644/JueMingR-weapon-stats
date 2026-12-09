@@ -33,17 +33,17 @@ namespace NativeWorldTextProbe
             var shell=Get(context,"Shell");var state=Get(shell,"State");var combat=Get(context,"Combat");var renderer=Get(shell,"renderer");var drag=Get(shell,"CombatInterval");
             var settings=(CombatSettings)Get(combat,"Settings");NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return settings.Ready;});
             NativeCombatUiChecks.Run(context);Call(shell,"CloseAndSubmitPosition");
-            foreach(var size in new[]{new[]{960,760,100},new[]{960,440,100},new[]{1440,900,150}})
+            foreach(var size in new[]{new[]{960,760,100},new[]{960,440,100},new[]{1440,900,150},new[]{960,640,50}})
             {
                 Main.screenWidth=size[0];Main.screenHeight=size[1];PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=size[2]/100f;
                 UiFrame(context,Vector2.Zero,false);UiFrame(context,Vector2.Zero,false,Keys.F5);UiFrame(context,Vector2.Zero,false);Nav(context,8);
                 var layout=Get(state,"Layout");var elements=((IEnumerable)Get(layout,"Elements")).Cast<object>().ToArray();
-                string[] names={"自动连点","链球连击","光剑快切","完美左轮","省力魔法绳","自动转向","装备提示","自动汇报","哥布林必死"};
+                string[] names={"自动连点","链球连击","自动切鞭","光剑快切","完美左轮","省力魔法绳","自动转向","装备提示","自动汇报","哥布林必死"};
                 var labels=names.Select(n=>elements.Single(e=>(string)GetOptional(e,"Text")==n)).ToArray();
-                Require(labels.Zip(labels.Skip(1),(a,b)=>(float)Get(Get(a,"Rect"),"Y")<(float)Get(Get(b,"Rect"),"Y")).All(x=>x),"nine actual rows retain Legacy relative order");
+                Require(labels.Zip(labels.Skip(1),(a,b)=>(float)Get(Get(a,"Rect"),"Y")<(float)Get(Get(b,"Rect"),"Y")).All(x=>x),"combat rows keep the owner-requested order with auto whip directly under flail");
                 var field=elements.Single(e=>Get(e,"Command").ToString()=="CombatInterval");
                 Require((float)Get(Get(field,"Rect"),"Width")-66==108,"owner-requested track doubles from 54 to 108 logical pixels");
-                Require(Math.Abs(CenterY(field)-CenterY(labels[2]))<.01f,"interval remains vertically centered in quick-switch row");
+                Require(Math.Abs(CenterY(field)-CenterY(labels[3]))<.01f,"interval remains vertically centered in quick-switch row");
                 Image("page");
                 int priorGeneration=(int)Get(layout,"Generation");float priorRowY=(float)Get(Get(labels[0],"Rect"),"Y");
                 Observation(context,graphics,output,size);
@@ -54,7 +54,7 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("VISUAL layout before="+priorGeneration+" current="+Get(layout,"Generation")+" autoClickY old="+priorRowY+" current="+Get(Get(labels[0],"Rect"),"Y"));
                 if(size[1]==760)
                 {
-                    string[] descriptions={"补全原版不支持连点的物品","长按右键触发连击","按住右键快切快捷栏的光剑","按住左键最大程度发挥左轮威力","装备魔法绳后长按左键实现连点效果","固定方向的武器可以随时转头了","还得是穿渔夫套打boss","boss战结束后自动汇报","rnm 还钱！！"};
+                    string[] descriptions={"补全原版不支持连点的物品","长按右键触发连击","按实际buff栏位自动切快捷栏的鞭子","按住右键快切快捷栏的光剑","按住左键最大程度发挥左轮威力","装备魔法绳后长按左键实现连点效果","固定方向的武器可以随时转头了","还得是穿渔夫套打boss","boss战结束后自动汇报","rnm 还钱！！"};
                     for(int i=0;i<labels.Length;i++)
                     {
                         UiFrame(context,Position(labels[i]),false);Image("description-"+i);
@@ -67,7 +67,7 @@ namespace NativeWorldTextProbe
                         NativeQuickItemChecks.Until(()=>{UiFrame(context,Vector2.Zero,false);return settings.Ready;});
                         Require(settings.CompletionSucceeded,"real F5 button commits "+command);
                     }
-                    Require(settings.Value.EnabledMask==255,"all eight actual buttons update independent persisted settings");
+                    Require(settings.Value.EnabledMask==511,"all nine actual buttons update independent persisted settings");
                     NativeCombatCadenceChecks.Save(combat,new CombatOptions());
                     foreach(int value in new[]{0,12,30})
                     {
@@ -91,10 +91,33 @@ namespace NativeWorldTextProbe
                     var bindings=(HotkeyBindings)Get(Get(shell,"hotkeys"),"Bindings");NativeQuickItemChecks.Until(()=>{UiFrame(context,Vector2.Zero,false);return !bindings.Busy;});
                     Require(bindings.CompletionSucceeded && bindings.Get("combat.quick-switch").MainKey==(int)Keys.F9,"real shared binding capture/save succeeds");Image("binding");PopupClick(context,popup,"Close");
                 }
+                var whipField=elements.Single(e=>Get(e,"Command").ToString()=="CombatWhipTagSlots");
+                var whipOn=elements.Single(e=>Get(e,"Command").ToString()=="CombatWhipAutoSwitchOn");
+                var player=Main.LocalPlayer;
+                int savedSlots=player.maxTagEffects;
+                float start=(float)Get(Get(whipOn,"Rect"),"X");
+                try
+                {
+                    foreach(int count in new[]{1,4})
+                    {
+                        player.maxTagEffects=count;
+                        UiFrame(context,Position(whipField),false);
+                        Image("whip-tag-slots-"+count);
+                        var current=((IEnumerable)Get(layout,"Elements")).Cast<object>().Single(e=>Get(e,"Command").ToString()=="CombatWhipAutoSwitchOn");
+                        Require((float)Get(Get(current,"Rect"),"X")==start &&
+                            (float)Get(Get(whipField,"Rect"),"Right")<=start,
+                            "rendered whip capacity text keeps its field and adjacent switch geometry at "+size[2]+" percent");
+                        var hint=Get(renderer,"HintLayout");
+                        string shown=string.Concat(((IEnumerable)Get(hint,"Lines")).Cast<object>().Select(e=>(string)Get(e,"Text")));
+                        Require((bool)Get(hint,"Visible") && shown.StartsWith("默认 1",StringComparison.Ordinal),
+                            "real hover over the capacity field draws its own source hint");
+                    }
+                }
+                finally{player.maxTagEffects=savedSlots;}
                 var view=Get(layout,"Viewport");Vector2 inside=(Point(view)+new Vector2((float)Get(state,"X"),(float)Get(state,"Y")))*Main.UIScale;
                 for(int i=0;i<30 && (float)Get(state,"Scroll")<(float)Get(layout,"MaxScroll");i++)UiFrame(context,inside,false,new Keys[0],-120);
-                Image("bottom");var last=elements.Single(e=>Get(e,"Command").ToString()=="CombatGoblinOn");Click(context,Position(last));
-                NativeQuickItemChecks.Until(()=>{UiFrame(context,Vector2.Zero,false);return settings.Ready;});Require(settings.Value.Enabled(7),"bottom row remains actionable after real scroll/scale");
+                Image("bottom");var last=elements.Single(e=>Get(e,"Command").ToString()=="CombatWhipAutoSwitchOn");Click(context,Position(last));
+                NativeQuickItemChecks.Until(()=>{UiFrame(context,Vector2.Zero,false);return settings.Ready;});Require(settings.Value.Enabled(CombatOptions.WhipAutoSwitchFeature),"bottom row remains actionable after real scroll/scale");
                 NativeCombatCadenceChecks.Save(combat,new CombatOptions());Call(shell,"CloseAndSubmitPosition");UiFrame(context,Vector2.Zero,false);
                 Vector2 Position(object element)
                 {EnsureVisible(element);var viewport=Get(Get(state,"Layout"),"Viewport");return (Point(Get(element,"Rect"))+new Vector2((float)Get(state,"X")+(float)Get(viewport,"X"),(float)Get(state,"Y")+(float)Get(viewport,"Y")-(float)Get(state,"Scroll")))*Main.UIScale;}
@@ -105,7 +128,7 @@ namespace NativeWorldTextProbe
             NativeCombatImpactVisualChecks.Run(context,graphics,output);
             NativeCombatShapeVisualChecks.Run(context,graphics,output);
             NativeCombatAimUiChecks.Run(context,graphics,output);
-            Console.WriteLine("PASS G11A actual F5 rows/buttons, interval release/cancel/geometry, binding capture/save, original fonts and scroll at 100/150 percent.");
+            Console.WriteLine("PASS G11A actual F5 rows/buttons, interval release/cancel/geometry, binding capture/save, original fonts and scroll at 50/100/150 percent.");
         }
         private static float CenterY(object element){var rect=Get(element,"Rect");return (float)Get(rect,"Y")+(float)Get(rect,"Height")/2;}
         private static void World(object context,ProbeGraphics graphics,string output)

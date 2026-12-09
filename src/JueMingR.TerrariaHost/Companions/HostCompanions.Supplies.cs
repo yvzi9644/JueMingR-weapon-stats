@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using JueMingR.Features.Recovery;
 using JueMingR.Platform.Companions;
@@ -27,9 +28,9 @@ namespace JueMingR.TerrariaHost.Companions
         internal int NurseSlot = -1;
         internal byte NurseGeneration;
         internal Microsoft.Xna.Framework.Rectangle NurseRegion;
-        // Only a manual owner click grants this activation's shortfall. Death
-        // renews the activation even when it retains the same Actor and supply state.
-        internal long? NurseCoinPermissionActivation;
+        // Funding is allowed by default. An explicit denial belongs to this
+        // activation, even when death retains the same Actor and supply state.
+        internal long? NurseCoinDenialActivation;
         internal (NPC Npc, int Slot, byte Generation, int Life) NurseOrderRefusal;
         internal readonly SupplyFailure[] Refusals = new SupplyFailure[4];
 #if DEBUG
@@ -132,7 +133,7 @@ namespace JueMingR.TerrariaHost.Companions
             var preferences = actor.Preferences;
             if (!preferences.AllowNurse && !preferences.HealthRecoveryEnabled || !SupplyActorReady(actor)) return;
             RefreshSupplyPreferences(actor);
-            // Nurse treatment has its own opt-in and native quote, including
+            // Nurse treatment has its own toggle and native quote, including
             // removable debuffs at full life. Potion scoring only applies after
             // this attempt, and a paid or uncertain visit cannot spend twice.
             if (preferences.AllowNurse)
@@ -168,6 +169,29 @@ namespace JueMingR.TerrariaHost.Companions
             state.ManaCost = cost;
             state.NextManaScan = Main.GameUpdateCount + 8;
             UseQuick(actor, CompanionSupplyKind.Mana, ChooseQuick(actor, CompanionSupplyKind.Mana));
+        }
+
+        internal void ReadBuffConfigurationStock(Guid id, Dictionary<int, int> stock)
+        {
+            stock.Clear();
+            // Configuration can show an offline preview, but available stock
+            // must belong to the current actor, never the preview or owner.
+            if (!actors.TryGetValue(id, out var actor) || !SupplyActorReady(actor)) return;
+            var body = actor.Body;
+            int lastAccount = body.useVoidBag() ? 4 : 0;
+            for (int account = 0; account <= lastAccount; account += 4)
+            {
+                var items = RecoverySource.AccountItems(body, account);
+                int count = account == 0 ? 58 : body.bank4.maxItems;
+                for (int slot = 0; slot < count; slot++)
+                {
+                    var item = items[slot];
+                    if (!CompanionSupplyCatalog.Candidate(CompanionSupplyKind.Buff, item) ||
+                        !SupplyAdmitted(actor, items, account, slot)) continue;
+                    stock.TryGetValue(item.type, out int total);
+                    stock[item.type] = total + item.stack;
+                }
+            }
         }
 
         internal bool CompanionBuffPending(Actor actor)

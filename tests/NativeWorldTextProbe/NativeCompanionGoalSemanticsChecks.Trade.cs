@@ -285,6 +285,7 @@ namespace NativeWorldTextProbe
                 nurseBehavior.AllowNurse = true;
                 nurseBehavior.HealthRecoveryEnabled = false;
                 Require((bool)Call(host, "SetBehavior", profile.Id, nurseBehavior), "the native companion permits nurse service");
+                NativeCompanionSupplyChecks.SetNursePlayerCoins(host, scene.Actor, false);
                 const string petition = "另请护士治疗";
                 string paidWork = potionAction + "，这笔最多10银币，" + petition;
                 void BuyAndTreat(string raw)

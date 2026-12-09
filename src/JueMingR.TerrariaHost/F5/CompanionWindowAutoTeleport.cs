@@ -14,6 +14,8 @@ namespace JueMingR.TerrariaHost.F5
     {
         private Control autoTeleportAnchor;
         private readonly AutoTeleportPopup autoTeleportPopup;
+        private readonly NursePaymentPopup nursePaymentPopup;
+        private Control nursePaymentAnchor;
         private bool autoTeleportLeftTail, autoTeleportRightTail;
 
         private sealed class AutoTeleportPopup : ITextEditSession

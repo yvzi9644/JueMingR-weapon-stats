@@ -1,6 +1,6 @@
 # 敌怪、动物与 NPC 显名：Legacy 行为与 R 已接受实现
 
-**性质：Legacy 静态行为提取与 R 已接受实现。所有者于2026-09-11接受第8节用户结果与明确差异，并于2026-09-12正式接受候选 `c1b718cc3df1d93b544a1ea14fde5e928a070ebe` 的三项显名、配置副窗和快捷键接入，随 PR #56 合并进入主线。第2–7节旧代码、历史记录与风险没有整体升级为新版施工规定或运行验证。** 接受与验证边界见[第8.5节](#85-实施与接受的边界)，需求确认见[任务 #53](https://github.com/Kuroneko2020/JueMingR/issues/53)，实际收口见[任务 #55](https://github.com/Kuroneko2020/JueMingR/issues/55)和[PR #56](https://github.com/Kuroneko2020/JueMingR/pull/56)，当前阶段只查[总跟踪 #7](https://github.com/Kuroneko2020/JueMingR/issues/7)。
+**性质：Legacy 静态行为提取与 R 已接受实现。所有者于2026-09-11接受第8节用户结果与明确差异，并于2026-09-12正式接受候选 `c1b718cc3df1d93b544a1ea14fde5e928a070ebe` 的三项显名、配置副窗和快捷键接入，随 PR #56 合并进入主线。第2–7节旧代码、历史记录与风险没有整体升级为新版施工规定或运行验证。** 接受与验证边界见[第8.5节](#85-实施与接受的边界)，需求确认见[任务 #53](https://github.com/Kuroneko2020/JueMingR/issues/53)，实际收口见[任务 #55](https://github.com/Kuroneko2020/JueMingR/issues/55)和[PR #56](https://github.com/Kuroneko2020/JueMingR/pull/56)。
 
 本批按所有者明确决定成组设计和实现；需求PR只交付提取与目标确认，生产实现另立任务。Legacy 源码固定为 `6ac6356c0c564f43284590c168855e96c50e13f7`，提取时R基础固定为 `bf56e93627e5476e4f1a8f3a1628f107d4e1ea5c`。未跟踪说明另记文件身份。Legacy证据仍为 **V0 静态提取**：C 表示实际代码，B 表示测试源码中的断言，D 表示旧说明/历史记录，A 表示所有者明确决定；“建议”和“未查明”不混入旧事实。提取与需求最终化没有运行旧程序、构建、行为测试、游戏或性能采样，测试源码不记为本轮通过。
 

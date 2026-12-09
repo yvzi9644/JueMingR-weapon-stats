@@ -172,7 +172,14 @@ namespace JueMingR.TerrariaHost.Fishing
             // Full PKCS7 decryption is paired with the normally completed native
             // write; it is not a general integrity checksum or crash-durability proof.
             using(var reader=new BinaryReader(new MemoryStream(plain),new UTF8Encoding(false,true)))
-            {if(reader.ReadInt32()!=326)throw new IOException("Unexpected player version.");FileMetadata.Read(reader,FileType.Player);if(!String.Equals(reader.ReadString(),name,StringComparison.Ordinal))throw new IOException("Persisted player name differs.");}
+            {
+                int format=reader.ReadInt32();
+                // 326 is the verified 1.4.5.8 shape and 329 is the verified
+                // 1.4.6.x shape. Unknown future formats remain unconfirmed.
+                if(format!=326 && format!=329)throw new IOException("Unexpected player version.");
+                FileMetadata.Read(reader,FileType.Player);
+                if(!String.Equals(reader.ReadString(),name,StringComparison.Ordinal))throw new IOException("Persisted player name differs.");
+            }
         }
         internal void Clear(){Message=null;RuntimeNameApplied=NativeWriteCompleted=PersistedVerified=false;Revision++;}
         public void Dispose(){PlayerRenameHooks.Uninstall();available=false;}
