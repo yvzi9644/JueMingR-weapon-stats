@@ -133,47 +133,7 @@ namespace JueMingR.Features.WeaponStats
 
         private static readonly BossPhaseThreshold[] EoCExpertPhases = new[]
         {
-            new BossPhaseThreshold(0.65f, "65%", "P2 冲刺"),
-            new BossPhaseThreshold(0.40f, "40%", "P2+ 高频连冲"),
-            new BossPhaseThreshold(0.15f, "15%", "终局狂冲")
-        };
-
-        private static readonly BossPhaseThreshold[] KingSlimePhases = new[]
-        {
-            new BossPhaseThreshold(0.66f, "66%", "加速跳跃"),
-            new BossPhaseThreshold(0.33f, "33%", "高频小体型")
-        };
-
-        private static readonly BossPhaseThreshold[] BrainExpertPhases = new[]
-        {
-            new BossPhaseThreshold(0.50f, "50%", "幻象增强"),
-            new BossPhaseThreshold(0.25f, "25%", "高频瞬移")
-        };
-
-        private static readonly BossPhaseThreshold[] QueenBeeClassicPhases = new[]
-        {
-            new BossPhaseThreshold(0.50f, "50%", "加速冲刺"),
-            new BossPhaseThreshold(0.25f, "25%", "高频冲刺")
-        };
-
-        private static readonly BossPhaseThreshold[] QueenBeeExpertPhases = new[]
-        {
-            new BossPhaseThreshold(0.75f, "75%", "提速1档"),
-            new BossPhaseThreshold(0.50f, "50%", "提速2档"),
-            new BossPhaseThreshold(0.25f, "25%", "高速冲刺"),
-            new BossPhaseThreshold(0.10f, "10%", "极限狂冲")
-        };
-
-        private static readonly BossPhaseThreshold[] DeerclopsPhases = new[]
-        {
-            new BossPhaseThreshold(0.50f, "50%", "P2 冰刺/暗影手")
-        };
-
-        private static readonly BossPhaseThreshold[] WallOfFleshPhases = new[]
-        {
-            new BossPhaseThreshold(0.75f, "75%", "提速1档"),
-            new BossPhaseThreshold(0.50f, "50%", "提速2档"),
-            new BossPhaseThreshold(0.25f, "25%", "高速激光")
+            new BossPhaseThreshold(0.65f, "65%", "P2 冲刺")
         };
 
         private static readonly BossPhaseThreshold[] QueenSlimePhases = new[]
@@ -184,11 +144,6 @@ namespace JueMingR.Features.WeaponStats
         private static readonly BossPhaseThreshold[] TwinsPhases = new[]
         {
             new BossPhaseThreshold(0.40f, "40%", "P2 狂暴形态")
-        };
-
-        private static readonly BossPhaseThreshold[] DestroyerPhases = new[]
-        {
-            new BossPhaseThreshold(0.50f, "50%", "高频激光")
         };
 
         private static readonly BossPhaseThreshold[] PlanteraPhases = new[]
@@ -217,31 +172,26 @@ namespace JueMingR.Features.WeaponStats
             new BossPhaseThreshold(0.50f, "50%", "P2 高频分身")
         };
 
-        private static readonly BossPhaseThreshold[] BetsyPhases = new[]
-        {
-            new BossPhaseThreshold(0.50f, "50%", "P2 高频火球")
-        };
-
         public static BossTacticalProfile GetProfile(int npcType, bool isExpertOrMaster)
         {
             switch (npcType)
             {
                 case NpcKingSlime:
-                    return new BossTacticalProfile(npcType, "史莱姆王", 160f, 240f, false, KingSlimePhases);
+                    return new BossTacticalProfile(npcType, "史莱姆王", 160f, 240f, false, EmptyPhases);
                 case NpcEyeOfCthulhu:
                     return new BossTacticalProfile(npcType, "克苏鲁之眼", 145f, 210f, true, isExpertOrMaster ? EoCExpertPhases : EoCClassicPhases);
                 case NpcEaterHead:
                     return new BossTacticalProfile(npcType, "世界吞噬怪", 130f, 195f, false, EmptyPhases);
                 case NpcBrainOfCthulhu:
-                    return new BossTacticalProfile(npcType, "克苏鲁之脑", 145f, 210f, false, isExpertOrMaster ? BrainExpertPhases : EmptyPhases);
+                    return new BossTacticalProfile(npcType, "克苏鲁之脑", 145f, 210f, false, EmptyPhases);
                 case NpcQueenBee:
-                    return new BossTacticalProfile(npcType, "蜂王", 150f, 220f, false, isExpertOrMaster ? QueenBeeExpertPhases : QueenBeeClassicPhases);
+                    return new BossTacticalProfile(npcType, "蜂王", 150f, 220f, false, EmptyPhases);
                 case NpcSkeletronHead:
                     return new BossTacticalProfile(npcType, "骷髅王", 150f, 220f, true, EmptyPhases);
                 case NpcDeerclops:
-                    return new BossTacticalProfile(npcType, "鹿角怪", 140f, 210f, false, DeerclopsPhases);
+                    return new BossTacticalProfile(npcType, "鹿角怪", 140f, 210f, false, EmptyPhases);
                 case NpcWallOfFlesh:
-                    return new BossTacticalProfile(npcType, "血肉墙", 135f, 187f, false, WallOfFleshPhases);
+                    return new BossTacticalProfile(npcType, "血肉墙", 135f, 187f, false, EmptyPhases);
                 case NpcQueenSlime:
                     return new BossTacticalProfile(npcType, "史莱姆皇后", 160f, 235f, false, QueenSlimePhases);
                 case NpcRetinazer:
@@ -249,7 +199,7 @@ namespace JueMingR.Features.WeaponStats
                 case NpcSpazmatism:
                     return new BossTacticalProfile(npcType, "魔焰眼", 160f, 235f, true, TwinsPhases);
                 case NpcTheDestroyer:
-                    return new BossTacticalProfile(npcType, "毁灭者", 170f, 250f, true, DestroyerPhases);
+                    return new BossTacticalProfile(npcType, "毁灭者", 170f, 250f, true, EmptyPhases);
                 case NpcSkeletronPrime:
                     return new BossTacticalProfile(npcType, "机械骷髅王", 165f, 240f, true, EmptyPhases);
                 case NpcPlantera:
@@ -266,7 +216,7 @@ namespace JueMingR.Features.WeaponStats
                 case NpcMoonLordCore:
                     return new BossTacticalProfile(npcType, "月亮领主", 200f, 281f, false, EmptyPhases);
                 case NpcBetsy:
-                    return new BossTacticalProfile(npcType, "双足翼龙", 175f, 255f, false, BetsyPhases);
+                    return new BossTacticalProfile(npcType, "双足翼龙", 175f, 255f, false, EmptyPhases);
                 case NpcMourningWood:
                 case NpcPumpking:
                 case NpcEverscream:
@@ -331,9 +281,13 @@ namespace JueMingR.Features.WeaponStats
             {
                 entry.CurrentPhaseLabel = latestPassed.PhaseName;
             }
-            else
+            else if (profile.Phases.Count > 0)
             {
                 entry.CurrentPhaseLabel = "P1";
+            }
+            else
+            {
+                entry.CurrentPhaseLabel = string.Empty;
             }
 
             entry.NextPhaseThreshold = nextUpcoming;

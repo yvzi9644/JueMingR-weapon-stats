@@ -7776,6 +7776,19 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Utils.DrawBorderStringFourWay(batch, font, "拖动: 中键/Alt+左键 · 点标题折叠", x + PadX, curY, HintColor * 0.85f, Color.Black, Vector2.Zero, 0.54f);
         }
 
+        internal static void EnsureDropRateCacheStep()
+        {
+            if (!dropCacheReady)
+            {
+                StepDropRateCache();
+            }
+        }
+
+        internal static bool TryGetLowestDropRate(int itemId, out float minRate)
+        {
+            return itemMinDropRate.TryGetValue(itemId, out minRate);
+        }
+
         private static void StepDropRateCache()
         {
             if (dropCacheReady) return;

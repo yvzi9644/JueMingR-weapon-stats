@@ -182,6 +182,30 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal bool ConsumeWheel { get; private set; }
         internal bool OwnsTextToken { get { return searchInput.OwnsTextToken; } }
 
+        internal bool IsItemNeededByPinnedCraft(int itemId)
+        {
+            if (itemId <= 0 || host == null) return false;
+            int norm = CraftTreePlanner.NormalizeTargetItemId(itemId);
+            List<int> pinnedIds = CraftPinListCodec.Parse(host.Preferences.Value.CraftTreePinnedIds);
+            if (pinnedIds.Contains(norm)) return true;
+
+            foreach (KeyValuePair<int, CraftTreePlan> kv in cachedPinPlans)
+            {
+                CraftTreePlan plan = kv.Value;
+                if (plan == null) continue;
+                for (int i = 0; i < plan.MissingLeaves.Count; i++)
+                {
+                    CraftMissingLeaf leaf = plan.MissingLeaves[i];
+                    if (leaf != null && leaf.MissingCount > 0 &&
+                        (leaf.ItemId == itemId || leaf.ItemId == norm || leaf.ShimmerSourceItemId == itemId))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         // ITextEditSession implementation for native Chinese IME search box
         public TextEditBuffer Editor { get { return explorerOpen && searchFocused ? searchBuffer : null; } }
         public bool RequestFinish()

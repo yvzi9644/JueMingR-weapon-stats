@@ -58,6 +58,7 @@ namespace JueMingR.TerrariaHost.F5
         private readonly string[] hoikOpacityLabels = new string[101];
         private readonly F5Size[] hoikOpacitySizes = new F5Size[101];
         private object intervalFont;
+        private object hoikOpacityFont;
         internal DeathControls DeathControls { get; set; }
         internal MapControls MapControls { get; set; }
         internal AnnouncementControls AnnouncementControls { get; set; }
@@ -239,7 +240,16 @@ namespace JueMingR.TerrariaHost.F5
             state.Layout.Ensure(width, height, scale, state.Page, font, measure);
             if (state.Page == 2 && ViewZoom != null) PrepareZoomValue(state.Layout);
             if(state.Page==8 && !ReferenceEquals(intervalFont,font))
-            {for(int i=0;i<=30;i++){intervalLabels[i]="间隔 "+i;intervalSizes[i]=state.Layout.TextSize(intervalLabels[i],.65f);}for(int i=0;i<=50;i++){radiusLabels[i]="鼠标半径："+i+"格";radiusSizes[i]=state.Layout.TextSize(radiusLabels[i],.70f);}for(int i=0;i<=100;i++){hoikOpacityLabels[i]="透明 "+i+"%";hoikOpacitySizes[i]=state.Layout.TextSize(hoikOpacityLabels[i],.65f);}intervalFont=font;}
+            {for(int i=0;i<=30;i++){intervalLabels[i]="间隔 "+i;intervalSizes[i]=state.Layout.TextSize(intervalLabels[i],.65f);}for(int i=0;i<=50;i++){radiusLabels[i]="鼠标半径："+i+"格";radiusSizes[i]=state.Layout.TextSize(radiusLabels[i],.70f);}intervalFont=font;}
+            if (state.Page == 6 && !ReferenceEquals(hoikOpacityFont, font))
+            {
+                for (int i = 0; i <= 100; i++)
+                {
+                    hoikOpacityLabels[i] = "透明 " + i + "%";
+                    hoikOpacitySizes[i] = state.Layout.TextSize(hoikOpacityLabels[i], .65f);
+                }
+                hoikOpacityFont = font;
+            }
             // Dynamic pages clamp after committing their real content height.
             // Ensure's temporary empty height must not reset their offset.
             if (state.Page != 0 && state.Page != 1 && state.Page != 4 && (state.Page != 6 || !(BlueprintControls?.LibraryVisible ?? false)) && !(FishingUi!=null && state.Page==7) && !(RecoveryUi!=null && state.Page==10)) state.ClampScroll();
@@ -470,7 +480,11 @@ namespace JueMingR.TerrariaHost.F5
             if(MiscUi!=null && state.Page==1){string hint=MiscUi.Hint(state.PointerX,state.PointerY,out target,contentClip);if(hint!=null)return hint;}
             if(RecoveryUi!=null && (state.Page==10 || state.Page==1))
             {string recoveryHint=RecoveryUi.Hint(state.PointerX,state.PointerY,out target,contentClip);if(recoveryHint!=null)return recoveryHint;}
-            if (state.Page == 0) return items == null ? null : items.Hint(state.PointerX, state.PointerY, out target, contentClip);
+            if (state.Page == 0 && items != null)
+            {
+                string itemsHint = items.Hint(state.PointerX, state.PointerY, out target, contentClip);
+                if (itemsHint != null) return itemsHint;
+            }
             var view = state.Layout.Viewport.Offset(state.X, state.Y);
             var visible = contentClip.HasValue ? F5HintLayout.Intersect(view, contentClip.Value) : view;
             if (!visible.Contains(state.PointerX, state.PointerY)) return null;
@@ -486,7 +500,7 @@ namespace JueMingR.TerrariaHost.F5
             if(state.Page==8 && CombatObservationControls!=null)
                 foreach(var element in state.Layout.Elements)if(element.Command==F5Command.ObservationRadius)
                 {var field=F5HintLayout.Intersect(element.Rect.Offset(view.X,view.Y-state.Scroll),visible);if(field.Contains(state.PointerX,state.PointerY)){target=field;return CombatObservationControls.Hint(element.Command);}}
-            if (state.Page == 8 && WeaponStatsControls != null)
+            if (state.Page == 6 && WeaponStatsControls != null)
                 foreach (var element in state.Layout.Elements) if (element.Command == F5Command.HoikOverlayOpacity)
                 { var field = F5HintLayout.Intersect(element.Rect.Offset(view.X, view.Y - state.Scroll), visible); if (field.Contains(state.PointerX, state.PointerY)) { target = field; return WeaponStatsControls.Hint(element.Command); } }
             F5Element hover = state.HitButton(state.PointerX - state.X, state.PointerY - state.Y);

@@ -20,6 +20,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal const string CraftTreePinHoverActionId = "combat.craft-tree.pin-hover";
         internal const string ChestSearchActionId = "combat.chest-search.hover";
         internal const string PartyStatusActionId = "combat.party-status.toggle";
+        internal const string RareDropRadarActionId = "combat.rare-drop-radar.toggle";
+        internal const string TravelingMerchantActionId = "combat.traveling-merchant.toggle";
+        internal const string MapWorldHintsActionId = "combat.map-world-hints.toggle";
 
         private static readonly F5RowDescription Description = new F5RowDescription(
             ActionId,
@@ -63,6 +66,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static readonly F5RowDescription PartyStatusDescription = new F5RowDescription(
             PartyStatusActionId,
             "多人联机小队状态侧边栏：实时显示队友血条/蓝条、队伍色灯、Boss仇恨标记、耐药性状态、方位距离与阵亡复活倒计时；同队持虫洞药水可直接点击「传送」合法瞬移（单人模式下默认隐藏零开销，点「预览」可在单人测试排版与缩放）。");
+        private static readonly F5RowDescription RareDropRadarDescription = new F5RowDescription(
+            RareDropRadarActionId,
+            "稀有掉落物防漏雷达：实时监控地面未拾取物品，对合成清单所需物、高价值精选稀有物、掉率≤2%掉落及珍贵战利品绘制垂直光柱、脉冲边框与围绕人物的方向箭头，拾取后自动消失。");
+        private static readonly F5RowDescription TravelingMerchantDescription = new F5RowDescription(
+            TravelingMerchantActionId,
+            "旅商在场倒计时与货架速览胶囊：仅在旅商现身时显示距 18:00 离开倒计时与热门/清单标注，悬停或点击即可查看全部商品价格，点击商品可直达合成百科（不在场时零开销）。");
+        private static readonly F5RowDescription MapWorldHintsDescription = new F5RowDescription(
+            MapWorldHintsActionId,
+            "全屏地图微光带与已探索标点：在全屏地图合法绘制微光湖理论生成带（探索丛林后自动锁定单侧），并在已探索区域高亮世纪之花球茎、生命果、地牢环境箱、剑冢石与微光池，顶部工具栏支持独立筛选（不透视未探索黑雾）。");
 
         private readonly IWeaponStatsControls host;
 
@@ -71,7 +83,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             this.host = host;
         }
 
-        internal static void AddRow(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
+        internal static void AddCombatRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
         {
             var layout = new F5RowLayout(elements, measure);
             layout.Row(
@@ -127,36 +139,6 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 ref y,
                 0,
                 522,
-                "MiniHUD 视界",
-                new[] { "开启", "关闭", "键" },
-                MapSpawnZoneCommand,
-                SpawnZoneDescription);
-            AttachHotkey(elements, SpawnZoneActionId);
-
-            layout.Row(
-                ref y,
-                0,
-                522,
-                "人物微状态条",
-                new[] { "开启", "关闭", "键" },
-                MapPlayerMicroBarsCommand,
-                PlayerMicroBarsDescription);
-            AttachHotkey(elements, PlayerMicroBarsActionId);
-
-            layout.Row(
-                ref y,
-                0,
-                522,
-                "刷怪场效率",
-                new[] { "开启", "关闭", "键" },
-                MapFarmStatsCommand,
-                FarmStatsDescription);
-            AttachHotkey(elements, FarmStatsActionId);
-
-            layout.Row(
-                ref y,
-                0,
-                522,
                 "Boss战况条",
                 new[] { "开启", "关闭", "键" },
                 MapBossTacticalCommand,
@@ -167,13 +149,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 ref y,
                 0,
                 522,
-                "Hoik斜坡方向",
-                new[] { null, "开启", "关闭", "键" },
-                MapHoikOverlayCommand,
-                HoikOverlayDescription,
-                fieldWidth: 196);
-            AttachHotkey(elements, HoikOverlayActionId);
+                "人物微状态条",
+                new[] { "开启", "关闭", "键" },
+                MapPlayerMicroBarsCommand,
+                PlayerMicroBarsDescription);
+            AttachHotkey(elements, PlayerMicroBarsActionId);
+        }
 
+        internal static void AddItemsRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
+        {
+            var layout = new F5RowLayout(elements, measure);
             layout.Row(
                 ref y,
                 0,
@@ -208,11 +193,84 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 ref y,
                 0,
                 522,
+                "稀有掉落雷达",
+                new[] { "开启", "关闭", "键" },
+                MapRareDropRadarCommand,
+                RareDropRadarDescription);
+            AttachHotkey(elements, RareDropRadarActionId);
+        }
+
+        internal static void AddMapRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
+        {
+            var layout = new F5RowLayout(elements, measure);
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "地图微光与标点",
+                new[] { "开启", "关闭", "键" },
+                MapWorldHintsCommand,
+                MapWorldHintsDescription);
+            AttachHotkey(elements, MapWorldHintsActionId);
+        }
+
+        internal static void AddInformationRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
+        {
+            var layout = new F5RowLayout(elements, measure);
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "MiniHUD 视界",
+                new[] { "开启", "关闭", "键" },
+                MapSpawnZoneCommand,
+                SpawnZoneDescription);
+            AttachHotkey(elements, SpawnZoneActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
                 "小队状态栏",
                 new[] { "预览", "开启", "关闭", "键" },
                 MapPartyStatusCommand,
                 PartyStatusDescription);
             AttachHotkey(elements, PartyStatusActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "旅商货架胶囊",
+                new[] { "开启", "关闭", "键" },
+                MapTravelingMerchantCommand,
+                TravelingMerchantDescription);
+            AttachHotkey(elements, TravelingMerchantActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "刷怪场效率",
+                new[] { "开启", "关闭", "键" },
+                MapFarmStatsCommand,
+                FarmStatsDescription);
+            AttachHotkey(elements, FarmStatsActionId);
+        }
+
+        internal static void AddBlueprintRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
+        {
+            var layout = new F5RowLayout(elements, measure);
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "Hoik斜坡方向",
+                new[] { null, "开启", "关闭", "键" },
+                MapHoikOverlayCommand,
+                HoikOverlayDescription,
+                fieldWidth: 196);
+            AttachHotkey(elements, HoikOverlayActionId);
         }
 
         private static void AttachHotkey(List<F5Element> elements, string actionId)
@@ -324,6 +382,27 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return F5Command.None;
         }
 
+        private static F5Command MapRareDropRadarCommand(string label)
+        {
+            if (label == "开启") return F5Command.RareDropRadarOn;
+            if (label == "关闭") return F5Command.RareDropRadarOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapTravelingMerchantCommand(string label)
+        {
+            if (label == "开启") return F5Command.TravelingMerchantOn;
+            if (label == "关闭") return F5Command.TravelingMerchantOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapWorldHintsCommand(string label)
+        {
+            if (label == "开启") return F5Command.MapWorldHintsOn;
+            if (label == "关闭") return F5Command.MapWorldHintsOff;
+            return F5Command.None;
+        }
+
         internal static bool Owns(F5Command command)
         {
             return command == F5Command.WeaponStatsOn ||
@@ -355,7 +434,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 command == F5Command.ChestSearchOff ||
                 command == F5Command.PartyStatusPreview ||
                 command == F5Command.PartyStatusOn ||
-                command == F5Command.PartyStatusOff;
+                command == F5Command.PartyStatusOff ||
+                command == F5Command.RareDropRadarOn ||
+                command == F5Command.RareDropRadarOff ||
+                command == F5Command.TravelingMerchantOn ||
+                command == F5Command.TravelingMerchantOff ||
+                command == F5Command.MapWorldHintsOn ||
+                command == F5Command.MapWorldHintsOff;
         }
 
         internal bool Available(F5Command command)
@@ -434,6 +519,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 bool on = command == F5Command.PartyStatusOn;
                 return host.PartyStatusEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.RareDropRadarOn || command == F5Command.RareDropRadarOff)
+            {
+                bool on = command == F5Command.RareDropRadarOn;
+                return host.RareDropRadarEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.TravelingMerchantOn || command == F5Command.TravelingMerchantOff)
+            {
+                bool on = command == F5Command.TravelingMerchantOn;
+                return host.TravelingMerchantHudEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.MapWorldHintsOn || command == F5Command.MapWorldHintsOff)
+            {
+                bool on = command == F5Command.MapWorldHintsOn;
+                return host.MapWorldHintsEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
             }
             return null;
         }
@@ -524,6 +624,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (command == F5Command.PartyStatusOn || command == F5Command.PartyStatusOff)
             {
                 host.SetPartyStatusEnabled(command == F5Command.PartyStatusOn);
+                return;
+            }
+            if (command == F5Command.RareDropRadarOn || command == F5Command.RareDropRadarOff)
+            {
+                host.SetRareDropRadarEnabled(command == F5Command.RareDropRadarOn);
+                return;
+            }
+            if (command == F5Command.TravelingMerchantOn || command == F5Command.TravelingMerchantOff)
+            {
+                host.SetTravelingMerchantHudEnabled(command == F5Command.TravelingMerchantOn);
+                return;
+            }
+            if (command == F5Command.MapWorldHintsOn || command == F5Command.MapWorldHintsOff)
+            {
+                host.SetMapWorldHintsEnabled(command == F5Command.MapWorldHintsOn);
             }
         }
 

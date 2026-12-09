@@ -49,6 +49,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
         void SetPartyStatusEnabled(bool enabled);
         bool PartyStatusPreviewActive { get; }
         void TogglePartyStatusPreview();
+        bool RareDropRadarEnabled { get; }
+        void SetRareDropRadarEnabled(bool enabled);
+        bool TravelingMerchantHudEnabled { get; }
+        void SetTravelingMerchantHudEnabled(bool enabled);
+        bool MapWorldHintsEnabled { get; }
+        void SetMapWorldHintsEnabled(bool enabled);
         string UnavailableReason { get; }
     }
 
@@ -65,6 +71,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly PreferenceDocument<WindowPosition> craftTreePosition;
         private readonly PreferenceDocument<WindowPosition> chestSearchPosition;
         private readonly PreferenceDocument<WindowPosition> partyStatusPosition;
+        private readonly PreferenceDocument<WindowPosition> travelingMerchantPosition;
         private readonly WeaponStatsTracker tracker = new WeaponStatsTracker();
         private readonly BossDebuffTracker debuffTracker = new BossDebuffTracker();
         private readonly HoverDpsPreviewTracker hoverTracker = new HoverDpsPreviewTracker();
@@ -79,6 +86,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private int? draftChestSearchScalePercent;
         private WindowPosition draftPartyStatusPosition;
         private int? draftPartyStatusScalePercent;
+        private WindowPosition draftTravelingMerchantPosition;
         private int? draftUiScaleXPercent;
         private int? draftUiScaleYPercent;
         private bool stopping;
@@ -100,6 +108,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal readonly CraftTreeTrackerHud CraftTreeHud;
         internal readonly ChestSearchHud ChestSearchHud;
         internal readonly PartyStatusHud PartyStatusHud;
+        internal readonly RareDropRadarHud RareDropRadarHud;
+        internal readonly TravelingMerchantHud TravelingMerchantHud;
+        internal readonly MapWorldHintsOverlay MapWorldHintsOverlay;
+
+        internal BuildComparisonSnapshot SavedBuildBaseline { get; private set; }
 
         internal WeaponStatsViewModel CurrentViewModel { get; private set; }
         internal BossDebuffViewModel CurrentDebuffViewModel { get; private set; }
@@ -144,6 +157,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 new AtomicFileDocument(Path.Combine(config, "party-status-window.json"), 65536, true),
                 new UiPreferenceCodec(),
                 null);
+            travelingMerchantPosition = new PreferenceDocument<WindowPosition>(
+                new AtomicFileDocument(Path.Combine(config, "traveling-merchant-window.json"), 65536, true),
+                new UiPreferenceCodec(),
+                null);
             Hud = new WeaponStatsHud(this);
             WhipConfigPanel = new WhipSwitchConfigPanel(this);
             BossDebuffHud = new BossDebuffHud(this);
@@ -157,6 +174,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             CraftTreeHud = new CraftTreeTrackerHud(this);
             ChestSearchHud = new ChestSearchHud(this);
             PartyStatusHud = new PartyStatusHud(this);
+            RareDropRadarHud = new RareDropRadarHud(this);
+            TravelingMerchantHud = new TravelingMerchantHud(this);
+            MapWorldHintsOverlay = new MapWorldHintsOverlay(this);
             OffhandTrigger.OnLocalBuffCast = debuffTracker.NotifyLocalOffhandCast;
             AppDomain.CurrentDomain.ProcessExit += OnExit;
         }
@@ -272,6 +292,30 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 HotkeyContext.Gameplay,
                 () => CanConfigure,
                 feedback == null ? togglePartyStatus : feedback.Immediate(WeaponStatsControls.PartyStatusActionId, "小队状态栏", togglePartyStatus, () => PartyStatusEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action toggleRareDrop = () => { if (CanConfigure) SetRareDropRadarEnabled(!RareDropRadarEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.RareDropRadarActionId,
+                "稀有掉落雷达",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleRareDrop : feedback.Immediate(WeaponStatsControls.RareDropRadarActionId, "稀有掉落雷达", toggleRareDrop, () => RareDropRadarEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action toggleTravelShop = () => { if (CanConfigure) SetTravelingMerchantHudEnabled(!TravelingMerchantHudEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.TravelingMerchantActionId,
+                "旅商货架胶囊",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleTravelShop : feedback.Immediate(WeaponStatsControls.TravelingMerchantActionId, "旅商货架胶囊", toggleTravelShop, () => TravelingMerchantHudEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action toggleMapHints = () => { if (CanConfigure) SetMapWorldHintsEnabled(!MapWorldHintsEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.MapWorldHintsActionId,
+                "地图微光与标点",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleMapHints : feedback.Immediate(WeaponStatsControls.MapWorldHintsActionId, "地图微光与标点", toggleMapHints, () => MapWorldHintsEnabled ? 1 : 0, () => CanConfigure)));
         }
 
         internal void TriggerOffhandDebuffFromHotkey()
@@ -580,6 +624,90 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftPartyStatusScalePercent = null;
             if (!CanConfigure) return;
             preferences.Set(Preferences.Value.WithPartyStatusScalePercent(percent));
+        }
+
+        internal void CaptureBuildBaseline()
+        {
+            if (CurrentViewModel == null) return;
+            SavedBuildBaseline = BuildComparisonSnapshot.FromViewModel(CurrentViewModel);
+        }
+
+        internal void ClearBuildBaseline()
+        {
+            SavedBuildBaseline = null;
+        }
+
+        public bool RareDropRadarEnabled
+        {
+            get { return Preferences.Value.RareDropRadarEnabled; }
+        }
+
+        public void SetRareDropRadarEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithRareDropRadarEnabled(enabled));
+            if (!enabled)
+            {
+                RareDropRadarHud.Clear();
+            }
+        }
+
+        public bool TravelingMerchantHudEnabled
+        {
+            get { return Preferences.Value.TravelingMerchantHudEnabled; }
+        }
+
+        public void SetTravelingMerchantHudEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithTravelingMerchantHudEnabled(enabled));
+            if (!enabled)
+            {
+                TravelingMerchantHud.Clear();
+            }
+        }
+
+        internal WindowPosition CurrentTravelingMerchantPosition
+        {
+            get { return draftTravelingMerchantPosition ?? travelingMerchantPosition.Snapshot.Value; }
+        }
+
+        internal void SetDraftTravelingMerchantPosition(WindowPosition draft)
+        {
+            draftTravelingMerchantPosition = draft;
+        }
+
+        internal void SaveTravelingMerchantPosition(WindowPosition saved)
+        {
+            draftTravelingMerchantPosition = null;
+            if (!stopping && travelingMerchantPosition.Snapshot.IsLoaded && saved != null)
+            {
+                travelingMerchantPosition.Set(saved);
+            }
+        }
+
+        internal void ResetTravelingMerchantPosition()
+        {
+            draftTravelingMerchantPosition = null;
+            if (!stopping && travelingMerchantPosition.Snapshot.IsLoaded)
+            {
+                travelingMerchantPosition.Set(null);
+            }
+        }
+
+        public bool MapWorldHintsEnabled
+        {
+            get { return Preferences.Value.MapWorldHintsEnabled; }
+        }
+
+        public void SetMapWorldHintsEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithMapWorldHintsEnabled(enabled));
+            if (!enabled)
+            {
+                MapWorldHintsOverlay.Clear();
+            }
         }
 
         internal WindowPosition CurrentCraftTreePosition
@@ -1052,6 +1180,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (!craftTreePosition.Snapshot.IsLoaded) craftTreePosition.AbandonSlowLoad();
                 if (!chestSearchPosition.Snapshot.IsLoaded) chestSearchPosition.AbandonSlowLoad();
                 if (!partyStatusPosition.Snapshot.IsLoaded) partyStatusPosition.AbandonSlowLoad();
+                if (!travelingMerchantPosition.Snapshot.IsLoaded) travelingMerchantPosition.AbandonSlowLoad();
             }
             if (Preferences.IsLoaded)
             {
@@ -1076,6 +1205,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftChestSearchScalePercent = null;
             draftPartyStatusPosition = null;
             draftPartyStatusScalePercent = null;
+            draftTravelingMerchantPosition = null;
+            SavedBuildBaseline = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
             tracker.Clear();
@@ -1095,6 +1226,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             CraftTreeHud.Clear();
             ChestSearchHud.Clear();
             PartyStatusHud.Clear();
+            RareDropRadarHud.Clear();
+            TravelingMerchantHud.Clear();
+            MapWorldHintsOverlay.Clear();
             SpawnZoneHud.ResetAnchor();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
@@ -1115,6 +1249,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftChestSearchScalePercent = null;
             draftPartyStatusPosition = null;
             draftPartyStatusScalePercent = null;
+            draftTravelingMerchantPosition = null;
+            SavedBuildBaseline = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
             tracker.Clear();
@@ -1134,6 +1270,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             CraftTreeHud.Clear();
             ChestSearchHud.Clear();
             PartyStatusHud.Clear();
+            RareDropRadarHud.Clear();
+            TravelingMerchantHud.Clear();
+            MapWorldHintsOverlay.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
             OffhandTrigger.Reset();
@@ -1142,6 +1281,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         public void Update(ulong tick)
         {
+            if (!hudFailed && !Main.gameMenu && !Main.dedServ && !Main.ingameOptionsWindow && !Main.gamePaused)
+            {
+                Player pMap = Main.myPlayer >= 0 && Main.player != null && Main.myPlayer < Main.player.Length
+                    ? Main.player[Main.myPlayer]
+                    : null;
+                MapWorldHintsOverlay.StepTick(pMap);
+            }
+
             if (hudFailed || Main.gameMenu || Main.dedServ || Main.hideUI || Main.mapFullscreen ||
                 Main.ingameOptionsWindow || Main.inFancyUI || Main.onlyDrawFancyUI || Main.gamePaused)
             {
@@ -1203,6 +1350,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             CraftTreeHud.ObserveHoverTick();
             ChestSearchHud.ObserveTick(player);
             PartyStatusHud.SampleTick(player);
+            RareDropRadarHud.SampleTick(player);
+            TravelingMerchantHud.SampleTick(player);
 
             if (HoverDpsPreviewEnabled && Main.HoverItem != null && !Main.HoverItem.IsAir && Main.HoverItem.type > 0)
             {
@@ -1252,6 +1401,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftChestSearchScalePercent = null;
             draftPartyStatusPosition = null;
             draftPartyStatusScalePercent = null;
+            draftTravelingMerchantPosition = null;
+            SavedBuildBaseline = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
             tracker.Clear();
@@ -1271,6 +1422,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             CraftTreeHud.Clear();
             ChestSearchHud.Clear();
             PartyStatusHud.Clear();
+            RareDropRadarHud.Clear();
+            TravelingMerchantHud.Clear();
+            MapWorldHintsOverlay.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
             OffhandTrigger.Reset();
@@ -1295,6 +1449,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             craftTreePosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             chestSearchPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             partyStatusPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
+            travelingMerchantPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
+            MapWorldHintsOverlay.Dispose();
         }
     }
 }

@@ -44,7 +44,7 @@ namespace JueMingR.TerrariaHost.F5
             ConsumeWheel = Captured;
             F5Rect track = default(F5Rect);
             F5Rect view = state.Layout.Viewport.Offset(state.X, state.Y);
-            if (state.Visible && state.Page == 8)
+            if (state.Visible && state.Page == 6)
             {
                 foreach (var element in state.Layout.Elements)
                 {
@@ -57,7 +57,7 @@ namespace JueMingR.TerrariaHost.F5
             }
             Track = track;
 
-            bool valid = active && focused && state.Visible && state.Page == 8 && Available && track.Width > 0 && !cancel;
+            bool valid = active && focused && state.Visible && state.Page == 6 && Available && track.Width > 0 && !cancel;
             if (Captured && (!valid || generation != state.Layout.Generation || skin != skinGeneration || !ReferenceEquals(font, fontIdentity) || matrix != projection || !Same(track, capturedTrack)))
             {
                 Cancel();

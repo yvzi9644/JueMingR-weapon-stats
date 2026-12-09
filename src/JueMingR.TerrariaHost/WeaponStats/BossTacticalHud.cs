@@ -170,7 +170,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                         phaseOverride = "P1 飞眼护盾";
                         extraPart = "飞眼余" + creeperCount.ToString(CultureInfo.InvariantCulture) + "只";
                     }
-                    else extraPart = "本体暴露";
+                    else
+                    {
+                        phaseOverride = "P2 本体暴露";
+                        extraPart = "本体暴露";
+                    }
                 }
                 else if (t == NPCID.SkeletronHead)
                 {
@@ -317,7 +321,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 ? DangerColor
                 : (entry.AggroIsLocalPlayer ? AggroSelfColor : AggroAllyColor);
 
-            string phaseText = string.IsNullOrEmpty(entry.CurrentPhaseLabel) ? "P1" : entry.CurrentPhaseLabel;
+            string phaseText = entry.CurrentPhaseLabel ?? string.Empty;
+            bool hasPhase = !string.IsNullOrEmpty(phaseText);
             Color phaseCol = phaseText.StartsWith("P3", StringComparison.Ordinal) || phaseText.Contains("狂")
                 ? PhaseP3Color
                 : (phaseText.StartsWith("P2", StringComparison.Ordinal) ? PhaseP2Color : PhaseP1Color);
@@ -331,11 +336,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             string sep = " · ";
             float wAggro = font.MeasureString(aggroText).X * sc;
             float wSep = font.MeasureString(sep).X * sc;
-            float wPhase = font.MeasureString(phaseText).X * sc;
+            float wPhase = hasPhase ? font.MeasureString(phaseText).X * sc : 0f;
             float wDist = font.MeasureString(distText).X * sc;
             float wEnrage = hasEnrage ? font.MeasureString(enrageText).X * sc : 0f;
 
-            float contentW = wAggro + wSep + wPhase + wSep + wDist + (hasEnrage ? (wSep + wEnrage) : 0f);
+            float contentW = wAggro + (hasPhase ? (wSep + wPhase) : 0f) + wSep + wDist + (hasEnrage ? (wSep + wEnrage) : 0f);
             int boxW = (int)Math.Ceiling(contentW + padX * 2f);
             int boxH = (int)pillH;
 
@@ -349,10 +354,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float cy = y + 2f;
             DrawText(batch, font, aggroText, cx, cy, aggroCol, sc);
             cx += wAggro;
-            DrawText(batch, font, sep, cx, cy, MutedColor * 0.7f, sc);
-            cx += wSep;
-            DrawText(batch, font, phaseText, cx, cy, phaseCol, sc);
-            cx += wPhase;
+            if (hasPhase)
+            {
+                DrawText(batch, font, sep, cx, cy, MutedColor * 0.7f, sc);
+                cx += wSep;
+                DrawText(batch, font, phaseText, cx, cy, phaseCol, sc);
+                cx += wPhase;
+            }
             DrawText(batch, font, sep, cx, cy, MutedColor * 0.7f, sc);
             cx += wSep;
             DrawText(batch, font, distText, cx, cy, distCol, sc);
@@ -461,7 +469,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             string name = entry.DisplayName;
             if (name.Length > 8) name = name.Substring(0, 8) + "..";
             string hpPct = (entry.HpFraction * 100f).ToString("0.0", CultureInfo.InvariantCulture) + "%";
-            string txt = name + " " + hpPct + " · " + FormatAggroBadge(entry) + " · " + entry.CurrentPhaseLabel + " · " + FormatDistanceBadge(entry);
+            string phasePart = string.IsNullOrEmpty(entry.CurrentPhaseLabel) ? string.Empty : (" · " + entry.CurrentPhaseLabel);
+            string txt = name + " " + hpPct + " · " + FormatAggroBadge(entry) + phasePart + " · " + FormatDistanceBadge(entry);
             const float sc = 0.58f;
             float w = font.MeasureString(txt).X * sc;
             int boxW = (int)Math.Ceiling(w + 14f);

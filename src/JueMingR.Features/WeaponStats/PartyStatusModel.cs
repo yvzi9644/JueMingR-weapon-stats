@@ -118,37 +118,19 @@ namespace JueMingR.Features.WeaponStats
             return estimated ? ("复活 ~" + num) : ("复活 " + num);
         }
 
+        // Fixed deterministic ordering by PlayerIndex so teammate cards never jump
+        // around mid-fight or when clicking the Wormhole Potion teleport button.
         public static void SortMembers(List<PartyMemberSnapshot> members)
         {
             if (members == null || members.Count <= 1) return;
-            members.Sort(CompareMemberPriority);
+            members.Sort(CompareFixedOrder);
         }
 
-        private static int CompareMemberPriority(PartyMemberSnapshot a, PartyMemberSnapshot b)
+        private static int CompareFixedOrder(PartyMemberSnapshot a, PartyMemberSnapshot b)
         {
             if (ReferenceEquals(a, b)) return 0;
             if (a == null) return 1;
             if (b == null) return -1;
-
-            // 1. Boss aggro target first (highest tactical urgency)
-            if (a.HasBossAggro != b.HasBossAggro) return a.HasBossAggro ? -1 : 1;
-
-            // 2. Dead / respawning teammates next (critical for avoiding Boss despawn)
-            if (a.Dead != b.Dead) return a.Dead ? -1 : 1;
-            if (a.Dead && b.Dead)
-            {
-                int rc = a.RespawnSecondsRemaining.CompareTo(b.RespawnSecondsRemaining);
-                if (rc != 0) return rc;
-            }
-
-            // 3. Low HP (< 35%) teammates next
-            bool aLow = !a.Dead && a.HealthRatio < 0.35f;
-            bool bLow = !b.Dead && b.HealthRatio < 0.35f;
-            if (aLow != bLow) return aLow ? -1 : 1;
-
-            // 4. Closer teammates first, then player index for deterministic order
-            int distCmp = a.DistanceTiles.CompareTo(b.DistanceTiles);
-            if (distCmp != 0) return distCmp;
             return a.PlayerIndex.CompareTo(b.PlayerIndex);
         }
     }

@@ -185,7 +185,7 @@ namespace JueMingR.TerrariaHost.Items
                 ProcessingPanel?.Build(layout.Height,view.Width,shell.Layout.TextSize);
                 float processingBottom=ProcessingPanel == null ? layout.Height : ProcessingPanel.Height;
                 QuickPanel?.AppendFavorite(processingBottom);
-                shell.Layout.SetItemsContentHeight(QuickPanel == null ? processingBottom : QuickPanel.Height);
+                shell.Layout.SetItemsFooterStart(QuickPanel == null ? processingBottom : QuickPanel.Height);
                 if(QuickPanel!=null && QuickPanel.RevealRequested)
                 {shell.ScrollTo(QuickPanel.SelectorTop);QuickPanel.RevealRequested=false;}
                 if (revealRow >= 0)

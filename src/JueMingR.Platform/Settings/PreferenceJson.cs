@@ -30,7 +30,7 @@ namespace JueMingR.Platform.Settings
                 if (contents == null || contents.Length == 0 || contents.Length > MaximumBytes) throw Invalid();
                 new UTF8Encoding(false, true).GetString(contents);
                 var quotas = new XmlDictionaryReaderQuotas
-                { MaxDepth = 8, MaxStringContentLength = MaximumBytes, MaxArrayLength = 32, MaxBytesPerRead = MaximumBytes, MaxNameTableCharCount = 1024 };
+                { MaxDepth = 8, MaxStringContentLength = MaximumBytes, MaxArrayLength = 32, MaxBytesPerRead = MaximumBytes, MaxNameTableCharCount = 8192 };
                 using (XmlDictionaryReader reader = JsonReaderWriterFactory.CreateJsonReader(contents, quotas))
                 {
                     XElement root = XElement.Load(reader);

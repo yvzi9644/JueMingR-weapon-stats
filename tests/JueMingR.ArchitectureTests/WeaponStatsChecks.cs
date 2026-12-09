@@ -337,10 +337,22 @@ namespace JueMingR.ArchitectureTests
 
         private static void CheckBossTacticalCatalogAndPhases(List<string> failures)
         {
-            // Expert Eye of Cthulhu: 65%, 40%, 15%
+            // Expert Eye of Cthulhu: hard P2 transition at 65%
             BossTacticalProfile eocExpert = BossTacticalCatalog.GetProfile(BossTacticalCatalog.NpcEyeOfCthulhu, true);
-            Require(failures, eocExpert.Phases.Count == 3 && Math.Abs(eocExpert.Phases[0].HpFraction - 0.65f) < 0.001f && Math.Abs(eocExpert.Phases[2].HpFraction - 0.15f) < 0.001f,
-                "Expert EoC phase thresholds mismatch.");
+            Require(failures, eocExpert.Phases.Count == 1 && Math.Abs(eocExpert.Phases[0].HpFraction - 0.65f) < 0.001f,
+                "Expert EoC phase threshold mismatch.");
+
+            // Continuous-scaling bosses without discrete hard phases must have no phase ticks
+            BossTacticalProfile kingSlime = BossTacticalCatalog.GetProfile(BossTacticalCatalog.NpcKingSlime, true);
+            BossTacticalProfile wof = BossTacticalCatalog.GetProfile(BossTacticalCatalog.NpcWallOfFlesh, true);
+            BossTacticalProfile queenBee = BossTacticalCatalog.GetProfile(BossTacticalCatalog.NpcQueenBee, true);
+            BossTacticalProfile destroyer = BossTacticalCatalog.GetProfile(BossTacticalCatalog.NpcTheDestroyer, true);
+            Require(failures, kingSlime.Phases.Count == 0 && wof.Phases.Count == 0 && queenBee.Phases.Count == 0 && destroyer.Phases.Count == 0,
+                "Bosses without hard phase transitions must not expose reference phase ticks.");
+            var ksEntry = new BossTacticalEntry { AggroIsValid = true };
+            BossTacticalCatalog.EvaluatePhaseAndDespawn(ksEntry, kingSlime, 2800, 2800, 80f, false, 750);
+            Require(failures, ksEntry.CurrentPhaseLabel == string.Empty && ksEntry.NextPhaseThreshold == null,
+                "King Slime should omit phase label and next-phase threshold.");
 
             // Classic EoC: 50%
             BossTacticalProfile eocClassic = BossTacticalCatalog.GetProfile(BossTacticalCatalog.NpcEyeOfCthulhu, false);
@@ -546,6 +558,53 @@ namespace JueMingR.ArchitectureTests
             Require(failures, !pinned && pins == "5000", "Re-toggling pinned item must remove it.");
             string capTest = CraftPinListCodec.Normalize("1,2,3,4,5,6,7,8,9,10");
             Require(failures, CraftPinListCodec.Parse(capTest).Count == CraftPinListCodec.MaxPinnedItems, "Pin list must cap at MaxPinnedItems.");
+
+            // BuildComparisonSnapshot & BuildComparisonDelta
+            var snapA = new BuildComparisonSnapshot
+            {
+                WeaponName = "武器A",
+                EffectiveUseTimeTicks = 20f,
+                CritChancePercent = 10,
+                TheoreticalDps = 1000f,
+                Defense = 30,
+                EndurancePercent = 10f,
+                EffectiveHp = 600,
+                MaxMinions = 2
+            };
+            var snapB = new BuildComparisonSnapshot
+            {
+                WeaponName = "武器B",
+                EffectiveUseTimeTicks = 17f,
+                CritChancePercent = 18,
+                TheoreticalDps = 1250f,
+                Defense = 36,
+                EndurancePercent = 12f,
+                EffectiveHp = 660,
+                MaxMinions = 3
+            };
+            BuildComparisonDelta cmp = BuildComparisonDelta.Compare(snapA, snapB);
+            Require(failures, cmp != null && Math.Abs(cmp.DpsDeltaPercent - 25f) < 0.05f &&
+                cmp.UseTimeTicksDelta == -3 && cmp.CritDeltaPercent == 8 && cmp.DefenseDelta == 6 &&
+                Math.Abs(cmp.EhpDeltaPercent - 10f) < 0.05f && cmp.MaxMinionsDelta == 1,
+                "BuildComparisonDelta math mismatch.");
+
+            // AetherBandCalculator: unconfirmed returns 2 bands; confirmed jungle side returns 1 band
+            AetherBandRect[] bothBands = AetherBandCalculator.ComputeBands(8400, 2400, 650, 880, 0, 0);
+            Require(failures, bothBands.Length == 2 && !bothBands[0].IsJungleSideConfirmed && !bothBands[1].IsJungleSideConfirmed,
+                "AetherBandCalculator must return 2 candidate bands when Jungle side is unconfirmed.");
+            AetherBandRect[] rightBand = AetherBandCalculator.ComputeBands(8400, 2400, 650, 880, 5, 120);
+            Require(failures, rightBand.Length == 1 && rightBand[0].IsJungleSideConfirmed && rightBand[0].LeftTile > 4200,
+                "AetherBandCalculator must narrow to right band when right Jungle votes dominate.");
+
+            // New preference flags codec roundtrip
+            var prefCodec = new WeaponStatsPreferenceCodec();
+            WeaponStatsPreferences toggled = WeaponStatsPreferences.Default
+                .WithRareDropRadarEnabled(false)
+                .WithTravelingMerchantHudEnabled(false)
+                .WithMapWorldHintsEnabled(false);
+            WeaponStatsPreferences restored = prefCodec.Decode(prefCodec.Encode(toggled));
+            Require(failures, !restored.RareDropRadarEnabled && !restored.TravelingMerchantHudEnabled && !restored.MapWorldHintsEnabled,
+                "v56 preference flags round-trip mismatch.");
         }
 
         private static void Require(List<string> failures, bool condition, string message)

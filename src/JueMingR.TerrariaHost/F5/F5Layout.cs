@@ -50,7 +50,7 @@ namespace JueMingR.TerrariaHost.F5
         MovementFallAllow10, MovementFallDeny10, MovementFallAllow11, MovementFallDeny11, MovementFallAllow12, MovementFallDeny12,
         BlueprintCapture, BlueprintSave, BlueprintToolbarOn, BlueprintToolbarOff, BlueprintLibrary, BlueprintMove, BlueprintRemove,
         BlueprintMirror, BlueprintTrim, BlueprintConfirmTrim, BlueprintAutoBuildOn, BlueprintAutoBuildOff, BlueprintMaterials,
-        BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, WeaponStatsOn, WeaponStatsOff, WhipSwitchConfigure, WhipSwitchOn, WhipSwitchOff, BossDebuffConfigure, BossDebuffOn, BossDebuffOff, HoverDpsPreviewOn, HoverDpsPreviewOff, BossRefDamageOn, BossRefDamageOff, SpawnZoneOn, SpawnZoneOff, PlayerMicroBarsOn, PlayerMicroBarsOff, FarmStatsOn, FarmStatsOff, BossTacticalOn, BossTacticalOff, HoikOverlayOn, HoikOverlayOff, HoikOverlayOpacity, CraftTreeOpenExplorer, CraftTreeOn, CraftTreeOff, ChestSearchOn, ChestSearchOff, PartyStatusPreview, PartyStatusOn, PartyStatusOff }
+        BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, WeaponStatsOn, WeaponStatsOff, WhipSwitchConfigure, WhipSwitchOn, WhipSwitchOff, BossDebuffConfigure, BossDebuffOn, BossDebuffOff, HoverDpsPreviewOn, HoverDpsPreviewOff, BossRefDamageOn, BossRefDamageOff, SpawnZoneOn, SpawnZoneOff, PlayerMicroBarsOn, PlayerMicroBarsOff, FarmStatsOn, FarmStatsOff, BossTacticalOn, BossTacticalOff, HoikOverlayOn, HoikOverlayOff, HoikOverlayOpacity, CraftTreeOpenExplorer, CraftTreeOn, CraftTreeOff, ChestSearchOn, ChestSearchOff, PartyStatusPreview, PartyStatusOn, PartyStatusOff, RareDropRadarOn, RareDropRadarOff, TravelingMerchantOn, TravelingMerchantOff, MapWorldHintsOn, MapWorldHintsOff }
 
     internal sealed class F5Element
     {
@@ -143,6 +143,20 @@ namespace JueMingR.TerrariaHost.F5
         internal float MaxScroll { get { return Math.Max(0, ContentHeight - Viewport.Height); } }
         internal void SetNotesContentHeight(float height) { if (page == 4) ContentHeight = Math.Max(0, height); }
         internal void SetItemsContentHeight(float height) { if (page == 0) ContentHeight = Math.Max(0, height); }
+        private float itemsFooterStart = -1;
+        internal void SetItemsFooterStart(float start)
+        {
+            if (page != 0) return;
+            if (itemsFooterStart != start)
+            {
+                elements.Clear();
+                float y = start;
+                WeaponStats.WeaponStatsControls.AddItemsRows(elements, TextSize, ref y);
+                ContentHeight = Math.Max(0, y - 6);
+                itemsFooterStart = start;
+                Generation++;
+            }
+        }
         private float miscFooterStart=-1;
         internal void SetMiscFooterStart(float start)
         {
@@ -216,12 +230,14 @@ namespace JueMingR.TerrariaHost.F5
             }
             elements.Clear();
             miscFooterStart=-1;
+            itemsFooterStart = -1;
             float y = 0;
             if (currentPage == 9) BuildInformation(ref y);
             else if (currentPage == 5) About.Build(elements, DynamicTextSize, Viewport.Height, ref y);
             else if (currentPage == 6 && BlueprintAttached && !blueprintLibraryVisible)
             {
                 BlueprintControls.AddRows(elements, TextSize, ref y, blueprintActive, blueprintOperation);
+                WeaponStats.WeaponStatsControls.AddBlueprintRows(elements, TextSize, ref y);
             }
             else if (currentPage == 7 && !FishingAttached) BuildFishing(ref y);
             else if (currentPage == 8)
@@ -229,7 +245,7 @@ namespace JueMingR.TerrariaHost.F5
                 CombatObservationControls.AddRows(elements,TextSize,observation,ref y);
                 CombatObservationControls.AddHiddenPathRow(elements,TextSize,ref y,hiddenVisible);
                 CombatExperimentControls.AddRows(elements,TextSize,ref y,hiddenVisible);
-                WeaponStats.WeaponStatsControls.AddRow(elements,TextSize,ref y);CombatControls.AddRows(elements,TextSize,ref y,0,6);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,6,2);
+                WeaponStats.WeaponStatsControls.AddCombatRows(elements,TextSize,ref y);CombatControls.AddRows(elements,TextSize,ref y,0,6);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,6,2);
             }
             else if (currentPage == 1 || currentPage == 2) GuidanceControls.AddRows(elements, TextSize, ref y, currentPage, hiddenVisible);
             if (currentPage == 1) JourneyControls.AddRows(elements, TextSize, ref y, hiddenVisible);
@@ -238,6 +254,7 @@ namespace JueMingR.TerrariaHost.F5
             if (currentPage == 2) MapControls.AddRows(elements, TextSize, ref y);
             if (currentPage == 2) FootprintControls.AddRows(elements, TextSize, ref y);
             if (currentPage == 2) AnnouncementControls.AddRows(elements, TextSize, ref y, announcementWidth);
+            if (currentPage == 2) WeaponStats.WeaponStatsControls.AddMapRows(elements, TextSize, ref y);
             if (currentPage == 11 && MovementAttached) MovementControls.AddRows(elements, TextSize, ref y, movementMode, movementConfiguration);
             builtMovementMode = movementMode;
             // Capture XOR edits do not affect these rows. The editor source and
@@ -372,6 +389,10 @@ namespace JueMingR.TerrariaHost.F5
                     Information.InformationControls.AddRow(elements, TextSize, ref y, kind); continue;
                 }
             }
+            elements.Add(new F5Element(F5ElementKind.Divider, new F5Rect(12, y + 3, 498, 1),
+                null, default(F5Size), 0, F5Command.None));
+            y += 12;
+            WeaponStats.WeaponStatsControls.AddInformationRows(elements, TextSize, ref y);
         }
 
         private void BuildFishing(ref float y)

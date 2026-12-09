@@ -30,7 +30,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private const float PanelWidth = 560f;
         private const float PadX = 12f;
-        private const float TitleBarHeight = 26f;
+        private const float TitleBarHeight = 30f;
         private const float RowHeight = 20f;
         private const float SectionHeaderHeight = 22f;
         private const float TextScale = 0.78f;
@@ -76,6 +76,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private F5Rect resizeCornerRect;
         private F5Rect resizeRightRect;
         private F5Rect resizeBottomRect;
+        private F5Rect saveBaselineBtnRect;
+        private F5Rect clearBaselineBtnRect;
 
         internal F5Rect Bounds { get; private set; }
         internal bool Visible { get; private set; }
@@ -108,6 +110,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             resizeCornerRect = default(F5Rect);
             resizeRightRect = default(F5Rect);
             resizeBottomRect = default(F5Rect);
+            saveBaselineBtnRect = default(F5Rect);
+            clearBaselineBtnRect = default(F5Rect);
         }
 
         internal void UpdateInteraction(bool canProcessHotkeys)
@@ -250,6 +254,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 else if (!yieldToVanillaUi && leftDown && !prevLeftDown && !altDown && resizeBottomRect.Contains(mx, my))
                 {
                     resizeMode = ResizeMode.Vertical;
+                }
+                else if (!yieldToVanillaUi && inside && leftDown && !prevLeftDown && !altDown && saveBaselineBtnRect.Contains(mx, my))
+                {
+                    clickedToggle = true;
+                    host.CaptureBuildBaseline();
+                }
+                else if (!yieldToVanillaUi && inside && leftDown && !prevLeftDown && !altDown && clearBaselineBtnRect.Contains(mx, my))
+                {
+                    clickedToggle = true;
+                    host.ClearBuildBaseline();
                 }
                 else if (!yieldToVanillaUi && inside && leftDown && !prevLeftDown && !altDown && speedHeaderRect.Contains(mx, my))
                 {
@@ -410,6 +424,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
             defenseHeaderRect = default(F5Rect);
             defenseSourcesToggleRect = default(F5Rect);
             otherHeaderRect = default(F5Rect);
+            saveBaselineBtnRect = default(F5Rect);
+            clearBaselineBtnRect = default(F5Rect);
+
+            MouseState hoverMouse = PlayerInput.MouseInfo;
+            float hoverMx = hoverMouse.X / matrix.M11;
+            float hoverMy = hoverMouse.Y / matrix.M22;
+            if (IsOverVanillaInventoryUi(hoverMx, hoverMy, uiW))
+            {
+                hoverMx = -9999f;
+                hoverMy = -9999f;
+            }
 
             float gripSize = Math.Max(14f, 18f * sFont);
             float edgeThickness = 8f;
@@ -433,9 +458,39 @@ namespace JueMingR.TerrariaHost.WeaponStats
             UiSurface.Panel(batch, pixel, Bounds, skin, WindowTint, roundedOuter: true);
 
             // Title bar
-            DrawText(batch, font, "数值统计", x + padX, y + 4f * sy, TitleTextColor, tScale);
-            string hint = collapsed ? "L展开 · 拖动: 中键/Alt+左键" : "L收缩 · 中键拖动 · 拖边缘/右下角缩放";
-            DrawRightText(batch, font, hint, x + panelW - padX, y + 5f * sy, HintTextColor, sScale);
+            DrawText(batch, font, "数值统计", x + padX, y + 5f * sy, TitleTextColor, tScale);
+            string btnLabel = host.SavedBuildBaseline != null ? "更新基准" : "存基准";
+            float bFont = 0.72f * sFont;
+            Vector2 bSz = font.MeasureString(btnLabel) * bFont;
+            float btnW = Math.Max((host.SavedBuildBaseline != null ? 86f : 72f) * sFont, bSz.X + 18f * sFont);
+            float btnH = 22f * sy;
+            float titleW = font.MeasureString("数值统计").X * tScale;
+            float btnX = x + padX + titleW + 10f * sx;
+            float btnY = y + (titleH - btnH) * 0.5f;
+            saveBaselineBtnRect = new F5Rect(btnX, btnY, btnW, btnH);
+            bool saveHot = saveBaselineBtnRect.Contains(hoverMx, hoverMy);
+            UiTheme.DrawGlassPanel(batch, pixel, saveBaselineBtnRect,
+                saveHot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg,
+                saveHot ? UiTheme.BtnHoverBorder : UiTheme.BtnIdleBorder, false, true);
+            DrawText(batch, font, btnLabel, btnX + (btnW - bSz.X) * 0.5f, btnY + (btnH - bSz.Y) * 0.5f + 1f * sy,
+                saveHot ? TitleTextColor : ValueCyan, bFont);
+
+            if (host.SavedBuildBaseline != null)
+            {
+                Vector2 cSz = font.MeasureString("清除") * bFont;
+                float clrW = Math.Max(48f * sFont, cSz.X + 14f * sFont);
+                float clrX = saveBaselineBtnRect.Right + 6f * sx;
+                clearBaselineBtnRect = new F5Rect(clrX, btnY, clrW, btnH);
+                bool clrHot = clearBaselineBtnRect.Contains(hoverMx, hoverMy);
+                UiTheme.DrawGlassPanel(batch, pixel, clearBaselineBtnRect,
+                    clrHot ? UiTheme.BtnOffBg : UiTheme.BtnIdleBg,
+                    clrHot ? UiTheme.BtnOffBorder : UiTheme.BtnIdleBorder, false, true);
+                DrawText(batch, font, "清除", clrX + (clrW - cSz.X) * 0.5f, btnY + (btnH - cSz.Y) * 0.5f + 1f * sy,
+                    clrHot ? ValueOrange : HintTextColor, bFont);
+            }
+
+            string hint = collapsed ? "L展开 · 中键拖动" : "L收缩 · 中键拖动 · 拖边缘缩放";
+            DrawRightText(batch, font, hint, x + panelW - padX, y + 6f * sy, HintTextColor, sScale);
 
             if (collapsed)
             {
@@ -470,17 +525,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 x + panelW - padX, cursorY, ValueCyan, sScale);
             cursorY += rowH + 2f * sy;
 
+            if (host.SavedBuildBaseline != null)
+            {
+                DrawBuildComparisonRows(batch, pixel, font, model, host.SavedBuildBaseline, x, panelW, padX, sx, sy, sScale, rowH, ref cursorY);
+            }
+
             DrawDivider(batch, pixel, x, cursorY, panelW, sx);
             cursorY += 4f * sy;
-
-            MouseState hoverMouse = PlayerInput.MouseInfo;
-            float hoverMx = hoverMouse.X / matrix.M11;
-            float hoverMy = hoverMouse.Y / matrix.M22;
-            if (IsOverVanillaInventoryUi(hoverMx, hoverMy, uiW))
-            {
-                hoverMx = -9999f;
-                hoverMy = -9999f;
-            }
 
             // 2. Attack Speed Section (攻速)
             AttackSpeedResult spd = model.AttackSpeed;
@@ -899,6 +950,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return resizeCornerRect.Contains(mx, my) ||
                 resizeRightRect.Contains(mx, my) ||
                 resizeBottomRect.Contains(mx, my) ||
+                saveBaselineBtnRect.Contains(mx, my) ||
+                clearBaselineBtnRect.Contains(mx, my) ||
                 speedHeaderRect.Contains(mx, my) ||
                 damageHeaderRect.Contains(mx, my) ||
                 dotHeaderRect.Contains(mx, my) ||
@@ -958,6 +1011,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             float h = TitleBarHeight + 5f;
             h += RowHeight * 2f + 6f; // weapon header + prefix line + divider
+            if (host != null && host.SavedBuildBaseline != null)
+            {
+                h += RowHeight * 2f + 6f; // build snapshot comparison 2-row block
+            }
             h += SectionHeaderHeight + (speedCollapsed ? 0f : RowHeight * 8f) + 6f; // attack speed section
             h += SectionHeaderHeight + (damageCollapsed ? 0f : RowHeight * 6f) + 6f; // damage section
             h += SectionHeaderHeight + (dotCollapsed ? 0f : RowHeight * 2f) + 6f; // DoT section
@@ -1154,6 +1211,72 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float dw = tex.Width * scale;
             float dh = tex.Height * scale;
             batch.Draw(tex, new Vector2(x + (boxSize - dw) * 0.5f, y + (boxSize - dh) * 0.5f), null, Color.White, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        }
+
+        private static void DrawBuildComparisonRows(
+            SpriteBatch batch,
+            Texture2D pixel,
+            DynamicSpriteFont font,
+            WeaponStatsViewModel model,
+            BuildComparisonSnapshot baseline,
+            float panelX,
+            float panelW,
+            float padX,
+            float sx,
+            float sy,
+            float scale,
+            float rowH,
+            ref float cursorY)
+        {
+            BuildComparisonSnapshot current = BuildComparisonSnapshot.FromViewModel(model);
+            BuildComparisonDelta delta = BuildComparisonDelta.Compare(baseline, current);
+            if (delta == null) return;
+
+            float boxX = panelX + 8f * sx;
+            float boxW = panelW - 16f * sx;
+            float boxH = rowH * 2f + 2f * sy;
+            batch.Draw(pixel, new Rectangle((int)boxX, (int)cursorY, Math.Max(1, (int)boxW), Math.Max(1, (int)boxH)), new Rectangle(0, 0, 1, 1), UiTheme.RowBg);
+
+            // Row 1: Baseline name + Theoretical DPS % delta
+            string baseName = baseline.WeaponName ?? "基准";
+            if (baseName.Length > 18) baseName = baseName.Substring(0, 18) + "..";
+            DrawText(batch, font, "对比基准: " + baseName, panelX + padX, cursorY + 1f * sy, UiTheme.Gold, scale);
+
+            string dpsStr = Math.Abs(delta.DpsDeltaPercent) < 0.05f
+                ? "理论DPS ±0.0%"
+                : string.Format(CultureInfo.InvariantCulture, "理论DPS {0}{1:0.0}%", delta.DpsDeltaPercent >= 0f ? "+" : "-", Math.Abs(delta.DpsDeltaPercent));
+            Color dpsCol = Math.Abs(delta.DpsDeltaPercent) < 0.05f
+                ? HintTextColor
+                : (delta.DpsDeltaPercent > 0f ? ValueGreen : ValueOrange);
+            DrawRightText(batch, font, dpsStr, panelX + panelW - padX, cursorY + 1f * sy, dpsCol, scale);
+            cursorY += rowH;
+
+            // Row 2: Speed frames transition · Crit · Defense · EHP · (Minions)
+            string speedPart = delta.UseTimeTicksDelta == 0
+                ? string.Format(CultureInfo.InvariantCulture, "攻速 {0}帧(持平)", delta.CurrentUseTimeTicks)
+                : string.Format(CultureInfo.InvariantCulture, "攻速 {0}→{1}帧", delta.BaselineUseTimeTicks, delta.CurrentUseTimeTicks);
+
+            string critPart = delta.CritDeltaPercent == 0
+                ? "暴击±0%"
+                : string.Format(CultureInfo.InvariantCulture, "暴击{0}{1}%", delta.CritDeltaPercent > 0 ? "+" : "", delta.CritDeltaPercent);
+
+            string defPart = delta.DefenseDelta == 0
+                ? "防±0"
+                : string.Format(CultureInfo.InvariantCulture, "防{0}{1}", delta.DefenseDelta > 0 ? "+" : "", delta.DefenseDelta);
+
+            string ehpPart = Math.Abs(delta.EhpDeltaPercent) < 0.1f
+                ? "EHP±0%"
+                : string.Format(CultureInfo.InvariantCulture, "EHP{0}{1:0.0}%", delta.EhpDeltaPercent > 0f ? "+" : "-", Math.Abs(delta.EhpDeltaPercent));
+
+            string summary = speedPart + " · " + critPart + " · " + defPart + " · " + ehpPart;
+            if (delta.MaxMinionsDelta != 0)
+            {
+                summary += string.Format(CultureInfo.InvariantCulture, " · 仆从{0}{1}", delta.MaxMinionsDelta > 0 ? "+" : "", delta.MaxMinionsDelta);
+            }
+
+            Color line2Col = delta.DpsDeltaPercent >= 0f && delta.EhpDeltaPercent >= 0f ? ValueWhite : ValueCyan;
+            DrawText(batch, font, summary, panelX + padX, cursorY + 1f * sy, line2Col, scale * 0.94f);
+            cursorY += rowH + 4f * sy;
         }
 
         private static void DrawText(SpriteBatch batch, DynamicSpriteFont font, string text, float x, float y, Color color, float scale)
