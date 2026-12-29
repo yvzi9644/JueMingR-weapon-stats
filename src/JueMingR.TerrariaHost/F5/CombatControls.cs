@@ -42,9 +42,10 @@ namespace JueMingR.TerrariaHost.F5
             "固定方向的武器可以随时转头了",
             "boss战结束后自动汇报",
             "rnm 还钱！！",
-            "按实际buff栏位自动切快捷栏的鞭子"};
+            "统一自动切鞭：可在配置中为每把鞭子独立设置「轮切」(自定义挥砍次数循环) 或「补标」(按1.4.6.2真实标记/攻速Buff倒计时自动插队补1鞭)，支持自定义提前补标时间、未标中CD、1槽续攻速与停攻回首鞭。"};
         private static readonly string[] ToggleActions={"开启","关闭","键"};
         private static readonly string[] FieldActions={null,"开启","关闭","键"};
+        private static readonly string[] WhipActions={null,"配置","开启","关闭","键"};
         private static readonly F5RowDescription[] descriptions=Descriptions();
         private readonly ICombatControls host;
         private readonly ICombatWhipTags whipSlots;
@@ -74,7 +75,7 @@ namespace JueMingR.TerrariaHost.F5
                         fieldWidth=Math.Max(fieldWidth,measure(label,WhipSlotsTextScale).Width);
                     fieldWidth+=8;
                 }
-                rows.Row(ref y,0,522,Names[feature],field==F5Command.None?ToggleActions:FieldActions,
+                rows.Row(ref y,0,522,Names[feature],feature==CombatOptions.WhipAutoSwitchFeature?WhipActions:(field==F5Command.None?ToggleActions:FieldActions),
                     label=>Command(feature,field,label),descriptions[feature],fieldWidth);
                 var key=elements[elements.Count-1];elements[elements.Count-1]=new F5Element(key.Kind,key.Rect,key.Text,key.TextSize,key.TextScale,F5Command.None,Actions[feature]);
             }
@@ -85,6 +86,7 @@ namespace JueMingR.TerrariaHost.F5
             switch(label)
             {
                 case null: return field;
+                case "配置": return F5Command.WhipSwitchConfigure;
                 case "开启": return on;
                 case "关闭": return on+1;
                 default: return F5Command.None;

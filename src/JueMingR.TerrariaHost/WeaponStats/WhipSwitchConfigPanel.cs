@@ -30,7 +30,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             StepMoveUp = 8,
             StepMoveDown = 9,
             StepRemove = 10,
-            ToggleReturnToFirst = 11
+            ToggleReturnToFirst = 11,
+            StepToggleRole = 12,
+            CycleRetryCooldownFrames = 13,
+            ToggleSmartUseCustomList = 14,
+            CycleRefreshFrames = 15,
+            ToggleSingleSlotSpeedBuff = 16,
+            ToggleSkipSpeedWhipWhileBuffActive = 17
         }
 
         private struct HitButton
@@ -40,9 +46,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             internal int Arg;
         }
 
-        private const float PanelWidth = 500f;
+        private const float PanelWidth = 556f;
         private const float PadX = 14f;
-        private const float TitleBarHeight = 30f;
+        private const float TitleBarHeight = 32f;
+        private const float StrategyHeight = 62f;
         private const float RowHeight = 28f;
         private const float ButtonHeight = 22f;
 
@@ -183,8 +190,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             int hotbarRows = hotbarWhips.Count == 0 ? 1 : (hotbarWhips.Count + 1) / 2;
             int stepRows = Math.Max(1, steps.Count);
-            float totalH = TitleBarHeight + 12f + 22f + hotbarRows * RowHeight + 12f + 22f + stepRows * RowHeight + 48f;
-            float panelW = Math.Min(PanelWidth, Math.Max(320f, uiW - 24f));
+            float totalH = TitleBarHeight + 8f + StrategyHeight + 8f + 22f + hotbarRows * RowHeight + 12f + 22f + stepRows * RowHeight + 48f;
+            float panelW = Math.Min(PanelWidth, Math.Max(340f, uiW - 24f));
             float x = Math.Max(12f, (uiW - panelW) * 0.5f);
             float y = Math.Max(12f, (uiH - totalH) * 0.5f);
             bounds = new F5Rect(x, y, panelW, totalH);
@@ -194,11 +201,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float mx = mouse.X / matrix.M11;
             float my = mouse.Y / matrix.M22;
 
-            UiSurface.Panel(batch, pixel, bounds, skin, WindowTint, roundedOuter: true);
+            UiTheme.DrawGlassPanel(batch, pixel, bounds, UiTheme.WinBg, UiTheme.WinBorder, topAccent: true, chamfered: true);
 
             // Title bar
-            DrawText(batch, font, "自动切鞭循环配置", x + PadX, y + 6f, Color.Gold, 0.85f);
-            F5Rect closeRect = new F5Rect(x + panelW - PadX - 52f, y + 4f, 52f, ButtonHeight);
+            DrawText(batch, font, "自动切鞭配置（逐鞭自定义 轮切 / 补标）", x + PadX, y + 6f, Color.Gold, 0.82f);
+            int maxTags = player != null && player.active ? Math.Max(1, player.maxTagEffects) : 1;
+            DrawText(batch, font, "标记位: " + maxTags.ToString(CultureInfo.InvariantCulture), x + panelW - PadX - 134f, y + 8f, UiTheme.TopAccent, 0.72f);
+            F5Rect closeRect = new F5Rect(x + panelW - PadX - 52f, y + 5f, 52f, ButtonHeight);
             DrawButton(batch, pixel, skin, font, closeRect, "关闭", Color.White, mx, my, ActionKind.Close, 0);
 
             float cursorY = y + TitleBarHeight;
@@ -207,10 +216,34 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             // Inner content area
             float contentH = totalH - TitleBarHeight - 48f;
-            UiSurface.Panel(batch, pixel, new F5Rect(x + 8f, cursorY - 2f, panelW - 16f, contentH), skin, ContentTint);
+            UiTheme.DrawGlassPanel(batch, pixel, new F5Rect(x + 8f, cursorY - 2f, panelW - 16f, contentH), UiTheme.RowBg, UiTheme.RowBorder, topAccent: false, chamfered: true);
+
+            // Global Strategy Block (2 rows)
+            string srcTxt = host.WhipSmartUseCustomList ? "未列鞭: 忽略" : "未列鞭: 自动补标";
+            string refSec = (host.WhipSmartRefreshFrames / 60f).ToString("0.0", CultureInfo.InvariantCulture) + "秒";
+            string refTxt = "提前补标: " + refSec;
+            int cdFrames = host.WhipSmartRetryCooldownFrames;
+            string cdTxt = cdFrames <= 0
+                ? "未标中CD: 无CD"
+                : ("未标中CD: " + (cdFrames / 60f).ToString("0.0", CultureInfo.InvariantCulture) + "秒");
+
+            DrawChoiceButton(batch, pixel, font, new F5Rect(x + PadX, cursorY + 1f, 146f, ButtonHeight + 2f), srcTxt, !host.WhipSmartUseCustomList, mx, my, ActionKind.ToggleSmartUseCustomList);
+            DrawChoiceButton(batch, pixel, font, new F5Rect(x + PadX + 154f, cursorY + 1f, 134f, ButtonHeight + 2f), refTxt, true, mx, my, ActionKind.CycleRefreshFrames);
+            DrawChoiceButton(batch, pixel, font, new F5Rect(x + PadX + 296f, cursorY + 1f, 140f, ButtonHeight + 2f), cdTxt, cdFrames > 0, mx, my, ActionKind.CycleRetryCooldownFrames);
+            cursorY += 30f;
+
+            string spdTxt = host.WhipSmartSingleSlotSpeedBuff ? "1槽续攻速: 开" : "1槽续攻速: 关";
+            string retText = host.WhipReturnToFirst ? "停攻回首鞭: 开" : "停攻回首鞭: 关";
+            string skipSpdTxt = host.WhipSmartSkipSpeedWhipWhileBuffActive ? "攻速期不补鞭: 开" : "攻速期不补鞭: 关";
+            DrawChoiceButton(batch, pixel, font, new F5Rect(x + PadX, cursorY + 1f, 128f, ButtonHeight + 2f), spdTxt, host.WhipSmartSingleSlotSpeedBuff, mx, my, ActionKind.ToggleSingleSlotSpeedBuff);
+            DrawChoiceButton(batch, pixel, font, new F5Rect(x + PadX + 136f, cursorY + 1f, 134f, ButtonHeight + 2f), retText, host.WhipReturnToFirst, mx, my, ActionKind.ToggleReturnToFirst);
+            DrawChoiceButton(batch, pixel, font, new F5Rect(x + PadX + 278f, cursorY + 1f, 158f, ButtonHeight + 2f), skipSpdTxt, host.WhipSmartSkipSpeedWhipWhileBuffActive, mx, my, ActionKind.ToggleSkipSpeedWhipWhileBuffActive);
+            cursorY += 32f;
+            batch.Draw(pixel, new Rectangle((int)(x + 12f), (int)cursorY, (int)(panelW - 24f), 1), DividerColor);
+            cursorY += 8f;
 
             // Section 1: Hotbar whips (click to append)
-            DrawText(batch, font, "快捷栏中的鞭子（点击添加到下方循环，最多 8 步）", x + PadX, cursorY + 2f, Color.LightSkyBlue, 0.75f);
+            DrawText(batch, font, "快捷栏中的鞭子（点击加入下方列表，最多 8 个）", x + PadX, cursorY + 2f, Color.LightSkyBlue, 0.75f);
             cursorY += 22f;
 
             if (hotbarWhips.Count == 0)
@@ -230,7 +263,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     float by = cursorY + row * RowHeight;
                     F5Rect btnRect = new F5Rect(bx, by, colW, ButtonHeight + 2f);
                     bool hot = btnRect.Contains(mx, my);
-                    UiSurface.Panel(batch, pixel, btnRect, skin, hot ? ButtonHoverTint : ButtonTint);
+                    UiTheme.DrawGlassPanel(batch, pixel, btnRect, hot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg, hot ? UiTheme.BtnHoverBorder : UiTheme.BtnIdleBorder, topAccent: false, chamfered: true);
                     buttons.Add(new HitButton { Rect = btnRect, Kind = ActionKind.AddHotbarWhip, Arg = slot });
 
                     Item item = player.inventory[slot];
@@ -245,13 +278,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             batch.Draw(pixel, new Rectangle((int)(x + 12f), (int)cursorY, (int)(panelW - 24f), 1), DividerColor);
             cursorY += 6f;
 
-            // Section 2: Configured cycle steps
-            DrawText(batch, font, "切鞭循环顺序（按住左键时按以下顺序循环挥鞭）", x + PadX, cursorY + 2f, Color.Gold, 0.75f);
+            // Section 2: Per-whip unified list
+            DrawText(batch, font, "鞭子顺序与角色（轮切 = 主轴循环挥砍；补标 = 仅标记/Buff快断时插队补1鞭）", x + PadX, cursorY + 2f, Color.Gold, 0.74f);
             cursorY += 22f;
 
             if (steps.Count == 0)
             {
-                DrawText(batch, font, "尚未配置循环（当前默认按快捷栏顺序轮切），请点击上方鞭子或点“自动填充”。", x + PadX + 6f, cursorY + 4f, new Color(210, 215, 228), 0.72f);
+                DrawText(batch, font, "尚未添加鞭子（默认持有主鞭输出，其余快捷栏鞭子按「未列鞭」规则自动补标）。", x + PadX + 6f, cursorY + 4f, new Color(210, 215, 228), 0.70f);
                 cursorY += RowHeight;
             }
             else
@@ -277,20 +310,41 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     }
                     DrawText(batch, font, itemName, iconX + 22f, cursorY + 4f, nameColor, 0.75f);
 
-                    // Right-side controls: [-] [N下] [+] [↑] [↓] [×]
+                    // Fixed-column per-whip role toggle pill: [轮切] / [补标]
+                    float roleX = x + panelW - PadX - 244f;
+                    var roleRect = new F5Rect(roleX, cursorY + 1f, 50f, ButtonHeight);
+                    bool roleHot = roleRect.Contains(mx, my);
+                    Color roleBg = step.IsTagRefresh ? UiTheme.Premul(18, 44, 62, 220) : UiTheme.BtnOnBg;
+                    Color roleBd = roleHot ? UiTheme.BtnHoverBorder : (step.IsTagRefresh ? UiTheme.TopAccent : UiTheme.BtnOnBorder);
+                    Color roleFg = step.IsTagRefresh ? UiTheme.TopAccent : UiTheme.BtnOnText;
+                    UiTheme.DrawGlassPanel(batch, pixel, roleRect, roleBg, roleBd, topAccent: false, chamfered: true);
+                    buttons.Add(new HitButton { Rect = roleRect, Kind = ActionKind.StepToggleRole, Arg = i });
+                    string roleTxt = step.IsTagRefresh ? "补标" : "轮切";
+                    Vector2 rSz = font.MeasureString(roleTxt) * 0.72f;
+                    DrawText(batch, font, roleTxt, roleRect.X + (roleRect.Width - rSz.X) * 0.5f, roleRect.Y + (roleRect.Height - rSz.Y) * 0.5f + 1f, roleFg, 0.72f);
+
+                    // Right-side controls
                     float rx = x + panelW - PadX;
                     F5Rect delRect = new F5Rect(rx - 24f, cursorY + 1f, 24f, ButtonHeight); rx -= 28f;
                     F5Rect downRect = new F5Rect(rx - 24f, cursorY + 1f, 24f, ButtonHeight); rx -= 28f;
                     F5Rect upRect = new F5Rect(rx - 24f, cursorY + 1f, 24f, ButtonHeight); rx -= 34f;
-                    F5Rect incRect = new F5Rect(rx - 24f, cursorY + 1f, 24f, ButtonHeight); rx -= 26f;
-                    float hitsCenterX = rx - 22f; rx -= 46f;
-                    F5Rect decRect = new F5Rect(rx - 24f, cursorY + 1f, 24f, ButtonHeight);
 
-                    DrawButton(batch, pixel, skin, font, decRect, "-", Color.White, mx, my, ActionKind.StepDecHits, i);
-                    string hitsLabel = string.Format(CultureInfo.InvariantCulture, "{0} 下", step.Hits);
-                    Vector2 hs = font.MeasureString(hitsLabel) * 0.76f;
-                    DrawText(batch, font, hitsLabel, hitsCenterX - hs.X * 0.5f, cursorY + 4f, Color.LightGreen, 0.76f);
-                    DrawButton(batch, pixel, skin, font, incRect, "+", Color.White, mx, my, ActionKind.StepIncHits, i);
+                    if (step.IsTagRefresh)
+                    {
+                        DrawText(batch, font, "智能补1鞭", rx - 70f, cursorY + 4f, UiTheme.TopAccent, 0.72f);
+                    }
+                    else
+                    {
+                        F5Rect incRect = new F5Rect(rx - 24f, cursorY + 1f, 24f, ButtonHeight); rx -= 26f;
+                        float hitsCenterX = rx - 22f; rx -= 46f;
+                        F5Rect decRect = new F5Rect(rx - 24f, cursorY + 1f, 24f, ButtonHeight);
+
+                        DrawButton(batch, pixel, skin, font, decRect, "-", Color.White, mx, my, ActionKind.StepDecHits, i);
+                        string hitsLabel = string.Format(CultureInfo.InvariantCulture, "{0} 下", step.Hits);
+                        Vector2 hs = font.MeasureString(hitsLabel) * 0.76f;
+                        DrawText(batch, font, hitsLabel, hitsCenterX - hs.X * 0.5f, cursorY + 4f, Color.LightGreen, 0.76f);
+                        DrawButton(batch, pixel, skin, font, incRect, "+", Color.White, mx, my, ActionKind.StepIncHits, i);
+                    }
                     DrawButton(batch, pixel, skin, font, upRect, "↑", Color.White, mx, my, ActionKind.StepMoveUp, i);
                     DrawButton(batch, pixel, skin, font, downRect, "↓", Color.White, mx, my, ActionKind.StepMoveDown, i);
                     DrawButton(batch, pixel, skin, font, delRect, "×", new Color(255, 130, 130), mx, my, ActionKind.StepRemove, i);
@@ -303,13 +357,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float barY = bounds.Bottom - 34f;
             string toggleText = host.WhipSwitchEnabled ? "状态: 开" : "状态: 关";
             Color toggleColor = host.WhipSwitchEnabled ? Color.LightGreen : new Color(255, 130, 130);
-            string retText = host.WhipReturnToFirst ? "停攻回首鞭: 开" : "停攻回首鞭: 关";
-            Color retColor = host.WhipReturnToFirst ? Color.LightGreen : new Color(210, 215, 228);
-            DrawButton(batch, pixel, skin, font, new F5Rect(x + PadX, barY, 76f, ButtonHeight + 2f), toggleText, toggleColor, mx, my, ActionKind.ToggleEnable, 0);
-            DrawButton(batch, pixel, skin, font, new F5Rect(x + PadX + 84f, barY, 122f, ButtonHeight + 2f), retText, retColor, mx, my, ActionKind.ToggleReturnToFirst, 0);
-            DrawButton(batch, pixel, skin, font, new F5Rect(x + PadX + 214f, barY, 78f, ButtonHeight + 2f), "自动填充", Color.LightSkyBlue, mx, my, ActionKind.AutoFill, 0);
-            DrawButton(batch, pixel, skin, font, new F5Rect(x + PadX + 300f, barY, 54f, ButtonHeight + 2f), "清空", Color.White, mx, my, ActionKind.ClearAll, 0);
-            DrawButton(batch, pixel, skin, font, new F5Rect(x + panelW - PadX - 62f, barY, 62f, ButtonHeight + 2f), "完成", Color.Gold, mx, my, ActionKind.Close, 0);
+            DrawButton(batch, pixel, skin, font, new F5Rect(x + PadX, barY, 86f, ButtonHeight + 2f), toggleText, toggleColor, mx, my, ActionKind.ToggleEnable, 0);
+            DrawButton(batch, pixel, skin, font, new F5Rect(x + PadX + 94f, barY, 86f, ButtonHeight + 2f), "自动填充", Color.LightSkyBlue, mx, my, ActionKind.AutoFill, 0);
+            DrawButton(batch, pixel, skin, font, new F5Rect(x + PadX + 188f, barY, 60f, ButtonHeight + 2f), "清空", Color.White, mx, my, ActionKind.ClearAll, 0);
+            DrawButton(batch, pixel, skin, font, new F5Rect(x + panelW - PadX - 66f, barY, 66f, ButtonHeight + 2f), "完成", Color.Gold, mx, my, ActionKind.Close, 0);
         }
 
         private void ExecuteAction(ActionKind kind, int arg)
@@ -322,6 +373,35 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (kind == ActionKind.ToggleEnable)
             {
                 host.SetWhipSwitchEnabled(!host.WhipSwitchEnabled);
+                return;
+            }
+            if (kind == ActionKind.ToggleSmartUseCustomList)
+            {
+                host.SetWhipSmartUseCustomList(!host.WhipSmartUseCustomList);
+                return;
+            }
+            if (kind == ActionKind.CycleRefreshFrames)
+            {
+                int cur = host.WhipSmartRefreshFrames;
+                int next = cur < 50 ? 60 : (cur < 80 ? 90 : (cur < 110 ? 120 : 30));
+                host.SetWhipSmartRefreshFrames(next);
+                return;
+            }
+            if (kind == ActionKind.CycleRetryCooldownFrames)
+            {
+                int cur = host.WhipSmartRetryCooldownFrames;
+                int next = cur < 15 ? 30 : (cur < 45 ? 60 : (cur < 75 ? 90 : (cur < 105 ? 120 : (cur < 150 ? 180 : 0))));
+                host.SetWhipSmartRetryCooldownFrames(next);
+                return;
+            }
+            if (kind == ActionKind.ToggleSingleSlotSpeedBuff)
+            {
+                host.SetWhipSmartSingleSlotSpeedBuff(!host.WhipSmartSingleSlotSpeedBuff);
+                return;
+            }
+            if (kind == ActionKind.ToggleSkipSpeedWhipWhileBuffActive)
+            {
+                host.SetWhipSmartSkipSpeedWhipWhileBuffActive(!host.WhipSmartSkipSpeedWhipWhileBuffActive);
                 return;
             }
             if (kind == ActionKind.ToggleReturnToFirst)
@@ -346,7 +426,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 steps.Clear();
                 for (int i = 0; i < whips.Count && steps.Count < WhipCycleCodec.MaxSteps; i++)
                 {
-                    steps.Add(new WhipCycleStep(whips[i], 1));
+                    steps.Add(i == 0
+                        ? new WhipCycleStep(whips[i], 2, isTagRefresh: false)
+                        : new WhipCycleStep(whips[i], 1, isTagRefresh: true));
                 }
                 host.SetWhipCycle(WhipCycleCodec.Format(steps));
                 return;
@@ -355,20 +437,26 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 if (steps.Count < WhipCycleCodec.MaxSteps)
                 {
-                    steps.Add(new WhipCycleStep(arg, 1));
+                    bool asTag = steps.Count > 0;
+                    steps.Add(new WhipCycleStep(arg, 1, asTag));
                     host.SetWhipCycle(WhipCycleCodec.Format(steps));
                 }
                 return;
             }
             if (arg < 0 || arg >= steps.Count) return;
 
-            if (kind == ActionKind.StepDecHits)
+            if (kind == ActionKind.StepToggleRole)
             {
-                steps[arg] = new WhipCycleStep(steps[arg].Slot, steps[arg].Hits - 1);
+                WhipCycleStep cur = steps[arg];
+                steps[arg] = new WhipCycleStep(cur.Slot, cur.IsTagRefresh ? 1 : cur.Hits, !cur.IsTagRefresh);
+            }
+            else if (kind == ActionKind.StepDecHits)
+            {
+                steps[arg] = new WhipCycleStep(steps[arg].Slot, steps[arg].Hits - 1, false);
             }
             else if (kind == ActionKind.StepIncHits)
             {
-                steps[arg] = new WhipCycleStep(steps[arg].Slot, steps[arg].Hits + 1);
+                steps[arg] = new WhipCycleStep(steps[arg].Slot, steps[arg].Hits + 1, false);
             }
             else if (kind == ActionKind.StepMoveUp && arg > 0)
             {
@@ -387,6 +475,18 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 steps.RemoveAt(arg);
             }
             host.SetWhipCycle(WhipCycleCodec.Format(steps));
+        }
+
+        private void DrawChoiceButton(SpriteBatch batch, Texture2D pixel, DynamicSpriteFont font, F5Rect rect, string text, bool active, float mx, float my, ActionKind kind)
+        {
+            bool hot = rect.Contains(mx, my);
+            Color bg = active ? UiTheme.BtnOnBg : (hot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg);
+            Color bd = active ? UiTheme.BtnOnBorder : (hot ? UiTheme.BtnHoverBorder : UiTheme.BtnIdleBorder);
+            Color fg = active ? UiTheme.BtnOnText : (hot ? UiTheme.TitleText : UiTheme.TextNormal);
+            UiTheme.DrawGlassPanel(batch, pixel, rect, bg, bd, topAccent: false, chamfered: true);
+            buttons.Add(new HitButton { Rect = rect, Kind = kind, Arg = 0 });
+            Vector2 sz = font.MeasureString(text) * 0.72f;
+            DrawText(batch, font, text, rect.X + (rect.Width - sz.X) * 0.5f, rect.Y + (rect.Height - sz.Y) * 0.5f + 1f, fg, 0.72f);
         }
 
         private void DrawButton(SpriteBatch batch, Texture2D pixel, Texture2D skin, DynamicSpriteFont font, F5Rect rect, string text, Color color, float mx, float my, ActionKind kind, int arg)

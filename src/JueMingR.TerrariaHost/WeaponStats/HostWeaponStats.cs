@@ -114,6 +114,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal BuildComparisonSnapshot SavedBuildBaseline { get; private set; }
 
+        internal Func<bool> GetUnifiedWhipEnabled;
+        internal Action<bool> SetUnifiedWhipEnabled;
+
         internal WeaponStatsViewModel CurrentViewModel { get; private set; }
         internal BossDebuffViewModel CurrentDebuffViewModel { get; private set; }
         internal HoverDpsPreviewViewModel CurrentHoverPreview { get; private set; }
@@ -192,14 +195,6 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 HotkeyContext.Gameplay,
                 () => CanConfigure,
                 feedback == null ? toggleStats : feedback.Immediate(WeaponStatsControls.ActionId, "数值统计", toggleStats, () => Enabled ? 1 : 0, () => CanConfigure)));
-
-            Action toggleWhip = () => { if (CanConfigure) SetWhipSwitchEnabled(!WhipSwitchEnabled); };
-            registry.Register(new HotkeyAction(
-                WeaponStatsControls.WhipActionId,
-                "自动切鞭",
-                HotkeyContext.Gameplay,
-                () => CanConfigure,
-                feedback == null ? toggleWhip : feedback.Immediate(WeaponStatsControls.WhipActionId, "自动切鞭", toggleWhip, () => WhipSwitchEnabled ? 1 : 0, () => CanConfigure)));
 
             registry.Register(new HotkeyAction(
                 WeaponStatsControls.BossDebuffApplyActionId,
@@ -336,7 +331,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         public bool WhipSwitchEnabled
         {
-            get { return Preferences.Value.WhipSwitchEnabled; }
+            get { return GetUnifiedWhipEnabled != null ? GetUnifiedWhipEnabled() : Preferences.Value.WhipSwitchEnabled; }
         }
 
         public bool BossDebuffEnabled
@@ -833,6 +828,36 @@ namespace JueMingR.TerrariaHost.WeaponStats
             get { return Preferences.Value.WhipReturnToFirst; }
         }
 
+        internal int WhipSwitchMode
+        {
+            get { return Preferences.Value.WhipSwitchMode; }
+        }
+
+        internal bool WhipSmartUseCustomList
+        {
+            get { return Preferences.Value.WhipSmartUseCustomList; }
+        }
+
+        internal int WhipSmartRefreshFrames
+        {
+            get { return Preferences.Value.WhipSmartRefreshFrames; }
+        }
+
+        internal bool WhipSmartSingleSlotSpeedBuff
+        {
+            get { return Preferences.Value.WhipSmartSingleSlotSpeedBuff; }
+        }
+
+        internal int WhipSmartRetryCooldownFrames
+        {
+            get { return Preferences.Value.WhipSmartRetryCooldownFrames; }
+        }
+
+        internal bool WhipSmartSkipSpeedWhipWhileBuffActive
+        {
+            get { return Preferences.Value.WhipSmartSkipSpeedWhipWhileBuffActive; }
+        }
+
         public bool CanConfigure
         {
             get { return !stopping && Preferences.IsLoaded && !hudFailed; }
@@ -899,6 +924,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         public void SetWhipSwitchEnabled(bool enabled)
         {
+            if (SetUnifiedWhipEnabled != null)
+            {
+                SetUnifiedWhipEnabled(enabled);
+                if (!enabled) WhipSwitcher.Reset();
+                return;
+            }
             if (!CanConfigure) return;
             preferences.Set(Preferences.Value.WithWhipSwitchEnabled(enabled));
             if (!enabled)
@@ -918,6 +949,43 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             if (!CanConfigure) return;
             preferences.Set(Preferences.Value.WithWhipReturnToFirst(value));
+        }
+
+        internal void SetWhipSwitchMode(int mode)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWhipSwitchMode(mode));
+            WhipSwitcher.Reset();
+        }
+
+        internal void SetWhipSmartUseCustomList(bool value)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWhipSmartUseCustomList(value));
+        }
+
+        internal void SetWhipSmartRefreshFrames(int frames)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWhipSmartRefreshFrames(frames));
+        }
+
+        internal void SetWhipSmartSingleSlotSpeedBuff(bool value)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWhipSmartSingleSlotSpeedBuff(value));
+        }
+
+        internal void SetWhipSmartRetryCooldownFrames(int frames)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWhipSmartRetryCooldownFrames(frames));
+        }
+
+        internal void SetWhipSmartSkipSpeedWhipWhileBuffActive(bool value)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWhipSmartSkipSpeedWhipWhileBuffActive(value));
         }
 
         public void OpenWhipConfig()

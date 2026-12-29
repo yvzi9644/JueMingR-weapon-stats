@@ -100,16 +100,6 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 ref y,
                 0,
                 522,
-                "自动切鞭",
-                new[] { "配置", "开启", "关闭", "键" },
-                MapWhipCommand,
-                WhipDescription);
-            AttachHotkey(elements, WhipActionId);
-
-            layout.Row(
-                ref y,
-                0,
-                522,
                 "Boss减益补挂",
                 new[] { "配置", "开启", "关闭", "键" },
                 MapBossDebuffCommand,

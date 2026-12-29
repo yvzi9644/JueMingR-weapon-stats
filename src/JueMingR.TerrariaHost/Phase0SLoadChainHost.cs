@@ -1096,6 +1096,21 @@ namespace JueMingR.TerrariaHost
                 Browser?.Attach(Shell, hotkeys);
                 if(Tools!=null){Shell.AttachTools(Tools);Tools.CanInterface=()=>Shell.CanAutomaticProcessingInput;Tools.CanInventoryPreparationInterface=()=>Shell.CanInventoryPreparationInput;Tools.CanMouseInterface=()=>Shell.CanAutomaticMouseInterface;Tools.Feedback=ShortFeedback;}
                 if(Combat!=null){Shell.AttachCombat(Combat);
+                    if (WeaponStats != null)
+                    {
+                        WeaponStats.GetUnifiedWhipEnabled = () => Combat.IsEnabled(Features.Combat.CombatOptions.WhipAutoSwitchFeature);
+                        WeaponStats.SetUnifiedWhipEnabled = whipEnabled => Combat.Set(Features.Combat.CombatOptions.WhipAutoSwitchFeature, whipEnabled);
+                        Combat.WhipSwitch.ProfileProvider = () => new Combat.WhipSwitchProfile
+                        {
+                            UseCustomList = WeaponStats.WhipSmartUseCustomList,
+                            RefreshFrames = WeaponStats.WhipSmartRefreshFrames,
+                            RetryCooldownFrames = WeaponStats.WhipSmartRetryCooldownFrames,
+                            SingleSlotSpeedBuff = WeaponStats.WhipSmartSingleSlotSpeedBuff,
+                            SkipSpeedWhipWhileBuffActive = WeaponStats.WhipSmartSkipSpeedWhipWhileBuffActive,
+                            ReturnToFirst = WeaponStats.WhipReturnToFirst,
+                            CycleSpec = WeaponStats.WhipCycle
+                        };
+                    }
 #if JMR_AIM_LIGHT
                     Combat.CanInterface=Shell.PrismCombatInterface;
 #else

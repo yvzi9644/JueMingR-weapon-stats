@@ -601,10 +601,35 @@ namespace JueMingR.ArchitectureTests
             WeaponStatsPreferences toggled = WeaponStatsPreferences.Default
                 .WithRareDropRadarEnabled(false)
                 .WithTravelingMerchantHudEnabled(false)
-                .WithMapWorldHintsEnabled(false);
+                .WithMapWorldHintsEnabled(false)
+                .WithWhipSwitchMode(WeaponStatsPreferences.WhipModeFixedCycle)
+                .WithWhipSmartUseCustomList(true)
+                .WithWhipSmartRefreshFrames(90)
+                .WithWhipSmartSingleSlotSpeedBuff(false)
+                .WithWhipSmartRetryCooldownFrames(60);
             WeaponStatsPreferences restored = prefCodec.Decode(prefCodec.Encode(toggled));
-            Require(failures, !restored.RareDropRadarEnabled && !restored.TravelingMerchantHudEnabled && !restored.MapWorldHintsEnabled,
+            Require(failures, !restored.RareDropRadarEnabled && !restored.TravelingMerchantHudEnabled && !restored.MapWorldHintsEnabled &&
+                restored.WhipSwitchMode == WeaponStatsPreferences.WhipModeFixedCycle &&
+                restored.WhipSmartUseCustomList &&
+                restored.WhipSmartRefreshFrames == 90 &&
+                !restored.WhipSmartSingleSlotSpeedBuff &&
+                restored.WhipSmartRetryCooldownFrames == 60,
                 "v56 preference flags round-trip mismatch.");
+            Require(failures, WeaponStatsPreferences.ClampWhipRefreshFrames(5) == WeaponStatsPreferences.MinWhipRefreshFrames &&
+                WeaponStatsPreferences.ClampWhipRefreshFrames(999) == WeaponStatsPreferences.MaxWhipRefreshFrames &&
+                WeaponStatsPreferences.ClampWhipRetryCooldownFrames(-5) == WeaponStatsPreferences.MinWhipRetryCooldownFrames &&
+                WeaponStatsPreferences.ClampWhipRetryCooldownFrames(999) == WeaponStatsPreferences.MaxWhipRetryCooldownFrames &&
+                WeaponStatsPreferences.NormalizeWhipSwitchMode(42) == WeaponStatsPreferences.WhipModeSmartTag,
+                "Unified whip switch clamps mismatch.");
+
+            // Mixed per-whip WhipCycleCodec round-trip + legacy backward compatibility
+            List<WhipCycleStep> mixed = WhipCycleCodec.Parse("0:2,1:1:T,2:3");
+            Require(failures, mixed.Count == 3 &&
+                mixed[0].Slot == 0 && mixed[0].Hits == 2 && !mixed[0].IsTagRefresh &&
+                mixed[1].Slot == 1 && mixed[1].Hits == 1 && mixed[1].IsTagRefresh &&
+                mixed[2].Slot == 2 && mixed[2].Hits == 3 && !mixed[2].IsTagRefresh &&
+                WhipCycleCodec.Format(mixed) == "0:2,1:1:T,2:3",
+                "Mixed WhipCycleCodec round-trip mismatch.");
         }
 
         private static void Require(List<string> failures, bool condition, string message)

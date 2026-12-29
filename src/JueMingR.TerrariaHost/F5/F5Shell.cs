@@ -1142,9 +1142,9 @@ namespace JueMingR.TerrariaHost.F5
                 weaponStats?.Hud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !upperNonModalOwns && weaponStats?.BossDebuffHud.OwnsPointer != true);
                 if (weaponStats != null)
                 {
-                    bool combatActionAllowed = inputActive && !OwnsPointer && !weaponModalOpen;
+                    bool combatActionAllowed = inputActive && !State.Visible && !OwnsPointer && !weaponModalOpen;
                     weaponStats.OffhandTrigger.Update(weaponStats.Preferences.Value, weaponStats.CurrentDebuffViewModel, combatActionAllowed);
-                    weaponStats.WhipSwitcher.Update(weaponStats.WhipSwitchEnabled, weaponStats.WhipCycle, weaponStats.WhipSwitchEveryHits, weaponStats.WhipReturnToFirst, combatActionAllowed && !weaponStats.OffhandTrigger.IsBusy);
+                    weaponStats.WhipSwitcher.Reset();
                 }
                 if (OwnsPointer) LeaseMouseInterface();
                 bool uiWheelOwner = PlayerInput.ScrollWheelDeltaForUI != 0 &&
