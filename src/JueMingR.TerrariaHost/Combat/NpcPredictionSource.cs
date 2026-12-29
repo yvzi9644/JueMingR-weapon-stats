@@ -17,6 +17,12 @@ namespace JueMingR.TerrariaHost.Combat
         private readonly Prediction.SegmentedNpcPrediction segmented=new Prediction.SegmentedNpcPrediction();
         private bool usingSegmented;
         private readonly RollingNpcPrediction rolling=new RollingNpcPrediction();
+        // Display can include a protected phase without changing CanReceive
+        // in any sample. Attack preparation never obtains this private owner.
+        internal static NpcPredictionSource ForDisplay()
+        {
+            var source=new NpcPredictionSource();source.rolling.DisplayOnly=true;return source;
+        }
         private NpcPredictionSource candidateSource;
         private bool candidateOnly;
         private int sampleHorizon;
@@ -145,9 +151,12 @@ namespace JueMingR.TerrariaHost.Combat
             var types=new[]{typeof(NpcPredictionSource),typeof(NpcTrackingObservation),typeof(NpcPositionObservation),typeof(NpcCollisionRules),typeof(RollingNpcPrediction),typeof(NpcMotion),typeof(NpcHealth),typeof(PredictionTerrain),typeof(NpcTrajectory),
                 typeof(HostAttackAim),typeof(HostProjectileEnvironment),typeof(AttackIntercept),
                 typeof(MotionRect),typeof(NpcMotionState),typeof(NpcTrajectoryPoint),typeof(NpcBuffLayout),typeof(PredictionPlayers),typeof(PredictionMageCorpses),typeof(PredictionTowerShieldConsumer),typeof(PredictionTowerShieldConsumers),typeof(PredictionGravitySource),typeof(PredictionGravitySources),typeof(PredictionWallPlayer),typeof(PredictionWallPlayers),typeof(PredictionWallSource),typeof(PredictionWallSources),typeof(NpcTrajectory).GetNestedType("PackedPoint",System.Reflection.BindingFlags.NonPublic),
+                typeof(NpcDisplayPredictor),typeof(NpcDisplayForecast),typeof(HeadDependencies),
                 typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcRollingMotion",true),
                 typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcFiniteFlightMotion",true),
                 typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcPhasedFlightMotion",true),
+                typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcFlyingCritterMotion",true),
+                typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcWaterStriderMotion",true),
                 typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcAmbientFlightMotion",true),
                 typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcRelatedMotion",true),
                 typeof(NpcMotion).Assembly.GetType("JueMingR.Features.Combat.NpcTerrainFlightMotion",true),
@@ -254,7 +263,7 @@ namespace JueMingR.TerrariaHost.Combat
         internal void Clear()
         {
             ClearSelectedContinuations();
-            icePrefix=null;iceCaptureWasActive=false;
+            icePrefix=null;iceCaptureWasActive=false;flightCensus=null;
             ClearCandidateProofs();
             candidateSource?.Clear();
             outcomeTick=-1;OutcomeStyle=0;OutcomePhase=0;OutcomeStrategy=PredictionStrategy.Model;
@@ -274,6 +283,7 @@ namespace JueMingR.TerrariaHost.Combat
         }
         internal void ObserveNpcReset(NPC npc)
         {
+            if(npc!=null)rolling.ForgetTrend(npc.whoAmI);
             ClearSelectedContinuations();
             ClearCandidateProofs();
             candidateSource?.ObserveNpcReset(npc);
@@ -282,13 +292,14 @@ namespace JueMingR.TerrariaHost.Combat
         }
         internal void ObserveNpcQueryUpdate(int slot,bool discontinuity)
         {
+            rolling.ForgetTrend(slot);
             ClearSelectedContinuations();
             ClearCandidateProofs();
             candidateSource?.ObserveNpcQueryUpdate(slot,discontinuity);
             Native?.ObserveNpcQueryUpdate(slot);
             if(discontinuity){RetireSlot(slot,null);return;}
             segmented.CorrectAnchor(slot);
-            bool affected=usingSegmented && segmented.DependsOn(slot);
+            bool affected=usingSegmented && segmented.DependsOn(slot) || FlightDependsOn(slot);
             for(int i=0;i<observedCount;i++)if(states[i].Identity.Slot==slot || states[i].PositionOwnerCaptured && states[i].Style==12 && states[i].PositionRelation==6 && (int)states[i].A1==slot || states[i].TrackingIdentity.Token!=null && states[i].TrackingIdentity.Slot==slot || states[i].WallBossIdentity.Token!=null && states[i].WallBossIdentity.Slot==slot || states[i].BrainBossIdentity.Token!=null && states[i].BrainBossIdentity.Slot==slot || states[i].GolemBossIdentity.Token!=null && states[i].GolemBossIdentity.Slot==slot || states[i].PlantBossIdentity.Token!=null && states[i].PlantBossIdentity.Slot==slot || states[i].MechQueenIdentity.Token!=null && states[i].MechQueenIdentity.Slot==slot || states[i].MechLinkIdentity.Token!=null && states[i].MechLinkIdentity.Slot==slot)affected=true;
             // A normal same-instance sync can change velocity/AI immediately;
             // revoke publication until the next completed sample, preserving
@@ -299,7 +310,7 @@ namespace JueMingR.TerrariaHost.Combat
         private void RetireSlot(int slot,NPC token)
         {
             bool segmentedAffected=segmented.Reset(slot,token);
-            bool affected=usingSegmented && segmentedAffected;
+            bool affected=usingSegmented && segmentedAffected || FlightDependsOn(slot);
             for(int i=0;i<observedCount;i++)if(states[i].Identity.Slot==slot && (token==null || ReferenceEquals(states[i].Identity.Token,token)) || states[i].PositionOwnerCaptured && states[i].Style==12 && states[i].PositionRelation==6 && (int)states[i].A1==slot || states[i].TrackingIdentity.Token!=null && states[i].TrackingIdentity.Slot==slot && (token==null || ReferenceEquals(states[i].TrackingIdentity.Token,token)) || states[i].WallBossIdentity.Token!=null && states[i].WallBossIdentity.Slot==slot && (token==null || ReferenceEquals(states[i].WallBossIdentity.Token,token)) || states[i].BrainBossIdentity.Token!=null && states[i].BrainBossIdentity.Slot==slot && (token==null || ReferenceEquals(states[i].BrainBossIdentity.Token,token)) || states[i].GolemBossIdentity.Token!=null && states[i].GolemBossIdentity.Slot==slot && (token==null || ReferenceEquals(states[i].GolemBossIdentity.Token,token)) || states[i].PlantBossIdentity.Token!=null && states[i].PlantBossIdentity.Slot==slot && (token==null || ReferenceEquals(states[i].PlantBossIdentity.Token,token)) || states[i].MechQueenIdentity.Token!=null && states[i].MechQueenIdentity.Slot==slot && (token==null || ReferenceEquals(states[i].MechQueenIdentity.Token,token)) || states[i].MechLinkIdentity.Token!=null && states[i].MechLinkIdentity.Slot==slot && (token==null || ReferenceEquals(states[i].MechLinkIdentity.Token,token)))affected=true;
             if(affected){outcomeTick=-1;rolling.Clear();Cache.Clear();epoch++;}
         }
@@ -692,7 +703,7 @@ namespace JueMingR.TerrariaHost.Combat
             if(invasionCaptured)for(int i=0;i<count;i++)if(InvasionTarget(Main.npc[states[i].Identity.Slot])){states[i].DD2TargetFactsCaptured=true;states[i].DD2TargetFactsComplete=invasionComplete;}
             if(eyeCaptured)for(int i=0;i<count;i++)if(EyeMotor(Main.npc[states[i].Identity.Slot]))
             {states[i].EyeRelationsCaptured=true;states[i].EyeRelationsComplete=eyeComplete;states[i].MechDestroyerCaptured=true;states[i].MechDestroyerPresent=NPC.npcsFoundForCheckActive[135];}
-            bool searchNeeded=townCaptured;for(int i=0;i<count;i++)if(motionRoles[i] && (states[i].EffectiveType==657 && states[i].Style==121 || states[i].EffectiveType==371 && states[i].Style==70 || states[i].EffectiveType==398 && states[i].Style==77 || states[i].EffectiveType==399 && states[i].Style==80 || states[i].EffectiveType==50 && states[i].Style==15 || states[i].EffectiveType==222 && states[i].Style==43 || states[i].EffectiveType==689 && states[i].Style==24 && states[i].BirdNetMode!=1 && !Main.dayTime))searchNeeded=true;
+            bool searchNeeded=townCaptured || states[selected].Style==114 || states[selected].EffectiveType==677;for(int i=0;i<count;i++)if(motionRoles[i] && (states[i].EffectiveType==657 && states[i].Style==121 || states[i].EffectiveType==371 && states[i].Style==70 || states[i].EffectiveType==398 && states[i].Style==77 || states[i].EffectiveType==399 && states[i].Style==80 || states[i].EffectiveType==50 && states[i].Style==15 || states[i].EffectiveType==222 && states[i].Style==43 || states[i].EffectiveType==689 && states[i].Style==24 && states[i].BirdNetMode!=1 && !Main.dayTime))searchNeeded=true;
             int playerCount=0;bool samePlayers=players!=null && players.SearchCaptured==searchNeeded && players.TownCaptured==townCaptured,anyCorrupt=false;
             for(int i=0;i<Main.maxPlayers;i++)
             {
@@ -775,12 +786,15 @@ namespace JueMingR.TerrariaHost.Combat
             {
                 var state=states[i];int type=state.EffectiveType;
                 windValue|=state.Identity.Type==371;
-                windTarget|=type==594 && state.Style==113 || type==686 && state.Style==125 || type==546 && state.Style==26;
+                windTarget|=state.Style==115 || type==594 && state.Style==113 || type==686 && state.Style==125 || type==546 && state.Style==26;
                 happyWindy|=type==628 && state.Style==119;
             }
             var env=new PredictionEnvironment{BirdWeatherCaptured=birdCaptured,BirdCloudAlpha=birdCaptured?Main.cloudAlpha:0,BirdInactiveZeroCaptured=birdCaptured && playerCount==0 && Main.player[0]!=null && !Main.player[0].active,BirdInactiveZero=birdCaptured && playerCount==0 && Main.player[0]!=null && !Main.player[0].active?new MotionRect(Main.player[0].position.X,Main.player[0].position.Y,Main.player[0].width,Main.player[0].height):default(MotionRect),MoonLeeches=moonCaptured?moonLeeches:null,WallPlayers=wallCaptured?wallPlayers:null,WallViewWidth=Main.MaxWorldViewSize.X,PlayerGross=player!=null && player.gross,WallTimelineCaptured=wallCaptured && player!=null,WallTimelineIndex=target,WallTimelineArea=player==null?default(MotionRect):new MotionRect(player.position.X,player.position.Y,player.width,player.height),WallTimelineGross=player!=null && player.gross,GravitySourceCaptured=!gravityWanted || brainComplete,GravitySourceValid=gravityValid,GravitySourceIdentity=gravityIdentity,GravitySourceX=gravityValid?Main.npc[gravitySlot].Center.X:0,GravitySourceY=gravityValid?Main.npc[gravitySlot].Center.Y:0,TownWeatherCaptured=townCaptured,Raining=townCaptured && Main.raining,Storming=townCaptured && Main.IsItStorming,BloodMoon=Main.bloodMoon,SkeletronUp=Main.getGoodWorld && current.aiStyle==9 && current.type==33 && NPC.AnyNPCs(35),WallBossUp=Main.getGoodWorld && current.aiStyle==9 && current.type==25 && NPC.AnyNPCs(113),PlayerProtected=playerAlive && player.insideUnbreakableWalls,PlayerVelocityCaptured=player!=null,PlayerVx=player==null?0:player.velocity.X,PlayerVy=player==null?0:player.velocity.Y,HappyWindyCaptured=happyWindy,HappyWindy=happyWindy && Main.IsItAHappyWindyDay,PlayerIndex=target,PlayerX=player==null?0:player.Center.X,PlayerY=player==null?0:player.Center.Y,PlayerWidth=player==null?0:player.width,PlayerHeight=player==null?0:player.height,PlayerWet=player!=null && player.wet,Wind=windValue?Main.windSpeedCurrent:0,WindTarget=windTarget?Main.windSpeedTarget:0,Expert=Main.expertMode,Day=Main.dayTime,WorldWidth=Main.maxTilesX,GravityWorldSurface=Main.worldSurface,WorldSurface=(float)Main.worldSurface,Multiplayer=Main.netMode==1,Remix=Main.remixWorld,SlimeRain=Main.slimeRain,
                 Enraged=player!=null && (player.position.Y<800 || player.position.Y>Main.worldSurface*16 || player.position.X>6400 && player.position.X<Main.maxTilesX*16-6400),
                 TowerConsumers=towerCaptured?towerConsumers:null,DD2OngoingCaptured=true,DD2Ongoing=Terraria.GameContent.Events.DD2Event.Ongoing,MageCorpses=mageCaptured?mageCorpses:null,InvasionPlayers=invasionCaptured?invasionPlayers:null,MechQueenUp=NPC.mechQueen>=0 && NPC.mechQueen<Main.maxNPCs && Main.npc[NPC.mechQueen]!=null && Main.npc[NPC.mechQueen].active && Main.npc[NPC.mechQueen].type==127,Players=players,WorldHeight=Main.maxTilesY,GravityRockLayer=Main.rockLayer,RockLayer=(float)Main.rockLayer,PlayerDead=!playerAlive,PlayerIdleWithNegativeAggro=player!=null && player.itemAnimation==0 && player.aggro<0,Corrupt=player!=null && player.ZoneCorrupt,Crimson=player!=null && player.ZoneCrimson,Jungle=player!=null && player.ZoneJungle,Temple=player!=null && player.ZoneLihzhardTemple,AnyLivingCorrupt=anyCorrupt,SkyblockLowTiles=WorldGen.Skyblock.lowTiles,ClearLine=false,Eclipse=Main.eclipse,Graveyard=player!=null && player.ZoneGraveyard,GoodWorld=Main.getGoodWorld,Zenith=Main.zenithWorld,Anniversary=Main.tenthAnniversaryWorld,InvasionType=Main.invasionType,SnowMoon=Main.snowMoon,PumpkinMoon=Main.pumpkinMoon,DontStarve=Main.dontStarveWorld};
+            if(current.aiStyle==65 || current.aiStyle==114 || current.aiStyle==112 || current.type==677)
+                CaptureFlyingCritters(current,identity.Session,ref env);
+            else flightCensus=null;
             // Main updates players by slot before NPCs. At local ItemCheck,
             // later numbered players have not naturally moved yet.
             var playerMotion=!playerAlive?default(PredictionPlayerMotion):ReadPlayer(player);
@@ -1000,9 +1014,16 @@ namespace JueMingR.TerrariaHost.Combat
             // accMerman is cleared by Player.Update before the completed
             // observation. Read the finite owning accessories without running
             // equipment updates or using another player's static scratch.
-            for(int slot=3;slot<10;slot++)
-            {var item=p.GetEffectiveArmor(slot);if(!p.IsItemSlotUnlockedAndUsable(slot) || item.expertOnly && !Main.expertMode)continue;if(item.type==497 || item.type==861 || item.type==3110)return true;}
+            for(int slot=3,end=SocialEquipment.Enabled(p)?20:10;slot<end;slot++)
+            {int type=AccessoryType(p,slot);if(type==497 || type==861 || type==3110)return true;}
             return false;
+        }
+        private static int AccessoryType(Player p,int slot)
+        {
+            if(slot>=10)return slot<13?0:SocialEquipment.ActiveItem(p,slot)?.type??0;
+            if(!p.IsItemSlotUnlockedAndUsable(slot))return 0;
+            var item=p.GetEffectiveArmor(slot);
+            return item.expertOnly && !Main.expertMode?0:item.type;
         }
         internal static bool IndependentFlipper(Player p)
         {
@@ -1011,10 +1032,9 @@ namespace JueMingR.TerrariaHost.Combat
             // them even when the completed aggregate also includes merfolk.
             for(int i=0;i<p.buffType.Length;i++)if(p.buffTime[i]>0)
             {int b=p.buffType[i];if(b==109 || b==131 || b==168 || b==265 || b==279 || b==305)return true;}
-            for(int slot=3;slot<10;slot++)
+            for(int slot=3,end=SocialEquipment.Enabled(p)?20:10;slot<end;slot++)
             {
-                var item=p.GetEffectiveArmor(slot);if(!p.IsItemSlotUnlockedAndUsable(slot) || item.expertOnly && !Main.expertMode)continue;
-                int t=item.type;if(t==187 || t==394 || t==1860 || t==1861 || t==3994 || t==3995)return true;
+                int t=AccessoryType(p,slot);if(t==187 || t==394 || t==1860 || t==1861 || t==3994 || t==3995)return true;
             }
             return false;
         }

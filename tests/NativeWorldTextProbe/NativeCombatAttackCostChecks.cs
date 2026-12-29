@@ -52,7 +52,9 @@ namespace NativeWorldTextProbe
             audit.Patch(typeof(AttackIntercept).GetMethod("Solve",Flags),prefix:new HarmonyMethod(typeof(NativeCombatAttackCostChecks).GetMethod("Count",Flags)));
             foreach(string entry in new[]{"HostMeleeAttack.KnownSolar","HostHeldAttack.Solve","HostHeldAttack.SolvePrepared","HostAttackControl.BubblePreview","HostFiniteThrowAttack.Solve"})
             {var split=entry.Split('.');audit.Patch(assembly.GetType("JueMingR.TerrariaHost.Combat."+split[0],true).GetMethod(split[1],Flags),prefix:new HarmonyMethod(typeof(NativeCombatAttackCostChecks).GetMethod("Count",Flags)));}
-            foreach(string entry in new[]{"PrepareMotion","Replay"})audit.Patch(assembly.GetType("JueMingR.TerrariaHost.Combat.HostRepresentativeAttack",true).GetMethod(entry,Flags),prefix:new HarmonyMethod(typeof(NativeCombatAttackCostChecks).GetMethod("Count",Flags)));
+            var representative=assembly.GetType("JueMingR.TerrariaHost.Combat.HostRepresentativeAttack",true);
+            ObserveMotion(audit,representative,false);
+            audit.Patch(representative.GetMethod("Replay",Flags),prefix:new HarmonyMethod(typeof(NativeCombatAttackCostChecks).GetMethod("Count",Flags)));
             var harpy=assembly.GetType("JueMingR.TerrariaHost.Combat.HostHarpyAttack",true);audit.Patch(harpy.GetMethod("Solve",Flags),prefix:new HarmonyMethod(typeof(NativeCombatAttackCostChecks).GetMethod("Count",Flags)));
             foreach(string getter in new[]{"get_Current","get_MembersCurrent"})audit.Patch(harpy.GetNestedType("State",Flags).GetMethod(getter,Flags),prefix:new HarmonyMethod(typeof(NativeCombatAttackCostChecks).GetMethod("Count",Flags)));
             // Resolve names once while installing the observer. Hot Step/Read
@@ -118,6 +120,12 @@ namespace NativeWorldTextProbe
                     for(int i=0;i<8;i++)
                     {if(scenario=="switching"){p.inventory[0].SetDefaults(i%2==0?95:39);p.inventory[54].SetDefaults(i%2==0?97:40);p.inventory[54].stack=999;Main.npc[1].Center=new Vector2(1100,620);}NativeToolExecutionChecks.Sample(context,input,scenario=="switching"?Main.npc[i%2].Center:new Vector2(850,667),active);Call(combat,"Sample");Call(host,"SampleMouse");if(scenario!="same-sample" || i==0)NativeQuickItemChecks.BeginWorldStep();if(scenario=="changing")Main.npc[0].position.X+=1;Call(host,"Update",(ulong)Main.GameUpdateCount);if(i==0)afterFirst=Total("NpcMotion.Step");if(scenario=="switching")NativeCombatAimChecks.RequireSolution(attack,p,"rapid observed weapon/ammo/physical target replacement keeps a useful representative input");}
                     Report(scenario);
+                    if(scenario=="stable")
+                    {
+                        Require(Total("HostRepresentativeAttack.PrepareMotion")>0,"ordinary representative counter observed a real solve");
+                        var facts=NativeCombatAimChecks.ReadSolution(attack);var work=Get(host,"PredictionWork");
+                        Console.WriteLine("ATTACK COST stable held solution phase="+facts.Phase+" status="+facts.Reachability+" point="+facts.HasPoint+" receive="+facts.ReceiveTick+" frames="+facts.Timeline?.Count+" exceeded="+Get(work,"Exceeded")+" used="+Get(work,"UsedMilliseconds"));
+                    }
                     if(scenario=="off" || count==0 || scenario=="inapplicable")Require(Total("AttackIntercept.Solve")==0 && Total("HostRepresentativeAttack.PrepareMotion")==0 && Total("HostRepresentativeAttack.Replay")==0 && Total("NpcMotion.Step")==steps,"off/no-target/inapplicable produce no attack solver or future work");
                     if(scenario=="idle")Require(GetOptional(attack,"ExpectedPreview")==null && !NativeCombatAimChecks.ReadSolution(attack).HasPoint && Total("HostRepresentativeAttack.PrepareMotion")==0 && Total("HostRepresentativeAttack.Replay")==0 && Total("NpcMotion.Step")==steps,"Aim-only idle has no preview/execution demand and performs no future work");
                     Require(Total("HostAttackAim.ResolveSelection")<=24 && Total("AttackAmmoSnapshot.CaptureCore")<=96,"candidate resolution is bounded per phase, not a full solve per dense receiver");

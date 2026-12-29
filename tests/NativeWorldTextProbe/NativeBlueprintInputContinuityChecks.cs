@@ -58,6 +58,10 @@ namespace NativeWorldTextProbe
             var host = Get(context, "Blueprint"); var shell = Get(context, "Shell"); var input = Get(context, "Input");
             var state = Get(shell, "State"); var ui = Get(shell, "BlueprintUi"); var layout = Get(state, "Layout");
             var renderer = Get(shell, "renderer"); var text = Get(ui, "TextInput");
+            // The preceding retirement check can warm the native catalog.
+            // Supply the real Content texture for Draft's wall in that case.
+            var wall = (GetOptional(host, "MaterialCatalog") as BlueprintPlacementCatalog)?.Wall(2);
+            if (wall != null && wall.ConsumeItemType > 0) graphics.LoadItemTextures(new[] { wall.ConsumeItemType });
             var flow = (BlueprintCaptureFlow)Get(host, "Flow");
             var libraryField = host.GetType().GetField("<Library>k__BackingField", F);
             var original = (LibraryState)libraryField.GetValue(host);

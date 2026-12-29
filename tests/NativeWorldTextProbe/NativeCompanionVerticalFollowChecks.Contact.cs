@@ -298,7 +298,6 @@ namespace NativeWorldTextProbe
                 float actualSpeed = 0;
                 bool walkPrecedesJump = false;
                 var nav = Navigator(run.Actor);
-                var refinement = Get(nav, "refine");
                 for (int tick = 0; tick < 440 && stable < 22; tick++)
                 {
                     Player body = run.Body;
@@ -315,11 +314,8 @@ namespace NativeWorldTextProbe
                     stable = ContactNearOwner(body, goal) ? stable + 1 : 0;
                     if (tick % 80 == 0 || tick < 80 && tick % 6 == 0)
                     {
-                        var candidate = Get(refinement, "Edge");
                         Console.WriteLine($"FOLLOW runup step={tick} feet={body.Bottom}/{body.velocity} route={RouteStep(run.Actor)} " +
-                            $"status={Get(run.Actor, "Status")} plan={PlanStatus(nav)} {RouteTrace(nav)} " +
-                            $"refinement={Get(refinement, "Active")}/{Get(Get(refinement, "Witness"), "Valid")} " +
-                            $"candidate={Get(candidate, "Kind")}:{Get(candidate, "From")}→{Get(candidate, "To")} refinedTicks={Get(refinement, "ticks")}");
+                            $"status={Get(run.Actor, "Status")} plan={PlanStatus(nav)} {RouteTrace(nav)}");
                     }
                 }
                 Console.WriteLine($"FOLLOW runup walk={running} jump={jumping} actualEntry={actualSpeed:F2} ownAction={walkPrecedesJump} crossed={crossed} stable={stable} feet={run.Body.Bottom}");

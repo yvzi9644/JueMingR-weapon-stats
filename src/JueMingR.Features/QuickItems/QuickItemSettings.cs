@@ -9,7 +9,16 @@ namespace JueMingR.Features.QuickItems
     // become executable entries until the corresponding reliable commit arrives.
     public sealed class QuickItemSettings : IDisposable
     {
-        private readonly DocumentWorker<QuickItemDocument> worker;
+        private DocumentWorker<QuickItemDocument> worker;
+        private readonly SettingsReadLease<QuickItemDocument> lease;
+        public bool CanReload => lease.Available && Loaded && !Busy;
+        public bool Reload()
+        {
+            if (!CanReload || !lease.Request(worker)) return false;
+            Loaded = feedbackPending = false;
+            Revision++;
+            return true;
+        }
         private readonly HashSet<string> suspended = new HashSet<string>(StringComparer.Ordinal);
         private long command;
         private string editing;
@@ -43,8 +52,12 @@ namespace JueMingR.Features.QuickItems
         public bool KeepFavorited { get { return Loaded && !favoriteSuspended && Current.KeepFavorited; } }
         public bool CanExecute(string id) { var entry = Current.Find(id); return Enabled && entry != null && entry.Enabled && !suspended.Contains(id); }
         public bool Registered(string id) { return Loaded && Current.Find(id) != null && !suspended.Contains(id); }
-        public QuickItemSettings(IPreferenceStorage storage)
-        { worker = new DocumentWorker<QuickItemDocument>(storage, QuickItemDocument.Decode, QuickItemDocument.Encode, QuickItemDocument.Empty); }
+        public QuickItemSettings(IPreferenceStorage storage, Func<IPreferenceStorage> reopen = null)
+        {
+            worker = new DocumentWorker<QuickItemDocument>(storage, QuickItemDocument.Decode, QuickItemDocument.Encode, QuickItemDocument.Empty);
+            lease = new SettingsReadLease<QuickItemDocument>(reopen, file =>
+                new DocumentWorker<QuickItemDocument>(file, QuickItemDocument.Decode, QuickItemDocument.Encode, QuickItemDocument.Empty));
+        }
         public bool TryChange(QuickItemDocument value, string affectedId, out string reason, bool changeFavorite=true, bool changeQuick=true)
         {
             reason = null;
@@ -65,11 +78,11 @@ namespace JueMingR.Features.QuickItems
         }
         public void Poll()
         {
-            DocumentResult<QuickItemDocument> result; if (!worker.TryTake(out result)) return;
+            DocumentResult<QuickItemDocument> result; if (!lease.TryTake(ref worker, out result)) return;
             if (result.CommandId == 0)
             {
                 Loaded = true; Protected = !result.Success;
-                if (result.Success) Current = result.Value;
+                if (result.Success) { Current = result.Value; fileError = null; feedbackPending = false; }
                 if (!result.Success) { fileError = new Error("无法加载物品设置，原文件已保护。"); feedbackPending = true; }
                 RefreshMessages(); Revision++; return;
             }
@@ -131,7 +144,7 @@ namespace JueMingR.Features.QuickItems
             foreach (var error in entryErrors.Values) error.Report(display);
             feedbackPending = false;
         }
-        public bool Stop(int milliseconds) { return worker.Stop(milliseconds); }
-        public void Dispose() { worker.Dispose(); }
+        public bool Stop(int milliseconds) { return lease.Stop(ref worker, milliseconds); }
+        public void Dispose() { if (!Stop(3000)) throw new TimeoutException("Settings worker still owns storage."); }
     }
 }

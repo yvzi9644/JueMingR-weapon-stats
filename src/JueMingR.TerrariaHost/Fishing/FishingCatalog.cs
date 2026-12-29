@@ -135,13 +135,7 @@ namespace JueMingR.TerrariaHost.Fishing
             if(f.fishingLevel<=0)return FishingCandidates.Unknown("当前没有有效鱼饵或渔力。");
             if(bait<0 || bait>=ItemID.Sets.IsLavaBait.Length || pole<0 || pole>=ItemID.Sets.CanFishInLava.Length || Main.worldSurface<=0)return FishingCandidates.Unknown("当前钓鱼条件暂不可读取。");
             f.CanFishInLava=ItemID.Sets.CanFishInLava[pole] || ItemID.Sets.IsLavaBait[bait] || p.accLavaFishing;
-            f.fishingLevel+=f.chumsInWater>2?20:f.chumsInWater>1?17:f.chumsInWater>0?11:0;
-            float size=Main.maxTilesX/4200f;
-            f.atmo=(float)((b.position.Y/16f-(60+10*size*size))/(Main.worldSurface/6));
-            f.atmo=Math.Max(.25f,Math.Min(1,f.atmo));f.waterNeededToFish=(int)(300*f.atmo);
-            float quality=(float)f.waterTilesCount/f.waterNeededToFish;
-            if(quality<1)f.fishingLevel=(int)(f.fishingLevel*quality);
-            f.waterQuality=1-quality;
+            ApplyPondPower(ref f, b);
             f.questFish=Main.anglerQuest>=0 && Main.anglerQuest<Main.anglerQuestItemNetIDs.Length?Main.anglerQuestItemNetIDs[Main.anglerQuest]:-1;
             if(f.questFish<0 || questFinished || p.HasItem(f.questFish) || !NPC.AnyNPCs(369))f.questFish=-1;
             int height=y<Main.worldSurface*.5?0:y<Main.worldSurface?1:y<Main.rockLayer?(Main.remixWorld?3:2):y<Main.maxTilesY-300?(Main.remixWorld?2:3):4;
@@ -196,6 +190,48 @@ namespace JueMingR.TerrariaHost.Fishing
                 }
             }
             return new FishingCandidates(true,collected.ToArray());
+        }
+
+        private static void ApplyPondPower(ref FishingAttempt f, Projectile b)
+        {
+            f.fishingLevel+=f.chumsInWater>2?20:f.chumsInWater>1?17:f.chumsInWater>0?11:0;
+            float size=Main.maxTilesX/4200f;
+            f.atmo=(float)((b.position.Y/16f-(60+10*size*size))/(Main.worldSurface/6));
+            f.atmo=Math.Max(.25f,Math.Min(1,f.atmo));f.waterNeededToFish=(int)(300*f.atmo);
+            float quality=(float)f.waterTilesCount/f.waterNeededToFish;
+            if(quality<1)f.fishingLevel=(int)(f.fishingLevel*quality);
+            f.waterQuality=1-quality;
+        }
+
+        // The backpack needs one number, never the rule graph or a second
+        // random fishing check. Keep water/chum samples local to one bobber.
+        private Projectile powerBobber;
+        private int powerKey, powerX, powerY, waterTiles, chumCount;
+        private uint powerSample;
+        private bool pondKnown;
+
+        internal int DisplayPower(Player player, Projectile b)
+        {
+            if (player.wet && b.Center.Y < player.RotatedRelativePoint(player.MountedCenter).Y ||
+                Main.worldSurface <= 0 || player.HeldItem.fishingPole <= 0) return -1;
+            var point = b.Center.ToTileCoordinates();
+            if (powerBobber != b || powerKey != (int)b.key || powerX != point.X || powerY != point.Y ||
+                unchecked(Main.GameUpdateCount - powerSample) >= 30)
+            {
+                powerBobber = b; powerKey = (int)b.key; powerX = point.X; powerY = point.Y;
+                powerSample = Main.GameUpdateCount;
+                pondKnown = false;
+                try { pondKnown = Pond(powerX, powerY, out _, out _, out waterTiles, out chumCount); }
+                catch (InvalidOperationException) { return -1; } // Limited water budget.
+            }
+            if (!pondKnown || waterTiles < 75) return -1;
+            var seat = (player.Bottom - new Vector2(0, 2)).ToTileCoordinates();
+            if (player.sitting.isSitting && (!WorldGen.InWorld(seat.X, seat.Y, 0) || Main.tile[seat.X, seat.Y] == null)) return -1;
+            var conditions = player.GetFishingConditions();
+            if (conditions.FinalFishingLevel <= 0 || conditions.BaitItemType == ItemID.TruffleWorm) return -1;
+            var f = new FishingAttempt { waterTilesCount = waterTiles, chumsInWater = chumCount, fishingLevel = conditions.FinalFishingLevel };
+            ApplyPondPower(ref f, b);
+            return f.fishingLevel;
         }
 
         private bool Pond(int px,int py,out bool lava,out bool honey,out int water,out int chum)

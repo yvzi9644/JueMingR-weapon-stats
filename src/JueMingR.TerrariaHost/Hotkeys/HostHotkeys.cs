@@ -15,14 +15,13 @@ namespace JueMingR.TerrariaHost.Hotkeys
         internal readonly HotkeyBindings Bindings;
         internal readonly HotkeyStateFeedback Feedback;
         private readonly JourneyHotkeys journey;
-        private readonly CombatPathHotkeys combatPath;
         private readonly Combat.HostCombatExperiments experiments;
         private readonly F5.IMovementControls movementOwner;
         private readonly Action movementModeChanged;
         internal readonly CompanionHotkeys CompanionSettings;
-        internal void PollHiddenRegistration() { journey?.Refresh(); combatPath?.Refresh(); experiments?.RefreshHiddenRegistration(); }
+        internal void PollHiddenRegistration() { journey?.Refresh(); experiments?.RefreshHiddenRegistration(); }
         internal HostHotkeys(string gameDirectory, Phase0TBiomeRuntime biome, HostPreferences preferences, HostItems items, EntityLabels.HostEntityLabels labels = null, WorldTargets.HostWorldTargets targets = null, WorldObjectText.HostWorldObjectText worldObjects = null,
-            Information.HostInformation information = null, Func<bool> canAdjustInformation = null, Action adjustInformation = null, Guidance.HostGuidance guidance = null, F5.IDeathControls deaths = null, F5.IMapControls maps = null, F5.IFootprintControls footprints = null, Func<bool> canAnnounce = null, Action<HotkeyChord> announce = null, Func<bool> canQuery = null, Action<HotkeyChord> query = null, F5.IAnnouncementControls announcements = null, QuickItems.HostQuickItems quickItems = null, CoinDeposit.HostCoinDeposit coinDeposit = null, Recovery.HostRecovery recovery = null, Processing.HostProcessing processing = null, Feedback.LocalShortFeedback display = null, Tools.HostTools tools = null, Fishing.HostFishing fishing = null, Combat.HostCombat combat = null, Combat.HostCombatObservation combatObservation=null, F5.IJourneyControls journey = null, Features.HiddenFeatures.HiddenFeatureAccess hiddenAccess = null, Action journeyToggle = null, F5.IMovementControls movement = null, Blueprint.HostBlueprint blueprint = null, F5.IViewControls view = null, Combat.HostCombatExperiments experiments = null, AfkMode.HostAfkMode afk = null, Func<bool> canToggleCompanions = null, Action<HotkeyChord> toggleCompanions = null, WeaponStats.HostWeaponStats weaponStats = null)
+            Information.HostInformation information = null, Func<bool> canAdjustInformation = null, Action adjustInformation = null, Guidance.HostGuidance guidance = null, F5.IDeathControls deaths = null, F5.IMapControls maps = null, F5.IFootprintControls footprints = null, Func<bool> canAnnounce = null, Action<HotkeyChord> announce = null, F5.IAnnouncementControls announcements = null, QuickItems.HostQuickItems quickItems = null, CoinDeposit.HostCoinDeposit coinDeposit = null, Recovery.HostRecovery recovery = null, Processing.HostProcessing processing = null, Feedback.LocalShortFeedback display = null, Tools.HostTools tools = null, Fishing.HostFishing fishing = null, Combat.HostCombat combat = null, Combat.HostCombatObservation combatObservation=null, F5.IJourneyControls journey = null, Features.HiddenFeatures.HiddenFeatureAccess hiddenAccess = null, Action journeyToggle = null, F5.IMovementControls movement = null, Blueprint.HostBlueprint blueprint = null, F5.IViewControls view = null, Combat.HostCombatExperiments experiments = null, AfkMode.HostAfkMode afk = null, Func<bool> canToggleCompanions = null, Action<HotkeyChord> toggleCompanions = null, WeaponStats.HostWeaponStats weaponStats = null)
         {
             if (display != null) Feedback = new HotkeyStateFeedback(display);
             RegisterSwitch(HotkeyActionIds.Biome, "群系显示",
@@ -86,13 +85,47 @@ namespace JueMingR.TerrariaHost.Hotkeys
             // owner as F5. Permission changes never write the native zoom target.
             if (view != null) RegisterSwitch(F5.ViewControls.ActionId, "视距解锁",
                 () => view.ControlsEnabled, () => view.SetUnlockEnabled(!view.UnlockEnabled), () => view.UnlockEnabled ? 1 : 0);
+            if (maps != null)
+            {
+                // As with zone commands, reserve the new action separately:
+                // a full existing quick-item list must still fit after upgrade.
+                Func<bool> available = () => maps.SpelunkerAvailable;
+                Action toggle = () => maps.SetSpelunker(!maps.SpelunkerEnabled);
+                if (Feedback != null) toggle = Feedback.Immediate(F5.MapControls.SpelunkerId, F5.MapControls.SpelunkerName, toggle, () => maps.SpelunkerEnabled ? 1 : 0, available);
+                var action = new HotkeyAction(F5.MapControls.SpelunkerId, F5.MapControls.SpelunkerName, HotkeyContext.Gameplay, available, toggle);
+                if (!Registry.CreateDynamicOwner("spelunker.", 1).TryReplace(new[] { action }, out string error))
+                    throw new InvalidOperationException(error);
+            }
             if (maps != null) RegisterSwitch(F5.MapControls.ActionId, "地图标记", () => maps.ControlsEnabled, () => maps.SetMarkers(!maps.MarkersEnabled), () => maps.MarkersEnabled ? 1 : 0);
+            if (maps != null)
+            {
+                Func<bool> available = () => maps.SearchAvailable;
+                Action toggle = () => maps.SetSearch(!maps.SearchEnabled);
+                if (Feedback != null) toggle = Feedback.Immediate(F5.MapControls.SearchId, F5.MapControls.SearchName, toggle, () => maps.SearchEnabled ? 1 : 0, available);
+                var action = new HotkeyAction(F5.MapControls.SearchId, F5.MapControls.SearchName, HotkeyContext.Gameplay, available, toggle);
+                if (!Registry.CreateDynamicOwner("map-search.", 1).TryReplace(new[] { action }, out string error))
+                    throw new InvalidOperationException(error);
+            }
+            if (maps?.Landmarks != null)
+            {
+                var owner = maps.Landmarks;
+                // The accepted preference takes effect immediately. Reading
+                // prevents a second command, not the first command's feedback.
+                Action toggle = () => owner.SetEnabled(!owner.Enabled);
+                if (Feedback != null) toggle = Feedback.Immediate(F5.MapControls.LandmarkId, F5.MapControls.LandmarkName,
+                    toggle, () => owner.Enabled ? 1 : 0, () => owner.Available || owner.Reading);
+                // Reserve one slot separately, as for spelunker, so upgrading
+                // never displaces an existing full quick-item binding list.
+                var action = new HotkeyAction(F5.MapControls.LandmarkId, F5.MapControls.LandmarkName,
+                    HotkeyContext.Gameplay, () => owner.Available && !owner.Reading, toggle);
+                if (!Registry.CreateDynamicOwner("map-landmarks.", 1).TryReplace(new[] { action }, out string error))
+                    throw new InvalidOperationException(error);
+            }
             if (footprints != null) RegisterSwitch(F5.FootprintControls.ActionId, "足迹", () => footprints.ControlsEnabled, () => footprints.SetDisplay(!footprints.Display), () => footprints.Display ? 1 : 0);
             if (canAnnounce != null && announce != null) Registry.Register(new HotkeyAction(F5.AnnouncementControls.SendActionId, "宣告指向内容", HotkeyContext.Gameplay, canAnnounce, announce));
             // Preserve existing send bindings. The switch is a distinct shared
             // action and must remain available while announcements are disabled.
             if (announcements != null) RegisterSwitch(F5.AnnouncementControls.ToggleActionId, "快捷宣告", () => announcements.CanConfigure, () => announcements.SetEnabled(!announcements.Enabled), () => announcements.Enabled ? 1 : 0, registryName: "快捷宣告开关");
-            if (canQuery != null && query != null) Registry.Register(new HotkeyAction("item-browser.query", "查询悬停物品", HotkeyContext.Gameplay, canQuery, query));
             if (movement != null)
             {
                 movementOwner = movement;
@@ -119,7 +152,7 @@ namespace JueMingR.TerrariaHost.Hotkeys
             afk?.Register(Registry, Feedback);
             this.experiments=experiments;
             experiments?.Register(Registry, Feedback);
-            combatPath = combatObservation?.Register(Registry, Feedback);
+            combatObservation?.Register(Registry, Feedback);
             if (journey != null) this.journey = new JourneyHotkeys(Registry, hiddenAccess, journey, journeyToggle ?? throw new ArgumentNullException(nameof(journeyToggle)));
             blueprint?.Register(Registry, Feedback);
             weaponStats?.Register(Registry, Feedback);
@@ -127,6 +160,8 @@ namespace JueMingR.TerrariaHost.Hotkeys
             {
                 Registry.Register(new HotkeyAction(F5.CompanionWindow.ActionId, "AI 队友管理窗", HotkeyContext.Gameplay, canToggleCompanions, toggleCompanions));
                 CompanionSettings = new CompanionHotkeys(Registry, Feedback);
+                CompanionZoneAction.Register(Registry, Feedback, () => blueprint?.Shell?.CanInvokeZoneHotkey == true,
+                    () => blueprint.Shell.StartZoneEditor());
             }
             HotkeyChord defaultAnnouncement; string defaultReason;
             if (!HotkeyChord.TryParse("LeftShift+LeftAlt+Mouse1", out defaultAnnouncement, out defaultReason)) throw new InvalidOperationException(defaultReason);

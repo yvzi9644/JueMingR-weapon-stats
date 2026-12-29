@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using JueMingR.Features.Companions;
 using JueMingR.Infrastructure.Companions;
 using JueMingR.Platform.Companions;
 using Terraria;
@@ -151,6 +152,95 @@ namespace NativeWorldTextProbe
             }, processing: true, shortFeedback: true);
             return 0;
         }
+        internal static void CheckRename(object profiles, CompanionProfile source)
+        {
+            // A dedicated disposable root avoids altering the cross-process
+            // persistence writer or relying on unrelated behavior fixtures.
+            string game = Path.Combine(Program.OutputDirectory, "rename-" + Guid.NewGuid().ToString("N"));
+            CompanionProfile renamed;
+            using (var manager = new CompanionProfileManager(new FileCompanionArchive(game)))
+            {
+                manager.SetPublicationAllowed(true);
+                NativeQuickItemChecks.Until(() => { manager.Pump(); return manager.CanCreate; });
+                var profile = new CompanionProfile(source.Id, manager.OwnerId, source.Name, 1, 1, source.Behavior, source.NativeData);
+                manager.Add(profile);
+                NativeQuickItemChecks.Until(() => { manager.Pump(); return manager.IsSaved(profile.Id); });
+                var command = manager.RequestRename(profile, "  改名保留物资  ", p => Call(profiles, "LoadBody", p));
+                NativeQuickItemChecks.Until(() => { manager.Pump(); return command.Completed; });
+                renamed = manager.Find(profile.Id);
+                var body = (Player)Call(profiles, "LoadBody", renamed);
+                Require(command.Error == null && renamed.OwnerId == profile.OwnerId &&
+                    renamed.DataEpoch == profile.DataEpoch && renamed.Revision == profile.Revision + 1 &&
+                    body.name == "改名保留物资" && body.inventory[12].stack == 27 &&
+                    Tail(profile).SequenceEqual(Tail(renamed)), "real rename changes only the name and revision, keeping the entire native tail");
+            }
+            using (var archive = new FileCompanionArchive(game))
+            {
+                var reloaded = archive.LoadShared().Profiles.Single(p => p.Id == renamed.Id);
+                Require(reloaded.Name == renamed.Name && reloaded.NativeData.SequenceEqual(renamed.NativeData), "fresh archive recognizes new name");
+                archive.SaveExisting(reloaded.Revise(reloaded.NativeData));
+            }
+            Console.WriteLine("PASS renamed native body, exact tail, fresh archive reopen and subsequent save.");
+        }
+
+        // v3 allowed a manual selection that today's game excludes. Keep
+        // that field in the fixture and use a real native inventory stream.
+        internal static string WriteLegacySelection(CompanionProfile seed, Guid id, Guid? originalOwner=null)
+        {
+            string game = Path.Combine(Terraria.Program.SavePath, "composition");
+            Guid owner=originalOwner??seed.OwnerId;
+            string path = ProfilePath(game, owner, id);
+            Require(Within(path, Program.OutputDirectory) && !File.Exists(path), "new isolated legacy character");
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            var body = seed.Rename("小白").NativeData;
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream, new UTF8Encoding(false, true)))
+            {
+                writer.Write("JueMingR.Companion"); writer.Write(3);
+                writer.Write(id.ToByteArray()); writer.Write(owner.ToByteArray());
+                writer.Write("小白"); writer.Write(7L); writer.Write(3L);
+                writer.Write(false); writer.Write(true); writer.Write(true); writer.Write(false);
+                writer.Write(false); writer.Write(false);
+                writer.Write(12); writer.Write((int)ItemID.Wood); writer.Write((byte)0);
+                writer.Write(body.Length); writer.Write(body); writer.Flush();
+                using (var sha = SHA256.Create()) writer.Write(sha.ComputeHash(stream.ToArray()));
+                writer.Flush();
+                using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write)) stream.WriteTo(output);
+            }
+            return path;
+        }
+
+        internal static void VerifyLegacyRename(string path, byte[] original, CompanionProfile live)
+        {
+            // Reopen a byte-for-byte pair under a different root so the live
+            // Host keeps its own writer lease and cannot supply a cached backup.
+            string game = Path.Combine(Program.OutputDirectory, "legacy-" + Guid.NewGuid().ToString("N"));
+            string copy = ProfilePath(game, live.OwnerId, live.Id);
+            Directory.CreateDirectory(Path.GetDirectoryName(copy));
+            File.Copy(path, copy); File.Copy(path + ".bak", copy + ".bak");
+            using (var archive = new FileCompanionArchive(game))
+            {
+                var stored = archive.LoadShared().Profiles.Single();
+                Require(original.SequenceEqual(File.ReadAllBytes(copy + ".bak")) &&
+                    stored.Behavior.MainWeapons.Single().Type == ItemID.Wood && live.Behavior.MainWeapons.Length == 0 &&
+                    stored.Name == live.Name && stored.Revision == 8 && stored.DataEpoch == 3 &&
+                    stored.NativeData.SequenceEqual(live.NativeData), "only the live projection filters the v3 choice");
+                archive.SaveExisting(live.Revise(live.NativeData));
+            }
+            using (var archive = new FileCompanionArchive(game))
+                Require(archive.LoadShared().Profiles.Single().Behavior.MainWeapons.Length == 0,
+                    "first ordinary save after reopening accepts the exact old-name backup and persists the filtered preference");
+        }
+
+        private static byte[] Tail(CompanionProfile profile)
+        {
+            using (var reader = new BinaryReader(new MemoryStream(profile.NativeData)))
+            {
+                Require(reader.ReadInt32() == 326 && reader.ReadString() == profile.Name, "native name matches archive");
+                return reader.ReadBytes((int)(reader.BaseStream.Length - reader.BaseStream.Position));
+            }
+        }
+
         private static string ProfilePath(string game, Guid owner, Guid profile)
         { return Path.Combine(game, "JueMingRData", "companions", "characters", owner.ToString("N"), profile.ToString("N") + ".bin"); }
         private static bool Within(string path, string root)

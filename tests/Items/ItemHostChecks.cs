@@ -97,7 +97,7 @@ namespace Terraria
             Main.LocalPlayer.inventory[11] = Make(327, 2); Main.LocalPlayer.ThrowGrant = true; ID.ItemID.Sets.OpenableBag[1000] = true;
             bool threw = false;
             try { ItemSlot.RightClick(Main.LocalPlayer.inventory, 0, 10); } catch (InvalidOperationException) { threw = true; }
-            Check(threw && !host.Feature.HasFailed && host.World.CausalDepth == 0 && Main.LocalPlayer.inventory.Any(i => i.type == 8) && host.Ownership.IsProtected(10) && !host.Ownership.IsProtected(20), "partial native grant preserved with only affected source range protected");
+            Check(threw && !host.Feature.HasFailed && host.World.CausalDepth == 0 && Main.LocalPlayer.inventory.Any(i => i.type == 8) && host.World.Interrupted.Contains(Main.LocalPlayer.inventory[10]) && !host.Ownership.AnyProtected, "partial native grant preserved with only affected source range protected");
         }
         private static void NewSession(int mode)
         {
@@ -105,6 +105,9 @@ namespace Terraria
             Main.LocalPlayer = new Player { active = true }; Main.ActiveWorldFileData = new IO.WorldFileData(); Netplay.Connection.Socket = new Net.Sockets.FixtureSocket();
             Main.instance.shop[1] = new Chest(); Main.PendingInventory = false; Main.NativeVoidPending = false; Main.ServerSideCharacter = false;
             Main.shopSellbackHelper.Count = 0; Main.projectile = new Projectile[1000]; NearbyChests.Targets.Clear();
+            // Client receipt cases require a possible destination. Only the
+            // remote side knows whether this container can actually take items.
+            if (mode == 1) NearbyChests.Targets.Add(new PositionedChest { chest = new Chest() });
             PlayerInput.MouseInfo = new MouseState(); Main.mouseLeft = Main.mouseRight = false; Main.cursorOverride = 0;
             canStartActions = true; FocusHelper.IsSelectedApplication = true; runtime.Update(tick++);
         }
@@ -252,10 +255,26 @@ namespace Terraria
             Check(player.trashItem.type == 101 && player.trashItem.stack == 1, "only final replacement recoverable");
             player.inventory[10] = Make(100, 1); player.inventory[11] = Make(8, 2); player.ThrowSaleAfterCredit = true;
             sold = host.Operations.Execute(Sale(10));
-            Check(sold.State == ItemOperationState.Unconfirmed && host.Ownership.ProtectedSlots == (1UL << 58) - 1, "interrupted credited sale owns all 58 slots without rollback");
+            Check(sold.State == ItemOperationState.Unconfirmed && !host.Ownership.SaleBlocked && !Observe(10).IsCandidate, "interrupted sale releases all 58 slots without allowing a duplicate credit");
+            player.ThrowSaleAfterCredit = false;
+            long credited = player.inventory[50].stack;
+            calls = player.SellCalls;
+            Configure(false, true, true, new[] { 100 }, new[] { 100 });
+            Step(20);
+            Check(player.SellCalls == calls && player.inventory[50].stack == credited && player.inventory[10].stack == 1,
+                "no retry, fallback discard or invented rollback of an uncertain source");
+            Item interrupted = player.inventory[10];
+            player.RejectSale = true;
+            Check(!player.SellItem(player.inventory[11]) && player.SellCalls == calls + 1 && !ReferenceEquals(interrupted, player.inventory[10]) && !Observe(10).IsCandidate,
+                "manual sale rejection restores all clones without losing the old source veto");
+            player.RejectSale = false;
+            player.inventory[12] = player.inventory[10]; player.inventory[10] = Make(100, 1);
+            Step(20);
+            Check(player.SellCalls == calls + 2 && player.inventory[10].IsAir && player.inventory[12].stack == 1 && !Observe(12).IsCandidate,
+                "a new same-type source sells once and the affected item stays ineligible after a move");
             int quickStacks = QuickStacking.Calls;
             QuickStacking.QuickStackToNearbyChests(player, false);
-            Check(QuickStacking.Calls == quickStacks, "manual quick stack cannot bypass uncertain sale ownership");
+            Check(QuickStacking.Calls == quickStacks + 1, "manual quick stack remains available after an interrupted sale");
             NewSession(0); Configure(false, true, false); player = Main.LocalPlayer;
             Main.playerInventory = true; Main.npcShop = 1; player.inventory[10] = Make(100, 1); player.itemAnimation = 10;
             Step(); Check(player.SellCalls == 0, "temporary item-use range prevents sale");
@@ -367,7 +386,9 @@ namespace Terraria
             Check(!manualSale && p.SellCalls == sales, "mouse-held shop sale shares full 58-slot conflict boundary");
             Check(!p.BuyItem(1, 0), "custom currency full-inventory restore conflicts with any pending source");
             Check(p.BuyItem(1), "ordinary coin purchase does not touch occupied noncoin pending slots");
-            Reply(10, 8, 6); Step(); Check(host.Ownership.StoreBlocked, "partial source replies do not release");
+            Reply(10, 8, 6); Step(); Check(host.Ownership.StoreBlocked && !host.Ownership.IsProtected(10) && host.Ownership.IsProtected(54), "only unreplied source keeps the batch open");
+            p.inventory[10] = Make(12, 4);
+            Reply(10, 8, 6); Step(); Check(p.inventory[10].type == 12 && p.inventory[10].stack == 4, "duplicate source reply cannot overwrite a reused slot");
             Reply(54, 0, 0); Step();
             Check(!host.Ownership.StoreBlocked && host.Ownership.StoreResult.State == ItemOperationState.PartiallyCompleted && host.Ownership.StoreResult.ConfirmedQuantity == 17, "aggregate source receipts confirm partial amount");
             p.inventory[11] = Make(9, 3); host.Operations.Execute(new StoreItemsRequest(runtime.Generation, new[] { Observe(11) }));
@@ -414,6 +435,7 @@ namespace Terraria
             }
             NewSession(0); Configure(true, false, false); Player p = Main.LocalPlayer;
             p.inventory[10] = Make(8, 20); int calls = QuickStacking.Calls;
+            NearbyChests.Targets.Add(new PositionedChest { chest = new Chest() });
             Step(12); Check(QuickStacking.Calls == calls, "no source never queries a container");
             p.Pickup(new WorldItem { inner = Make(8, 1) }); Step();
             Check(QuickStacking.Calls == calls + 1, "one actual no-capacity result");
@@ -461,13 +483,12 @@ namespace Terraria
             foreach (bool interrupted in new[] { false, true })
             {
                 NewSession(0); Player guarded = Main.LocalPlayer; guarded.inventory[10] = Make(8, 2);
-                if (interrupted) host.Ownership.HoldInterruptedSource(runtime.Generation, 1UL << 10);
-                else { Check(host.Ownership.TryBeginDiscard(runtime.Generation, 10), "start uncertain discard");
-                    host.Ownership.FinishDiscard(runtime.Generation, new ItemOperationResult(ItemOperationState.Unconfirmed)); }
+                if (interrupted) Check(host.Ownership.TryBeginUse(runtime.Generation, 10, 71), "start actual use");
+                else Check(host.Ownership.TryBeginDiscard(runtime.Generation, 10), "start actual discard");
                 int calls = QuickStacking.Calls;
                 QuickStacking.QuickStackToNearbyChests(guarded, false);
                 QuickStacking.QuickStackToNearbyInventories(guarded);
-                Check(QuickStacking.Calls == calls, "both manual entrypoints protect uncertain ordinary stack");
+                Check(QuickStacking.Calls == calls, "both manual entrypoints protect active ordinary stack");
                 guarded.inventory[10].favorited = true;
                 QuickStacking.QuickStackToNearbyChests(guarded, false);
                 Check(QuickStacking.Calls == ++calls, "native excluded favorite is not a conflicting write");
@@ -480,7 +501,7 @@ namespace Terraria
             }
             NewSession(0); Player outside = Main.LocalPlayer;
             outside.inventory[0] = Make(8, 2); outside.inventory[54] = Make(9, 2);
-            host.Ownership.HoldInterruptedSource(runtime.Generation, (1UL << 0) | (1UL << 54) | (1UL << 50));
+            Check(host.Ownership.TryBeginUse(runtime.Generation, 0, 72, (1UL << 54) | (1UL << 50)), "real use holds its dependency range");
             int outsideCalls = QuickStacking.Calls;
             QuickStacking.QuickStackToNearbyChests(outside, false); QuickStacking.QuickStackToNearbyInventories(outside);
             Check(QuickStacking.Calls == outsideCalls + 2, "protected hotbar/ammo ordinary stacks and Air do not block quick stack");

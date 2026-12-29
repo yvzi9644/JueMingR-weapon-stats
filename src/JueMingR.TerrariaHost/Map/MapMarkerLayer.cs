@@ -33,11 +33,12 @@ namespace JueMingR.TerrariaHost.Map
         private readonly F5Rect[] options = new F5Rect[8];
         private int pressed = -1, hover = -1, geometry, pressedGeometry;
         internal Func<bool> UiOwnsInput;
+        internal Func<bool> InputPaused;
         internal Action CloseForLocate;
         internal bool Picking { get { return picking; } }
         internal bool OwnsPointer { get { return picking || tail; } }
         private bool NativeOwnsInput { get { return CaptureManager.Instance.Active || CaptureManager.Instance.UsingMap || PlayerInput.Triggers.Current.MapFull || PlayerInput.Triggers.Current.ToggleCameraMode || PlayerInput.UsingGamepad; } }
-        internal bool CanLocate { get { return host.OwnershipCurrent && input.CanUseInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && !Main.blockInput && Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !input.HotkeyCapture && !NativeOwnsInput; } }
+        internal bool CanLocate { get { return InputPaused?.Invoke() != true && host.OwnershipCurrent && input.CanUseInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && !Main.blockInput && Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !input.HotkeyCapture && !NativeOwnsInput; } }
         private bool Active { get { return host.OwnershipCurrent && host.MarkersEnabled && Main.mapFullscreen && !Main.gameMenu && !Main.hideUI && !Main.dedServ && !CaptureManager.Instance.Active && !CaptureManager.Instance.UsingMap; } }
         internal MapMarkerLayer(HostMapFeatures host, HostInputState input)
         {
@@ -45,8 +46,11 @@ namespace JueMingR.TerrariaHost.Map
         }
         private void Completed(MapView frame)
         {
-            visible = Active ? frame : null; visibleSession = host.Session; visibleGeneration = host.MapGeneration;
+            visible = InputPaused?.Invoke() != true && Active ? frame : null; visibleSession = host.Session; visibleGeneration = host.MapGeneration;
         }
+        // The shared input owner has retired the whole failed gesture. Do
+        // not leave the sibling controls behind a picker tail with no consumer.
+        internal void SuspendInput() { tail = previousLeft = false; Invalidate(); }
         internal void Invalidate() { visible = null; pendingLocate = null; Cancel(); }
         internal void Update()
         {

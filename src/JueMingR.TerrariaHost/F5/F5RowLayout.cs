@@ -17,7 +17,7 @@ namespace JueMingR.TerrariaHost.F5
     // even native 50% UI then fits two device rows, ceil slack and inner padding.
     internal sealed class F5RowLayout
     {
-        private const float HotkeySlotWidth = 22;
+        internal const float HotkeySlotWidth = 22;
         internal const float GroupGap = 6;
         private const float GroupBottomPadding = 6;
         private readonly List<F5Element> elements;

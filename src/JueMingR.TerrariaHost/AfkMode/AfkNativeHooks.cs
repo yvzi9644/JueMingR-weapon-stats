@@ -22,7 +22,17 @@ namespace JueMingR.TerrariaHost.AfkMode
             var focus=AccessTools.Method(typeof(FocusHelper),"UpdateFocus",new[]{typeof(bool).MakeByRefType()});
             if(focus?.GetMethodBody()==null)throw new MissingMethodException("afk-abi:UpdateFocus");
             harmony.Patch(focus,postfix:new HarmonyMethod(typeof(AfkNativeHooks),nameof(Focus)));
-            harmony.Patch(AccessTools.Method(typeof(Player),"Update",new[]{typeof(int)}),transpiler:new HarmonyMethod(typeof(AfkNativeHooks),nameof(DrawMouseDelay)));
+            // Focus also serves human and companion fishing. A changed mouse
+            // delay site disables AFK alone. Keep the successful shared callback
+            // until the parent installation itself is rolled back.
+            StartupHooks.Install(() => StartupHooks.Patch(harmony, AccessTools.Method(typeof(Player),"Update",new[]{typeof(int)}),
+                transpiler:new HarmonyMethod(typeof(AfkNativeHooks),nameof(DrawMouseDelay))), value.SetupFailed);
+        }
+        internal static void Uninstall(HostAfkMode value)
+        {
+            if (!ReferenceEquals(host, value)) return;
+            host = null;
+            harmony.UnpatchAll(harmony.Id);
         }
         private static IEnumerable<CodeInstruction> DrawMouseDelay(IEnumerable<CodeInstruction> source)
         {

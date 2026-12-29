@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using JueMingR.Features.Guidance;
 using Microsoft.Xna.Framework;
@@ -24,6 +25,7 @@ namespace NativeWorldTextProbe
             typeof(Terraria.GameInput.PlayerInput).GetField("_originalScreenHeight",Flags).SetValue(null,640);
             Main.GameViewMatrix=new Terraria.Graphics.SpriteViewMatrix(graphics.GraphicsDevice); Main.GameViewMatrix.SetViewportOverride(new Viewport(0,0,960,640));
             Main.player[0]=new Player {active=true,accCritterGuide=true,position=new Vector2(470,320),gravDir=1}; Main.ActiveWorldFileData=new Terraria.IO.WorldFileData(Path.Combine(root,"isolated.wld"),false);
+            Main.ActivePlayerFileData=new Terraria.IO.PlayerFileData(Path.Combine(root,"isolated.plr"),false){Player=Main.LocalPlayer};
             Main.npc=new NPC[Main.maxNPCs]; Main.npc[1]=NativeGuidanceChecks.Npc(1,45,4,1300); Main.npc[1].GivenName="稀有目标长名字：金色生物与待救角色";
             Main.npc[2]=NativeGuidanceChecks.Npc(2,368,0,2500); Main.npc[3]=NativeGuidanceChecks.Npc(3,4,0,150); Main.npc[3].boss=true;
             Main.player[0].armor[3]=NativeGuidanceEquipmentChecks.Accessory(Terraria.ID.ItemID.Toolbelt);
@@ -62,6 +64,68 @@ namespace NativeWorldTextProbe
                 Main.GameViewMatrix.Zoom=new Vector2(1.5f);Main.LocalPlayer.gravDir=-1;Main.screenPosition=new Vector2(170,20);scene("rare-inverted-zoom-camera");
                 Main.GameViewMatrix.Zoom=Vector2.One;Main.LocalPlayer.gravDir=1;Main.screenPosition=Vector2.Zero;
                 Main.npc[1].position=Main.LocalPlayer.Center+new Vector2(8,0)-new Vector2(10,20);scene("rare-close-target");
+                var oldTiles=Main.tile;var oldPosition=Main.LocalPlayer.position;
+                var metricsField=typeof(Main).GetField("_playerSceneMetrics",Flags);var oldMetrics=metricsField.GetValue(null);
+                var oldLanguage=Terraria.Localization.Language.ActiveCulture.Name;
+                try
+                {
+                    Terraria.Localization.LanguageManager.Instance.SetLanguage("zh-Hans");Lang.InitializeLegacyLocalization();Terraria.Map.MapHelper.Initialize();
+                    var metrics=new SceneMetrics{BestOreType=7};Set(metrics,"LastScanTime",Main.GameUpdateCount);
+                    Set(metrics,"BestOrePosition",new Point(30,21));metricsField.SetValue(null,metrics);
+                    Main.tile=new Tile[64,64];Main.tile[30,21]=new Tile{type=7};Main.tile[30,21].active(true);
+                    Main.LocalPlayer.accOreFinder=true;
+                    Vector2 target=new Vector2(488,344);
+                    Color[] Draw()=>graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);
+                    bool Red(Color c)=>c.R>180 && c.G<50 && c.B<50;
+                    bool Gold(Color c)=>c.R>180 && c.G>150 && c.B<130;
+                    foreach(float distance in new[]{79.99f,80f,80.01f})
+                    {
+                        Main.LocalPlayer.Center=target-new Vector2(distance,0);
+                        Main.npc[1].Center=target;
+                        scene(distance<80?"treasure-under-five":distance==80?"treasure-five":"treasure-past-five");
+                        var pixels=Draw();
+                        Require((bool)Get(world,"treasureTextVisible") && pixels.Any(Red) &&
+                            (string)Get(Get(world,"TreasureText"),"content")==Terraria.Localization.Language.GetTextValue("MapObject.Copper")+"\n约5格",
+                            "the localized copper name and rounded distance stay in view on both sides of 80px");
+                        Require((bool)Get(world,"rareVisible")== (distance>=80) && (bool)Get(world,"treasureVisible")== (distance>=80) &&
+                            pixels.Any(Gold)==(distance>=80) && !(bool)Get(world,"rareOutside"),"only the two arrows switch at five unrounded tiles");
+                    }
+                    var texture=Get(world,"arrow");
+                    Main.npc[1].GivenName="松露虫";
+                    foreach(float gravity in new[]{1f,-1f})
+                    {
+                        Main.LocalPlayer.gravDir=gravity;
+                        Main.GameViewMatrix.Zoom=new Vector2(gravity>0?1:1.4f);
+                        Main.LocalPlayer.Center=target-new Vector2(0,160*gravity);
+                        Main.npc[1].Center=Main.LocalPlayer.Center+new Vector2(0,900*gravity);
+                        Main.screenPosition=gravity>0 ? Vector2.Zero : new Vector2(335,318);
+                        typeof(Main).GetField("_uiScaleMatrix",Flags).SetValue(null,Matrix.CreateScale(gravity>0?1f:1.25f));
+                        scene(gravity>0?"treasure-down-rare":"treasure-edge-zoom-inverted");
+                        VerifyLabels(world,Draw(),Red,Gold);
+                    }
+                    Main.LocalPlayer.gravDir=1;Main.GameViewMatrix.Zoom=Vector2.One;Main.screenPosition=Vector2.Zero;
+                    typeof(Main).GetField("_uiScaleMatrix",Flags).SetValue(null,Matrix.Identity);
+                    Main.LocalPlayer.Center=target-new Vector2(48,64);
+                    Main.npc[1].Center=target;scene("treasure-diagonal-five");
+                    Require((bool)Get(world,"rareVisible") && (bool)Get(world,"treasureVisible") &&
+                        Vector2.Distance((Vector2)Get(world,"rarePoint"),(Vector2)Get(world,"treasurePoint"))>=32 &&
+                        ReferenceEquals(texture,Get(world,"arrow")),"disjoint sprites reuse the same live resource");
+                    ((Texture2D)texture).Dispose();scene("treasure-recovered-resource");
+                    Require(!ReferenceEquals(texture,Get(world,"arrow")),"a disposed shared arrow is recreated");
+                    Main.LocalPlayer.Center=target-Vector2.UnitX*48;
+                    Main.screenPosition=target-new Vector2(-20,320);
+                    scene("treasure-close-rare-offscreen");
+                    Require(!(bool)Get(world,"rareVisible") && (bool)Get(world,"rareOutside") && Draw().Any(Gold),
+                        "offscreen rare label does not depend on its arrow being enabled");
+                    Main.screenPosition=Vector2.Zero;Main.tile[30,21].active(false);scene("treasure-mined");
+                    Require(!Draw().Any(c=>c.A>0),"mined treasure and nearby on-screen rare leave no label or arrow");
+                }
+                finally
+                {
+                    Main.tile=oldTiles;metricsField.SetValue(null,oldMetrics);Main.LocalPlayer.position=oldPosition;
+                    Main.LocalPlayer.accOreFinder=false;
+                    Terraria.Localization.LanguageManager.Instance.SetLanguage(oldLanguage);Lang.InitializeLegacyLocalization();Terraria.Map.MapHelper.Initialize();
+                }
                 Main.screenWidth=640;Main.screenHeight=360;Main.GameViewMatrix.SetViewportOverride(new Viewport(0,0,640,360));
                 Main.LocalPlayer.position=new Vector2(5000,4950);Main.screenPosition=new Vector2(4930,4650);
                 Main.npc[1].GivenName=new string('稀',100)+"长名字";Main.npc[1].position=Main.LocalPlayer.Center-new Vector2(900,200);
@@ -99,6 +163,39 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS: actual-resource Guidance previews produced; inspect images for appearance (not live game acceptance).");
             }
             finally{StopContext(context);}
+        }
+        private static void VerifyLabels(object world, Color[] pixels, Func<Color,bool> red, Func<Color,bool> gold)
+        {
+            var zoom=Main.GameViewMatrix.ZoomMatrix;
+            Rectangle Arrow(string field)
+            {
+                var p=Vector2.Transform((Vector2)Get(world,field),zoom);
+                return new Rectangle((int)p.X-15,(int)p.Y-15,30,30);
+            }
+            Rectangle Label(string field,string text)
+            {
+                var p=(Vector2)Get(world,field);var layout=Get(world,text);
+                return new Rectangle((int)p.X,(int)p.Y,(int)Math.Ceiling((float)Get(layout,"Width")),(int)Math.Ceiling((float)Get(layout,"Height")));
+            }
+            bool Contains(Rectangle area,Func<Color,bool> match)
+            {
+                for(int y=area.Top;y<area.Bottom;y++)for(int x=area.Left;x<area.Right;x++)
+                    if(match(pixels[y*Main.screenWidth+x]))return true;
+                return false;
+            }
+            var center=Main.LocalPlayer.Center-Main.screenPosition;
+            if(Main.LocalPlayer.gravDir==-1)center.Y=Main.screenHeight-center.Y;
+            center=Vector2.Transform(center,zoom);
+            var player=new Rectangle((int)center.X-10,(int)center.Y-21,20,42);
+            var rare=Label("rareLabel","RareText");var treasure=Label("treasureLabel","TreasureText");
+            var a=Arrow("rarePoint");var b=Arrow("treasurePoint");
+            var viewport=new Rectangle(0,0,Main.screenWidth,Main.screenHeight);
+            Require((bool)Get(world,"rareOutside") && (bool)Get(world,"treasureTextVisible") &&
+                viewport.Contains(a) && viewport.Contains(b) && viewport.Contains(rare) && viewport.Contains(treasure) &&
+                !rare.Intersects(treasure) && !a.Intersects(b) &&
+                new[]{a,b,player}.All(area=>!area.Intersects(rare) && !area.Intersects(treasure)) &&
+                Contains(rare,gold) && Contains(treasure,red) && Contains(a,gold) && Contains(b,red),
+                "same downward bearing has two distinct labels and two arrows with real pixels, including at the inverted zoomed edge");
         }
     }
 }

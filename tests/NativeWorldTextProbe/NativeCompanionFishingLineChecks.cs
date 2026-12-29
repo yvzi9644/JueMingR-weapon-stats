@@ -130,6 +130,25 @@ namespace NativeWorldTextProbe
                 human.inventory[54].SetDefaults(ItemID.TruffleWorm);
                 SeedRod(first);
                 SeedRod(second);
+                if(!echoes)
+                {
+                    var loanActor=Call(host,"Owned",first);
+                    for(int source=48;source<=49;source++)
+                    {
+                        Item hat=first.inventory[source]=new Item(ItemID.AnglerHat);
+                        Require(first.armor[0].IsAir,"real loan starts with empty head");
+                        Call(host,"UpdateFishingGear",loanActor,true,0);
+                        Require(ReferenceEquals(first.armor[0],hat) && first.inventory[source].IsAir,"borrow headgear from "+source);
+                        Require(first.GetItem(new Item(ItemID.Bass),new GetItemSettings(NoText:true,NoSound:true)).IsAir &&
+                            first.inventory[49].type==ItemID.Bass,"actual GetItem fills the last legal slot");
+                        Item bass=first.inventory[49];
+                        Require((bool)Call(host,"RestoreFishingGear",loanActor,true,false) && first.armor[0].IsAir &&
+                            first.inventory.Take(50).Count(item=>ReferenceEquals(item,hat))==1 && ReferenceEquals(first.inventory[49],bass),
+                            "loan "+source+" returns the actual hat beside the original catch");
+                        first.inventory[49]=new Item();
+                        first.inventory[Array.IndexOf(first.inventory,hat)]=new Item();
+                    }
+                }
                 first.inventory[10].SetDefaults(ItemID.SonarPotion);
                 first.inventory[10].stack = 2;
                 first.inventory[11].SetDefaults(ItemID.FishingPotion);
@@ -157,14 +176,30 @@ namespace NativeWorldTextProbe
                 MeasureStableLines(context, input, first, second, active: false);
                 if (echoes)
                 {
-                    VerifyFishingEchoes(context, host, input, first, second, a);
+                    NativeCompanionFishingNpcChecks.Inland(first, second,
+                        () => VerifyFishingEchoes(context, host, input, first, second, a));
                     return;
+                }
+                if (ordinary)
+                {
+                    // Chum AI creates both flying and floating gore directly.
+                    for (int i = 0; i < Main.gore.Length; i++)
+                        if (Main.gore[i] == null) Main.gore[i] = new Gore();
+                    foreach (var body in new[] { first, second })
+                    {
+                        var profile = (CompanionProfile)Get(Call(host,"Owned",body),"Profile");
+                        body.inventory[17].SetDefaults(ItemID.ChumBucket);
+                        body.inventory[17].stack = 3;
+                        Require((bool)Call(host,"SetFishingControl",profile.OwnerId,profile.Id,CompanionSetting.FishingChum,1),
+                            "real per-actor automatic chum preference accepted");
+                    }
                 }
                 Require((bool)Call(host, "SetFishing", a.OwnerId, a.Id, true) &&
                     (bool)Call(host, "SetFishing", b.OwnerId, b.Id, true), "two public fishing commands admitted");
                 Projectile firstBobber = null, secondBobber = null;
                 for (int i = 0; i < 420 && (firstBobber == null || secondBobber == null); i++)
                 {
+                    if (ordinary) Main.instance.ChumBucketProjectileHelper.OnPreUpdateAllProjectiles();
                     Step(context, input, first, second);
                     firstBobber = WetBobber(first);
                     secondBobber = WetBobber(second);
@@ -184,6 +219,19 @@ namespace NativeWorldTextProbe
                 Require(first.GetFishingConditions().BaitItemType == ItemID.Worm && human.GetFishingConditions().BaitItemType == ItemID.TruffleWorm,
                     "actual native bait lookup excludes only the actor's Truffle Worm and retains earlier native bait slots");
                 MeasureStableLines(context, input, first, second, active: true);
+                CheckFishingPower(host, a.Id, human, first, firstBobber);
+                if (ordinary)
+                {
+                    Main.instance.ChumBucketProjectileHelper.OnPreUpdateAllProjectiles();
+                    int debit = 6 - first.inventory[17].stack - second.inventory[17].stack;
+                    var chum = Main.projectile.Where(q => q.active && q.type == ProjectileID.ChumBucket).ToArray();
+                    Require(debit == 1 && chum.Length == 1 && chum[0].wet &&
+                        chum[0].owner == (first.inventory[17].stack == 2 ? first : second).whoAmI,
+                        "two first casts at the same pond use one real bucket from its projectile owner, debit=" + debit +
+                        " native projectiles=" + chum.Length + " casts " + DescribeCast(host, first) + " / " + DescribeCast(host, second));
+                    firstBobber = VerifyNearbyCapture(host, first, second, () => Step(context,input,first,second), firstBobber, earring);
+                    Require(first.inventory[17].stack + second.inventory[17].stack == 5, "a net recast does not spend a second bucket");
+                }
 
                 Call(host, "SetFishingPage", a.OwnerId, a.Id);
                 PopupText.sonarText = 0;
@@ -230,6 +278,16 @@ namespace NativeWorldTextProbe
                 {
                     VerifyWaterAndStop(context, host, input, human, first, second, a, replacement, earring, oldWear);
                     NativeCompanionFishingOpeningChecks.Run(context, host, input, first, second, a, b);
+                    // Extra catches consume real simulation time and RNG. Keep
+                    // them out of the fixed no-bite defense measurement.
+                    Require((bool)Call(host,"Recall",a.Id),"retire first angler before independent loan fixture");
+                    NativeQuickItemChecks.Until(()=>{Call(host,"Update",0UL);return !(bool)Call(host,"IsJoined",a.Id);});
+                    var loan = Create(host,context,"钓鱼借装",new FishingOptions(equipment:true,storeMode:1,filterMode:2));
+                    var borrower = (Player)Call(host,"GetBody",loan.Id);
+                    borrower.Bottom = human.Bottom;
+                    borrower.velocity = Vector2.Zero;
+                    SeedRod(borrower);
+                    VerifyPickupLoan(host,loan,borrower,()=>Step(context,input,borrower,second));
                     return;
                 }
 
@@ -281,6 +339,77 @@ namespace NativeWorldTextProbe
                 audit.UnpatchAll(audit.Id);
             }
         }
+        private static Projectile VerifyNearbyCapture(object host, Player body, Player other, Action step, Projectile original, Item earring)
+        {
+            var actor = Call(host,"Owned",body);
+            var profile = (CompanionProfile)Get(actor,"Profile");
+            var activity = Get(actor,"Fishing");
+            var settings = profile.Behavior;
+            var human = Main.LocalPlayer;
+            var previous = Main.npc[0];
+            var texture = Terraria.GameContent.TextureAssets.Item[ItemID.BugNet];
+            try
+            {
+                // The CPU fixture supplies a 24px Item.GetDrawHitbox. Use the
+                // same synthetic asset readiness for the geometry cache. Both
+                // the melee phases and CatchNPC are the native implementation.
+                Terraria.GameContent.TextureAssets.Item[ItemID.BugNet] = NativeTargetMotionInputChecks.CpuTexture(24,24);
+                var critter = Main.npc[0] = new NPC { whoAmI = 0, active = true, life = 5, lifeMax = 5,
+                    type = NPCID.Bunny, friendly = true, width = 28, height = 28, catchItem = ItemID.Bunny };
+                var rod = body.HeldItem;
+                var feet = body.Bottom;
+                body.inventory[18].SetDefaults(ItemID.BugNet);
+                critter.Center = body.Center + new Vector2(12,-8);
+                for (int i = 0; i < 8; i++) step();
+                Require(GetOptional(actor,"Capture") == null && critter.active && ReferenceEquals(rod,body.HeldItem),
+                    "disabled capture never starts discovery");
+                settings.AutoCaptureEnabled = settings.AttackEnabled = true;
+                settings.Fishing = settings.Fishing.Change(5,1);
+                Require((bool)Call(host,"SetBehavior",profile.Id,settings),"enable nearby capture and allow combat");
+                critter.Center = body.Center + new Vector2(160,0);
+                for (int i = 0; i < 16; i++) step();
+                var capture = Get(actor,"Capture");
+                if (AccessTools.Field(capture.GetType(),"Probes") != null)
+                    Require((int)Get(capture,"Probes") <= 4 && (int)Get(capture,"Visits") <= Main.maxNPCs*4,
+                        "at most one bounded nearby pass in four updates");
+                Require(body.Bottom == feet && critter.active && ReferenceEquals(rod,body.HeldItem) && original.active,
+                    "no movement or tool switch for a distant critter");
+                critter.Center = body.Center + new Vector2(-14,-10);
+                critter.catchItem = ItemID.Lavafly;
+                for (int i = 0; i < 8; i++) step();
+                Require(critter.active && ReferenceEquals(rod,body.HeldItem) && original.active,"ordinary net cannot take lava bait");
+                critter.catchItem = ItemID.Bunny;
+                DefineBite(original,ItemID.Bass);
+                for (int i = 0; i < 8; i++) step();
+                Require(original.active && original.ai[1] < 0 && critter.active && ReferenceEquals(rod,body.HeldItem),
+                    "even a rejected bite awaiting release owns the rod ahead of the net");
+                original.ai[1] = original.localAI[1] = original.localAI[2] = 0;
+                settings.Fishing = settings.Fishing.Change(5,2);
+                Require((bool)Call(host,"SetBehavior",profile.Id,settings),"restore the live fish filter");
+                bool swung = false;
+                for (int i = 0; i < 120 && critter.active; i++)
+                {
+                    step();
+                    swung |= body.HeldItem.type == ItemID.BugNet && body.itemAnimation > 0;
+                }
+                Require(swung && !critter.active && body.Bottom == feet,
+                    "one real stationary swing catches a nearby bunny while attacks are permitted, swing=" + swung);
+                for (int i = 0; i < 360 && (!ReferenceEquals(body.HeldItem,rod) || WetBobber(body) == null); i++) step();
+                Require(ReferenceEquals(Get(actor,"Fishing"),activity) && ReferenceEquals(body.HeldItem,rod) &&
+                    WetBobber(body) != null && body.armor.Contains(earring) && body.inventory[55].stack == 30 &&
+                    ReferenceEquals(human,Main.LocalPlayer) && GetOptional(Call(host,"Owned",other),"Capture") == null,
+                    "same fishing activity and gear survive the net, restoring the rod without paying bait or borrowing another actor");
+                settings.AutoCaptureEnabled = settings.AttackEnabled = false;
+                Require((bool)Call(host,"SetBehavior",profile.Id,settings),"disable nearby capture");
+                return WetBobber(body);
+            }
+            finally
+            {
+                Main.npc[0] = previous;
+                Terraria.GameContent.TextureAssets.Item[ItemID.BugNet] = texture;
+            }
+        }
+
         private static void VerifyWaterAndStop(object context, object host, object input, Player human, Player first,
             Player second, CompanionProfile profile, Projectile bobber, Item earring, Item originalWear)
         {
@@ -330,6 +459,10 @@ namespace NativeWorldTextProbe
             }
             Require(waited && moved && !Live() && ReferenceEquals(first.inventory[12], earring) &&
                 ReferenceEquals(first.armor[4], originalWear), "busy stop waits, native selection retires exact float and gear returns before ordinary follow");
+            bool active = (bool)Call(host, "IsFishing", profile.OwnerId, profile.Id);
+            bool following = ((CompanionProfile)Get(actor, "Profile")).Behavior.Follow;
+            Console.WriteLine($"ORDINARY FISH STOP fishing={active} follow={following} moved={moved} bobber={Live()}");
+            Require(!active && following, "public fishing stop leaves the same actor following with no active fishing session");
             human.position.X += 112f;
             first.Bottom = human.Bottom;
             first.velocity = Vector2.Zero;
@@ -384,6 +517,8 @@ namespace NativeWorldTextProbe
             var connectionType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
             var primary = new CombatSocket();
             var oldPrimary = Netplay.Connection;
+            var oldArchivePrimary = GetOptional(host, "ownerArchivePrimary");
+            var oldArchiveSocket = GetOptional(host, "ownerArchiveSocket");
             var previousBuffer = NetMessage.buffer[256];
             var sections = Main.sectionManager;
             var outgoing = new List<byte[]>();
@@ -403,14 +538,24 @@ namespace NativeWorldTextProbe
                 Set(other, "Connection", observer);
                 Netplay.Connection = new RemoteServer { Socket = primary, State = 10 };
                 NetMessage.buffer[256] = new MessageBuffer { whoAmI = 256 };
-                Main.sectionManager = new WorldSections(1, 1);
+                Main.sectionManager = new WorldSections(5, 2);
                 Main.sectionManager.SetAllSectionsLoaded();
                 Main.netMode = 1;
+                void StepEcho()
+                {
+                    NativeToolExecutionChecks.Sample(context, input, new Vector2(300, 580), false);
+                    NativeQuickItemChecks.BeginWorldStep();
+                    // UpdateRuntime treats the fixture's mode and socket swap
+                    // as a real session change and recalls both actors. As in
+                    // LateWireSeat, tick their existing host on the test wires.
+                    Call(host, "Update", (ulong)Main.GameUpdateCount);
+                    UpdateActorsAndProjectiles(first, second);
+                }
                 Projectile WaitFloat()
                 {
                     for (int i = 0; i < 420; i++)
                     {
-                        Step(context, input, first, second);
+                        StepEcho();
                         if (WetBobber(first) is Projectile shot) return shot;
                     }
                     throw new InvalidOperationException("expected original wet network cast: " + DescribeCast(host, first));
@@ -429,7 +574,7 @@ namespace NativeWorldTextProbe
                 int Before() => first.inventory.Where(i => i.type == ItemID.Bass).Sum(i => i.stack);
                 int stock = Before();
                 for (int i = 0; i < 220 && !outgoing.Any(f => f[2] == 29 && Key(f) == oldKey); i++)
-                    Step(context, input, first, second);
+                    StepEcho();
                 var stop = outgoing.First(f => f[2] == 29 && Key(f) == oldKey);
                 Require(Before() == stock + 1 && !old.active, "native reel committed one actual fish and emitted exact 29");
                 MainFrame(stop);
@@ -448,7 +593,12 @@ namespace NativeWorldTextProbe
                     "old exact 27/29 on either stream cannot replace the next native float");
                 var ping = new byte[] { 3, 0, 154 };
                 Require(outgoing.Any(f => f[2] == 154), "native 29 submitted before its originating FIFO ping");
-                SideFrame(actor, sender, ping);
+                // Isolate the exact generation advance in ObserveDeath, with
+                // both transport endpoints, body and committed stop unchanged.
+                long activation=(long)Get(actor,"Generation");
+                Set(actor,"Generation",activation+1);
+                try {SideFrame(actor, sender, ping);}
+                finally {Set(actor,"Generation",activation);}
                 Call(host, "FlushSourceRequests");
                 Require(primary.Packets.Any(f => f[2] == 154) && otherWire.Any(f => f[2] == 154),
                     "sender drain requests a later prefix from both original receive streams");
@@ -478,12 +628,16 @@ namespace NativeWorldTextProbe
                 Require(echoesMap.Count == 0 && (bool)Call(host, "FishingEchoRoom", actor),
                     "world receiver session boundary forgets previous local keys and restores admission");
                 Console.WriteLine("PASS AI fishing echo: original 27/29, actual native reel and inventory, old/new full keys and ordinary remote admission.");
+                NativeCompanionFishingNpcChecks.Run(host, first, second, next, StepEcho,
+                    packet => SideFrame(actor, sender, packet));
             }
             finally
             {
                 Main.netMode = 0;
                 Main.sectionManager = sections;
                 Netplay.Connection = oldPrimary;
+                Set(host, "ownerArchivePrimary", oldArchivePrimary);
+                Set(host, "ownerArchiveSocket", oldArchiveSocket);
                 NetMessage.buffer[256] = previousBuffer;
                 Set(actor, "Connection", null);
                 Set(other, "Connection", null);
@@ -505,7 +659,15 @@ namespace NativeWorldTextProbe
             settings.BuffEnabled = false;
             settings.Fishing = options;
             Require((bool)Call(host, "SetBehavior", profile.Id, settings), "persist per-profile fishing policy");
+            // Completion is applied by the main-thread pump, even if the
+            // worker finishes immediately. Exercise the real pre-pump gap.
+            var presence = AccessTools.Method(host.GetType(), "CanChangeCompanionPresence");
+            object[] args = { profile.Id, false, null };
+            Require(!(bool)presence.Invoke(host, args) && (string)args[2] == "正在保存，完成后可加入。" &&
+                !(bool)Call(host, "Join", profile.Id) && Equals(Get(host, "Feedback"), args[2]),
+                "an offline edit blocks the button and direct Join with the same explanation");
             NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Call(Get(host, "profiles"), "IsSaved", profile.Id); });
+            Require((bool)presence.Invoke(host, args) && args[2] == null, "the saved revision restores Join");
             Require((bool)Call(host, "Join", profile.Id), "join isolated actor " + name);
             return profile;
         }
@@ -520,6 +682,140 @@ namespace NativeWorldTextProbe
                 " requested=" + GetOptional(activity, "RequestedFeet") + " goal=" + GetOptional(activity, "FeetGoal") +
                 " supported=" + Get(nav, "Supported") + " hold=" + GetOptional(activity, "Hold") +
                 " search=" + GetOptional(activity, "Status") + " issued=" + Get(line, "Issued");
+        }
+
+        private static void VerifyPickupLoan(object host, CompanionProfile profile, Player body, Action step)
+        {
+            var hat = new Item(ItemID.AnglerHat);
+            var chest = Main.chest[0];
+            Require(body.armor[0].IsAir && body.inventory.All(i=>i.type!=ItemID.Bass) &&
+                body.inventory[48].IsAir && body.inventory[49].IsAir,"fresh angler without fish or displaced headgear");
+            int Count() => chest.item.Where(item => item.type == ItemID.Bass).Sum(item => item.stack);
+            int before = Count();
+            foreach (int source in new[]{48,49})
+            {
+                body.inventory[source] = hat;
+                Require((bool)Call(host,"SetFishing",profile.OwnerId,profile.Id,true),"restart for loan "+source);
+                for (int round = 0; round < 2; round++)
+                {
+                    for (int i=0; i<420 && WetBobber(body)==null; i++) step();
+                    var bobber = WetBobber(body);
+                    Require(bobber != null && ReferenceEquals(body.armor[0],hat) && body.inventory[49].IsAir,
+                        "wet cast actually borrowed hat from "+source);
+                    DefineBite(bobber,ItemID.Bass);
+                    bool seen = false;
+                    for (int i=0; i<280 && Count()==before; i++)
+                    {
+                        step();
+                        seen |= body.inventory[49].type == ItemID.Bass && body.inventory[49].stack == 1;
+                    }
+                    Require(seen && Count()==before+1 && body.inventory[49].IsAir && ReferenceEquals(body.armor[0],hat),
+                        $"each native catch fills 49 then stores while wearing hat from {source}, seen={seen} chest={Count()} before={before}");
+                    before++;
+                }
+                if(source==49)VerifyLoanReceipts(host,profile,body,hat,step);
+                else Require((bool)Call(host,"SetFishing",profile.OwnerId,profile.Id,false),"stop after stored catches");
+                for (int i=0; i<200 && (OwnedBobber(body)!=null || !body.armor[0].IsAir); i++) step();
+                Require(OwnedBobber(body)==null && body.armor[0].IsAir && ReferenceEquals(body.inventory[source],hat) &&
+                    body.inventory.Count(item=>ReferenceEquals(item,hat))==1, "return the one real hat after storage "+source);
+                if(source==48)body.inventory[source] = new Item();
+            }
+            Require((bool)Call(host,"Recall",profile.Id),"recall after both returns");
+            NativeQuickItemChecks.Until(()=>{Call(host,"Update",0UL);return !(bool)Call(host,"IsJoined",profile.Id);});
+            Require((bool)Call(host,"Join",profile.Id),"join from the saved loan inventory");
+            var restored=(Player)Call(host,"GetBody",profile.Id);
+            Require(!ReferenceEquals(restored,body) && restored.armor[0].IsAir && restored.inventory[49].type==ItemID.AnglerHat &&
+                restored.inventory.Count(item=>item.type==ItemID.AnglerHat)==1 && restored.inventory.All(i=>i.type!=ItemID.Bass) &&
+                Count()==before && restored.bank.item[0].type==ItemID.Bass && restored.bank.item[0].stack==restored.bank.item[0].maxStack,
+                "one restored hat, the local chest receives four catches and the private bank keeps its one extra fish");
+            Console.WriteLine("PASS two real wet casts per loan at 48 and 49, native catches, storage and gear return");
+        }
+
+        private static void VerifyLoanReceipts(object host, CompanionProfile profile, Player body, Item hat, Action step)
+        {
+            var actor=Call(host,"Owned",body);
+            var state=Get(Get(actor,"FishingLine"),"Storage");
+            var queued=(IList)Get(state,"Queued");
+            var profiles=Get(host,"profiles");
+            int x=(int)(body.Center.X/16)-4,y=(int)(body.Center.Y/16);
+            var tiles=new[]{Main.tile[x,y],Main.tile[x+1,y]};
+            var original=Netplay.Connection;
+            var oldSlots=GetOptional(actor,"NetworkSlotIds");
+            var buffer=NetMessage.buffer[256];
+            var sections=Main.sectionManager;
+            int mode=Main.netMode;
+            var wire=new List<byte[]>();
+            var stream=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection",true);
+            using(var relay=(IDisposable)Activator.CreateInstance(stream,BindingFlags.Instance|BindingFlags.NonPublic,
+                null,new object[]{(Action<byte[]>)wire.Add,(Action)(()=>{})},null))
+            try
+            {
+                for(int i=0;i<2;i++)
+                {
+                    Main.tile[x+i,y]=new Tile{type=TileID.PiggyBank,frameX=(short)(i*18)};
+                    Main.tile[x+i,y].active(true);
+                }
+                var bank=body.bank.item;
+                for(int i=1;i<bank.Length;i++)bank[i]=new Item(ItemID.Wood);
+                bank[0]=new Item(ItemID.Bass);
+                bank[0].stack=bank[0].maxStack-1;
+                Require(body.GetItem(new Item(ItemID.Bass){stack=2},new GetItemSettings(NoText:true,NoSound:true)).IsAir &&
+                    body.inventory[49].stack==2,"actual occupied return slot before a new native grant");
+                // Keep the real actor local during flight. Connect its isolated
+                // relay only for each storage interval, preserving backoff.
+                var outlet=new Harmony("JueMingR.Tests.QuickItemOutlets");
+                outlet.Unpatch(AccessTools.Method(typeof(NetMessage),"SendPacket"),HarmonyPatchType.Prefix,outlet.Id);
+                int prior=2;
+                foreach(int remainder in new[]{2,1,0})
+                {
+                    for(int i=0;i<420 && WetBobber(body)==null;i++)step();
+                    var wet=WetBobber(body);
+                    Require(wet!=null && ReferenceEquals(body.armor[0],hat),"borrowed hat remains through the receipt series");
+                    var fish=body.inventory[49];
+                    DefineBite(wet,ItemID.Bass);
+                    for(int i=0;i<180 && queued.Count==0;i++)step();
+                    Require(queued.Count==1 && ReferenceEquals(body.inventory[49],fish) && fish.stack==prior+1,
+                        "confirmed pickup in loan slot can stack and join a new opportunity");
+                    wire.Clear();
+                    Netplay.Connection=new RemoteServer{Socket=new CombatSocket(),State=10};
+                    NetMessage.buffer[256]=new MessageBuffer{whoAmI=256};
+                    Main.sectionManager=new WorldSections(1,1);Main.sectionManager.SetAllSectionsLoaded();
+                    Set(actor,"Connection",relay);
+                    Set(actor,"NetworkSlotIds",new[]{PlayerItemSlotID.Inventory0+49});
+                    Main.netMode=1;
+                    Call(host,"AdvanceFishStorage",actor);
+                    var prepared=(CompanionProfile)Get(actor,"Profile");
+                    int expected=remainder==1?3:2;
+                    Require(bank[0].stack==bank[0].maxStack && body.inventory[49].stack==expected &&
+                        prepared.FishingDepositUnconfirmedSlots==1UL<<49 && wire.Count==0 && body.inventoryChestStack[49],
+                        $"only private remainder staged, expected={expected} actual={body.inventory[49].stack} bank={bank[0].stack} held={body.inventoryChestStack[49]}");
+                    NativeCompanionCraftWireChecks.WaitForArchive(profiles,prepared);
+                    Call(host,"AdvanceFishStorage",actor);
+                    Require(wire.Select(p=>p[2]).SequenceEqual(new byte[]{5,85}) &&
+                        BitConverter.ToInt16(wire[0],6)==expected && body.inventoryChestStack[49],"one real remainder sent after save");
+                    if(remainder==0)Require((bool)Call(host,"SetFishing",profile.OwnerId,profile.Id,false) &&
+                        body.inventoryChestStack[49] && body.inventory[49].stack==2,"stop before reply leaves the protected fish in place");
+                    Call(relay,"ReceiveRelay",Reply(body.whoAmI,49,remainder==0?0:ItemID.Bass,remainder));
+                    Call(host,"PumpConnection",actor);
+                    var settled=(CompanionProfile)Get(actor,"Profile");
+                    Require(!body.inventoryChestStack[49] && !ReferenceEquals(body.inventory[49],fish) &&
+                        body.inventory[49].stack==remainder && settled.FishingDepositUnconfirmedSlots==0 &&
+                        ReferenceEquals(body.armor[0],hat),"case 5 replaces the exact fish without losing the hat, remainder="+remainder);
+                    NativeCompanionCraftWireChecks.WaitForArchive(profiles,settled);
+                    prior=remainder;
+                    Main.netMode=mode; Netplay.Connection=original;
+                    Set(actor,"Connection",null);
+                    if(remainder==2)for(int i=0;i<121;i++)step();
+                }
+                Console.WriteLine("PASS loan 49 private +1, original 5/85 and native reply remainders 2/1/0, stop in flight");
+            }
+            finally
+            {
+                Main.netMode=mode;Netplay.Connection=original;NetMessage.buffer[256]=buffer;Main.sectionManager=sections;
+                Set(actor,"Connection",null);
+                Set(actor,"NetworkSlotIds",oldSlots);
+                for(int i=0;i<2;i++)Main.tile[x+i,y]=tiles[i];
+            }
         }
 
         private static void SeedRod(Player p)
@@ -606,6 +902,33 @@ namespace NativeWorldTextProbe
             finally { Call(host, "SetFishingPage", Guid.Empty, Guid.Empty); }
         }
 
+        private static void CheckFishingPower(object host, Guid id, Player human, Player ai, Projectile bobber)
+        {
+            bool oldHuman = human.accFishFinder, oldAi = ai.accFishFinder;
+            try
+            {
+                human.accFishFinder = true;
+                ai.accFishFinder = false;
+                object[] pond = { (int)(bobber.Center.X/16), (int)(bobber.Center.Y/16), false, false, 0, 0 };
+                AccessTools.Method(typeof(Projectile), "GetFishingPondState").Invoke(null, pond);
+                int water = (int)pond[4], chum = (int)pond[5];
+                int expected = ai.GetFishingConditions().FinalFishingLevel + (chum > 2 ? 20 : chum > 1 ? 17 : chum > 0 ? 11 : 0);
+                float size = Main.maxTilesX/4200f;
+                float atmo = (float)((bobber.position.Y/16f - (60 + 10 * (size * size))) / (Main.worldSurface/6));
+                int needed = (int)(300 * Math.Max(.25f, Math.Min(1f, atmo)));
+                if (water < needed) expected = (int)(expected * ((float)water / needed));
+                int actual = (int)Call(host, "FishingPower", id);
+                Require(actual == expected, "real wet AI line reports pre-luck power with native water and chum: " + actual + " vs " + expected);
+                var catalog = Get(Get(Call(host, "Owned", ai), "FishingLine"), "Catalog");
+                long tiles = (long)Get(catalog, "TileReads"), shapes = (long)Get(catalog, "ShapeReads");
+                for (int i = 0; i < 16; i++)
+                    Require((int)Call(host, "FishingPower", id) == expected, "stable power in repeated layout reads");
+                Require(tiles == (long)Get(catalog,"TileReads") && shapes == (long)Get(catalog,"ShapeReads"),
+                    "repeat reads do not rescan the pond or construct a catch list");
+            }
+            finally { human.accFishFinder = oldHuman; ai.accFishFinder = oldAi; }
+        }
+
         private static void MeasureStableLines(object context, object input, Player first, Player second, bool active)
         {
             const int frames = 48;
@@ -641,6 +964,49 @@ namespace NativeWorldTextProbe
             return measure == null ? null : (Func<long>)Delegate.CreateDelegate(typeof(Func<long>), measure);
         }
 
+        private static void ManualStorageWire(object host, object actor, object connection, Player player,
+            List<byte[]> wire, CombatSocket primary)
+        {
+            // Isolate two non-fish types while preserving the real queued
+            // catch and all gear identities for the automatic scenario below.
+            var saved = player.inventory.ToArray();
+            var favorites = saved.Select(item => item.favorited).ToArray();
+            var profile = (CompanionProfile)Get(actor,"Profile");
+            var ids = Get(actor,"NetworkSlotIds");
+            try
+            {
+                for (int i = 10; i < 50; i++) if (!saved[i].IsAir) saved[i].favorited = true;
+                player.inventory[20] = new Item(ItemID.Wood) { stack = 7 };
+                player.inventory[21] = new Item(ItemID.StoneBlock) { stack = 9 };
+                Set(actor,"NetworkSlotIds",new[]{ PlayerItemSlotID.Inventory0 + 20, PlayerItemSlotID.Inventory0 + 21 });
+                Require((bool)Call(host, "NearbyStack", profile.Id), "manual stack accepts ordinary stock: " + Get(host,"Feedback"));
+                var staged = (CompanionProfile)Get(actor,"Profile");
+                Require(staged.FishingDepositUnconfirmedSlots == ((1UL << 20) | (1UL << 21)) &&
+                    wire.Count == 0, "the mixed manual request waits for the exact saved source mask");
+                NativeCompanionCraftWireChecks.WaitForArchive(Get(host,"profiles"), staged);
+                Call(host,"AdvanceFishStorage",actor);
+                Require(!(bool)Call(host, "NearbyStack", profile.Id) && primary.Packets.Count == 0 &&
+                    wire.Select(p => p[2]).SequenceEqual(new byte[]{13,5,5,85}) &&
+                    wire[0][3] == player.whoAmI && BitConverter.ToInt16(wire[1],9) == ItemID.Wood &&
+                    BitConverter.ToInt16(wire[2],9) == ItemID.StoneBlock, "one manual actor 13, both types and one 85, no resubmission");
+                Call(connection, "ReceiveRelay", Reply(player.whoAmI,20,ItemID.Wood,2));
+                Call(connection, "ReceiveRelay", Reply(player.whoAmI,21));
+                Call(host, "PumpConnection", actor);
+                Require(player.inventory[20].stack == 2 && player.inventory[21].IsAir &&
+                    !player.inventoryChestStack[20] && !player.inventoryChestStack[21] &&
+                    ((CompanionProfile)Get(actor,"Profile")).FishingDepositUnconfirmedSlots == 0,
+                    "native manual stack replies resolve both slots independently");
+                Console.WriteLine("PASS manual nearby actor relay: mixed 13/5/5/85, blocked duplicate, exact 2/0 native remainders.");
+            }
+            finally
+            {
+                for (int i = 10; i < 50; i++) saved[i].favorited = favorites[i];
+                player.inventory[20] = saved[20]; player.inventory[21] = saved[21];
+                Set(actor,"NetworkSlotIds",ids);
+                wire.Clear();
+            }
+        }
+
         private static void VerifyStorageWire(object context, object input, object host, Player first, Player second, Projectile bobber)
         {
             var actor = Call(host, "Owned", first);
@@ -661,18 +1027,27 @@ namespace NativeWorldTextProbe
             CompanionProfile ActorRevision() => (CompanionProfile)Get(actor, "Profile");
             var hostType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
             var wire = new List<byte[]>();
+            bool rejectPosition = false;
+            void Relay(byte[] packet)
+            {
+                wire.Add(packet);
+                if (rejectPosition && packet[2] == MessageID.PlayerControls)
+                    throw new InvalidOperationException("isolated position send failed");
+            }
             var snapshot = Main.clientPlayer;
             int mode = Main.netMode;
             var priorFailure = GetOptional(actor, "TerminalFailure");
             var oldSlots = GetOptional(actor, "NetworkSlotIds");
             var primary = new CombatSocket();
             var primaryConnection = Netplay.Connection;
+            var oldArchivePrimary = GetOptional(host, "ownerArchivePrimary");
+            var oldArchiveSocket = GetOptional(host, "ownerArchiveSocket");
             var primaryBuffer = NetMessage.buffer[256];
             var sections = Main.sectionManager;
             var outlets = new Harmony("JueMingR.Tests.QuickItemOutlets");
             outlets.Unpatch(AccessTools.Method(typeof(NetMessage), "SendPacket"), HarmonyPatchType.Prefix, outlets.Id);
             using (var connection = (IDisposable)Activator.CreateInstance(hostType, BindingFlags.Instance | BindingFlags.NonPublic,
-                null, new object[] { (Action<byte[]>)wire.Add, (Action)(() => { }) }, null))
+                null, new object[] { (Action<byte[]>)Relay, (Action)(() => { }) }, null))
             {
                 try
                 {
@@ -686,6 +1061,7 @@ namespace NativeWorldTextProbe
                     Main.sectionManager = new WorldSections(1, 1);
                     Main.sectionManager.SetAllSectionsLoaded();
                     Main.netMode = 1;
+                    ManualStorageWire(host, actor, connection, first, wire, primary);
                     Call(host, "AdvanceFishStorage", actor);
                     var firstPrepared = ActorRevision();
                     Require(wire.Count == 0 && firstPrepared.FishingDepositUnconfirmedSlots == mask &&
@@ -706,13 +1082,78 @@ namespace NativeWorldTextProbe
                         ReferenceEquals(first.inventory[slot], original) && ReferenceEquals(first.inventory[otherSlot], otherOriginal),
                         "a superseded candidate is proven unsent; its old receipt never unlocks a send or changes real stock");
 
+                    // Paint the last member of the nearby 2x2 chest between
+                    // durable staging and the native send. No slot can remain
+                    // quarantined for an operation that never left the relay.
+                    var zoneField = AccessTools.Field(host.GetType().Assembly.GetType(
+                        "JueMingR.TerrariaHost.Companions.CompanionZones", true), "current");
+                    var oldRules = zoneField.GetValue(null);
+                    try
+                    {
+                        foreach (var source in offered) sources.Add(source);
+                        Call(host, "AdvanceFishStorage", actor);
+                        var staged = ActorRevision();
+                        Require(staged.FishingDepositUnconfirmedSlots == mask, "both fish sources are staged before the edit");
+                        NativeCompanionCraftWireChecks.WaitForArchive(profiles, staged);
+                        NativeCompanionVerticalFollowChecks.PublishZone(host, 37, 42, 37, 42, "Interact");
+                        Call(host, "AdvanceFishStorage", actor);
+                        Call(host, "PumpConnection", actor);
+                        Require(wire.Count == 0 && GetOptional(state, "Pending") == null &&
+                            ActorRevision().FishingDepositUnconfirmedSlots == 0 &&
+                            !first.inventoryChestStack[slot] && !first.inventoryChestStack[otherSlot] &&
+                            ReferenceEquals(first.inventory[slot], original) && ReferenceEquals(first.inventory[otherSlot], otherOriginal),
+                            "newly protected destination cancels unsent 85, clears slot holds and preserves exact sources");
+                        foreach (var source in offered) sources.Add(source);
+                        Call(host, "AdvanceFishStorage", actor);
+                        Require(wire.Count == 0 && GetOptional(state, "Pending") == null, "protected destination prevents staging");
+                        // The old periodic position still reaches this chest.
+                        // At 601px the current body no longer does. Only the
+                        // position may be attempted if its relay throws.
+                        var originalPosition = first.position;
+                        try
+                        {
+                            var center = new Vector2(37 * 16, 42 * 16);
+                            first.position = center + new Vector2(599, 0);
+                            foreach (var source in offered) sources.Add(source);
+                            Call(host, "AdvanceFishStorage", actor);
+                            Require(GetOptional(state, "Pending") == null, "the protected chest is still in range at 599px");
+                            first.position = center + new Vector2(601, 0);
+                            foreach (var source in offered) sources.Add(source);
+                            Call(host, "AdvanceFishStorage", actor);
+                            var allowed = ActorRevision();
+                            Require(allowed.FishingDepositUnconfirmedSlots == mask, "at 601px the protected chest is out of range");
+                            NativeCompanionCraftWireChecks.WaitForArchive(profiles, allowed);
+                            rejectPosition = true;
+                            Call(host, "AdvanceFishStorage", actor);
+                            Call(host, "PumpConnection", actor);
+                            Require(wire.Count == 1 && wire[0][2] == MessageID.PlayerControls && wire[0][3] == first.whoAmI &&
+                                BitConverter.ToSingle(wire[0], 9) == first.position.X && BitConverter.ToSingle(wire[0], 13) == first.position.Y &&
+                                GetOptional(state, "Pending") == null && ActorRevision().FishingDepositUnconfirmedSlots == 0 &&
+                                !first.inventoryChestStack[slot] && !first.inventoryChestStack[otherSlot] &&
+                                original.stack == originalStack && otherOriginal.stack == otherStack,
+                                "a failed current-position publish cannot release a source or 85 onto the old server position: " +
+                                String.Join(",", wire.Select(frame => frame[2])) + " mask=" + ActorRevision().FishingDepositUnconfirmedSlots);
+                            wire.Clear();
+                        }
+                        finally { rejectPosition = false; first.position = originalPosition; }
+                        Console.WriteLine("ZONE STORAGE WIRE PASS no send and both slots unlocked after a staged edit");
+                    }
+                    finally { zoneField.SetValue(null, oldRules); }
+
                     // Re-offer the same intact stock as a separate catch opportunity.
                     foreach (var source in offered) sources.Add(source);
                     Call(host, "AdvanceFishStorage", actor);
                     var prepared = ActorRevision();
                     NativeCompanionCraftWireChecks.WaitForArchive(profiles, prepared);
-                    Call(host, "AdvanceFishStorage", actor);
-                    Require(wire.Select(x => x[2]).SequenceEqual(new byte[] { 5, 5, 85 }) && first.inventoryChestStack[slot] &&
+                    try
+                    {
+                        NativeCompanionVerticalFollowChecks.PublishZone(host, 90, 42, 90, 42, "Interact");
+                        Call(host, "AdvanceFishStorage", actor);
+                    }
+                    finally { zoneField.SetValue(null, oldRules); }
+                    Require(wire.Select(x => x[2]).SequenceEqual(new byte[] { 13, 5, 5, 85 }) &&
+                        wire[0][3] == first.whoAmI && BitConverter.ToSingle(wire[0], 9) == first.position.X &&
+                        BitConverter.ToSingle(wire[0], 13) == first.position.Y && first.inventoryChestStack[slot] &&
                         first.inventoryChestStack[otherSlot] && primary.Packets.Count == 0 &&
                         (ulong)Call(host, "FishingDepositEvidence", actor) == mask,
                         "native quick-stack sends two exact source frames then 85 on the actor relay only after durable isolation");
@@ -753,7 +1194,7 @@ namespace NativeWorldTextProbe
                     Require(confirmed.stack == originalStack - 1 && ReferenceEquals(first.inventory[slot], confirmed) &&
                         ReferenceEquals(first.inventory[otherSlot], otherOriginal) && !first.inventoryChestStack[slot] && first.inventoryChestStack[otherSlot] &&
                         partial.FishingDepositUnconfirmedSlots == 1UL << otherSlot &&
-                        (ulong)Call(host, "FishingDepositEvidence", actor) == 1UL << otherSlot && wire.Count == 3,
+                        (ulong)Call(host, "FishingDepositEvidence", actor) == 1UL << otherSlot && wire.Count == 4,
                         "a partial native reply clears only its slot, including after a duplicate and another update");
                     NativeCompanionCraftWireChecks.WaitForArchive(profiles, partial);
                     NativeCompanionCraftWireChecks.VerifyArchiveReopen(profiles, partial, reopened => Require(
@@ -783,6 +1224,10 @@ namespace NativeWorldTextProbe
                 {
                     Main.netMode = mode;
                     Netplay.Connection = primaryConnection;
+                    // The real Host.Update also remembered this fixture socket.
+                    // Restore both halves before the next local body step.
+                    Set(host, "ownerArchivePrimary", oldArchivePrimary);
+                    Set(host, "ownerArchiveSocket", oldArchiveSocket);
                     NetMessage.buffer[256] = primaryBuffer;
                     Main.sectionManager = sections;
                     Set(actor, "Connection", null);
@@ -853,7 +1298,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static byte[] Reply(int player, int slot, int type = 0, int stack = 0)
+        internal static byte[] Reply(int player, int slot, int type = 0, int stack = 0)
         {
             // Deterministic isolated server receiver input. The live product
             // submit is original, and the client GetData owns the mutation.

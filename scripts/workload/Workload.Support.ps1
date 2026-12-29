@@ -72,6 +72,32 @@ function Get-WorkloadRoute {
         # this grouped helper. Add that consumer without replacing its existing
         # UI/tool routes or the conservative explicit-graphics fallback.
         if($path -ceq 'tests/NativeWorldTextProbe/NativeToolsUiChecks.cs'){[void]$groups.Add('companion-host')}
+        # These consumers use the shared Reset/Sample and Tile/Frame helpers,
+        # but their own normal routes do not include tools-host.
+        if($path -cin @('tests/NativeWorldTextProbe/NativeToolExecutionChecks.cs','tests/NativeWorldTextProbe/NativeToolsChecks.cs')){
+            foreach($scope in @('BlueprintQualificationCpu','CompanionNavigationCpu','CompanionCountedMiningCpu','CompanionManualModelCpu')){[void]$groups.Add('check:native-'+$scope)}
+        }
+        # Recovery exercises cloud moves through the rename fixture's memory cloud.
+        if($path -ceq 'tests/NativeWorldTextProbe/NativePlayerRenameChecks.cs'){[void]$groups.Add('check:native-RecoveryCpu')}
+        # Cross-domain fixture calls supplement their existing groups. Shop
+        # setup reaches the real coin faults and angler. Total/Bank are also
+        # used by sale, reforge, supply and background automation checks.
+        if($path -ceq 'tests/NativeWorldTextProbe/NativeProcessingFlowChecks.cs'){
+            foreach($scope in @('CoinConsumersCpu','CoinDepositCpu','FishingAnglerContinuousCpu','FishingCpu')){[void]$groups.Add('check:native-'+$scope)}
+        }
+        if($path -ceq 'tests/NativeWorldTextProbe/NativeCoinChecks.cs'){
+            foreach($scope in @('InventoryStackingCpu','ProcessingCpu','RuntimeFailureActiveCpu','CompanionSuppliesCpu','BackgroundCpu','F5AutomationCpu')){[void]$groups.Add('check:native-'+$scope)}
+        }
+        # Blueprint placement also drives the live zone editor. Keep the
+        # companion routes without scheduling every blueprint family.
+        if($path -cmatch '^src/JueMingR\.TerrariaHost/(F5/CompanionZone(Editor|Overlay|Toolbar)|Companions/CompanionZone(s|Draft|Map(\.Storage)?))\.cs$'){
+            [void]$groups.Add('companion-zone-input')
+        }
+        # The same trajectory and swing geometry gate real AI item use.
+        # Preserve the original player groups and include the AI consumer.
+        if($path -cin @('src/JueMingR.TerrariaHost/Fishing/FishingChum.cs','src/JueMingR.TerrariaHost/Tools/NetGeometry.cs')){
+            [void]$groups.Add('companion-host')
+        }
         $leaves=@(Get-WorkloadPathChecks $path)
         if ($leaves.Count) {
             # Its explicit combat leaf must retain the existing worker plan,
@@ -79,7 +105,9 @@ function Get-WorkloadRoute {
             if($path -ceq 'tests/NativeWorldTextProbe/NativeCombatWorkerAssetChecks.cs'){[void]$groups.Add('legacy-worker')}
             if(($leaves -join '|') -ceq 'workload-PackageVerification'){[void]$groups.Add('package-tools')}
             else{foreach($name in $leaves){[void]$groups.Add('check:'+$name)}}
-            continue
+            # Quick hosts the native composition itself. Its named specialist
+            # consumers augment the shared route instead of shadowing it.
+            if($path -cne 'tests/NativeWorldTextProbe/NativeQuickItemChecks.cs'){continue}
         }
         switch -Regex ($path) {
             '^src/JueMingR\.(Features|Infrastructure|Platform)/Llm/' { [void]$groups.Add('llm-host'); continue }
@@ -105,8 +133,8 @@ function Get-WorkloadRoute {
             '^tests/NativeWorldTextProbe/ProbeGraphics\.cs$' { [void]$groups.Add('shared-host'); continue }
             # The stage reader is loaded by build, package and original-ZIP
             # verification; retain both tool consumer groups when it changes.
-            '^scripts/workload/(AimStage\.Development|DevelopmentCandidate)\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
-            '^scripts/(build-phase0s-validation-package|test-phase0s)\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
+            '^scripts/workload/(AimStage\.Development|DevelopmentCandidate|Workload\.Cleanup)\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
+            '^scripts/(build-phase0s-validation-package|test-phase0s)\.ps1$|^scripts/phase0s/(ManualTestBuild\.Support|PackageCleanup\.Support|TransientBuildCleanup)\.ps1$|^tests/Phase0S/Invoke-PackageCleanupChecks\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
             '^scripts/workload/|^scripts/(build|test-workload-regressions|test-world-object-text)\.ps1$|^tests/Workload/' { [void]$groups.Add('workload-tools'); continue }
             # These capture/alignment/effect owners and their real Probe driver
             # are also consumed by the private Native Worker. Bind both sides
@@ -116,7 +144,9 @@ function Get-WorkloadRoute {
             '^tests/NativeWorldTextProbe/NativeCombat(Worker|Private|Snapshot|Production|History|Preparation|Legal|Dd2|EventBirth|TileManifest)' { [void]$groups.Add('legacy-worker'); continue }
 
             '^tests/NativeWorldTextProbe/NativeOuterInputBoundaryChecks\.cs$' { [void]$groups.Add('input-boundary'); continue }
-            '^tests/NativeWorldTextProbe/(NativeNpcLifetimeChecks|NativeAimLightChecks)\.cs$' { [void]$groups.Add('combat-host'); continue }
+            '^tests/NativeWorldTextProbe/(NativeNpcLifetimeChecks|NativeAimLightChecks|NativeFlightVisualChecks|NativeFlyingCritterChecks)\.cs$' { [void]$groups.Add('combat-host'); continue }
+            '^tests/NativeWorldTextProbe/NativeGoblinChecks\.cs$' { [void]$groups.Add('processing-host'); continue }
+            '^tests/NativeWorldTextProbe/NativeSpelunkerChecks\.cs$' { [void]$groups.Add('map-host'); [void]$groups.Add('processing-host'); continue }
             '^scripts/verify-existing-package\.ps1$|^scripts/phase0s/PackageVerification\.Support\.ps1$|^tests/Phase0S/Invoke-PackageVerificationChecks\.ps1$' { [void]$groups.Add('package-tools'); continue }
             '^src/JueMingR.PredictionWorker/' { [void]$groups.Add('combat-host'); continue }
             '^src/[^/]+/Combat/|^src/JueMingR.TerrariaHost/F5/Combat(Controls|IntervalDrag)\.cs$|^tests/JueMingR.ArchitectureTests/Combat/|^tests/NativeWorldTextProbe/(NativeCombat|NativeSamplePresentation|NativeFiniteFlight|NativeYoyo|CombatNetworkFixture)' { [void]$groups.Add('combat-host'); continue }
@@ -138,7 +168,7 @@ function Get-WorkloadRoute {
             '^src/[^/]+/(QuickItems|KeepFavorited)/|^tests/JueMingR.ArchitectureTests/(QuickItems|KeepFavorited)/|^tests/NativeWorldTextProbe/Native(Quick(?!ItemChecks\.cs$)|Favorite)' { if($path.StartsWith('src/')){[void]$groups.Add('tools-host')}; [void]$groups.Add('quick-items-host'); continue }
             # Native target GPU checks remain explicit specialists, while their
             # compiled fixture inputs conservatively retain the browser group.
-            '^tests/NativeWorldTextProbe/(NativeBrowserChecks|NativeBrowserVisualChecks|NativeTargetOriginalChecks)\.cs$' { [void]$groups.Add('browser-host'); continue }
+            '^tests/NativeWorldTextProbe/(NativeBrowserChecks|NativeBrowserVisualChecks|NativeBrowserLocatorVisualChecks|NativeBrowserLifecycleChecks|NativeTargetOriginalChecks|NativeChestScanChecks)\.cs$' { [void]$groups.Add('browser-host'); continue }
             '^src/[^/]+/(ItemCatalog|ItemBrowser|ChestLocator|Announcements)/|^tests/(ItemBrowser|ChestLocator|Announcements)/' { [void]$groups.Add('browser-host'); continue }
             # About copies via NotesClipboard; onboarding consults prepared
             # Notes overlap geometry. Neither consumes the Notes text editor.
@@ -152,8 +182,8 @@ function Get-WorkloadRoute {
             # These direct graphics assertions require real XNA resources. Keep
             # their compile inputs in the map group without claiming that the
             # CPU Exploration leaf executes their active Shell/Draw bodies.
-            '^tests/NativeWorldTextProbe/NativeMap(Visual|SecondaryNavigation)Checks\.cs$' { [void]$groups.Add('map-host'); continue }
-            '^src/[^/]+/(MapMarkers|Exploration)/|^src/JueMingR.TerrariaHost/Map/|^tests/MapMarkers/' { [void]$groups.Add('map-host'); [void]$groups.Add('death-host'); continue }
+            '^tests/NativeWorldTextProbe/NativeMap(Visual|SearchVisual|SecondaryNavigation)Checks\.cs$' { [void]$groups.Add('map-host'); continue }
+            '^src/[^/]+/(MapMarkers|Exploration|Landmarks)/|^src/JueMingR.TerrariaHost/Map/|^tests/MapMarkers/' { [void]$groups.Add('map-host'); [void]$groups.Add('death-host'); continue }
             '^src/JueMingR.TerrariaHost/EntityLabels/(Style|Hex)|^tests/EntityLabels/EntityStyle|^tests/WorldTargets/WorldTargetStyle' { [void]$groups.Add('style-host'); continue }
             '^src/[^/]+/WorldObjectText/Opened|^tests/JueMingR.ArchitectureTests/WorldObjectText/Opened' { [void]$groups.Add('records'); continue }
             '^src/JueMingR.Infrastructure/Storage/|^src/JueMingR.Platform/(Persistence|Settings)/' { [void]$groups.Add('storage-host'); continue }
@@ -163,7 +193,7 @@ function Get-WorkloadRoute {
             '^src/[^/]+/View/|^src/JueMingR.TerrariaHost/F5/ViewControls\.cs$|^tests/NativeWorldTextProbe/NativeView|^tests/Phase0U/ViewControlChecks\.cs$|^tests/JueMingR.ArchitectureTests/ViewPreferenceChecks\.cs$' { [void]$groups.Add('view-host'); continue }
             '^src/[^/]+/Journey/|^src/JueMingR.TerrariaHost/F5/JourneyControls\.cs$|^src/JueMingR.TerrariaHost/Hotkeys/JourneyHotkeys\.cs$|^tests/NativeWorldTextProbe/NativeJourney' { [void]$groups.Add('journey-host'); continue }
             '^src/[^/]+/(Guidance|Npcs)/' { [void]$groups.Add('shared-host'); [void]$groups.Add('storage-host'); continue }
-            '^src/JueMingR.TerrariaHost/(F5|Input)/|^src/JueMingR.TerrariaHost/Phase0|^src/JueMingR.Platform/Runtime/' { [void]$groups.Add('shared-host'); continue }
+            '^src/JueMingR.TerrariaHost/(F5|Input)/|^src/JueMingR.TerrariaHost/(Phase0|StartupHooks\.cs$)|^src/JueMingR.Platform/Runtime/' { [void]$groups.Add('shared-host'); continue }
             # Terrain/Native capture and raw tile consumers share the section
             # knowledge owner; unknown client tiles are not an empty world.
             '^src/JueMingR.TerrariaHost/World/WorldTileKnowledge\.cs$' { [void]$groups.Add('tools-host'); [void]$groups.Add('world-host'); [void]$groups.Add('recovery-host'); [void]$groups.Add('processing-host'); [void]$groups.Add('combat-host'); [void]$groups.Add('legacy-worker'); continue }

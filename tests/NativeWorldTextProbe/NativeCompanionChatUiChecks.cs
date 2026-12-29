@@ -573,6 +573,28 @@ namespace NativeWorldTextProbe
                 NativeToolsUiChecks.Mouse(Vector2.Zero, false);
                 Call(window, "Toggle", Get(layout, "Viewport"));
                 Call(window, "PrepareLayout", Matrix.Identity, screen);
+                // Ordinary composition has no model pages. Keep testing the
+                // independent task owners and the actual roster selection
+                // without manufacturing a chat tab to reach the old toolbar.
+                if (!(bool)Get(window, "showCompanionAiPages"))
+                {
+                    SelectTaskProfile(first);
+                    Require(Control("chat") == null && Control("chat-draft") == null,
+                        "the ordinary companion window exposes no chat commands");
+                    if (!stagedOnly)
+                    {
+                        var paused = View(first);
+                        var finished = View(second);
+                        Require(paused.State == "paused" && finished.State == "succeeded" &&
+                            paused.TaskId != finished.TaskId, "independent real tasks survive the ordinary UI selection");
+                        SelectTaskProfile(second);
+                        Call(host, "StopTask", second.OwnerId, second.Id, (Guid?)finished.TaskId);
+                        Require(View(second).State == "cancelled" && View(first).TaskId == paused.TaskId &&
+                            View(first).State == "paused", "retiring a completed stance does not touch the paused task");
+                    }
+                    Console.WriteLine("PASS ordinary task roster, historical chat toolbar not present or exercised.");
+                    return;
+                }
                 if (stagedOnly) { CheckStaged(); return; }
                 var a = View(first); var b = View(second);
                 Require(a.State == "paused" && b.State == "succeeded", "task UI uses independently observed running and completed task states");

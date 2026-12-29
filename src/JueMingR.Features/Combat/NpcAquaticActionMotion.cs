@@ -68,9 +68,13 @@ namespace JueMingR.Features.Combat
             if(!n.Wet && n.Vy==0 && !e.Multiplayer){stop=PredictionStop.RandomDecision;return false;}return true;
         }
         private static bool WaterLine(NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,out bool found,out float line,out PredictionStop stop)
+        {return WaterLineAt((int)(n.Bounds.CenterX/16),(int)(n.Y/16),e,terrain,out found,out line,out stop);}
+
+        // AI16 queries its top row. AI116 instead asks for the center row.
+        // Share only the scalar GetWaterLine lookup after that choice.
+        internal static bool WaterLineAt(int x,int y,PredictionEnvironment e,IPredictionTerrain terrain,out bool found,out float line,out PredictionStop stop)
         {
             found=false;line=0;stop=PredictionStop.None;
-            int x=(int)(n.Bounds.CenterX/16),y=(int)(n.Y/16);
             if(x<10 || x>=e.WorldWidth-10 || y<10 || y>=e.WorldHeight-10)return true;
             if(terrain==null){stop=PredictionStop.MissingDependency;return false;}
             PredictionTile tile;if(!terrain.Tile(x,y-2,out tile,out stop))return false;if(tile.Liquid>0)return true;

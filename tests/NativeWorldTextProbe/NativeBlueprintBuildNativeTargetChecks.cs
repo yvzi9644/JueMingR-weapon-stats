@@ -84,7 +84,9 @@ namespace NativeWorldTextProbe
         {
             var p = Reset(context, host, tools, input); p.position = new Vector2(47 * 16, 646); p.velocity = Vector2.Zero;
             p.inventory[12].SetDefaults(ItemID.WoodWall); p.inventory[12].stack = 8;
-            foreach (int x in new[] { 43, 44, 50 }) WorldGen.PlaceWall(x, 39, WallID.Wood, true);
+            // The scheduler may pick 50 first. Hold its only support
+            // until the controlled rejection at 43 has actually occurred.
+            foreach (int x in new[] { 43, 44 }) WorldGen.PlaceWall(x, 39, WallID.Wood, true);
             Place(context, host, input, Asset(host, new CaptureCell { Layers = CaptureLayer.Wall, WallType = WallID.Wood },
                 new CaptureCell { X = 7, Layers = CaptureLayer.Wall, WallType = WallID.Wood }), 43, 38);
             rejectedHost = host; rejectedUse = Get(tools, "Use"); rejectAtConsumer = consumer; rejectTarget = true; rejectedCount = 0;
@@ -96,7 +98,12 @@ namespace NativeWorldTextProbe
             try
             {
                 SetAutomatic(host, input, true);
+                Until(context, input, () => rejectedCount != 0);
+                Require(p.inventory[12].stack == 8 && Main.tile[44,38].wall == 0 && Main.tile[43,38].wall == 0,
+                    "the actual rejected flight spent nothing");
+                WorldGen.PlaceWall(50,39,WallID.Wood,true);
                 Until(context, input, () => Main.tile[50, 38].wall == WallID.Wood);
+                Console.WriteLine("Final consumer="+consumer+" count="+rejectedCount+" gen="+rejectedGeneration+" 43="+Main.tile[43,38].wall+" 44="+Main.tile[44,38].wall+" left="+p.inventory[12].stack);
                 Require(rejectedCount == 1 && rejectedGeneration > 0 && Main.tile[43, 38].wall == 0 && Main.tile[44, 38].wall == 0 && p.inventory[12].stack == 7,
                     "one final rejection ends its old flight and lets the independent goal consume; the wrong coordinate spends nothing and cannot monopolize old/new tokens");
                 Require((long)Get(host, "BuildUnknownResults") == unknown, "zero-spend final rejection is separate from actual unknown consumption");

@@ -27,6 +27,40 @@ namespace JueMingR.TerrariaHost.Items
         private PreferenceStatus? reported;
         private string reportedCapability, reportedSource;
         internal readonly SingleFeatureRuntime Runtime;
+        internal Action<string, Exception, Exception> FaultReport { get; set; }
+        internal F5.F5FailureReport BusinessReport { get { return World.BusinessReport; } set { World.BusinessReport=value; if(Operations.DiscardFeedback!=null)Operations.DiscardFeedback.BusinessReport=value; } }
+        private sealed class SourceFailure
+        {
+            internal string Phase;
+            internal Exception Error;
+        }
+        private SourceFailure pendingSourceFailure;
+        private bool sourceStopped;
+
+        // MessageBuffer can run outside the game thread. Publish only the first
+        // fault there; all ownership changes and reporting remain on this host.
+        internal void SourceFailed(string phase, Exception error)
+        {
+            if (Thread.CurrentThread.ManagedThreadId != ThreadId)
+            {
+                Interlocked.CompareExchange(ref pendingSourceFailure,
+                    new SourceFailure { Phase = phase, Error = error }, null);
+                return;
+            }
+            Exception cleanup = null;
+            if (!sourceStopped)
+            {
+                sourceStopped = true;
+                try { FailClosed(); } catch (Exception failure) { cleanup = failure; }
+            }
+            FaultReport?.Invoke(phase, error, cleanup);
+        }
+        internal void DrainSourceFailure()
+        {
+            if (Volatile.Read(ref pendingSourceFailure) == null) return;
+            var fault = Interlocked.Exchange(ref pendingSourceFailure, null);
+            if (fault != null) SourceFailed(fault.Phase, fault.Error);
+        }
         internal readonly ItemOperationOwnership Ownership = new ItemOperationOwnership();
         internal readonly ItemHostObservation World;
         internal readonly ItemAutomationFeature Feature;
@@ -50,7 +84,6 @@ namespace JueMingR.TerrariaHost.Items
         internal Func<Item[],int,bool> AllowsOwnedProcessing {get;set;}
         internal Func<Item[],int,bool> ControlledBag {get;set;}
         internal Func<bool> ObservesProcessing {get;set;}
-        internal Action<ulong> InterruptedProcessingSource {get;set;}
         internal Func<bool> AllowsProcessingPayment {get;set;}
         internal Action UpdateFishingStorage {get;set;}
         internal Func<ulong> FishingClock {get;set;}
@@ -112,9 +145,9 @@ namespace JueMingR.TerrariaHost.Items
         private void ApplyPreferences(PreferenceSnapshot<ItemAutomationSettings> snapshot)
         {
             if (!snapshot.IsLoaded) return;
-            appliedRevision = snapshot.Revision;
             Feature.Configure(snapshot.Value);
             Storage.ConfigureConsolidation(snapshot.Value);
+            appliedRevision = snapshot.Revision;
         }
         internal bool ControlsEnabled { get { return !stopping && Available && !Feature.HasFailed && Preferences.IsLoaded && Runtime.IsSessionActive && World.Player != null; } }
         internal bool CompanionSlotProtected(Player player, Item[] array, int slot)
@@ -172,16 +205,21 @@ namespace JueMingR.TerrariaHost.Items
         internal bool CanCapture
         { get { return Feature.OrdinaryEnabled && CanObserve; } }
         private bool SourceAvailable
-        {get{return !stopping && Available && Preferences.IsLoaded && Runtime.IsSessionActive && Thread.CurrentThread.ManagedThreadId==ThreadId && World.Player!=null && !World.AutomaticOperation;}}
+        {get{return !stopping && !sourceStopped && Volatile.Read(ref pendingSourceFailure) == null && Available && Preferences.IsLoaded && Runtime.IsSessionActive && Thread.CurrentThread.ManagedThreadId==ThreadId && World.Player!=null && !World.AutomaticOperation;}}
         internal bool CanCaptureFishing {get{return SourceAvailable && Feature.FishingStorageEnabled;}}
         internal bool CanObserve
         { get { return SourceAvailable && (Feature.OrdinaryEnabled || Storage.HasPendingReception || (ObservesProcessing?.Invoke()??false)); } }
         public void OnSessionStarted()
-        { SourceMessage = null; Ownership.SetSession(Runtime.Generation); World.BeginSession(); actionPlayerAvailable = World.Player != null; Feature.OnSessionStarted(); }
+        { SourceMessage = null; Ownership.SetSession(Runtime.Generation); World.BeginSession(); Storage.RecheckManualSources(); actionPlayerAvailable = World.Player != null; Feature.OnSessionStarted(); }
         public void OnSessionEnded()
         { Feature.OnSessionEnded(); Ownership.SetSession(0); Storage.EndSession(); World.EndSession(); ItemSourceHooks.EndSession(); }
         public void Update(ulong tick)
-        { Tick = tick;
+        {
+            // Session/World also serve other native consumers. Retain their
+            // identity edges and only the original source's pending receipts.
+            DrainSourceFailure();
+            if (sourceStopped) { UpdateFailureCleanup(tick); return; }
+            Tick = tick;
             bool available = World.Player != null;
             if (actionPlayerAvailable && !available) DiscardUnsubmittedAcquisitions();
             actionPlayerAvailable = available;
@@ -193,7 +231,7 @@ namespace JueMingR.TerrariaHost.Items
         {
             Feature.FailClosed();
             var unknown = new ItemOperationResult(ItemOperationState.Unconfirmed, reason: "item-host-failed");
-            Ownership.FinishSale(Runtime.Generation, unknown); Ownership.FinishDiscard(Runtime.Generation, unknown); Ownership.FinishStore(Runtime.Generation, unknown);
+            Ownership.FinishSale(Runtime.Generation, unknown); Ownership.FinishDiscard(Runtime.Generation, unknown); Ownership.FinishStore(Runtime.Generation, unknown, Storage.AwaitingReplies);
             CapabilityError = "物品自动处理出错，已停止；结果未确认的操作不会自动重试。";
         }
         public void UpdateFailureCleanup(ulong tick)
@@ -201,6 +239,7 @@ namespace JueMingR.TerrariaHost.Items
             // Accept only the pending source group's actual authority replies
             // (and its finite timeout). No acquisition drain, candidate scan,
             // source submission, resend or feature Update runs after failure.
+            DrainSourceFailure();
             Tick = tick; Storage.Tick = tick; Storage.Update();
         }
         internal string PreferenceMessage

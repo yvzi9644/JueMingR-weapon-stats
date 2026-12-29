@@ -65,7 +65,7 @@ namespace NativeWorldTextProbe
                 p.ClearBuff(BuffID.Fishing);p.inventory[2].stack=3;
                 patch.Patch(outlet,postfix:new HarmonyMethod(typeof(NativeRecoveryBackgroundChecks).GetMethod(nameof(AfterUse),BindingFlags.Static|BindingFlags.NonPublic)));
                 throwAfterUse=true;Call(host,"Update",10102UL);
-                Require(p.inventory[2].stack==2 && (((ulong[])Get(host,"UnknownSlots"))[0]&(1UL<<2))!=0,"exception after real background consumption protects unknown source");
+                Require(p.inventory[2].stack==2 && !((JueMingR.Platform.Items.ItemOperationOwnership)Get(Get(host,"Items"),"Ownership")).IsProtected(2),"exception after real background consumption releases the physical slot");
                 p.ClearBuff(BuffID.Fishing);
                 Set(input,"foregroundWindow",foreground);FocusHelper.IsSelectedApplication=true;
                 NativeQuickItemChecks.Sample(input,new Keys[0]);NativeQuickItemChecks.Sample(input,new Keys[0]);NativeQuickItemChecks.BeginWorldStep();
@@ -74,6 +74,9 @@ namespace NativeWorldTextProbe
                 Set(input,"foregroundWindow",(Func<IntPtr>)(()=>new IntPtr(2)));FocusHelper.IsSelectedApplication=false;NativeQuickItemChecks.Sample(input,new Keys[0]);NativeQuickItemChecks.BeginWorldStep();Call(context,"UpdateRuntime");
                 for(ulong t=10104;t<10704;t++)Call(host,"Update",t);
                 Require(p.inventory[2].stack==2 && p.FindBuffIndex(BuffID.Fishing)<0 && p.FindBuffIndex(BuffID.Sonar)>=0 && (long)Get(runtime,"Generation")==generation,"focus cycling never replays unknown consumption; independent buff still progresses");
+                Item earlier=p.inventory[2];p.inventory[2]=new Item();p.inventory[2].SetDefaults(earlier.type);p.inventory[2].stack=2;
+                for(ulong t=10704;t<10770;t++)Call(host,"Update",t);
+                Require(earlier.stack==2 && p.inventory[2].stack==1 && p.FindBuffIndex(BuffID.Fishing)>=0,"a replacement stack in the same slot supplies a new buff exactly once");
                 NativeRecoveryChecks.Save(buffs,new RecoveryOptions());long reads=(long)Get(use,"CandidateReads"),definitions=(long)Get(use,"DefinitionReads");
                 for(ulong t=10800;t<11400;t++)Call(host,"Update",t);
                 Require(reads==(long)Get(use,"CandidateReads") && definitions==(long)Get(use,"DefinitionReads"),"background OFF retains zero buff scan work");

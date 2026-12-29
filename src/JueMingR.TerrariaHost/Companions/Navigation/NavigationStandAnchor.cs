@@ -137,7 +137,8 @@ namespace JueMingR.TerrariaHost.Companions
                     (!TryFooting(body, actual.X, out var actualSurface, out missing) ||
                         Math.Abs(actual.Y - actualSurface.Y) > .5f)) return false;
             }
-            return CompanionNativeContact.ObservedSupport(body) && CompanionGroundRun.ConnectGroundTarget(body, current);
+            // 走路层已移除，站位只核对原版接触与支撑，不再证明地面连通。
+            return CompanionNativeContact.ObservedSupport(body);
         }
     }
 }

@@ -9,7 +9,7 @@ using Terraria.GameContent;
 
 namespace JueMingR.TerrariaHost.Combat
 {
-    internal sealed class CombatObservationWorldLayer
+    internal sealed partial class CombatObservationWorldLayer
     {
         private struct Stroke {internal Vector2 A,B;internal Color Color;internal float Width;}
         private readonly Stroke[] strokes=new Stroke[16384];
@@ -29,6 +29,7 @@ namespace JueMingR.TerrariaHost.Combat
         // Presentation owns its latch, never prediction/operation state. Only
         // an explicit retry, replaced borrowed resources or a new session
         // clears it; clearing a frame does not. Never read Asset.Value to retry.
+        internal F5.F5FailureReport Report { get; set; }
         internal void DisplayFailed(){Clear();Failed=true;failedPixel=TextureAssets.MagicPixel;failedBatch=Main.spriteBatch;}
         internal void Recover(){Clear();Failed=false;failedPixel=failedBatch=null;Impact.Reset();}
         internal void PollResources()
@@ -36,7 +37,7 @@ namespace JueMingR.TerrariaHost.Combat
             if(Failed && (!ReferenceEquals(failedPixel,TextureAssets.MagicPixel) || !ReferenceEquals(failedBatch,Main.spriteBatch)))Recover();
             Marker.PollResources();
         }
-        internal void Clear(){count=eventStart=eventEnd=0;eventsDrawn=false;preparedPath=null;Marker.Clear();}
+        internal void Clear(){count=eventStart=eventEnd=0;eventsDrawn=false;preparedPath=null;preparedRevision=-1;Marker.Clear();}
         internal void Prepare()
         {
             if(Failed){Clear();return;}
@@ -47,6 +48,7 @@ namespace JueMingR.TerrariaHost.Combat
                 // existing Harmony observation seam (its emitter lacks filters).
                 if(error is OutOfMemoryException || error is AccessViolationException)throw;
                 DisplayFailed();
+                Report?.Report("combat-markers", "prepare", error, "display-suspended");
             }
         }
         private void PrepareCore()
@@ -59,14 +61,13 @@ namespace JueMingR.TerrariaHost.Combat
             Clear();if(!host.Enabled || !host.CanDraw || !WorldPresentation.CanDraw || Main.GameViewMatrix==null){Prediction.AimLightTrace.Presentation(!host.Enabled?"prepare-disabled":!host.CanDraw?"prepare-host-gate":!WorldPresentation.CanDraw?"prepare-world-gate":"prepare-no-matrix",null,0,0,false);return;}
             Marker.Capture();
             if(host.Collision)host.Geometry.PrepareEvents();
-            var path=host.DisplayPath;
-            Prediction.AimLightTrace.Presentation("cache-consume",path,0,eventEnd,false);
-            if(path==null)
+            if(host.Path)
             {
-                Prediction.AimLightTrace.Presentation(host.Path?"prepare-cache-empty":"prepare-path-gate",null,0,eventEnd,false);return;
+                var routes=host.Routes;
+                preparedRevision=routes.Revision;
+                preparedPath=routes.Shared?routes.CurrentSingle(host).Path:routes.Tick==Main.GameUpdateCount && routes.Count!=0?routes.Read(0).Path:null;
+                Prediction.AimLightTrace.Presentation("prepared",preparedPath,count-eventEnd,eventEnd,false);
             }
-            preparedPath=path;
-            Prediction.AimLightTrace.Presentation("prepared",path,count-eventEnd,eventEnd,false);
 #if JMR_AIM_LIGHT
             }
             catch(Exception error){Prediction.AimLightTrace.Fault("prepare",error,(long)Main.GameUpdateCount);throw;}
@@ -81,21 +82,8 @@ namespace JueMingR.TerrariaHost.Combat
             strokeLimit=host.Path?strokes.Length/2:strokes.Length;
             if(host.Collision)
             {Samples(host.Geometry.Attacks,0);Samples(host.Geometry.Npcs,1);Samples(host.Geometry.Bodies,3);eventStart=count;presentation++;Samples(host.Geometry.Events,2);eventEnd=count;}
-            projectedEvent=null;strokeLimit=strokes.Length;var path=preparedPath;
-            if(path==null)return;
-            if(!host.Path || !host.Selection.HasTarget || !host.Selection.Target.Equals(path.Identity) || !ReferenceEquals(host.DisplayPath,path) || !CombatSelection.Valid(path.Identity,host.Session))return;
-            bool approximate=(path.Assumptions&(PredictionAssumption.ApproximateMechanism|PredictionAssumption.RandomRepresentative))!=0;
-            var color=approximate?new Color(255,210,110):new Color(235,235,255);
-            for(int i=host.DisplayAge+1;i<path.Count;i++)
-            {
-                var point=path[i];var prior=path[i-1];var b=new Vector2(point.Bounds.CenterX,point.Bounds.CenterY);
-                if(!point.NewSegment)Line(new Vector2(prior.Bounds.CenterX,prior.Bounds.CenterY),b,color,approximate,1.5f);
-                // Milestones refer to absolute simulation time, not a new
-                // publication's array origin. Equivalent rolling samples must
-                // not move the same future marker every refresh.
-                if(point.NewSegment || (path.SampleTick+point.TickOffset)%30==0 || i==path.Count-1)
-                {Line(b-new Vector2(3,0),b+new Vector2(3,0),color,false,2);Line(b-new Vector2(0,3),b+new Vector2(0,3),color,false,2);}
-            }
+            projectedEvent=null;strokeLimit=strokes.Length;
+            ProjectRoutes();
         }
         private void Samples(CombatShapeSample[] samples,int kind)
         {
@@ -216,7 +204,7 @@ namespace JueMingR.TerrariaHost.Combat
             if(Main.GameViewMatrix==null)return true;zoom=Main.GameViewMatrix.ZoomMatrix;if(zoom.M11<=0 || zoom.M22<=0)return true;inverse=Matrix.Invert(zoom);
             ProjectPresentation();
             var batch=Main.spriteBatch;var pixel=TextureAssets.MagicPixel.Value;
-            Marker.Project(zoom,inverse);Marker.Draw(batch);
+            Marker.Project(zoom,inverse);
             // MagicPixel's asset is larger than one texel; a null source would
             // multiply both dimensions and turn outlines into opaque blocks.
             for(int i=0;i<count;i++)
@@ -230,6 +218,7 @@ namespace JueMingR.TerrariaHost.Combat
                 if(i>=eventEnd)pathCompleted++;else otherCompleted++;
 #endif
             }
+            Marker.Draw(batch);
             if(!eventsDrawn && host.Collision){host.Geometry.PresentedEvents(presentation);eventsDrawn=true;}
             Prediction.AimLightTrace.Presentation("draw-complete",null,count-eventEnd,eventEnd,false);
             return true;

@@ -18,6 +18,9 @@ namespace JueMingR.TerrariaHost.Recovery
         internal static readonly Action<Player,int,int> NativeUse = (Action<Player,int,int>)Delegate.CreateDelegate(
             typeof(Action<Player,int,int>),typeof(Player).GetMethod("TileInteractionsUse",BindingFlags.Instance|BindingFlags.NonPublic));
         private readonly Func<Player,bool> admit;
+        // Companion policy is optional. Check the complete furniture both
+        // while ranking candidates and when re-reading before native use.
+        internal Func<int,int,int,int,bool> AdmitFurniture;
         private readonly Action<Player,int,int> use;
         private readonly Action<string> report;
         private readonly Candidate[] failed=new Candidate[7];
@@ -78,6 +81,7 @@ namespace JueMingR.TerrariaHost.Recovery
             int row=0,offset=0;while(row<data.Height && offset<dy){offset+=data.CoordinateHeights[row]+data.CoordinatePadding;row++;}
             if(row>=data.Height || offset!=dy)return false;
             int left=x-dx/stride,top=y-row,baseX=t.FrameX-dx,baseY=t.FrameY-dy;offset=0;
+            if(AdmitFurniture!=null && !AdmitFurniture(left,top,data.Width,data.Height))return false;
             for(int yy=0;yy<data.Height;yy++)
             {
                 for(int xx=0;xx<data.Width;xx++){var part=Current(left+xx,top+yy);if(!part.Readable || !part.Active || part.Inactive || part.Type!=t.Type || part.FrameX!=baseX+xx*stride || part.FrameY!=baseY+offset)return false;}

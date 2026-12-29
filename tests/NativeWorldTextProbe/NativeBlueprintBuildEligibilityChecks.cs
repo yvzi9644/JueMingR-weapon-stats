@@ -83,6 +83,10 @@ namespace NativeWorldTextProbe
                 Require(p.inventory[12].stack == 2 && p.inventory[13].stack == 2 && p.inventory[14].stack == 1,
                     "two distinct native global rejections consume nothing and yield to the independent ready stone instance");
                 long retryUses = (long)Get(host, "BuildUsesStarted"), retryReads = (long)Get(host, "ProjectionMatchCellReads"), retryRequests = (long)Get(host, "ProjectionMatchSourceRequests");
+                var parts = instances.SelectMany(EligibilityRanges).Select(r => Get(r, "Materials")).ToArray();
+                var deadlines = parts.Select(part => (ulong)Get(part, "EligibilityRetryAt")).ToArray();
+                var renewed = new int[parts.Length];
+                long baselineWakes = (long)Get(host, "BuildEligibilityRetryWakes");
                 for (int i = 0; i < 620; i++)
                 {
                     long before = (long)Get(host, "ProjectionMatchCellReads"), steps = (long)Get(host, "ProjectionMatchSourceSteps");
@@ -91,9 +95,24 @@ namespace NativeWorldTextProbe
                     Step(context, input);
                     Require((long)Get(host, "ProjectionMatchCellReads") - before <= 256 && (long)Get(host, "ProjectionMatchSourceSteps") - steps <= 256,
                         "eligibility recovery retains the original per-update world/source budgets");
+                    // Rebinding retained seeds performs native preflight without
+                    // a fresh full Match. Count each range's real rejection
+                    // deadline, not unrelated Match reads, as evidence of retry.
+                    ulong tick = (ulong)Get(host, "materialTick");
+                    for (int n = 0; n < parts.Length; n++)
+                    {
+                        ulong next = (ulong)Get(parts[n], "EligibilityRetryAt");
+                        if (next == deadlines[n]) continue;
+                        Require(tick >= deadlines[n] && next == tick + 240 && (bool)Get(parts[n], "EligibilityRetry"),
+                            "each renewal must follow its original deadline and a new native no-spend rejection");
+                        deadlines[n] = next; renewed[n]++;
+                    }
                 }
                 long repeatUses = (long)Get(host, "BuildUsesStarted") - retryUses, repeatReads = (long)Get(host, "ProjectionMatchCellReads") - retryReads;
-                Require(repeatUses == 0 && repeatReads > 0 && repeatReads <= 192 && (long)Get(host, "ProjectionMatchSourceRequests") - retryRequests <= 16 && p.inventory[12].stack == 2 && p.inventory[13].stack == 2,
+                long repeatWakes = (long)Get(host, "BuildEligibilityRetryWakes") - baselineWakes;
+                Console.WriteLine("Pylon retry uses=" + repeatUses + " reads=" + repeatReads + " wakes=" + repeatWakes + " perRange=" + string.Join(",", renewed));
+                Require(renewed.Length == 2 && renewed.All(count => count >= 2) && repeatWakes == renewed.Sum() &&
+                    repeatUses == 0 && repeatReads <= 192 && (long)Get(host, "ProjectionMatchSourceRequests") - retryRequests <= 16 && p.inventory[12].stack == 2 && p.inventory[13].stack == 2,
                     "unchanged remote qualification is rechecked at bounded intervals before any new use starts; movement and inventory noise cannot produce periodic empty animations");
                 Until(context, input, () => instances.All(item => EligibilityDormant(host, item)) && !(bool)Get(Get(tools, "Use"), "Active"));
                 SetAutomatic(host, input, false);
@@ -115,10 +134,11 @@ namespace NativeWorldTextProbe
                 // Exercise the cold-source arm deliberately. A valid retained
                 // immutable window now correctly bypasses the worker entirely;
                 // waiting for its old request would misclassify successful
-                // reuse as a timeout. Evict only transport references, just as
-                // bounded cache pressure may, without touching the target,
-                // ordinal, world proof or eligibility deadline.
+                // reuse as a timeout. Also evict the retained body seeds:
+                // a warm seed can rebind independently of the source cache.
+                // Neither eviction alters the ordinal, world proof or deadline.
                 Call(host, "RemoveBuildSources", null, null);
+                Call(host, "ClearNearBuildPlan");
                 eligibilityWorker = Get(Get(host, "Library"), "worker"); eligibilitySourceEntered = new ManualResetEventSlim(); eligibilitySourceContinue = new ManualResetEventSlim();
                 patch.Patch(AccessTools.Method(eligibilityWorker.GetType(), "ProjectionSourceStep"), prefix: new HarmonyMethod(typeof(NativeBlueprintBuildChecks), nameof(PauseEligibilitySource)));
                 // These remote native removals update the real PylonSystem.
@@ -128,13 +148,15 @@ namespace NativeWorldTextProbe
                 Require(!Main.PylonSystem.HasPylonOfType(TeleportPylonType.SurfacePurity) && !Main.PylonSystem.HasPylonOfType((TeleportPylonType)1), "original remote destruction removes both global blockers");
                 Until(context, input, () => eligibilitySourceEntered.IsSet);
                 for (int i = 0; i < 300; i++) Step(context, input);
-                Require((long)Get(host, "BuildEligibilityRetryWakes") - wakes == 2 && (long)Get(host, "BuildUsesStarted") == uses &&
+                Console.WriteLine("Pylon blocked wakes=" + ((long)Get(host, "BuildEligibilityRetryWakes") - wakes) + " uses=" + ((long)Get(host, "BuildUsesStarted") - uses) + " reads=" + ((long)Get(host, "ProjectionMatchCellReads") - reads));
+                Require((long)Get(host, "BuildEligibilityRetryWakes") == wakes && (long)Get(host, "BuildUsesStarted") == uses &&
                     (long)Get(host, "ProjectionMatchCellReads") == reads && (long)Get(host, "ProjectionMatchInvalidations") == invalidations &&
                     p.position == position && (long)Get(host, "MaterialBuildEligibilityRevision") == epoch && ((BlueprintMaterialInventory)Get(host, "MaterialInventory")).Revision == inventory,
-                    "both due ranges wake through the ordinary finite cursor, without a global 1/240 cap or repeatedly renewing work while actual source is unavailable");
+                    "neither due range can classify or repeatedly renew work while its actual source is unavailable");
                 eligibilitySourceContinue.Set();
                 Until(context, input, () => Scene(host).Length == 0);
-                Require(p.position == position && p.inventory[12].stack == 1 && p.inventory[13].stack == 1 && Main.tile[44, 39].active() && Main.tile[49, 39].active() &&
+                Require((long)Get(host, "BuildEligibilityRetryWakes") - wakes == 2 && (long)Get(host, "BuildUsesStarted") - uses == 2 &&
+                    p.position == position && p.inventory[12].stack == 1 && p.inventory[13].stack == 1 && Main.tile[44, 39].active() && Main.tile[49, 39].active() &&
                     Main.PylonSystem.HasPylonOfType(TeleportPylonType.SurfacePurity) && Main.PylonSystem.HasPylonOfType((TeleportPylonType)1),
                     "real ItemCheck/CanPlace/post-hook spend one each and full Match naturally retires both unchanged waiting diagrams after remote eligibility changes");
                 long stableReads = (long)Get(host, "ProjectionMatchCellReads"), stableWakes = (long)Get(host, "BuildEligibilityRetryWakes"), stableUses = (long)Get(host, "BuildUsesStarted");
@@ -214,8 +236,14 @@ namespace NativeWorldTextProbe
             {
                 var p = Reset(context, host, tools, input); p.inventory[12].SetDefaults(ItemID.Chest); p.inventory[12].stack = 2;
                 Main.chest = new Chest[8000]; AccessTools.Field(typeof(Chest), "_chestsByCoords").SetValue(null, new Dictionary<Point, Chest>());
-                Require(WorldGen.PlaceObject(60, 42, TileID.Containers, true), "capacity source is a real original chest body");
+                // PlaceObject alone writes only the tiles. Capture also needs
+                // the real chest registry and its single-player name.
+                Require(WorldGen.PlaceChest(60, 42, TileID.Containers) >= 0, "capacity source is a registered original chest");
+                int index = Chest.FindChest(60,41);
+                Require(Main.netMode == 0 && index >= 0, "single player owns the registered container");
+                Console.WriteLine("Global chest mode="+Main.netMode+" registry="+index+" name="+(index<0?"missing":Main.chest[index].name));
                 var entry = NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context, host, input, (LibraryState)Get(host, "Library"), () => Step(context, input), 60, 41, 2, 2, "远处容器容量");
+                Require(Chest.DestroyChest(60,41), "release only the isolated source registration before filling capacity");
                 for (int i = 0; i < 8000; i++) Chest.Assign(Chest.CreateOutOfArray(i, 120 + i % 70, 5 + i / 70, 0));
                 Require(Chest.FindEmptyChest(44, 41) == -1, "the original global capacity selector genuinely rejects a full 8000-slot registry");
                 var item = Place(context, host, input, entry, 44, 41); SetAutomatic(host, input, true);
@@ -288,9 +316,10 @@ namespace NativeWorldTextProbe
                     if (i == 120) { p.inventory[14].SetDefaults(ItemID.StoneBlock); p.inventory[14].stack = 2; }
                 }
                 Require(uses == (long)Get(host, "BuildUsesStarted") && wakes == (long)Get(host, "BuildEligibilityRetryWakes") && p.inventory[12].stack == 2 &&
-                    p.inventory[14].stack == 2 && (bool)Get(Get(Get(tools, "Items"), "Ownership"), "AnyProtected") &&
+                    p.inventory[14].stack == 2 && !(bool)Get(Get(Get(tools, "Items"), "Ownership"), "AnyProtected") &&
+                    !Main.tile[44,42].active() && Scene(host).Contains(item) && (long)Get(host,"BuildUnknownResults")==unknown+1 &&
                     EligibilityRanges(item).All(range => GetOptional(range, "Materials") == null || !(bool)Get(Get(range, "Materials"), "EligibilityRetry")),
-                    "an unknown/spent target never enters the no-spend recovery mechanism across multiple intervals");
+                    "the unknown target cannot enter no-spend recovery, while both settled material stacks return to their owner");
                 Console.WriteLine("PASS BlueprintBuild consumed/empty unknown stays protected for 600 moving/unrelated-inventory tokens plus new matching supply, independent target advances, no eligibility retry permission");
             }
             finally
@@ -298,13 +327,9 @@ namespace NativeWorldTextProbe
                 removeEligibilityBody = false;
                 foreach (var method in patch.GetPatchedMethods().ToArray()) patch.Unpatch(method, HarmonyPatchType.All, patch.Id);
                 Call(host, "SetAutoBuild", false); Call(host, "ClearProjection");
-                // Tools intentionally retain unknown sources when the same
-                // player/world merely re-enters from menu. Publish an actual
-                // different player identity, then restore the fixture player;
-                // the normal session owner clears old-source protection.
-                var previous = Main.player[Main.myPlayer];
-                try { Main.player[Main.myPlayer] = new Player { whoAmI = Main.myPlayer, active = true }; Call(context, "UpdateRuntime"); }
-                finally { Main.player[Main.myPlayer] = previous; Call(context, "UpdateRuntime"); }
+                // Reopening a menu keeps the uncertain world target. Clear
+                // that responsibility only via an actual change of owner.
+                ReviewFreshPlayerSession(context);
             }
         }
     }

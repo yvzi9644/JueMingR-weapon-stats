@@ -115,6 +115,28 @@ namespace NativeWorldTextProbe
                     Require(editor.Text == current + "😀", "deferred Notes action retains the remaining code unit and consumes it once");
                     Retire();
                 }
+                var state = Get(shell, "State");
+                bool wasVisible = (bool)Get(state, "Visible"), wasReady = (bool)Get(state, "Ready");
+                int priorPage = (int)Get(state,"Page");
+                var entered = (Action<int>)Get(state,"PageEntered");
+                int entries = 0;
+                try
+                {
+                    Set(state,"Ready",true); Call(state,"Navigate",4); Call(state,"RestoreVisible");
+                    Set(state,"PageEntered",(Action<int>)(page => { entered(page); entries++; }));
+                    Begin(); Sample("保存并导航");
+                    Require(!((Func<int,bool>)Get(state,"BeforeLeave"))(8) && workspace.Feature.Busy &&
+                        entries == 0 && (int)Get(state,"Page") == 4, "notes save only schedules navigation");
+                    Drain(); Call(presentation,"ApplyNavigation"); Call(presentation,"ApplyNavigation");
+                    Require((int)Get(state,"Page") == 8 && entries == 1 && workspace.Editor == null,
+                        "acknowledged notes navigation enters the settings page exactly once");
+                }
+                finally
+                {
+                    Set(state,"PageEntered",entered);
+                    if (!wasVisible) Call(state,"Close");
+                    Call(state,"Navigate",priorPage); Set(state,"Ready",wasReady);
+                }
                 Console.WriteLine("PASS real Notes presentation, shared native text queue and atomic save acknowledgements preserve live IME, partial characters and editor ownership.");
             }
             finally { Retire(); }

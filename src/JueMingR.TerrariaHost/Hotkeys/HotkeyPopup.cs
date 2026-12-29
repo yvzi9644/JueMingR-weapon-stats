@@ -96,7 +96,7 @@ namespace JueMingR.TerrariaHost.Hotkeys
             Hovered = geometryCurrent && !wasHelp ? Layout.Hit(x, y, DetailOffset) : HotkeyPopupCommand.None;
             HelpVisible = geometryCurrent && (Hovered == HotkeyPopupCommand.Help || wasHelp);
             bool helpPointer = Hovered == HotkeyPopupCommand.Help || wasHelp;
-            bool ownsSample = OwnsPointer = Capturing || ContainsPointer(x, y) || armed != HotkeyPopupCommand.None || input.HotkeyPointerOwned;
+            OwnsPointer = Capturing || ContainsPointer(x, y) || armed != HotkeyPopupCommand.None || input.HotkeyPointerOwned;
             BlockPointer = OwnsPointer;
             // Disabled controls and help reserve physical keys even in capture.
             // Suppression retains the tail; keycaps have no command or hover.
@@ -148,7 +148,7 @@ namespace JueMingR.TerrariaHost.Hotkeys
             }
             // The control keeps its release sample even if it closed the view.
             // Whole-keyboard ownership starts only when Record enters capture.
-            if (Capturing || ownsSample && (controlGesture || input.Hotkeys.HasSuppressedKeys)) input.ConsumeHotkeyActions();
+            if (Capturing) input.ConsumeHotkeyActions();
             if(!left)entryTail=false;
             previousLeft = left;
         }
@@ -198,6 +198,10 @@ namespace JueMingR.TerrariaHost.Hotkeys
             if (HelpVisible) Layout.PrepareHelp(measure);
         }
         private void EndCapture() { if (Capturing) input.Hotkeys.SuppressHeld(); Capturing = input.HotkeyCapture = false; }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = BlockPointer = ConsumeWheel = entryTail = EntryGesture = false;
+        }
         internal void Close()
         { EndCapture(); Target = null; epoch++; armed = Hovered = HotkeyPopupCommand.None; lastClick = null; awaitingSaveSlot = HelpVisible = DetailsExpanded = false; DetailOffset = 0; candidate = null; OwnsPointer = BlockPointer = false; }
     }

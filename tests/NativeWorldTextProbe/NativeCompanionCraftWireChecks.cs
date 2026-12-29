@@ -23,10 +23,11 @@ namespace NativeWorldTextProbe
     {
         private static List<byte[]> contents;
         private static List<byte[]> actorReplies;
-        private static bool capturePrimaryClose;
+        private static bool capturePrimaryClose, capturePrimaryPing;
         private static int captureBossSlot = -1;
         private static int primaryRecipient, actorRecipient;
-        internal enum QuitCase { Approval, DenialAfterEof, FrozenPrefix, ForeignReply, AfterQuitSeal, ApprovalWithFullBag }
+        internal enum QuitCase { Approval, DenialAfterEof, FrozenPrefix, ForeignReply, AfterQuitSeal, ApprovalWithFullBag,
+            ReplacedPrimary, UpdateAfterEof, SessionEnd, SlotReuse, SlotBudget, ReviveEnded, ReviveRefused, ReviveAccepted }
 
         internal static void RunCraftDeath(object host, Player human, Player body) => RunWithChest(host, human, body, craftDeath: true);
 
@@ -76,6 +77,8 @@ namespace NativeWorldTextProbe
             var oldClients = Netplay.Clients;
             var oldBuffers = NetMessage.buffer;
             var oldSocket = Netplay.Connection.Socket;
+            var oldArchivePrimary = GetOptional(host, "ownerArchivePrimary");
+            var oldArchiveSocket = GetOptional(host, "ownerArchiveSocket");
             var oldSections = Main.sectionManager;
             int oldMode = Main.netMode, oldPlayer = Main.myPlayer, oldState = Netplay.Connection.State;
             bool oldDedServ = Main.dedServ, oldTerminating = Netplay.Connection.PendingTermination;
@@ -194,6 +197,20 @@ namespace NativeWorldTextProbe
                     chest.item[0] = new Item(ItemID.Gel) { stack = 3 };
                     body.releaseUseItem = true;
                     VerifiedChest();
+                    // The fixture deploys locally before attaching this
+                    // original client socket. Bind the real archive identity.
+                    Call(host, "UpdateArchiveIdentity");
+                    if(scenario==QuitCase.ReviveEnded || scenario==QuitCase.ReviveRefused || scenario==QuitCase.ReviveAccepted)
+                    {
+                        NativeCompanionCraftQuitChecks.CheckRevive(host,actor,connection,body,scenario,sent,wire);
+                        quit(null);
+                        Require(!body.active && (bool)Get(actor,"CloseCaptured"),"revive outcome reaches final capture");
+                        var snapshot=(CompanionProfile)Get(actor,"Profile");
+                        WaitForArchive(profiles,snapshot);
+                        VerifyArchiveReopen(profiles,snapshot,reopened=>Require(reopened.dead==(scenario==QuitCase.ReviveEnded),
+                            "reloaded original life follows the actual spawn even after send refusal"),reopenRoot:Terraria.Program.SavePath);
+                        return;
+                    }
                     var task = Start(tail: true);
                     Require(task.IsActive, "craft exit fixture admits the original task: " + task.Detail);
                     byte[] quitRequest = Issue(actor, sent);
@@ -211,10 +228,24 @@ namespace NativeWorldTextProbe
                         null, new object[] { new Action<byte[]>(_ => { }), new Action(() => { }) }, null))
                     {
                         Action appendAfterSeal = null;
-                        if (scenario == QuitCase.Approval || denied || full)
+                        bool approved = scenario == QuitCase.Approval || scenario == QuitCase.SessionEnd || scenario == QuitCase.UpdateAfterEof;
+                        bool slotReuse=scenario==QuitCase.SlotReuse || scenario==QuitCase.SlotBudget;
+                        bool replacedPrimary = scenario == QuitCase.ReplacedPrimary;
+                        approved |= scenario==QuitCase.SlotReuse;
+                        byte[] fish = slotReuse || approved || denied || replacedPrimary || scenario == QuitCase.AfterQuitSeal ?
+                            NativeCompanionCraftQuitChecks.StageFish(host, actor, body) : null;
+                        if(slotReuse)
                         {
-                            QueueOrdinaryFrames(connection, 100);
+                            Set(actor,"PrimarySlotConfirmed",true);Set(actor,"BirthSubmitted",true);Set(actor,"PrimarySlotSawJoin",true);
+                            QueueOrdinaryFrames(connection,scenario==QuitCase.SlotBudget?96:94);
+                            QueueResponse(reply);QueueResponse(fish);
+                        }
+                        else if (approved || denied || full || replacedPrimary)
+                        {
+                            QueueOrdinaryFrames(connection, 96);
+                            if (approved || replacedPrimary) QueueResponse(fish);
                             QueueResponse(reply);
+                            if (denied) QueueResponse(fish);
                             if (denied) Call(connection, "Disconnect", "隔离制作退出 EOF");
                             if (scenario == QuitCase.Approval) QueueResponse(reply); // A duplicate cannot credit a later batch.
                         }
@@ -227,14 +258,29 @@ namespace NativeWorldTextProbe
                             Require((int)Get(connection, "BufferedReceiveCount") == 2,
                                 "the deadline's first pump left one eligible frame before the late bool");
                         }
-                        else if (scenario == QuitCase.ForeignReply) Call(foreign, "ReceiveRelay", reply);
-                        else appendAfterSeal = () => QueueResponse(reply);
+                        else if (scenario == QuitCase.ForeignReply)
+                        {
+                            Call(foreign, "ReceiveRelay", reply);
+                            NativeCompanionCraftQuitChecks.CheckFishTimeout(host, actor, body, connection);
+                            Require((int)Get(foreign, "BufferedReceiveCount") == 1, "the actor pump leaves the foreign relay intact");
+                        }
+                        else appendAfterSeal = () => { QueueResponse(reply); QueueResponse(fish); };
 
                         var original = Snapshot(task.TaskId).Attempts.Single();
                         Require(original.Issued && original.Completed == 0 && (bool)Call(host, "CraftAwaiting", actor) &&
                             (bool)Call(host, "ArchiveIdentityCurrent"),
                             "no normal receive pump has consumed the original bool before SaveAndQuit");
                         int beforeQuitSends = sent.Count;
+                        if(slotReuse)
+                        {
+                            int slot=body.whoAmI;
+                            Require(!(bool)Call(host,"AcceptPrimarySlotChange",actor,slot,false) && (bool)Get(connection,"Finished"),
+                                "old stream sealed before same-slot reuse");
+                            if(scenario==QuitCase.SlotBudget)Call(host,"PumpConnection",actor);
+                            Require((bool)Call(host,"AcceptPrimarySlotChange",actor,slot,true) &&
+                                !ReferenceEquals(Main.player[slot],body) && body.inventory[45].stack==(approved?7:19),
+                                "replacement settles its predecessor only inside the 96-frame budget");
+                        }
                         quit(appendAfterSeal);
                         Require(sent.Count == beforeQuitSends && sent.Count(CraftFrame) == 1 && !body.active &&
                             (bool)Get(actor, "CloseCaptured") && ReferenceEquals(oldCursor, Main.mouseItem),
@@ -242,7 +288,6 @@ namespace NativeWorldTextProbe
                         var job = ((IDictionary)Get(host, "taskLedger"))[task.TaskId];
                         var settled = (CompanionTaskSnapshot)Get(job, "View");
                         var attempt = settled.Attempts.Single();
-                        bool approved = scenario == QuitCase.Approval;
                         string expectedState = approved ? "succeeded" : denied ? "failed" : "unconfirmed";
                         int expectedWood = denied ? 2 : 1, expectedTorch = approved ? 3 : 0;
                         var final = (CompanionProfile)Get(actor, "Profile");
@@ -251,6 +296,13 @@ namespace NativeWorldTextProbe
                         {
                             int wood = reopened.inventory.Where(item => item.type == ItemID.Wood).Sum(item => item.stack);
                             int torches = reopened.inventory.Where(item => item.type == ItemID.Torch).Sum(item => item.stack);
+                            if (fish != null)
+                            {
+                                bool afterQuitSeal = scenario == QuitCase.AfterQuitSeal || replacedPrimary || scenario==QuitCase.SlotBudget;
+                                Require(reopened.inventory[45].type == ItemID.Damselfish && reopened.inventory[45].stack == (afterQuitSeal ? 19 : 7) &&
+                                    final.FishingDepositUnconfirmedSlots == (afterQuitSeal ? 1UL << 45 : 0UL),
+                                    "frame 97 and adjacent craft receipt share one sealed FIFO, post-seal fish stays local: " + scenario);
+                            }
                             Console.WriteLine("CRAFT SAVE AND QUIT reopened " + scenario + " wood=" + wood + " torches=" + torches +
                                 " attempt=" + attempt.State + " unconfirmed=" + final.CraftResultUnconfirmed);
                             Require(wood == expectedWood && torches == expectedTorch,
@@ -466,7 +518,7 @@ namespace NativeWorldTextProbe
                     "authoritatively received current chest supplies the requested source: " + sourceReport.Detail);
                 void PumpBox()
                 { NativeQuickItemChecks.BeginWorldStep(); Call(host, "PumpTask", actor); }
-                (Guid id, byte[] frame) WriteBox(bool deposit, int type = ItemID.StoneBlock)
+                (Guid id, byte[] frame) WriteBox(bool deposit, int type = ItemID.StoneBlock, byte[] ambiguous = null)
                 {
                     var step = new CompanionTaskStep("transfer_item", new Dictionary<string, object> {
                         ["item_type"] = type, ["amount"] = 1,
@@ -488,6 +540,29 @@ namespace NativeWorldTextProbe
                     Call(host, "PumpConnection", actor);
                     sent.Clear();
                     PumpBox();
+                    if (ambiguous != null)
+                    {
+                        Require(Snapshot(box.TaskId).State == "waiting" && !sent.Any(packet => packet[2] == 32) &&
+                            !body.inventoryChestStack.Any(held => held), "same result waits beyond the new actor snapshot without locking the bag");
+                        contents.Clear();
+                        capturePrimaryPing = true;
+                        try { Call(host, "FlushSource", (object)null); }
+                        finally { capturePrimaryPing = false; }
+                        byte[] fence = contents.Single(packet => packet[2] == 154);
+                        contents.Clear();
+                        Server(); Decode(NetMessage.buffer[primaryRecipient], fence); Client();
+                        var pong = contents.Single(packet => packet[2] == 154);
+                        // Inject a matching old 32 ahead of the ordered pong.
+                        // Restore this fixture's shared primary/server cell.
+                        var before = chest.item[1].Clone();
+                        Decode(NetMessage.buffer[256], ambiguous);
+                        PumpBox();
+                        Require(Count(type) == 0 && !sent.Any(packet => packet[2] == 32) &&
+                            Snapshot(box.TaskId).State == "waiting", "an old matching primary update cannot credit or send the new withdrawal");
+                        chest.item[1] = before;
+                        Decode(NetMessage.buffer[256], pong);
+                        PumpBox();
+                    }
                     if (deposit)
                     {
                         Require(!sent.Any(packet => packet[2] == 32) &&
@@ -600,6 +675,30 @@ namespace NativeWorldTextProbe
                     "original rejection preserves both item counts without replay");
                 CloseBox();
 
+                // A different result in that very cell can proceed immediately.
+                var old43 = body.inventory[43];
+                var old44 = body.inventory[44];
+                var originalDeposit = body.inventory[44] = new Item(ItemID.StoneBlock);
+                var timedDeposit = WriteBox(deposit: true);
+                Require(body.inventoryChestStack[44] && ConsumeBox(timedDeposit.frame) == 7 && contents.Count == 1,
+                    "different projected result proceeds and is consumed while its primary confirmation is withheld");
+                var delayedDeposit = contents[0];
+                body.inventory[43] = originalDeposit;
+                var newOccupant = body.inventory[44] = new Item(ItemID.StoneBlock);
+                for (int i = 0; i < 301; i++) NativeQuickItemChecks.BeginWorldStep();
+                Call(host, "PumpTaskChestReceipts");
+                Decode(NetMessage.buffer[256], delayedDeposit);
+                Require(Snapshot(timedDeposit.id).State == "unconfirmed" && !body.inventoryChestStack.Any(held => held) &&
+                    !(bool)Call(host, "TaskChestSourceHeld", actor, 44) && sent.Count(packet => packet[2] == 32) == 1 &&
+                    ReferenceEquals(body.inventory[43], originalDeposit) && ReferenceEquals(body.inventory[44], newOccupant) &&
+                    Count(ItemID.StoneBlock) == 2 && !(bool)Call(host, "CanStoreFishSource", actor, 43) &&
+                    (bool)Call(host, "CanStoreFishSource", actor, 44) && chest.item[1].stack == 7,
+                    "late deposit confirmation never debits either item, unlocks the bag and excludes only the moved original from automatic storage");
+                CloseBox();
+                body.inventory[43] = old43;
+                body.inventory[44] = old44;
+                chest.item[1].stack = 6;
+
                 if (!chestRevival)
                 {
                     var reservedGold = new Item(ItemID.GoldCoin) { stack = 4 };
@@ -632,7 +731,7 @@ namespace NativeWorldTextProbe
 
                 if (chestRevival)
                 {
-                    var deathPull = WriteBox(deposit: false);
+                    var deathPull = WriteBox(deposit: false, ambiguous: rejectedPull.frame);
                     int serverCount = ConsumeBox(deathPull.frame);
                     Require(serverCount == 5 && contents.Count == 1 && chest.item[1].stack == 6 && Count(ItemID.StoneBlock) == 0,
                         "the original server has consumed one chest item while the client's actual 32 is still withheld");
@@ -808,6 +907,21 @@ namespace NativeWorldTextProbe
                             Netplay.Clients[role] = Program.CreateRemoteClient(role, 10, new TcpSocket(serverAssistant));
                             chest.item[0] = new Item(ItemID.Gel) { stack = 3 };
                             VerifiedChest();
+                            // The preceding buffered EOF case pumped Host.Update
+                            // after switching to a detached multiplayer socket.
+                            // The isolated case must await *that* world's rules,
+                            // just as normal updates would, without advancing
+                            // the assertion-sensitive connection drains below.
+                            var zones = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionZones", true);
+                            var pump = AccessTools.Method(zones, "Pump");
+                            var root = Get(host, "zoneGameDirectory");
+                            NativeQuickItemChecks.Until(() =>
+                            {
+                                pump.Invoke(null, new[] { root });
+                                return (bool)AccessTools.Property(zones, "CanEdit").GetValue(null);
+                            });
+                            Require((bool)Call(host, "CraftSourceCurrent", recalling, chest, true),
+                                "the real synced unlocked source is admitted under the current world's interaction rules");
                             var who = new CompanionTaskIdentity(entry.OwnerId, entry.Id, (long)Get(host, "session"),
                                 (long)Get(recalling, "Generation"), entry.DataEpoch);
                             var step = new CompanionTaskStep("craft_item", new Dictionary<string, object> { ["item_type"] = (int)ItemID.Torch,
@@ -925,7 +1039,7 @@ namespace NativeWorldTextProbe
                 VerifyRecallCraft("制作主流先离开", false, endWithBufferedDenial: true, primaryOffBeforeEof: true);
                 Console.WriteLine("PASS primary off before actor EOF: frame 97 settles the original craft exactly once without admitting later bytes.");
 
-                var lostPull = WriteBox(deposit: false);
+                var lostPull = WriteBox(deposit: false, ambiguous: rejectedPull.frame);
                 // The actor transport retires before the queued frame reaches
                 // the server. The still-connected primary has no 32 to decode.
                 Call(connection, "Disconnect", "测试在服务器消费前中断队友连接");
@@ -954,6 +1068,11 @@ namespace NativeWorldTextProbe
                 NetMessage.buffer = oldBuffers;
                 Netplay.Clients = oldClients;
                 Netplay.Connection.Socket = oldSocket;
+                if (!quitCase.HasValue)
+                {
+                    Set(host, "ownerArchivePrimary", oldArchivePrimary);
+                    Set(host, "ownerArchiveSocket", oldArchiveSocket);
+                }
                 Netplay.Connection.PendingTermination = oldTerminating;
                 Netplay.Connection.State = oldState;
                 chest.item[0] = oldChestGel;
@@ -1029,8 +1148,13 @@ namespace NativeWorldTextProbe
 
         private static bool CaptureChest(byte[] data, int remoteClient)
         {
+            if (capturePrimaryPing && Main.netMode == 1 && remoteClient == 256 && data[2] == 154)
+            {
+                contents.Add(data.Take(BitConverter.ToUInt16(data, 0)).ToArray());
+                return false;
+            }
             if (Main.netMode != 2) return true;
-            if (remoteClient == primaryRecipient && (data[2] == 32 || data[2] == 155 || capturePrimaryClose && data[2] == 80 ||
+            if (remoteClient == primaryRecipient && (data[2] == 32 || data[2] == 154 || data[2] == 155 || capturePrimaryClose && data[2] == 80 ||
                 data[2] == MessageID.SyncNPC && data[3] == captureBossSlot))
             {
                 contents.Add(data.Take(BitConverter.ToUInt16(data, 0)).ToArray());

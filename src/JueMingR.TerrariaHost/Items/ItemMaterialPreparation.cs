@@ -335,7 +335,9 @@ namespace JueMingR.TerrariaHost.Items
         { return item != null && !item.IsAir && (HasWork && ReferenceEquals(item, displaced) || abandonedDisplaced.Contains(item)); }
         internal void ObserveInventory(Player p)
         {
-            if (!OnGameThread || abandonedDisplaced.Count == 0) return;
+            if (!OnGameThread) return;
+            if (phase == Phase.Unknown) FinishAbandonment();
+            if (abandonedDisplaced.Count == 0) return;
             if (p == null || !ReferenceEquals(p, guardPlayer) || !ReferenceEquals(p.inventory, guardInventory) || guardSession != tools.Runtime.Generation)
             { abandonedDisplaced.Clear(); guardPlayer = null; guardInventory = null; guardSession = 0; return; }
             // Never sample half of a synchronous ItemSlot swap. Outside that
@@ -507,19 +509,28 @@ namespace JueMingR.TerrariaHost.Items
             ownsInventory = false;
             if (session > 0 && session == tools.Items.Ownership.Session)
             {
-                tools.Items.Ownership.EndUse(session, token);
-                // Manual takeover owns its real Items immediately. Unexpected
-                // nonmanual changes keep only this finite source range unknown.
-                if (!manual) tools.Items.Ownership.HoldInterruptedSource(session, Slots);
+                // No inverse clicks after an unexplained change. Retain only
+                // the actual material identities for automatic preparation,
+                // never Air, displaced inventory positions or replacement Items.
+                if (!manual)
+                {
+                    tools.InterruptedPreparation.Hold(material);
+                    tools.InterruptedPreparation.Hold(conversionMaterial);
+                    tools.Items.World.InvalidateObservation();
+                    tools.Report("材料换位中断，请检查背包和鼠标上的物品。");
+                }
+                if (manual) tools.Items.Ownership.EndUse(session, token);
             }
             phase = manual ? Phase.Abandoning : Phase.Unknown; nativeClick = false;
-            if (manual) FinishAbandonment();
-            else activeSlot = -1;
+            FinishAbandonment();
         }
         private void FinishAbandonment()
         {
-            if (phase != Phase.Abandoning || nativeCalls != 0 || lifecycleCalls != 0 || tailPending ||
+            if ((phase != Phase.Abandoning && phase != Phase.Unknown) || nativeCalls != 0 || lifecycleCalls != 0 || tailPending ||
                 tools.Use.InNativeUse && tools.Use.Operation == token) return;
+            // Unknown lasts only through a synchronous native click/use or
+            // its input tail. A delayed old callback cannot restore Ready.
+            if (phase == Phase.Unknown) tools.Items.Ownership.EndUse(session, token);
             if (displacedMoved && displaced != null && !displaced.IsAir && !ReferenceEquals(inventory[54], displaced) && !abandonedDisplaced.Contains(displaced))
             {
                 guardPlayer = player; guardInventory = inventory; guardSession = session;
@@ -708,7 +719,7 @@ namespace JueMingR.TerrariaHost.Items
             if (!OnGameThread || !HasWork || phase == Phase.Using || phase == Phase.Ready || phase == Phase.Unknown || phase == Phase.Abandoning) return;
             // A skipped tail cannot be replaced by another scheduling call.
             // Its original input write must finish before a next native click.
-            if (tailOpen) { LoseIdentity("material-preparation-native-tail-missing", false); return; }
+            if (tailOpen) { tailPending = false; LoseIdentity("material-preparation-native-tail-missing", false); return; }
             if (!SameSessionIdentity(player)) { ClearSession(); return; }
             if (!InputOwnershipCurrent()) return;
             if (!ExpectedCurrent(false)) { LoseIdentity("material-preparation-endpoint-changed", false); return; }
@@ -744,7 +755,7 @@ namespace JueMingR.TerrariaHost.Items
             if (swapped && displaced != null && !ReferenceEquals(array[54], displaced)) displacedMoved = true;
             // A manual callback can run inside LeftClick. Its old returning
             // stack may prove the move, but cannot publish endpoints or Ready.
-            if (phase == Phase.Abandoning) { FinishAbandonment(); return; }
+            if (phase == Phase.Abandoning || phase == Phase.Unknown) { FinishAbandonment(); return; }
             if (swapped)
             {
                 var endpoint = At(slot); endpoint.Expected = array[slot]; endpoint.Type = array[slot].type; endpoint.Stack = array[slot].stack;
@@ -757,7 +768,7 @@ namespace JueMingR.TerrariaHost.Items
             if (!tailPending) { FinishAbandonment(); return; }
             long epoch = tailEpoch; tailPending = false;
             if (epoch != receiptEpoch) return;
-            if (phase == Phase.Abandoning) { RestoreBorrowedInput(); FinishAbandonment(); return; }
+            if (phase == Phase.Abandoning || phase == Phase.Unknown) { RestoreBorrowedInput(); FinishAbandonment(); return; }
             bool nativeEdge = tailStep == TailStep.Press ? !Main.mouseLeftRelease : Main.mouseLeftRelease;
             TailStep completed = tailStep;
             RestoreBorrowedInput();
@@ -766,7 +777,6 @@ namespace JueMingR.TerrariaHost.Items
             if (completed == TailStep.Neutral) NativeNeutralTails++;
             if (completed == TailStep.Press && clickApplied) NativeClicks++;
 #endif
-            if (phase == Phase.Unknown) return;
             if (!clickApplied || completed != TailStep.Press)
             {
                 if (returnRequested) { returnRequested = false; phase = Phase.Returning; if (historyCount == 0) FinishReturn(); }

@@ -29,6 +29,7 @@ namespace JueMingR.TerrariaHost.Onboarding
         internal Func<bool> CanPresent;
         internal Func<F5Rect, bool> Overlaps;
         private const string Prompt = "按 F5 打开决明R";
+        internal F5.F5FailureReport FaultReport { get; set; }
         public bool Enabled { get { return !failed; } }
         internal HostOnboarding(string gameDirectory)
         {
@@ -54,7 +55,7 @@ namespace JueMingR.TerrariaHost.Onboarding
                 if (lostPath != null && (lostPath != nextPath || lostCloud != nextCloud)) { ReleasePopup(); State.Begin(++admission); }
                 lostPath = null; path = nextPath; cloud = nextCloud; State.Resolve(CharacterIdentity.Key(path, cloud));
             }
-            try { UpdatePopup(); } catch { FailClosed(); }
+            UpdatePopup();
         }
         internal void Poll() { State.Poll(); }
         private bool Eligible()
@@ -128,7 +129,12 @@ namespace JueMingR.TerrariaHost.Onboarding
                 { State.Pause(); return; }
                 State.Presented(admission, Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency));
             }
-            catch { FailClosed(); }
+            catch (Exception error)
+            {
+                Exception cleanup = null;
+                try { FailClosed(); } catch (Exception failure) { cleanup = failure; }
+                FaultReport?.Report("onboarding", "draw", error, "stopped", cleanup: cleanup);
+            }
         }
         public void FailClosed() { failed = true; OnSessionEnded(); }
         private void Exit(object sender, EventArgs args)

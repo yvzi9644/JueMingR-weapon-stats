@@ -13,6 +13,9 @@ namespace JueMingR.ArchitectureTests
             Run(failures, "independent failure cleanup preserves errors", IndependentCleanup);
             Run(failures, "local feature failure stays local", LocalFailure);
             Run(failures, "pre-session failure cannot activate", BeforeSession);
+            Run(failures, "retired owner cannot retry faulty business", Retired);
+            Run(failures, "partial startup remains local", PartialStartup);
+            Run(failures, "probe preserves original exception", ProbeEvidence);
         }
         private static void Terminal()
         {
@@ -56,6 +59,46 @@ namespace JueMingR.ArchitectureTests
             Require(!runtime.HasFailed && runtime.IsSessionActive && first.Failures == 1 && other.Updates == 2,
                 "feature-owned failure cannot become a common terminal failure or stop another feature");
         }
+        private static void Retired()
+        {
+            var probe = new Probe();
+            var broken = new Feature { ThrowUpdate = true, ThrowFail = true }; var other = new Feature();
+            var runtime = new SingleFeatureRuntime(probe, broken); runtime.AddFeature(other);
+            int reports = 0; Exception primary = null, cleanup = null;
+            runtime.FailureReporter = (owner, phase, error, secondary) =>
+            {
+                if (owner == broken && phase == "update") { reports++; primary = error; cleanup = secondary; }
+                throw new InvalidOperationException("broken observer");
+            };
+            for (ulong tick = 0; tick < 1000; tick++) runtime.Update(tick);
+            Require(reports == 1 && primary == broken.Error && cleanup == runtime.CleanupFailure && cleanup != null,
+                "retain both real causes, regardless of diagnostic failure");
+            Require(runtime.IsFeatureFailed(broken) && !runtime.IsFeatureFailed(other) && broken.UpdateCalls == 1 &&
+                broken.Failures == 1 && broken.Cleanups == 999 && other.Updates == 1000,
+                "a broken fail callback cannot cause per-tick retries or suppress authorized returns");
+            probe.SessionIdentity = new object(); runtime.Update(1000); runtime.FailClosed();
+            Require(broken.Ends == 1 && broken.Starts == 1 && broken.Failures == 1 && broken.Cleanups == 999 && other.Starts == 2,
+                "real edge retires the old cleanup once and never starts it on another owner");
+        }
+        private static void PartialStartup()
+        {
+            var first = new Feature { ThrowStart = true }; var second = new Feature(); var third = new Feature();
+            var runtime = new SingleFeatureRuntime(new Probe(), first); runtime.AddFeature(second); runtime.AddFeature(third);
+            runtime.FailFeature(second, "poll", second.Error);
+            runtime.Update(0); runtime.Update(1); runtime.InvalidateSession();
+            Require(first.Starts == 1 && first.UpdateCalls == 0 && first.Ends == 1 && first.Failures == 1 &&
+                second.Starts == 0 && second.UpdateCalls == 0 && second.Ends == 0 && second.Cleanups == 0 &&
+                third.Updates == 2 && third.Ends == 1, "no update after a partial start or invented pre-session cleanup");
+        }
+        private static void ProbeEvidence()
+        {
+            var probe = new Probe { Throw = true }; var owner = new Feature();
+            var runtime = new SingleFeatureRuntime(probe, owner); int reports = 0;
+            runtime.FailureReporter = (feature, phase, error, cleanup) =>
+            { if (feature == null && phase == "session-probe" && error == probe.Error) reports++; };
+            runtime.Update(0); runtime.Update(1);
+            Require(runtime.HasFailed && reports == 1 && owner.Failures == 1, "retain the original common cause exactly once");
+        }
         private static void BeforeSession()
         {
             var probe = new Probe(); var feature = new Feature(); var runtime = new SingleFeatureRuntime(probe, feature);
@@ -75,20 +118,23 @@ namespace JueMingR.ArchitectureTests
         }
         private sealed class Probe : IGameSessionIdentityProbe
         {
+            internal readonly Exception Error = new InvalidOperationException("controlled core observation fault");
             internal bool Throw;
-            public bool IsSessionActive { get { if (Throw) throw new InvalidOperationException("controlled core observation fault"); return true; } }
+            public bool IsSessionActive { get { if (Throw) throw Error; return true; } }
             public object SessionIdentity { get; set; } = new object();
         }
         private sealed class Feature : IRuntimeFeature, IRuntimeFailureCleanup
         {
             internal int Starts, Ends, Failures, Updates, Cleanups;
-            internal bool ThrowFail, ThrowUpdate, ThrowCleanup;
+            internal bool ThrowFail, ThrowUpdate, ThrowCleanup, ThrowStart;
+            internal int UpdateCalls;
+            internal readonly Exception Error = new InvalidOperationException("controlled local update failure");
             private bool failed;
             public bool Enabled { get { return !failed; } }
-            public void OnSessionStarted() { Starts++; }
+            public void OnSessionStarted() { Starts++; if (ThrowStart) throw Error; }
             public void OnSessionEnded() { Ends++; }
-            public void Update(ulong tick) { if (failed) return; Updates++; if (ThrowUpdate) throw new InvalidOperationException("controlled local update failure"); }
-            public void FailClosed() { failed = true; Failures++; if (ThrowFail) throw new InvalidOperationException("controlled failure cleanup fault"); }
+            public void Update(ulong tick) { UpdateCalls++; if (failed) return; Updates++; if (ThrowUpdate) throw Error; }
+            public void FailClosed() { Failures++; if (ThrowFail) throw new InvalidOperationException("controlled failure cleanup fault"); failed = true; }
             public void UpdateFailureCleanup(ulong tick) { Cleanups++; if (ThrowCleanup) throw new InvalidOperationException("controlled return fault"); }
         }
     }

@@ -184,7 +184,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             var opponents = new List<JueMingR.Features.Blueprint.BlueprintProjectionPlacement>();
             foreach (var old in projectionScene) if (!ReferenceEquals(old, editorTarget) && Intersects(candidate, old))
             { if (!old.Opened) return; opponents.Add(old.Snapshot()); }
-            if (!Library.RequestProjectionCommit(new BlueprintProjectionCommitRequest(generation, projectionTransaction, projectionSceneRevision, candidate.Snapshot(), opponents, BlueprintProjectionEditKind.Mirror))) return;
+            if (!AdmitProjection(new BlueprintProjectionCommitRequest(generation, projectionTransaction, projectionSceneRevision, candidate.Snapshot(), opponents, BlueprintProjectionEditKind.Mirror))) return;
             candidateProjection = candidate; restoreProjection = editorTarget; commitSceneRevision = projectionSceneRevision; ProjectionMode = BlueprintProjectionMode.Committing;
         }
         private bool EnsureMirrorProfile()

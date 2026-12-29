@@ -60,6 +60,9 @@ namespace JueMingR.TerrariaHost.Companions
                         x -= tile.frameX % 36 / 18;
                         frameX -= frameX % 36;
                     }
+                    // WorldGen.OpenDoor packs 36 vertical styles per bank.
+                    // A bank is three closed frames or two open orientations.
+                    door.Style = frameY / 54 + 36 * (frameX / (door.Open ? 72 : 54));
                     door.Hinge = new Point(x + (door.Open ? frameX / 36 % 2 : 0), y);
                     break;
                 case TileID.TallGateClosed:
@@ -133,8 +136,23 @@ namespace JueMingR.TerrariaHost.Companions
             return Math.Abs(front - edge) <= 8 && body.Bottom.Y > area.Top && body.Top.Y < area.Bottom;
         }
 
+        // Opening also changes the currently empty swing column. Closing
+        // protects both columns of the observed open object. Walking through
+        // an already open door never needs this permission.
+        internal bool InteractionAllowed(int direction)
+        {
+            var zones = CompanionZones.Current;
+            if ((zones.Kinds & ZoneKind.Interact) == 0) return true;
+            if (zones.Intersects(Tiles.Left, Tiles.Top, Tiles.Right - 1, Tiles.Bottom - 1, ZoneKind.Interact)) return false;
+            if (Open || Family == CompanionDoorFamily.Gate) return true;
+            if (Family == CompanionDoorFamily.Door)
+                return !zones.Intersects(Hinge.X + direction, Tiles.Top, Hinge.X + direction, Tiles.Bottom - 1, ZoneKind.Interact);
+            return !zones.Intersects(Tiles.Left, Hinge.Y + direction, Tiles.Right - 1, Hinge.Y + direction, ZoneKind.Interact);
+        }
+
         internal bool SwingClear(int direction)
         {
+            if (!InteractionAllowed(direction)) return false;
             if (Family == CompanionDoorFamily.Gate) return true;
             if (Family == CompanionDoorFamily.Door)
             {

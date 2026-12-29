@@ -30,12 +30,15 @@ namespace JueMingR.Features.Combat
         private bool resultPlayerAdvanced,previousPlayerAdvanced;
         private PredictionFailureLayer resultFailure;
         public PredictionFailureLayer FailureLayer {get;private set;}
+        // Only the separate presentation owner accepts protected actors.
+        // Preserve their actual eligibility in the trajectory itself.
+        public bool DisplayOnly {get;set;}
         // The host may avoid repeating a candidate miss only after resampling
         // ALL inputs and checking its independent terrain lease. This marker
         // excludes trend/history, observation fallback and timed source payloads;
         // it never permits retimestamping a conditional trajectory.
         public bool FixedInputResult {get;private set;}
-        public void Clear(){resumable=false;progress=default(Progress);calculationToken=null;Continuation=null;Array.Clear(continuationSample,0,continuationSample.Length);FixedInputResult=false;previous=default(NpcMotionState);previousPlayer=default(PredictionPlayerMotion);previousPlayerAdvanced=resultPlayerAdvanced=false;priorTick=resultTick=-1;result=null;resultTerrain=null;ClearPlayerFixedPoint();Array.Clear(work,0,work.Length);}
+        public void Clear(){ClearFlights();resumable=false;progress=default(Progress);calculationToken=null;Continuation=null;Array.Clear(continuationSample,0,continuationSample.Length);FixedInputResult=false;previous=default(NpcMotionState);previousPlayer=default(PredictionPlayerMotion);previousPlayerAdvanced=resultPlayerAdvanced=false;priorTick=resultTick=-1;result=null;resultTerrain=null;ClearPlayerFixedPoint();Array.Clear(work,0,work.Length);}
         public NpcTrajectory Prepare(NpcMotionState[] source,int count,int selected,long tick,int required,long epoch,PredictionEnvironment environment,PredictionPlayerMotion player,IPredictionTerrain terrain,bool[] motionRoles=null,bool firstPlayerStepCompleted=false,int plannedHorizon=0,object absentPlayerToken=null,int absentPlayerSlot=-1)
         {
             FailureLayer=PredictionFailureLayer.Source;
@@ -63,13 +66,18 @@ namespace JueMingR.Features.Combat
             bool conditionalVisibility=resume && progress.ConditionalVisibility;
             if(!resume)for(int i=0;i<count;i++)if((motionRoles==null || i<motionRoles.Length && motionRoles[i]) && source[i].Style==3 && (source[i].EffectiveType==461 || source[i].EffectiveType==586) && source[i].Wet)
             {if(!environment.PlayerDead && Valid(player)){needsPlayer=true;canObservePlayer=false;}else conditionalVisibility=true;}
-            if(!current.Active || !current.CanReceive || current.Life<=0 || !Valid(current) || needsPlayer && !Valid(player) || double.IsNaN(environment.GravityWorldSurface) || double.IsInfinity(environment.GravityWorldSurface) || !Finite(environment.Wind) || !Finite(environment.WindTarget) || !Finite(environment.WorldSurface) || !Finite(environment.RockLayer) || motionRoles!=null && motionRoles.Length<count){Clear();return null;}
+            if(!current.Active || !DisplayOnly && !current.CanReceive || current.Life<=0 || !Valid(current) || needsPlayer && !Valid(player) || double.IsNaN(environment.GravityWorldSurface) || double.IsInfinity(environment.GravityWorldSurface) || !Finite(environment.Wind) || !Finite(environment.WindTarget) || !Finite(environment.WorldSurface) || !Finite(environment.RockLayer) || motionRoles!=null && motionRoles.Length<count){Clear();return null;}
             bool sameObservation=priorTick==tick && previous.SameSample(current);
             Continuation=null;
             bool retain=resume?progress.Retain:CaptureContinuation && count==1 && IndependentContinuation(source[0],environment,player);
             var firstState=resume?progress.FirstState:default(NpcMotionState);var firstPlayer=resume?progress.FirstPlayer:default(PredictionPlayerMotion);
             FixedInputResult=false;
-            bool observed=priorTick+1==tick && previous.Identity.Equals(current.Identity) && SamePhase(previous,current) && !current.JustHit &&
+            // Attached bodies and partial ground motors retain their own
+            // one-update corrections. Only unsupported free flight uses the
+            // elapsed world interval and an independent display slot history.
+            bool flight=current.NoGravity && current.PositionRelation==0 && current.Style!=3 && !NpcMotion.StructuredModel(current);
+            if(!flight)ForgetTrend(current.Identity.Slot);
+            bool observed=!flight && priorTick+1==tick && previous.Identity.Equals(current.Identity) && SamePhase(previous,current) && !current.JustHit &&
                 Math.Abs(current.X-previous.X)<512 && Math.Abs(current.Y-previous.Y)<512;
             if(observed)
             {
@@ -89,7 +97,8 @@ namespace JueMingR.Features.Combat
             }
             // A second solve (larger demand/environment correction) cannot
             // consume the same position twice or erase its confirmed trend.
-            if(sameObservation){current=trend;observed=resultObserved;}
+            if(flight)observed=ObserveFlight(ref current,tick,epoch);
+            else if(sameObservation){current=trend;observed=resultObserved;}
             bool boundedPlayer=BoundedPlayer(player);
             float observedVx=player.Vx,observedVy=player.Vy;
             // Consecutive samples of the same real player and mechanism can

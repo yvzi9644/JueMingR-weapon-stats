@@ -9,6 +9,22 @@ namespace JueMingR.Features.Combat
     // its observed rotation and real visibility clock therefore remain inputs.
     internal static class NpcEyeBossMotion
     {
+        // A normal twin's partner changes inactivity, not its steering. The
+        // display caller has ruled out MechQueen and supplied a live target.
+        // Stop before a retarget, rather than fabricating another player.
+        internal static bool StepDisplayTwin(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,out PredictionStop stop)
+        {
+            stop=PredictionStop.MissingDependency;
+            if(e.MechQueenUp || e.PlayerDead || e.Day || n.Target!=e.PlayerIndex || !n.NoTileCollide || !n.NoGravity)return false;
+            if(n.Style==30 && n.Identity.Type==125)
+            {if(!Retinazer(ref n,e,0,0,false,false,out stop))return false;}
+            else if(n.Style==31 && n.Identity.Type==126)
+            {if(!Spazmatism(ref n,e,terrain,0,0,false,false,out stop))return false;}
+            else return false;
+            n.X+=n.Vx;n.Y+=n.Vy;
+            return true;
+        }
+
         internal static bool Known(NpcMotionState n)
         {return n.EffectiveType==4 && n.Style==4 || n.EffectiveType==125 && n.Style==30 || n.EffectiveType==126 && n.Style==31;}
         internal static bool SamePhase(NpcMotionState a,NpcMotionState b)
@@ -212,9 +228,11 @@ namespace JueMingR.Features.Combat
                 {
                     Query(ref n,ref e,confused);float speed=12,accel=.4f;if(e.GoodWorld){speed*=1.15f;accel*=1.15f;}
                     int side=n.X+n.Width/2<e.PlayerX+e.PlayerWidth/2?-1:1;
-                    float distance=queen?Smooth(ref n,qx,qy,14,5):Chase(ref n,e.PlayerX+side*400,e.PlayerY,speed,accel);
+                    if(queen)Smooth(ref n,qx,qy,14,5);else Chase(ref n,e.PlayerX+side*400,e.PlayerY,speed,accel);
                     n.A2++;if(n.A2>=(queen?1200:600)){n.A1=1;n.A2=n.A3=0;n.Target=255;}
-                    else if(n.Y+n.Height<e.PlayerY-e.PlayerHeight/2 && distance<400){n.A3++;if(e.Expert && (double)n.Life<(double)n.LifeMax*.8)n.A3+=.6f;if(e.GoodWorld)n.A3+=.4f;if(n.A3>=60)n.A3=0;}
+                    // 1.4.6.2 Spazmatism advances this clock on every live
+                    // target update. Only Retinazer tests height and range.
+                    else if(!e.PlayerDead){n.A3++;if(e.Expert && (double)n.Life<(double)n.LifeMax*.8)n.A3+=.6f;if(e.GoodWorld)n.A3+=.4f;if(n.A3>=60)n.A3=0;}
                 }
                 else if(n.A1==1)
                 {

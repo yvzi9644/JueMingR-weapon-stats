@@ -17,7 +17,7 @@ namespace JueMingR.TerrariaHost.Information
         private readonly HostInformation host;
         private readonly UiTextMetrics metrics = new UiTextMetrics();
         private readonly Block[] blocks = { new Block(), new Block(), new Block(), new Block(), new Block(), new Block() };
-        private readonly Block empty = new Block();
+        private Block empty = new Block();
         private DynamicSpriteFont font;
         private float viewportWidth, viewportHeight;
         private bool placeholder;
@@ -33,6 +33,14 @@ namespace JueMingR.TerrariaHost.Information
         internal bool MatchesInput(DynamicSpriteFont currentFont, float width, float height)
         { return Visible && ReferenceEquals(font, currentFont) && viewportWidth == width && viewportHeight == height; }
         internal void Clear() { Visible = false; Bounds = default(F5Rect); GeometryVersion++; }
+        internal void ResetFailures(int mask)
+        {
+            for (int i = 0; i < blocks.Length; i++)
+                if ((mask & 1 << i) != 0 && blocks[i].Failed) blocks[i] = new Block();
+            // The placeholder belongs to the whole display. Replace its
+            // cached layout too, including a partially measured first line.
+            if (mask == 63 && empty.Failed) empty = new Block();
+        }
         internal void Prepare(DynamicSpriteFont currentFont, float width, float height, bool adjusting, WindowPosition draft = null)
         {
             if (!adjusting && !host.Enabled(InformationKind.Biome) && !host.Preferences.Value.AnySummaryEnabled)
@@ -63,7 +71,8 @@ namespace JueMingR.TerrariaHost.Information
             if (placeholder)
             {
                 empty.Rgb = 0xFAFAD2;
-                empty.Prepare("信息窗", 0.82f, font, maximumWidth, Measure);
+                try { empty.Prepare("信息窗", 0.82f, font, maximumWidth, Measure); }
+                catch { empty.Fail(font); throw; }
                 primaryHeight = empty.LineHeight + 4; active = 1;
             }
             if (active == 0) { if (Visible) Clear(); return; }
@@ -121,8 +130,7 @@ namespace JueMingR.TerrariaHost.Information
                 catch (Exception error)
                 {
                     // A failed block stops retrying on this font, without
-                    // disabling its peers or game actions. Biomes are the exception:
-                    // that instance also stops observing and ordinary toggles cannot recover it.
+                    // disabling its peers or the healthy observation source.
                     block.Fail(font);
                     if (placeholder) { host.DisplayFailed(error); return; }
                     host.DisplayFailed((InformationKind)i, error);

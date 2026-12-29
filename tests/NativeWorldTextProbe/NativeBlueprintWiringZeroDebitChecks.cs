@@ -109,8 +109,8 @@ namespace NativeWorldTextProbe
                     ulong affected = (1UL << 12) | (1UL << 20);
                     Require(GetOptional(host, "wiringReply") == null && (bool)Get(host, "wiringCorrelationLost") &&
                         (long)Get(host, "BuildUnknownResults") > unknown && ((ICollection)Get(host, "buildUnconfirmed")).Count > unconfirmed &&
-                        ((ulong)Get(tools, "unknown") & affected) == affected && supply.IsAir && tool.IsAir,
-                        "an accurate second zero cannot reclassify intervening native same-reference loss as confirmed zero; responsibility stays unknown and protected");
+                        ((ulong)Get(Get(Get(tools, "Items"), "Ownership"), "ProtectedSlots") & affected) == 0 && supply.IsAir && tool.IsAir,
+                        "an accurate second zero cannot reclassify intervening native same-reference loss as confirmed zero; the world target remains unknown without holding empty slots");
                     return;
                 }
                 if (exit == WiringZeroExit.ForeignMaterial)
@@ -121,15 +121,15 @@ namespace NativeWorldTextProbe
                     ReplayConstructionPacket(ordered[2], 256);
                     Require(GetOptional(host, "wiringReply") == null && (bool)Get(host, "wiringCorrelationLost") &&
                         (long)Get(host, "BuildUnknownResults") > unknown && ((ICollection)Get(host, "buildUnconfirmed")).Count > unconfirmed &&
-                        !(bool)Call(tools, "BuildInventoryEligible", 12, tool) && !(bool)Call(tools, "BuildInventoryEligible", 20, p.inventory[20]) &&
+                        (bool)Call(tools, "BuildInventoryEligible", 12, tool) && (bool)Call(tools, "BuildInventoryEligible", 20, p.inventory[20]) &&
                         supply.stack == 2 && p.inventory[20].stack == 2,
-                        "a foreign same-type reference remains unknown and protected despite actual zero debit");
-                    long knownUnknown = (long)Get(host, "BuildUnknownResults"); ulong protectedSlots = (ulong)Get(tools, "unknown");
+                        "lost correlation forbids target replay but leaves the independent replacement and tool usable");
+                    long knownUnknown = (long)Get(host, "BuildUnknownResults");
                     ConstructionPendingNativeDeath(context, host, tools, p, null, false);
                     Require((bool)Get(host, "wiringCorrelationLost") && GetOptional(host, "wiringReply") == null &&
-                        (long)Get(host, "BuildUnknownResults") == knownUnknown && (ulong)Get(tools, "unknown") == protectedSlots &&
-                        !(bool)Call(tools, "BuildInventoryEligible", 12, tool) && !(bool)Call(tools, "BuildInventoryEligible", 20, p.inventory[20]),
-                        "real softcore death and Spawn preserve an already-established unknown source and lost correlation");
+                        (long)Get(host, "BuildUnknownResults") == knownUnknown &&
+                        (bool)Call(tools, "BuildInventoryEligible", 12, tool) && (bool)Call(tools, "BuildInventoryEligible", 20, p.inventory[20]),
+                        "real softcore death and Spawn preserve lost correlation without claiming the replacement stack");
                     return;
                 }
                 ReplayConstructionPacket(ordered[2], 256);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using JueMingR.Features.Recovery;
 using JueMingR.Platform.Companions;
@@ -22,7 +23,31 @@ namespace JueMingR.TerrariaHost.Companions
         internal Item ManaWeapon;
         internal bool QuickObserved, QuickBuffTried, NativeMana;
         internal bool ManualQuick;
-        internal readonly ulong[] Unconfirmed = new ulong[5];
+        private ConditionalWeakTable<Item, SupplyRemainder> uncertain;
+        private sealed class SupplyRemainder
+        {
+            internal int Type, Prefix, Stack;
+        }
+
+        // Native use is synchronous. Never reserve the cell after it
+        // returns. Only automatic reuse of this same remainder is suspect,
+        // even when the item moved. Manual transfer and use stay available.
+        internal void RememberUncertainUse(RecoverySource source)
+        {
+            var item = source.Item;
+            if (item == null || item.IsAir || item.type != source.Type) return;
+            if (uncertain == null) uncertain = new ConditionalWeakTable<Item, SupplyRemainder>();
+            uncertain.Remove(item);
+            uncertain.Add(item, new SupplyRemainder { Type = item.type, Prefix = item.prefix, Stack = item.stack });
+        }
+
+        internal bool AutomaticUseBlocked(Item item)
+        {
+            if (uncertain == null || !uncertain.TryGetValue(item, out var prior)) return false;
+            if (item.type == prior.Type && item.prefix == prior.Prefix && item.stack == prior.Stack) return true;
+            uncertain.Remove(item);
+            return false;
+        }
         internal readonly ulong[] PaymentSlots = new ulong[5];
         internal NPC Nurse;
         internal int NurseSlot = -1;
@@ -85,7 +110,7 @@ namespace JueMingR.TerrariaHost.Companions
                 ReferenceEquals(state.HeldSource.Items, array) && state.HeldSource.Slot == slot) return true;
             for (int account = 0; account < 5; account++)
                 if (ReferenceEquals(RecoverySource.AccountItems(body, account), array))
-                    return ((state.Unconfirmed[account] | state.PaymentSlots[account]) & (1UL << slot)) != 0;
+                    return (state.PaymentSlots[account] & (1UL << slot)) != 0;
             return false;
         }
 
@@ -130,6 +155,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal void TryCompanionLife(Actor actor)
         {
+            ObservePaidNurseRecovery(actor);
             var preferences = actor.Preferences;
             if (!preferences.AllowNurse && !preferences.HealthRecoveryEnabled || !SupplyActorReady(actor)) return;
             RefreshSupplyPreferences(actor);
@@ -203,7 +229,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (body.cursed || body.CCed || body.spectating >= 0) return false;
             var state = actor.Supplies;
             var source = state.PlannedBuff;
-            if (SourceCurrent(actor, source) && BuffRecovery.Missing(body, source.Item.buffType) &&
+            if (SourceCurrent(actor, source) && !state.AutomaticUseBlocked(source.Item) && BuffRecovery.Missing(body, source.Item.buffType) &&
                 CompanionBuffAllowed(actor, source.Item, source.Account, source.Slot) &&
                 SupplyAdmitted(actor, source.Items, source.Account, source.Slot)) return true;
             state.PlannedBuff = default(RecoverySource);
@@ -242,7 +268,7 @@ namespace JueMingR.TerrariaHost.Companions
 #endif
                     Item item = items[slot];
                     if (!CompanionSupplyCatalog.Candidate(kind, item) || !SupplyAdmitted(actor, items, account, slot) ||
-                        !nativeMana && WasRefused(actor, kind, item)) continue;
+                        actor.Supplies.AutomaticUseBlocked(item) || !nativeMana && WasRefused(actor, kind, item)) continue;
                     switch (kind)
                     {
                         case CompanionSupplyKind.Life:
@@ -359,7 +385,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (kind == CompanionSupplyKind.Buff) state.QuickObserved = BuffRecovery.HasEffect(actor.Body, state.QuickBuffType);
             if (changed || state.QuickObserved) RecordSupplyChange(actor, source, changed);
             if (!returned || changed && !state.QuickObserved)
-                state.Unconfirmed[source.Account] |= 1UL << source.Slot;
+                state.RememberUncertainUse(source);
             else if (!state.QuickObserved)
                 state.Refusals[(int)kind] = new SupplyFailure { Source = source, Until = Main.GameUpdateCount + 120 };
             if (manual)
@@ -390,7 +416,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Item item = items[slot];
                 if (item == null || item.IsAir || Array.IndexOf(actor.Preferences.AllowedGrowthTypes, item.type) < 0 ||
                     !CompanionSupplyCatalog.GrowthEligible(actor.Body, item.type) ||
-                    WasRefused(actor, CompanionSupplyKind.Growth, item) ||
+                    state.AutomaticUseBlocked(item) || WasRefused(actor, CompanionSupplyKind.Growth, item) ||
                     !SupplyAdmitted(actor, items, 0, slot, ownsSelected: slot == actor.Body.selectedItem)) continue;
                 return slot;
             }
@@ -414,7 +440,7 @@ namespace JueMingR.TerrariaHost.Companions
                 command = null; // An unrelated automatic growth slot remains available.
             }
             var source = command?.Source ?? SupplySource(actor, actor.Body.inventory, 0, slot);
-            if (source.Slot != slot || !SourceCurrent(actor, source) ||
+            if (source.Slot != slot || !SourceCurrent(actor, source) || command == null && state.AutomaticUseBlocked(source.Item) ||
                 (command == null || command.Kind == CompanionSupplyKind.Growth) && !CompanionSupplyCatalog.GrowthEligible(actor.Body, source.Type) ||
                 !SupplyAdmitted(actor, source.Items, 0, slot, ownsSelected: true))
             {
@@ -524,7 +550,7 @@ namespace JueMingR.TerrariaHost.Companions
                 var remaining = source.Items[source.Slot];
                 bool changed = remaining.type != source.Type || remaining.stack != source.Stack;
                 if (started || changed) RecordSupplyChange(actor, source, changed);
-                if (!returned) state.Unconfirmed[0] |= 1UL << source.Slot;
+                if (!returned) state.RememberUncertainUse(source);
                 Feedback = !returned ? "本次使用结果未确认。" :
                     started ? "队友已开始使用一次。" : "原版用物条件未满足，本次未使用。";
                 if (returned && started)
@@ -538,7 +564,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool debit = after.type != source.Type || after.stack < source.Stack;
             if (debit || effect) RecordSupplyChange(actor, source, debit);
             if (!returned || debit != effect)
-                state.Unconfirmed[0] |= 1UL << source.Slot;
+                state.RememberUncertainUse(source);
             else if (!effect)
                 state.Refusals[(int)CompanionSupplyKind.Growth] = new SupplyFailure { Source = source, Until = Main.GameUpdateCount + 60 };
             if (command != null)

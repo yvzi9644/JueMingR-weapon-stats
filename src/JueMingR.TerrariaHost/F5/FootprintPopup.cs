@@ -54,7 +54,7 @@ namespace JueMingR.TerrariaHost.F5
             if (!active || !input.SampleFocused || Visible && page != currentPage) { Close(); previousLeft = input.SampleFocused ? left : true; return; }
             if (!Visible) { previousLeft = left; return; }
             bool inside = ContainsPointer(x, y);
-            bool ownsSample = OwnsPointer = inside || Pressed >= 0 || input.HotkeyPointerOwned;
+            OwnsPointer = inside || Pressed >= 0 || input.HotkeyPointerOwned;
             if (inside) for (int key = 256; key <= 260; key++) input.ClaimUiMousePress(key);
             if (input.Hotkeys.IsNew((int)Keys.Escape)) { input.ConsumeCancellation((int)Keys.Escape); Close(); previousLeft = left; return; }
             if (!geometryCurrent) { confirmation.Open(archive); Pressed = -1; }
@@ -75,7 +75,6 @@ namespace JueMingR.TerrariaHost.F5
                 }
                 else if (command == 2) { confirmation.Open(archive); dirty = true; }
             }
-            if (ownsSample) input.ConsumeHotkeyActions();
             previousLeft = left;
         }
         private int Hit(float x, float y)

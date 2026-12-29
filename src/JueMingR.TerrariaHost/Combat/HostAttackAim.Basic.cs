@@ -101,7 +101,7 @@ namespace JueMingR.TerrariaHost.Combat
             // Called only after vanilla StartActualUse has admitted and started
             // the animation. Pure swung weapons consume direction, not cursor;
             // changing a borrowed cursor here would have no native consumer.
-            if(item==null || item.shoot>0 || !HostSwingAttack.Handles(item) || player?.itemAnimation<=0)return;
+            if(item==null || item.shoot>0 || !HostSwingAttack.Handles(item) || player?.itemAnimation<=0 || !WormReceiverCurrent())return;
             Vector2 familyPoint;HostAttackInput input;
             if(TryPreparedMeleeFacing(player,out familyPoint))input=ContactInput(current,item,null,HostAttackPhase.BeforeNpc);
             else if(!TryBasicInput(player,item,null,HostAttackPhase.BeforeNpc,out input))return;

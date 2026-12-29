@@ -50,7 +50,10 @@ namespace JueMingR.TerrariaHost.Items
             RasterizerState oldRasterizer = device.RasterizerState; BlendState oldBlend = device.BlendState;
             DepthStencilState oldDepth = device.DepthStencilState; SamplerState oldSampler = device.SamplerStates[0];
             if (clipped == null) clipped = new RasterizerState { CullMode = CullMode.None, ScissorTestEnable = true };
-            bool began = false; target.End();
+            bool began = false;
+            Exception primary = null;
+            try { target.End(); }
+            catch (Exception error) { throw new PreviewRestoreFailure(null, error); }
             try
             {
                 passClip = F5ControlRenderer.ContentClip(clip, matrix, oldScissor);
@@ -58,15 +61,29 @@ namespace JueMingR.TerrariaHost.Items
                 target.Begin(SpriteSortMode.Deferred, BlendState.AlphaBlend, SamplerState.LinearClamp, DepthStencilState.None, clipped, null, matrix);
                 began = true; batch = target; passMatrix = matrix; draw();
             }
+            catch (Exception error) { primary = error; throw; }
             finally
             {
+                // A page error may be retired locally only when the vanilla
+                // continuation is intact. Preserve both errors on hand-back.
+                batch = null;
+                Exception cleanup = null;
                 try { if (began) target.End(); }
-                finally
-                {
-                    batch = null; device.ScissorRectangle = oldScissor; device.RasterizerState = oldRasterizer; device.BlendState = oldBlend;
-                    device.DepthStencilState = oldDepth; device.SamplerStates[0] = oldSampler;
-                    target.Begin(SpriteSortMode.Deferred, oldBlend, oldSampler, oldDepth, oldRasterizer, null, Main.UIScaleMatrix);
-                }
+                catch (Exception error) { cleanup = error; }
+                try { device.ScissorRectangle = oldScissor; }
+                catch (Exception error) { if (cleanup == null) cleanup = error; }
+                try { device.RasterizerState = oldRasterizer; }
+                catch (Exception error) { if (cleanup == null) cleanup = error; }
+                try { device.BlendState = oldBlend; }
+                catch (Exception error) { if (cleanup == null) cleanup = error; }
+                try { device.DepthStencilState = oldDepth; }
+                catch (Exception error) { if (cleanup == null) cleanup = error; }
+                try { device.SamplerStates[0] = oldSampler; }
+                catch (Exception error) { if (cleanup == null) cleanup = error; }
+                try { target.Begin(SpriteSortMode.Deferred, oldBlend, oldSampler, oldDepth, oldRasterizer, null, Main.UIScaleMatrix); }
+                catch (Exception error) { if (cleanup == null) cleanup = error; }
+                if (cleanup != null && !(primary is PreviewRestoreFailure))
+                    throw new PreviewRestoreFailure(primary, cleanup);
             }
         }
         internal void ImeCaret(F5Rect field, F5Rect caret, bool pinHorizontal = false)

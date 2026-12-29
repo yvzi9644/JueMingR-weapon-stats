@@ -19,7 +19,7 @@ namespace JueMingR.Setup
             "features/movement.json", "features/quick-items.json", "features/information-display.json",
             "features/view-unlock.json", "features/map-markers.json", "features/exploration-dynamic.json",
             "features/auto-capture.json", "features/herb-harvest.json", "features/auto-mining.json",
-            "features/combat.json", "features/combat-observation.json"
+            "features/combat.json", "features/combat-observation.json", "features/spelunker.json"
         };
 
         internal static void Execute(string root, SetupResult result, Action<string> beforeDelete)
@@ -31,7 +31,9 @@ namespace JueMingR.Setup
             {
                 var suffixes = new List<string> { "", ".bak", ".tmp", ".lock" };
                 if (document == "features/guidance.json" || document == "features/information-display.json" ||
-                    document == "features/item-automation.json" || document == "features/recovery-potions.json") suffixes.Add(".schema1-original");
+                    document == "features/item-automation.json" || document == "features/recovery-potions.json" ||
+                    document == "features/reforge.json") suffixes.Add(".schema1-original");
+                if (document == "features/guidance.json") suffixes.Add(".schema2-original");
                 foreach (string suffix in suffixes)
                 {
                     string path = Path.Combine(config, document.Replace('/', Path.DirectorySeparatorChar)) + suffix;

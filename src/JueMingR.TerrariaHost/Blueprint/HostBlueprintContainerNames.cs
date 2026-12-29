@@ -156,7 +156,9 @@ namespace JueMingR.TerrariaHost.Blueprint
             // Retaining a name intent is not permission to interact. A silent
             // refusal can outlive a player's inventory/cursor operation; those
             // temporary gates pause this intent rather than cancel its receipt.
-            if(p==null || !ReferenceEquals(p,player) || requireInput && !Input.CanRunAutomaticActions ||
+            // Naming runs before the usual auto-build gate. Keep outstanding
+            // receipts alive, but never open or rename a chest over zone input.
+            if(Shell?.EditingZones == true || p==null || !ReferenceEquals(p,player) || requireInput && !Input.CanRunAutomaticActions ||
                 buildTools.Use.Active || buildTools.Items.Ownership.HasUse || buildMaterialPreparation?.HasWork==true ||
                 p.itemAnimation!=0 || p.itemTime!=0 || p.channel)return false;
             bool ownWindow=ReferenceEquals(namingContainer,target) && target.Opened && p.chest==target.Index &&

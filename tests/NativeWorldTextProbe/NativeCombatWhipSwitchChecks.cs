@@ -58,6 +58,7 @@ namespace NativeWorldTextProbe
                     single.TagQueries==crowded.TagQueries && single.HitReceipts==crowded.HitReceipts,
                     "adding off-arc NPCs leaves actual switch/receipt work unchanged | one "+single+" | many "+crowded);
                 MultiHitKeepsCurrentTarget(context,combat,whip);
+                SegmentClocks(context,combat,whip);
                 WrongTargetDoesNotCreditSpare(context,combat);
                 RejectedHitAndReuse(context,combat,whip);
                 SnakeBand(context,combat,whip);
@@ -263,6 +264,81 @@ namespace NativeWorldTextProbe
             Frame(context,false);
         }
 
+        private static void SegmentClocks(object context,object combat,object whip)
+        {
+            // Both marks must come from one real side projectile. Alternate
+            // the last hit of the next three main swings B -> A -> B -> A.
+            // A queued selection can precede actual use by a frame. Observe both.
+            Begin(context,combat,true,false);
+            var p=Main.LocalPlayer;
+            var a=Spawn(0,p.Center.X+58,134);
+            var b=Spawn(TargetSlot,p.Center.X+58,135);
+            a.realLife=b.realLife=0;
+            bool Tagged(NPC n)=>p.TagEffectStack.IsNPCTagged(ItemID.ThornWhip,n.whoAmI);
+            UntilFrame(context,105,()=>Tagged(a) && Tagged(b),"each actual segment receives its own spare mark even with root slot 0");
+            int initialStarts=StartedItems.Count(x=>x==ItemID.ThornWhip);
+            Require(initialStarts==1 && p.selectedItem==SideSlot && ((NpcIdentity)Get(whip,"sideTarget")).Slot==b.whoAmI,
+                "one real spare aimed at B supplied both marks");
+            foreach(var focus in new[]{a,b,a})
+            {
+                b.position.X=p.Center.X+(focus==a?400:58);
+                int decisions=(int)Get(whip,"Decisions");
+                UntilFrame(context,85,()=>(int)Get(whip,"Decisions")>decisions,"next real main swing reaches a switch decision");
+                var current=(NpcIdentity)Get(Get(whip,"current"),"Target");
+                bool hasReturn=(bool)Get(whip,"HasReturn");
+                bool buffered=p.selectedItemState.HasBufferedChange;
+                int extraStarts=StartedItems.Count(x=>x==ItemID.ThornWhip)-initialStarts;
+                Console.WriteLine("WHIP segments root=0 tick="+Main.GameUpdateCount+" target="+current.Slot+
+                    " selected="+p.selectedItem+" buffered="+buffered+" hasReturn="+hasReturn+" extraSpareStarts="+extraStarts);
+                Require(current.Slot==focus.whoAmI && Tagged(focus) && p.selectedItem==MainSlot &&
+                    !buffered && !hasReturn && extraStarts==0,
+                    "each A/B/A decision keeps the marked target and main slot without queuing or starting another spare");
+            }
+
+            // Force native eviction of the older spare by applying a third
+            // real whip type. Current main is still healthy and must re-open
+            // the lost side mark, regardless of the cached time.
+            p.TagEffectStack.TryApplyTagToNPC(ItemID.BoneWhip,a);
+            Require(!Tagged(a) && !Tagged(b),"native stack eviction removes both actual marks");
+            UntilFrame(context,75,()=>StartedItems.Count(x=>x==ItemID.ThornWhip)==2,"lost stack mark triggers another side swing");
+            UntilFrame(context,30,()=>Tagged(a),"original side projectile really reapplies on A");
+            Require(!Tagged(b),"shared blood and the owner's buff cannot tag an untouched B");
+            var shot=Main.projectile.First(q=>q.active && q.tagEffectType==ItemID.ThornWhip);
+            var pinned=Get(whip,"outstanding");
+            // Remove the newest mark while an older one survives. Reapplying
+            // that older type must not consume two of the four clock slots.
+            var other=Spawn(9,p.Center.X+400,125);
+            p.TagEffectStack.TryApplyTagToNPC(ItemID.BoneWhip,other);
+            p.TagEffectStack.TryApplyTagToNPC(ItemID.BlandWhip,a);
+            var mainShot=new Projectile();mainShot.SetDefaults(p.inventory[MainSlot].shoot);
+            mainShot.owner=p.whoAmI;mainShot.tagEffectType=ItemID.BlandWhip;
+            int Missing()=> (int)Call(whip,"Remaining",p,a,(int)ItemID.ThornWhip,
+                ItemID.Sets.UniqueTagEffects[ItemID.ThornWhip],Main.GameUpdateCount);
+            Require(!Tagged(a) && Missing()==0,"removed type never survives public loss");
+            Call(whip,"AppliedTag",mainShot,a);
+            var types=((Array)Get(pinned,"Marks")).Cast<object>().Select(m=>(int)Get(m,"Type")).Where(type=>type!=0).ToArray();
+            Require(types.Distinct().Count()==types.Length && types.Contains(ItemID.BlandWhip),"refresh cannot leave duplicate clocks");
+            var before=Read(whip);
+            // Saturate through the actual post-application port. The native
+            // player owns each mark; the extra contacts are a synthetic burst.
+            foreach(int slot in Enumerable.Range(10,32))
+            {
+                int type=slot==10?125:slot==11?126:slot==12?13:slot==13?14:135;
+                var part=Spawn(slot,p.Center.X+400,type);
+                part.realLife=type==135?0:-1;
+                p.TagEffectStack.TryApplyTagToNPC(ItemID.ThornWhip,part);
+                Call(whip,"AppliedTag",shot,part);
+            }
+            var work=Read(whip)-before;
+            Require((int)Get(whip,"recentCount")==16 && ((Array)Get(whip,"recent")).Cast<object>().Contains(pinned) &&
+                work.HitReceipts==32 && work.Decisions==0 && work.HotbarReads==0,
+                "full recent list keeps outstanding recipient without hotbar or decision scans: "+work);
+            Frame(context,false);
+            NativeCombatCadenceChecks.Save(combat,new CombatOptions());
+            Call(whip,"Poll");
+            Require((int)Get(whip,"recentCount")==0 && GetOptional(whip,"outstanding")==null,"closed switch releases all retained identities");
+        }
+
         private static void WrongTargetDoesNotCreditSpare(object context,object combat)
         {
             Begin(context,combat,true,false);
@@ -275,7 +351,13 @@ namespace NativeWorldTextProbe
                 UntilFrame(context,150,()=>StartedItems.Count(x=>x==ItemID.ThornWhip)==2,
                     "the first miss returns to the main and retries B at the next opportunity");
                 int earlierLife=a.life;
-                for(int i=0;i<90;i++)Frame(context,true);
+                // Let the first following main hit just A, then return to B
+                // within B's 120-frame failure window.
+                int mainStarts=StartedItems.Count(x=>x==ItemID.BlandWhip);
+                onUse=item=>b.position.X=p.Center.X+(item.type==ItemID.ThornWhip ||
+                    StartedItems.Count(x=>x==ItemID.BlandWhip)==mainStarts+1?400:58);
+                for(int i=0;i<105;i++)Frame(context,true);
+                Require(StartedItems.Count(x=>x==ItemID.BlandWhip)>=mainStarts+2,"main swings really revisit B after A");
                 Require(a.life<earlierLife && p.TagEffectStack.IsNPCTagged(ItemID.ThornWhip,a.whoAmI) &&
                     !p.TagEffectStack.IsNPCTagged(ItemID.ThornWhip,b.whoAmI) &&
                     StartedItems.Count(x=>x==ItemID.ThornWhip)==2,

@@ -33,7 +33,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal void SetItemStorage(Guid id, CompanionInventoryArea area)
         {
             if (itemStorageProfile == id && itemStorageArea == area) return;
-            CancelItemGesture();
+            if (itemDraft != null && itemDraft.Profile != id) CancelItemGesture();
             itemStorageProfile = id;
             itemStorageArea = area;
             bankAccess = null;
@@ -178,6 +178,7 @@ namespace JueMingR.TerrariaHost.Companions
             int width = type == 463 || type == 491 ? 3 : 2;
             int height = type == 463 ? 4 : type == 491 ? 3 : type == 29 ? 1 : 2;
             if (tiles.Width != width || tiles.Height != height ||
+                CompanionZones.Current.Intersects(tiles.Left, tiles.Top, tiles.Right - 1, tiles.Bottom - 1, ZoneKind.Interact) ||
                 !WorldTileKnowledge.RegionKnown(tiles.Left, tiles.Top, tiles.Right, tiles.Bottom)) return false;
             for (int x = 0; x < width; x++)
                 for (int y = 0; y < height; y++)
@@ -203,7 +204,9 @@ namespace JueMingR.TerrariaHost.Companions
         {
             return projectile != null && projectile.active && projectile.TryGetContainerIndex(out int index) &&
                 index == (area == CompanionInventoryArea.PiggyBank ? -2 : -5) &&
-                projectile.IsInteractable() && HitboxInReach(body, reach, projectile.Hitbox);
+                projectile.IsInteractable() && HitboxInReach(body, reach, projectile.Hitbox) &&
+                !CompanionZones.Current.Intersects(projectile.Hitbox.Left / 16, projectile.Hitbox.Top / 16,
+                    (projectile.Hitbox.Right - 1) / 16, (projectile.Hitbox.Bottom - 1) / 16, ZoneKind.Interact);
         }
 
         private static bool HitboxInReach(Player body, TileReachCheckSettings reach, Rectangle hitbox)

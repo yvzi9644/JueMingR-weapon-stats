@@ -20,6 +20,23 @@ namespace NativeWorldTextProbe
             p.itemAnimation=p.itemTime=0;p.selectedItemState.Select(17);p.selectedItemState.Update();NativeToolsChecks.SetMode(host,0,1);
             NativeToolsChecks.Frame(context,input);
             Require(!(bool)Call(capture,"Boss"),"prime prior post-NPC no-boss observation");
+            bool open=Main.playerInventory,hover=p.mouseInterface;
+            long lookups=(long)Get(capture,"CandidateNpcVisits");
+            try
+            {
+                Main.playerInventory=p.mouseInterface=true;
+                for(int i=0;i<12;i++)
+                {
+                    NativeQuickGestureChecks.Frame(input,Get(context,"Shell"),p,2);
+                    Call(context,"UpdateRuntime");
+                }
+                Require((long)Get(capture,"CandidateNpcVisits")==lookups,"held inventory right press excludes capture before candidate traversal");
+                NativeQuickGestureChecks.Frame(input,Get(context,"Shell"),p,0);
+                Require((long)Get(capture,"CandidateNpcVisits")==lookups+Main.maxNPCs,
+                    "release permits one candidate pass at the same open-inventory hover point");
+                Call(context,"UpdateRuntime");
+            }
+            finally{Main.playerInventory=open;p.mouseInterface=hover;}
             long scans=(long)Get(capture,"BossEvaluations");int raw=(int)Get(npcs,"BasicReads");
             var boss=Main.npc[1];boss.SetDefaults(4);boss.active=true;boss.life=100;
             // Run the real selection hook before the runtime/NPC stage. A

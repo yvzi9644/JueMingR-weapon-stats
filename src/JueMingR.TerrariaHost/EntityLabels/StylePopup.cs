@@ -64,13 +64,21 @@ namespace JueMingR.TerrariaHost.EntityLabels
         internal bool ContainsPointer(float x, float y) { return Visible && Layout.Panel.Contains(x, y); }
         internal void BeforeInput(bool active) { TextInput.BeforeInput(active && Visible); }
         internal void YieldTextToEntry() { if (ActiveSlider < 0 && armed == StylePopupCommand.None) TextInput.End(true); }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = BlockPointer = ConsumeWheel = false;
+        }
         internal void Close()
         {
             if (!Visible && Editor == null && !HasCapture) return;
             // Submitted settings belong to the captured target. Retire this draft
             // after releasing input so closed-shell samples cannot reload it.
-            TextInput.End(true); Editor = null; selection = null; ActiveSlider = -1; armed = StylePopupCommand.None;
-            Hovered = StylePopupCommand.None; OwnsPointer = BlockPointer = ConsumeWheel = false;
+            try { TextInput.End(true); }
+            finally
+            {
+                Editor = null; selection = null; ActiveSlider = -1; armed = StylePopupCommand.None;
+                Hovered = StylePopupCommand.None; OwnsPointer = BlockPointer = ConsumeWheel = false;
+            }
         }
         private void CancelGesture()
         { ActiveSlider = -1; armed = StylePopupCommand.None; TextInput.End(true); Editor?.CancelDraft(); }
@@ -105,7 +113,7 @@ namespace JueMingR.TerrariaHost.EntityLabels
             { Close(); previousLeft = input.SampleFocused ? left : true; return; }
             if (!Visible) { previousLeft = left; return; }
             if (!geometryCurrent && captured)
-            { CancelGesture(); BlockPointer = OwnsPointer = true; input.ConsumeHotkeyActions(); previousLeft = left; return; }
+            { CancelGesture(); BlockPointer = OwnsPointer = true; if (wasEditing) input.ConsumeHotkeyActions(); previousLeft = left; return; }
             TextInput.Process(active);
             bool pressed = input.Hotkeys.IsNew(256), released = !left && previousLeft;
             Hovered = geometryCurrent ? Layout.Hit(x, y) : StylePopupCommand.None;
@@ -158,7 +166,7 @@ namespace JueMingR.TerrariaHost.EntityLabels
             }
             OwnsPointer |= HasCapture; BlockPointer |= OwnsPointer;
             ConsumeWheel = OwnsPointer && wheel != 0;
-            if (captured || HasCapture || OwnsPointer && input.Hotkeys.HasSuppressedKeys) input.ConsumeHotkeyActions();
+            if (TextInput.Editing) input.ConsumeHotkeyActions();
             previousLeft = left;
         }
     }

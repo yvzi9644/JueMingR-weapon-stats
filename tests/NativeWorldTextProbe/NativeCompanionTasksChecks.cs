@@ -35,6 +35,24 @@ namespace NativeWorldTextProbe
             var rodBefore = first.inventory[0];
             var workSupplies = first.inventory.Skip(43).Take(6).ToArray();
             var before = (CompanionBehavior)((CompanionProfile)Get(firstActor,"Profile")).Behavior;
+            var zones = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionZones", true);
+            bool restoreBuild = false;
+            void SetBuildRestriction(bool forbid)
+            {
+                var pump = AccessTools.Method(zones, "Pump");
+                object[] args = { Get(host, "zoneGameDirectory") };
+                void Ready() => NativeQuickItemChecks.Until(() =>
+                {
+                    pump.Invoke(null, args);
+                    return (bool)AccessTools.Property(zones, "CanEdit").GetValue(null);
+                });
+                Ready();
+                Require((bool)AccessTools.Method(zones, "SetForbidBuild").Invoke(null, new object[] { forbid }),
+                    "the isolated world accepts an explicit construction permission change");
+                Ready();
+                Require((bool)Get(AccessTools.Property(zones, "Current").GetValue(null), "ForbidBuild") == forbid,
+                    "the action rules actually commit before any construction input");
+            }
             CompanionTaskStep Node(string name, params (string Key, object Value)[] arguments) =>
                 new CompanionTaskStep(name, arguments.ToDictionary(pair => pair.Key, pair => pair.Value));
             CompanionTaskSnapshot View(CompanionProfile profile) => (CompanionTaskSnapshot)Call(host,"GetTask",profile.OwnerId,profile.Id,null);
@@ -48,14 +66,9 @@ namespace NativeWorldTextProbe
             string MotionEvidence()
             {
                 var navigator = Get(Get(firstActor,"Behavior"),"Navigator");
-                var active = Get(navigator,"action");
-                var transition = Get(active,"Edge");
-                var delivery = GetOptional(navigator,"LastMovementDelivery");
-                return " feet " + first.Bottom + " velocity " + first.velocity + " target " + Get(navigator,"Target") +
+                return " feet " + first.Bottom + " velocity " + first.velocity + " target " + Get(navigator,"lastGoal") +
                     " route " + Get(navigator,"QueryStatus") + " support " + Get(navigator,"Supported") +
-                    " native action " + Get(active,"Id") + "/" + Get(active,"Outcome") + " " + Get(transition,"Kind") +
-                    " from " + Get(transition,"From") + " to " + Get(transition,"To") +
-                    " move " + (delivery==null ? "?" : Convert.ToString(Get(delivery,"Move"))) +
+                    " committed " + Get(navigator,"ActionCommitted") + " no progress " + Get(navigator,"NoProgressFrames") +
                     " controls " + first.controlLeft + "/" + first.controlRight + " acceleration " + first.runAcceleration;
             }
             try
@@ -175,6 +188,17 @@ namespace NativeWorldTextProbe
                     Require(row != null,"the planned test target is an actual known tile: " + report.Detail);
                     return row.Substring(row.LastIndexOf("· ",StringComparison.Ordinal) + 2).Split(' ')[0];
                 }
+                // Construction now defaults off. Exercise both dispositions on
+                // the same selected tile without bypassing native admission.
+                var refused = Start(aid,"禁止放置",workAnchor,Node("world_use",("target",Target(true)),
+                    ("action","place_tile"),("item_type",(int)ItemID.StoneBlock)));
+                for (int n = 0; n < 60 && View(a).State != "blocked"; n++) tick();
+                Require(View(a).TaskId == refused.TaskId && View(a).State == "blocked" &&
+                    !Main.tile[px,py].active() && first.inventory[48].stack == 3,
+                    "default construction block protects both tile and materials: " + View(a).Detail);
+                Call(host, "StopTask", a.OwnerId, a.Id, (Guid?)refused.TaskId);
+                SetBuildRestriction(false);
+                restoreBuild = true;
                 var place = Start(aid,"放一块石头",workAnchor,Node("world_use",("target",Target(true)),
                     ("action","place_tile"),("item_type",(int)ItemID.StoneBlock)));
                 Finish(a,240);
@@ -225,7 +249,7 @@ namespace NativeWorldTextProbe
                     String.Join("/",View(a).Attempts.Select(attempt=>attempt.Detail)) + " stack=" + first.inventory[48].stack +
                     " target=" + Main.tile[bx,53] + "/" + Main.tile[bx,54] + " source=" + Main.tile[58,53] + "/" + Main.tile[58,54]);
                 CheckProjectionFinalProof(host,blueprint,input,library,aid,a,first,workAnchor,tick);
-                CheckGuestProjectionAuthority(context,host,blueprint,input,library,aid,a,first,workAnchor);
+                CheckGuestProjectionAuthority(context,host,blueprint,input,library,aid,a,first,workAnchor,SetBuildRestriction);
                 var stale = new CompanionTaskIdentity(a.OwnerId,a.Id,world,aid.Activation+1,a.DataEpoch);
                 Require(Start(stale,"失效身份",frozen,Node("stand_by")).State == "rejected",
                     "an obsolete activation cannot start a task");
@@ -269,6 +293,7 @@ namespace NativeWorldTextProbe
                 for(int slot=0;slot<workSupplies.Length;slot++) first.inventory[43+slot] = workSupplies[slot];
                 Call(Get(context,"Blueprint"),"ClearProjection");
                 Main.tile = tileBefore;
+                if (restoreBuild) SetBuildRestriction(true);
             }
         }
 
@@ -423,7 +448,7 @@ namespace NativeWorldTextProbe
         }
 
         private static void CheckGuestProjectionAuthority(object context,object host,object blueprint,object input,LibraryState library,
-            CompanionTaskIdentity identity,CompanionProfile profile,Player body,object anchor)
+            CompanionTaskIdentity identity,CompanionProfile profile,Player body,object anchor,Action<bool> setBuildRestriction)
         {
             const int left=67,row=54,paintX=74,paintSlot=54,brushSlot=43;
             var actor=Call(host,"Owned",body); var priorActorSocket=GetOptional(actor,"Connection");
@@ -463,6 +488,7 @@ namespace NativeWorldTextProbe
                 for(int x=left-3;x<=paintX+2;x++) for(int y=row-2;y<=row+1;y++)
                 {Main.tile[x,y]=new Tile();if(y==row+1)NativeToolsChecks.Tile(x,y,TileID.Stone);}
                 Main.sectionManager=new WorldSections(1,1);Main.sectionManager.SetAllSectionsLoaded();Main.netMode=1;
+                setBuildRestriction(false); // A new guest connection starts with its own restriction.
                 body.Bottom=new Vector2((left-2)*16+8,(row+1)*16);body.velocity=Vector2.Zero;
                 var hooks=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks",true);
                 var enter=hooks.GetMethod("Enter",BindingFlags.Static|BindingFlags.NonPublic);
@@ -478,7 +504,7 @@ namespace NativeWorldTextProbe
                 // The real ItemCheck reads the actor's native NPC view. Move
                 // only live collision boxes in its lane to the existing floor
                 // outside the targets; keep Collision.EmptyTile unpatched.
-                using((IDisposable)enter.Invoke(null,new object[]{actor,body.Center,false}))
+                using((IDisposable)enter.Invoke(null,new object[]{actor,body.Center,false,false}))
                 {
                     foreach(var player in Main.player.Take(255))
                         if(player.active && !player.dead && !player.ghost && IntersectsLane(player))

@@ -110,6 +110,10 @@ namespace JueMingR.TerrariaHost.Tools
             renderer.Pass(matrix,view,()=>{foreach(var e in elements)if(e.Kind==F5ElementKind.Panel)renderer.Panel(e.Rect);else renderer.Label(e);foreach(var c in controls){if(c.Element.Kind==F5ElementKind.Field){if(bindingDisplay!=null)renderer.Button(bindingDisplay,false,c.Enabled,false,false);}else if(c.Command==ItemUiCommand.Hotkey)keyboard?.Invoke(c.Rect);else renderer.Button(c.Element,c.Selected,c.Enabled,c.Argument%10==0,false);}});
         }
         internal string Hint(float x,float y,out F5Rect rect,F5Rect? clip=null){rect=default(F5Rect);return ready && view.Contains(x,y) && (!clip.HasValue || clip.Value.Contains(x,y))?panel.Hint(x,y,out rect):null;}
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = false;
+        }
         internal void Suspend(){armed=null;ready=false;OwnsPointer=false;renderer.Dispose();}
     }
 }

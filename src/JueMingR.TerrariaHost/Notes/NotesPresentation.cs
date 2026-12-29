@@ -15,6 +15,13 @@ namespace JueMingR.TerrariaHost.Notes
         private readonly NotesInput input;
         private readonly NotesCards cards;
         private readonly NotesPins pins;
+        internal bool ContainsPin(Vector2 physical)
+        {
+            if (ready)
+                foreach (var pin in pins.Pins)
+                    if (pin.Rect.Contains(physical.X, physical.Y)) return true;
+            return false;
+        }
         internal bool Overlaps(F5Rect rect)
         {
             if (!ready) return false;
@@ -146,6 +153,32 @@ namespace JueMingR.TerrariaHost.Notes
             if (workspace.DeleteConfirmation != null) return "点击确认删除，或取消删除。";
             return "双击标题或正文编辑。悬挂后可单独阅读，移到便签上查看操作提示。";
         }
+        private bool TryPinPosition(out F5Rect position)
+        {
+            // Both pin commands capture this window in physical pixels once.
+            // Dragging F5 later must not reposition an acknowledged note.
+            var origin = Vector2.Transform(new Vector2(shell.X, shell.Y), matrix);
+            var size = shell.Layout.Window;
+            var window = new F5Rect(origin.X, origin.Y, size.Width * matrix.M11, size.Height * matrix.M22);
+            return pins.TryPlaceNew(window, new Vector2(12 * matrix.M11, 32 * matrix.M22), screen, out position);
+        }
+
+        internal void PinRecipe(string title, string body, Action<string> completed)
+        {
+            if (leaveCompleted != null || !shell.Visible || shell.Page != 3 || input.OtherTextOwner || (!ready && !renderer.Refresh()) ||
+                screen.X <= 0 || screen.Y <= 0 || matrix.M11 <= 0 || matrix.M22 <= 0)
+            { completed("请先完成当前输入或保存。"); return; }
+            if (!TryPinPosition(out var position))
+            { completed("屏幕空间不足，无法悬挂笔记。"); return; }
+            string failure = null;
+            if (!input.Submit(() =>
+            {
+                if (workspace.Editor?.Error != null)
+                { failure = "请先检查笔记输入，草稿已保留。"; return false; }
+                return workspace.CreatePinned(title, body, (int)position.X, (int)position.Y, completed, out failure);
+            })) completed(failure ?? "请先完成笔记输入。");
+        }
+
         private bool Request(NotesAction action)
         {
             if (leaveCompleted != null && !ReferenceEquals(externalLeave, action)) CompleteLeave(false);
@@ -160,11 +193,8 @@ namespace JueMingR.TerrariaHost.Notes
         {
             if (action.Kind == NotesActionKind.Pin)
             {
-                int count = 0; foreach (Note note in workspace.Feature.Saved.Notes) if (note.Pinned) count++;
-                Vector2 origin = Vector2.Transform(new Vector2(shell.X + shell.Layout.Window.Width + 12, shell.Y + 32), matrix);
-                int x = (int)Math.Max(0, Math.Min(Math.Max(0, screen.X - NotesPins.Width), origin.X + count % 8 * 20));
-                int y = (int)Math.Max(0, Math.Min(Math.Max(0, screen.Y - NotesPins.Height), origin.Y + count % 8 * 20));
-                action = new NotesAction(action.Kind, action.Id, x: x, y: y);
+                if (!TryPinPosition(out var position)) return false;
+                action = new NotesAction(action.Kind, action.Id, x: (int)position.X, y: (int)position.Y);
             }
             return workspace.Request(action);
         }
@@ -183,6 +213,11 @@ namespace JueMingR.TerrariaHost.Notes
         {
             if (!ready || !shell.Visible || shell.Page != 4) return;
             renderer.Pass(matrix, shell.Layout.Viewport.Offset(shell.X, shell.Y), () => cards.Draw(shell));
+        }
+        internal void RetireFailedPointer()
+        {
+            textLeftTail = textRightTail = ConsumeLeft = ConsumeRight = false;
+            pins.RetireFailedPointer();
         }
         internal void Suspend(bool focusLost = false)
         { CompleteLeave(false); input.Release(false); pins.Suspend(focusLost); cards.Suspend(); if (wasActive) workspace.Suspend(); wasActive = false;

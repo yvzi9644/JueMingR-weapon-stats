@@ -42,6 +42,11 @@ namespace NativeWorldTextProbe
             };
             Action close = () => { Call(shell,"CloseAndSubmitPosition"); Main.LocalPlayer.mouseInterface=Main.mouseText=false; };
             Action<int,int,bool> sample = (x,y,down) => { mouse(x,y,down); step(Array.Empty<Keys>()); draw(); };
+            Action<int> pick = x =>
+            {
+                ((Action)Get(Get(browser,"page"),"PickRequested"))();
+                sample(x,88,false);sample(x,88,false);sample(x,88,true);sample(x,88,false);neutral();
+            };
             try
             {
                 var picked=(Delegate)Get(targets,"Picked");var argument=Expression.Parameter(picked.GetType().GetGenericArguments()[0]);
@@ -56,7 +61,7 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(()=>{Call(context,"UpdateShell");return (bool)Get(state,"Ready");});
                 NativeQuickItemChecks.Until(()=>{step(Array.Empty<Keys>());return (bool)Get(blueprint,"ProjectionPersistenceReady");});
                 NativeQuickItemChecks.Until(()=>{Call(announcements,"Update");bindings.Poll();return bindings.Loaded&&(bool)Get(announcements,"CanConfigure");});
-                bind("item-browser.query","K"); bind("announcement.send","L");
+                bind("announcement.send","L");
                 Call(announcements,"SetEnabled",true); close(); Main.netMode=0; Main.playerInventory=true;Main.UIScale=1f;
                 Main.LocalPlayer.inventory[10].SetDefaults(ItemID.DirtBlock); Main.LocalPlayer.inventory[10].stack=3;
                 Main.LocalPlayer.inventory[11].TurnToAir();
@@ -65,13 +70,13 @@ namespace NativeWorldTextProbe
                 for(int i=0;i<6;i++)
                 {
                     styles.Add(Main.ResourceSetsManager.ActiveSetKeyName); Call(workspace,"Navigate",ItemID.Wood,false);
-                    close();neutral();press(Keys.K);
+                    close();neutral();pick(40);
                     Require(!(bool)Get(targets,"Busy") && (int)Get(workspace,"Selected")==ItemID.DirtBlock && (bool)Get(state,"Visible"),
                         "caller-first real slot query reaches workspace for resource style "+Main.ResourceSetsManager.ActiveSetKeyName);
                     Main.ResourceSetsManager.CycleResourceSet();
                 }
                 Require(styles.Count==6,"six native styles cover the three resource originals");
-                close();mouse((int)(92*Main.UIScale),(int)(88*Main.UIScale),false);neutral();SeedWorldItem();draw();press(Keys.K);
+                close();mouse((int)(92*Main.UIScale),(int)(88*Main.UIScale),false);neutral();SeedWorldItem();draw();pick(92);
                 Require((int)Get(workspace,"Selected")==ItemID.DirtBlock,"real empty inventory slot blocks world fallthrough");
                 // Query-page pick invokes its actual configured user action,
                 // then accepts a newly released/pressed real mapped Mouse1.
@@ -104,7 +109,7 @@ namespace NativeWorldTextProbe
                 int blocked=messages;Call(Get(announcements,"cooldown"),"Clear");press(Keys.L);
                 Require(messages==blocked,"actual life/mana UI hover blocks announcement into the world");
                 // Each owner can leave without removing the other's patches.
-                ((IDisposable)proof).Dispose();Main.playerInventory=true;close();Call(workspace,"Navigate",ItemID.Wood,false);mouse(40,88,false);neutral();draw();press(Keys.K);
+                ((IDisposable)proof).Dispose();Main.playerInventory=true;close();Call(workspace,"Navigate",ItemID.Wood,false);mouse(40,88,false);neutral();draw();pick(40);
                 Require((int)Get(workspace,"Selected")==ItemID.DirtBlock&&!(bool)Get(targets,"Busy"),"Targets still confirms real Draw after Blueprint proof owner leaves");
                 Call(proof,"Install");((IDisposable)targets).Dispose();close();Main.playerInventory=false;
                 sample(1050,550,false);sample(1050,550,false);Call(blueprint,"Toggle");
@@ -151,7 +156,7 @@ namespace NativeWorldTextProbe
                 " slot="+Get(targets,"seenSlot")+" hoverType="+(GetOptional(targets,"hovered")==null?"null":Get(Get(targets,"hovered"),"ItemType"))+
                 " uiBoundary="+Get(targets,"uiBoundary")+" resourceBoundary="+Get(targets,"resourceBoundary")+" uiBlocked="+Get(targets,"uiBlocked")+
                 " matches="+Call(targets,"Matches")+" focused="+Get(input,"IsFocused")+" canStart="+Get(input,"CanStartActions")+
-                " canTarget="+Get(shell,"CanTargetInput")+" canQuery="+Call(browser,"CanQuery")+" status="+Get(Get(browser,"Announcements"),"Status")+
+                " canTarget="+Get(shell,"CanTargetInput")+" status="+Get(Get(browser,"Announcements"),"Status")+
                 " stateReady="+Get(Get(shell,"State"),"Ready")+" visible="+Get(Get(shell,"State"),"Visible")+" selected="+Get(Get(Get(browser,"Knowledge"),"Workspace"),"Selected")+
                 " cameraSame="+((Vector2)Get(targets,"camera")==Main.screenPosition)+" matrixSame="+((Matrix)Get(targets,"matrix")==Main.UIScaleMatrix)+
                 " zoomSame="+((Matrix)Get(targets,"zoom")==Main.GameViewMatrix.ZoomMatrix)+" inventorySame="+((bool)Get(targets,"inventory")==Main.playerInventory)+

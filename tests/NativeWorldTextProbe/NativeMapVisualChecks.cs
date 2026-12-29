@@ -83,6 +83,8 @@ namespace NativeWorldTextProbe
                 Call(popup, "Suspend"); var state = Get(shell, "State"); Set(state, "Ready", true); Call(state, "Navigate", 2); Call(state, "RestoreVisible");
                 Call(renderer, "Prepare", state, 960f, 640f, 1f); Call(renderer, "PrepareMapValue");
                 graphics.Image(Path.Combine(output, "map-f5-page.png"), () => Call(renderer, "Draw", state, Matrix.Identity, false, false), Matrix.Identity);
+                Call(state, "ScrollTo", 9999f);
+                graphics.Image(Path.Combine(output, "map-f5-search.png"), () => Call(renderer, "Draw", state, Matrix.Identity, false, false), Matrix.Identity);
                 Call(popup, "Suspend"); Call(host, "SetMarkers", true); Main.mapFullscreen = true;
                 var layer = Get(host, "Layer"); var frameType = assembly.GetType("JueMingR.TerrariaHost.Map.MapView");
                 object frame = Activator.CreateInstance(frameType, Flags, null, new object[] { Vector2.Zero, Vector2.Zero, 1f, 1f, 255 }, null);
@@ -112,10 +114,54 @@ namespace NativeWorldTextProbe
                     }, Matrix.Identity);
                 }
                 finally { Main.MapIcons = oldIcons; }
+                NativeMapSearchVisualChecks.DrawAndClick(graphics, output, context, host);
                 Console.WriteLine("PASS: actual native marker resources, fallback, compact/short management, editor and exploration controls rendered; inspect generated PNGs separately.");
             }
             finally { Main.gameMenu = true; Call(context, "UpdateRuntime"); StopContext(context); Main.gameMenu = false; }
         }
+        // Independent pixel oracle: L = 8x2 cap and 6x4 stem. Compare the
+        // inside to its surrounding sides, never to production edge flags.
+        internal static void CheckOre(ProbeGraphics graphics, string output, object search)
+        {
+            var world = Get(search, "World");
+            Action draw = () => Call(world, "Draw", search, null);
+            var prior = Main.screenPosition;
+            var zoom = Main.GameViewMatrix.Zoom;
+            var player = Main.LocalPlayer;
+            float gravity = player.gravDir;
+            try
+            {
+                Main.screenPosition = new Vector2(640 * 16 - 401.4f, 280 * 16 - 260.3f);
+                foreach (float scale in new[] { 1f, 1.31f })
+                foreach (int sign in new[] { 1, -1 })
+                {
+                    player.gravDir = sign;
+                    Main.GameViewMatrix.Zoom = new Vector2(scale);
+                    var matrix = Main.GameViewMatrix.ZoomMatrix;
+                    var p = graphics.Pixels(draw, matrix);
+                    if (sign > 0) graphics.Image(Path.Combine(output, scale == 1 ? "map-track-world.png" : "map-track-zoom.png"), draw, matrix);
+                    int X(int u) => (int)Math.Round((401.4f + u * 16) * matrix.M11 + matrix.M41);
+                    int Y(int v) => (int)Math.Round((sign > 0 ? 260.3f + v * 16 : 640 - 260.3f - v * 16) * matrix.M22 + matrix.M42);
+                    bool Inside(int x, int y) => x >= X(0) && x < X(8) && y >= Math.Min(Y(0), Y(6)) && y < Math.Max(Y(0), Y(6))
+                        && (x < X(6) || y >= Math.Min(Y(0), Y(2)) && y < Math.Max(Y(0), Y(2)));
+                    for (int y = Math.Min(Y(0), Y(6)) - 1; y <= Math.Max(Y(0), Y(6)); y++)
+                    for (int x = X(0) - 1; x <= X(8); x++)
+                    {
+                        var pixel = p[y * 960 + x];
+                        if (!Inside(x, y)) { Require(pixel.A == 0, "ore notch and exterior remain empty"); continue; }
+                        bool edge = !Inside(x - 2, y) || !Inside(x + 2, y) || !Inside(x, y - 2) || !Inside(x, y + 2);
+                        if (pixel.G <= pixel.R || (edge ? pixel.A < 240 : pixel.A < 45 || pixel.A > 68))
+                            throw new InvalidOperationException($"ore border/fill mismatch scale={scale} gravity={sign} at {x},{y} edge={edge} pixel={pixel}");
+                    }
+                }
+                Console.WriteLine("PASS: native 40-cell ore fill, notch, 2px exposed contour and no internal lines at both gravities, 100% and 131% zoom.");
+            }
+            finally
+            {
+                player.gravDir = gravity; Main.GameViewMatrix.Zoom = zoom; Main.screenPosition = prior;
+            }
+        }
+
         private static void AlignmentImages(ProbeGraphics graphics, string output, object context, object host, object shell, object renderer, object popup, Action<float, float> layout)
         {
             long now = 1000; Set(host, "milliseconds", (Func<long>)(() => now));

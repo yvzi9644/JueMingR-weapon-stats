@@ -14,12 +14,12 @@ namespace JueMingR.Features.WorldTime
             internal double Base, Delta, Confirmed, Sent;
             internal long Due, Command;
             internal int Failures;
-            internal bool Known, Protected, InFlight;
-            internal bool Unconfirmed;
+            internal bool Known, Protected, InFlight, ExistingPairOnly;
+            internal bool Unconfirmed, Blocked;
             internal string Error;
             internal DocumentWorker<WorldTimeValue> Worker;
         }
-        private sealed class Failure { internal string Error; internal bool Unconfirmed; internal double RetainedDelta; }
+        private sealed class Failure { internal string Error; internal bool Unconfirmed, Blocked; internal double RetainedDelta; }
         private readonly Func<string, IPreferenceStorage> factory;
         private readonly Func<long> clock;
         private readonly List<Session> retired = new List<Session>();
@@ -40,8 +40,12 @@ namespace JueMingR.Features.WorldTime
         public void BeginSession(long generation)
         {
             EndSession(); if (stopping) return; Reap();
-            if (retired.Count >= 32 || failedPairs.Count >= 32) { Error = "world-time-pending-capacity"; return; }
-            current = new Session(); Generation = generation; Error = null; CommitUnconfirmed = false;
+            if (retired.Count >= 32) { Error = "world-time-pending-capacity"; return; }
+            // Reserve a slot at admission, not after attribution. A session
+            // started at capacity can reopen an existing debt only. Until
+            // then it cannot accept an unattributed increment and later lose it.
+            current = new Session { ExistingPairOnly = failedPairs.Count >= 32 };
+            Generation = generation; Error = current.ExistingPairOnly ? "world-time-pending-capacity" : null; CommitUnconfirmed = false;
         }
         public void EndSession()
         {
@@ -67,6 +71,7 @@ namespace JueMingR.Features.WorldTime
         public void Advance(double contribution)
         {
             var session = current; if (session == null || stopping || contribution == 0) return;
+            if (session.ExistingPairOnly && session.Pair == null) return;
             if (contribution < 0 || Double.IsNaN(contribution) || Double.IsInfinity(contribution) || session.Base + session.Delta + contribution > 86400d * 1000000000)
             { Error = "invalid-world-time-contribution"; return; }
             if (session.Delta == session.Confirmed) session.Due = clock() + 10000;
@@ -78,15 +83,35 @@ namespace JueMingR.Features.WorldTime
             if (pair == null || pair.Length != 64) throw new ArgumentException("invalid-world-time-pair");
             foreach (char c in pair) if (!(c >= '0' && c <= '9' || c >= 'a' && c <= 'f')) throw new ArgumentException("invalid-world-time-pair");
             if (current.Pair != null && current.Pair != pair) { Error = "world-time-identity-changed"; return; }
+            // A full failure set must still allow a returning owner to drain.
+            if (current.ExistingPairOnly && current.Pair == null)
+            {
+                if (!failedPairs.ContainsKey(pair)) return;
+                Error = null;
+            }
             current.Pair = pair; Bind();
         }
         private void Bind()
         {
             Reap(); StartRetired(); if (current == null || current.Pair == null || current.Worker != null || ActiveWorkers() >= 8) return;
-            Failure failure;
-            if (failedPairs.TryGetValue(current.Pair, out failure)) { Error = failure.Error; CommitUnconfirmed = failure.Unconfirmed; current.Protected = true; return; }
             foreach (var old in retired) if (old.Pair == current.Pair) return;
-            current.Worker = Worker(current.Pair);
+            if (!TryStart(current))
+            { Error = failedPairs[current.Pair].Error; CommitUnconfirmed = failedPairs[current.Pair].Unconfirmed; current.Protected = true; }
+        }
+        private bool TryStart(Session session)
+        {
+            // A fresh worker must validate the disk baseline before using a
+            // known-unwritten tail. An ambiguous commit is never additive.
+            failedPairs.TryGetValue(session.Pair, out Failure failure);
+            if (failure != null && failure.Blocked) return false;
+            session.Worker = Worker(session.Pair);
+            if (failure != null)
+            {
+                session.Delta += failure.RetainedDelta;
+                failedPairs.Remove(session.Pair);
+                if (failedPairs.Count == 0) BackgroundError = null;
+            }
+            return true;
         }
         private DocumentWorker<WorldTimeValue> Worker(string pair)
         { return new DocumentWorker<WorldTimeValue>(factory(pair), bytes => WorldTimeValue.Decode(bytes, pair), value => value.Encode(pair), new WorldTimeValue(0)); }
@@ -97,10 +122,10 @@ namespace JueMingR.Features.WorldTime
             for (int i = 0; i < retired.Count && active < 8; i++)
             {
                 var session = retired[i]; if (session.Worker != null) continue; bool prior = false;
-                Failure failed;
-                if (failedPairs.TryGetValue(session.Pair, out failed)) { failed.RetainedDelta += session.Delta; retired.RemoveAt(i--); continue; }
                 for (int j = 0; j < i; j++) if (retired[j].Pair == session.Pair) { prior = true; break; }
-                if (prior) continue; session.Worker = Worker(session.Pair); active++; Finish(session);
+                if (prior) continue;
+                if (!TryStart(session)) { failedPairs[session.Pair].RetainedDelta += session.Delta; retired.RemoveAt(i--); continue; }
+                active++; Finish(session);
             }
         }
         private void Reap()
@@ -111,20 +136,35 @@ namespace JueMingR.Features.WorldTime
                 DocumentResult<WorldTimeValue> result;
                 if (session.Worker.TryTake(out result))
                 {
-                    if (!result.Success) { session.Error = result.Error; session.Unconfirmed |= result.CommitUnconfirmed; session.Protected = true; }
+                    if (!result.Success)
+                    {
+                        // The worker can replace a successful periodic receipt
+                        // with a failed final one. It only runs finalUpdate
+                        // after success, so that sent prefix is already durable.
+                        if (result.CommandId == -1 && session.InFlight) session.Confirmed = session.Sent;
+                        ProtectFailure(session, result); session.Error = result.Error; session.Protected = true;
+                    }
                     else if (!session.Protected && !session.Unconfirmed)
                     { session.Failures = 0; session.Error = null; session.Confirmed = session.Delta; }
                 }
                 if (session.Protected || session.Failures != 0)
                 {
-                    // Thread completion proves ownership was released, not
-                    // persistence. Retain the failed final receipt and prevent
-                    // same-process re-entry from silently clearing its fence.
-                    var failure = new Failure { Error = session.Error ?? "world-time-final-save-failed", Unconfirmed = session.Unconfirmed, RetainedDelta = session.Delta - session.Confirmed };
-                    failedPairs[session.Pair] = failure; BackgroundError = failure.Error;
+                    // Retain only the unsaved contribution. A failed initial
+                    // read with no elapsed time holds no data or commit duty.
+                    var failure = new Failure { Error = session.Error ?? "world-time-final-save-failed", Unconfirmed = session.Unconfirmed, Blocked = session.Blocked, RetainedDelta = session.Delta - session.Confirmed };
+                    if (failure.Unconfirmed || failure.RetainedDelta != 0)
+                    { failedPairs[session.Pair] = failure; BackgroundError = failure.Error; }
                 }
                 retired.RemoveAt(i);
             }
+        }
+        private static void ProtectFailure(Session session, DocumentResult<WorldTimeValue> result)
+        {
+            // A write conflict or invalid document is not an unavailable read.
+            // A fresh worker must never reinterpret either as an empty baseline.
+            session.Unconfirmed |= result.CommitUnconfirmed;
+            session.Blocked |= result.CommitUnconfirmed || result.IsProtected ||
+                result.CommandId == 0 && !result.InitialReadUnavailable;
         }
         public void Poll()
         {
@@ -137,7 +177,8 @@ namespace JueMingR.Features.WorldTime
                 { session.Known = result.Success; if (result.Success) session.Base = result.Value.Total; else session.Protected = true; }
                 else
                 { session.InFlight = false; if (result.Success) { session.Confirmed = session.Sent; session.Failures = 0; } else { session.Failures++; session.Due = clock() + 1000; } }
-                session.Protected |= result.IsProtected; session.Unconfirmed |= result.CommitUnconfirmed; CommitUnconfirmed |= result.CommitUnconfirmed; session.Error = Error = result.Success ? null : result.Error;
+                if (!result.Success) ProtectFailure(session, result);
+                session.Protected |= result.IsProtected || session.Blocked; CommitUnconfirmed |= result.CommitUnconfirmed; session.Error = Error = result.Success ? null : result.Error;
             }
             // This deadline is checked even if native time is now frozen. It
             // depends on neither a new positive contribution nor visible days.

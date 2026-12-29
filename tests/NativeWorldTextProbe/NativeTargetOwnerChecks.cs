@@ -27,6 +27,7 @@ namespace NativeWorldTextProbe
         private static bool False(ref bool __result) { __result = false; return false; }
         private static bool Hitbox(ref Rectangle __result) { __result = new Rectangle(0, 0, 24, 24); return false; }
         private static int sent;
+        private static void FailWorldRead() { throw new InvalidOperationException("private-target"); }
         private static bool Chat() { sent++; return false; }
         private static ReLogic.Content.Asset<Texture2D> Texture(int width, int height)
         {
@@ -67,26 +68,26 @@ namespace NativeWorldTextProbe
                         Call(run.Targets, "BeforeWorldHover"); Call(run.Targets, "AfterResources", true); Call(run.Targets, "EndPass", true);
                     };
                     foreach (string family in new[] { "pet", "light", "supercart", "accessory", "pet-paused" })
-                    foreach (bool query in new[] { false, true })
+                    foreach (bool pick in new[] { false, true })
                     {
                         Main.EquipPage = family == "accessory" ? 0 : 2; Main.gamePaused = family == "pet-paused";
                         int index = family == "light" ? 1 : family == "supercart" ? 2 : family == "accessory" ? 3 : 0;
-                        run.Bind(query); run.Point = new Vector2(10, 600); run.Neutral(); draw();
+                        run.Bind(); if (pick) Call(run.Targets, "BeginPick"); run.Point = new Vector2(10, 600); run.Neutral(); draw();
                         var snapshot = Get(run.Targets, "snapshot"); var entries = ((Array)Get(snapshot, "committed")).Cast<object>().Take((int)Get(snapshot, "committedCount")).Where(e => (bool)Get(e, "NativeControl")).ToArray();
                         Require(entries.Length == (family == "accessory" ? 5 : 3), "actual scoped DrawInventory reaches every expected native button producer: " + family);
                         var rect = (Vector4)Get(entries[family == "accessory" ? 0 : index], "Rect");
                         run.Point = new Vector2(rect.X + 2, rect.Y + 2); run.Neutral(); draw();
-                        bool before = Flag(family, index); int count = outlets(); run.Frame(true, run.ChordKeys(query));
+                        bool before = Flag(family, index); int count = outlets(); run.Frame(true, pick ? Array.Empty<Keys>() : run.ChordKeys());
                         Require((bool)Call(run.Targets, "NativeControlOwnsPointer") && (int)Get(run.Input, "ReadOnlyMouseMask") == 0 && Main.mouseLeft,
                             "fresh native button ownership preserves real click instead of target claim: " + family);
                         run.NoUse(family); draw(); run.Update();
-                        Require(Flag(family, index) != before && outlets() == count && !(bool)Get(run.Targets, "Busy"), "native button command wins without query/announcement: " + family + "/" + query);
+                        Require(Flag(family, index) != before && outlets() == count && (bool)Get(run.Targets, "Busy") == pick, "native button command wins without query/announcement: " + family + "/" + pick);
                         run.Neutral(); draw();
                         // Same displayed slot, outside the tiny overlay: prove
                         // the fix retains legitimate query/announcement ability.
                         run.Point = new Vector2(rect.X - 25, rect.Y + 12); run.Neutral(); draw(); count = outlets(); Call(Get(Get(run.Browser, "Announcements"), "cooldown"), "Clear");
-                        run.Frame(true, run.ChordKeys(query)); run.NoUse(family + " adjacent"); draw(); run.Update();
-                        Require(!(bool)Get(run.Targets, "Busy") && (query ? (int)Get(Get(Get(run.Browser, "Knowledge"), "Workspace"), "Selected") == 9 : outlets() == count + 1), "adjacent native item slot remains usable: " + family + "/" + query);
+                        run.Frame(true, pick ? Array.Empty<Keys>() : run.ChordKeys()); run.NoUse(family + " adjacent"); draw(); run.Update();
+                        Require(!(bool)Get(run.Targets, "Busy") && (pick ? (int)Get(Get(Get(run.Browser, "Knowledge"), "Workspace"), "Selected") == 9 : outlets() == count + 1), "adjacent native item slot remains usable: " + family + "/" + pick);
                         run.Neutral(); Call(run.Shell, "CloseAndSubmitPosition");
                         Require((int)Get(run.Input, "ReadOnlyMouseMask") == 0, "native button/adjacent gesture release restores target tail");
                     }
@@ -103,7 +104,7 @@ namespace NativeWorldTextProbe
                     // Start the real page picker while the old native-button
                     // press is held; its actual neutral occurs over that owner.
                     run.Frame(true); var page = Get(run.Browser, "page");
-                    var part = Activator.CreateInstance(page.GetType().Assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.BrowserPart"), true); Set(part, "Command", 7); Call(page, "Execute", part, false);
+                    var part = Activator.CreateInstance(page.GetType().Assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.BrowserPart"), true); Set(part, "Command", 7); Set(part, "Enabled", true); Call(page, "Execute", part, false);
                     Require((bool)Get(run.Targets, "Picking") && !(bool)Get(run.Targets, "released"), "real page entry waits for release of the held native-button press");
                     run.Frame(false); Require((bool)Get(run.Targets, "released"), "trusted physical neutral over native button releases picker independently of pointer owner");
                     run.Point = new Vector2(firstRect.X - 25, firstRect.Y + 12); run.Frame(true); run.NoUse("page picker after native-button release"); draw(); run.Update();
@@ -116,7 +117,7 @@ namespace NativeWorldTextProbe
                     Call(run.Shell, "CloseAndSubmitPosition"); Set(run.State, "positionProjection", position); run.Neutral();
                     var world = Main.ActiveWorldFileData; Main.ActiveWorldFileData = null; run.Frame(false);
                     Require(!(bool)Call(run.Targets, "NativeControlOwnsPointer") && GetOptional(run.Shell, "nativeControlPlayer") == null, "world identity replacement cannot inherit native button receipt/lease"); Main.ActiveWorldFileData = world; run.Point = new Vector2(10, 600); run.Neutral();
-                    run.Save("item-browser.query", null); run.Save("announcement.send", null); Require(!(bool)Call(run.Targets, "NativeControlOwnsPointer"), "no enabled binding/picking/pending demand bypasses native-control layout reads"); run.Bind(false);
+                    run.Save("announcement.send", null); Require(!(bool)Call(run.Targets, "NativeControlOwnsPointer"), "no enabled binding/picking/pending demand bypasses native-control layout reads"); run.Bind();
                     run.OrdinaryUse();
                     Console.WriteLine("PASS R1 native buttons L2: actual scoped DrawInventory pet/light/supercart/accessory business and all three production drawing callsites; query+announcement negatives, adjacent slots positive, real ItemCheck zero, trusted release and ordinary ItemCheck positive. Prologue/other inventory sections and terminal slot/sprite cosmetics are isolated; full Draw/GPU NOT RUN.");
                 }
@@ -183,7 +184,18 @@ namespace NativeWorldTextProbe
                     run.Point = new Vector2(10, 600); run.Neutral(); run.Frame(false, Keys.W); run.Frame(false, Keys.W);
                     Require(PlayerInput.Triggers.Current.Up, "cached native W resumes after owner release");
                     run.Frame(false, Keys.W, Keys.F5); Require((bool)Get(run.State, "Visible"), "fresh F5 restores after all owner/chord tails"); run.Frame(false, Keys.W, Keys.F5); Require((bool)Get(run.State, "Visible"), "held F5 cannot replay"); run.Neutral(); Call(run.Shell, "CloseAndSubmitPosition");
-                    run.Point = new Vector2(30, 328); run.Neutral(); run.Pass(); Call(Get(Get(run.Browser, "Announcements"), "cooldown"), "Clear"); run.Frame(true, run.ChordKeys()); run.NoUse("restored ordinary declaration"); run.Pass(); run.Update(); Require(sent == 1, "after all owners release real announcement reaches intercepted chat exactly once"); run.Neutral(); run.OrdinaryUse();
+                    run.Point = new Vector2(30, 328); run.Neutral(); run.Pass(); Call(Get(Get(run.Browser, "Announcements"), "cooldown"), "Clear");
+                    var observation = run.Targets.GetType().Assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.NativeTargetObservation", true);
+                    var worldRead = observation.GetMethod("World", F);
+                    Patch(chat, worldRead, nameof(FailWorldRead));
+                    try
+                    {
+                        run.Frame(true, run.ChordKeys()); run.Pass(); run.Update();
+                        Require(sent == 0 && !(bool)Get(run.Targets,"Busy"), "unreadable world target cancels without sending");
+                        NativeFaultReportChecks.RequireReport(context, "browser", "world", "gesture-cancelled");
+                    }
+                    finally { chat.Unpatch(worldRead, HarmonyPatchType.Prefix, chat.Id); }
+                    run.Neutral(); run.Pass(); run.Frame(true, run.ChordKeys()); run.NoUse("restored ordinary declaration"); run.Pass(); run.Update(); Require(sent == 1, "after all owners release real announcement reaches intercepted chat exactly once"); run.Neutral(); run.OrdinaryUse();
                     Console.WriteLine("PASS R1 competing owners L2: announcement chord with real F5 button/body/title capture+outside tail/actual Capture popup; actual FootprintMapLayer and BlueprintToolbar owner/command chains, pending repeat and proof isolation; real ItemCheck zero and ordinary click/W/F5 recovery. Map Layout/Completed and toolbar font/skin/layout/clip/presented receipts are explicit controlled preconditions, not Draw/GPU producer evidence.");
                 }
             }
@@ -244,6 +256,11 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(run.Input, "MapPointerOwned") && (int)Get(run.Input, "ReadOnlyMouseMask") == 0, "actual composite map/toolbar early claim protects toolbar primary"); run.Frame(false, run.ChordKeys());
                 Require((bool)Get(state, "Active") && sent == 0 && !(bool)Get(run.Targets, "Busy"), "actual toolbar capture command wins announcement chord without target or use");
                 Call(host, "Toggle"); run.Neutral(); Call(toolbar, "Cancel");
+                Set(toolbar, "visibleKnown", false);
+                Call(toolbar, "OmitFromFrame");
+                Require((bool)Call(toolbar, "OwnsPoint", run.Point), "an incomplete replacement cannot discard a failed visible toolbar");
+                Call(toolbar, "CompleteFrame");
+                Require(!(bool)Call(toolbar, "OwnsPoint", run.Point), "a completely replaced frame frees the omitted toolbar point");
                 p.selectedItemState.Select(3); p.selectedItemState.Update(); run.Point = new Vector2(30, 328); run.Neutral(); run.Pass(); run.Frame(true, run.ChordKeys()); object first = Get(run.Targets, "frozen"); long expires = (long)Get(run.Targets, "expires");
                 run.Frame(false, run.ChordKeys()); run.Frame(true, run.ChordKeys()); run.NoUse("pending repeat with retired toolbar proof");
                 Require(ReferenceEquals(first, Get(run.Targets, "frozen")) && expires == (long)Get(run.Targets, "expires") && !(bool)Call(toolbar, "HitCurrent"), "retired toolbar receipt cannot certify/retarget pending repeat");
@@ -274,7 +291,7 @@ namespace NativeWorldTextProbe
             internal readonly object Input, Shell, Targets, Browser, State, Context;
             internal Vector2 Point = new Vector2(30, 328);
             private readonly HotkeyBindings bindings;
-            private readonly HotkeyChord oldSend, oldQuery;
+            private readonly HotkeyChord oldSend;
             private readonly Func<KeyboardState> source;
             private readonly Harmony cosmetic = new Harmony("JueMingR.Tests.OwnerItemCheck");
             private readonly Item useItem;
@@ -286,7 +303,7 @@ namespace NativeWorldTextProbe
             internal Replay(object context, Func<int> count)
             {
                 Context = context; Input = Get(context, "Input"); Shell = Get(context, "Shell"); State = Get(Shell, "State"); Browser = Get(context, "Browser"); Targets = Get(Browser, "Targets");
-                bindings = (HotkeyBindings)Get(Get(Shell, "hotkeys"), "Bindings"); oldSend = bindings.Get("announcement.send"); oldQuery = bindings.Get("item-browser.query"); source = (Func<KeyboardState>)Get(Input, "ReadOnlyKeyboardSource");
+                bindings = (HotkeyBindings)Get(Get(Shell, "hotkeys"), "Bindings"); oldSend = bindings.Get("announcement.send"); source = (Func<KeyboardState>)Get(Input, "ReadOnlyKeyboardSource");
                 var p = Main.LocalPlayer; useItem = p.inventory[3]; selected = p.selectedItem; life = p.statLife; max = p.statLifeMax2; delay = p.potionDelay; buffs = (int[])p.buffType.Clone(); times = (int[])p.buffTime.Clone(); inventory = Main.playerInventory; enabled = (bool)Get(Get(Browser, "Announcements"), "Enabled");
                 dust = Main.dust; Main.dust = new Dust[dust.Length]; for (int i = 0; i < Main.dust.Length; i++) Main.dust[i] = new Dust();
                 drops = Main.item; Main.item = new WorldItem[drops.Length]; var observed = new Item(); observed.SetDefaults(9); observed.stack = 23; Main.item[0] = new WorldItem(observed) { position = new Vector2(20, 320), width = 16, height = 16 };
@@ -297,15 +314,15 @@ namespace NativeWorldTextProbe
                 typeof(Main).GetField("_uiScaleMatrix", F).SetValue(null, Matrix.Identity); PlayerInput.CacheOriginalScreenDimensions(); PlayerInput.RawMouseScale = Vector2.One;
                 Set(Input, "gameWindow", (Func<IntPtr>)(() => new IntPtr(1))); Set(Input, "foregroundWindow", (Func<IntPtr>)(() => new IntPtr(1))); FocusHelper.IsSelectedApplication = true;
                 Set(Shell, "LayersReady", true); Set(State, "Ready", true); Call(Shell, "CloseAndSubmitPosition"); Call(Get(Browser, "Announcements"), "SetEnabled", true);
-                Bind(false); Neutral(); NativeQuickItemChecks.NativeFrame(p);
+                Bind(); Neutral(); NativeQuickItemChecks.NativeFrame(p);
             }
-            internal Keys[] ChordKeys(bool query = false) { return query ? new[] { Keys.LeftControl } : new[] { Keys.LeftShift, Keys.LeftAlt }; }
+            internal Keys[] ChordKeys() { return new[] { Keys.LeftShift, Keys.LeftAlt }; }
             internal void Save(string id, HotkeyChord chord)
             { long command; string reason; Require(bindings.TrySet(id, chord, null, out command, out reason), "owner binding transaction: " + reason); NativeQuickItemChecks.Until(() => { bindings.Poll(); return !bindings.Busy; }); }
-            internal void Bind(bool query)
+            internal void Bind()
             {
-                Save("announcement.send", null); Save("item-browser.query", null); HotkeyChord chord; string reason;
-                Require(HotkeyChord.TryParse(query ? "LeftControl+Mouse1" : "LeftShift+LeftAlt+Mouse1", out chord, out reason), "owner chord parses"); Save(query ? "item-browser.query" : "announcement.send", chord);
+                Save("announcement.send", null); HotkeyChord chord; string reason;
+                Require(HotkeyChord.TryParse("LeftShift+LeftAlt+Mouse1", out chord, out reason), "owner chord parses"); Save("announcement.send", chord);
             }
             internal void Frame(bool down, params Keys[] keys)
             {
@@ -330,7 +347,7 @@ namespace NativeWorldTextProbe
             }
             public void Dispose()
             {
-                Call(Targets, "Cancel", (object)null); Call(Shell, "CloseAndSubmitPosition"); Call(Shell, "EndPointerLayer"); Save("announcement.send", null); Save("item-browser.query", null); Save("announcement.send", oldSend); Save("item-browser.query", oldQuery); Set(Input, "ReadOnlyKeyboardSource", source);
+                Call(Targets, "Cancel", (object)null); Call(Shell, "CloseAndSubmitPosition"); Call(Shell, "EndPointerLayer"); Save("announcement.send", null); Save("announcement.send", oldSend); Set(Input, "ReadOnlyKeyboardSource", source);
                 var p = Main.LocalPlayer; p.inventory[3] = useItem; p.selectedItemState.Select(selected); p.selectedItemState.Update(); p.statLife = life; p.statLifeMax2 = max; p.potionDelay = delay; p.itemAnimation = p.itemTime = 0; Array.Copy(buffs, p.buffType, buffs.Length); Array.Copy(times, p.buffTime, times.Length); Main.playerInventory = inventory; Main.dust = dust; Main.item = drops; Call(Get(Browser, "Announcements"), "SetEnabled", enabled); cosmetic.UnpatchAll(cosmetic.Id);
             }
         }

@@ -23,14 +23,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool DukeCoastalColumn(int x) => x < 380 || x > Main.maxTilesX - 380;
 
-        private bool DukePresent()
-        {
-            var table = TaskNpcTable;
-            if (table != null)
-                foreach (var npc in table)
-                    if (npc?.type == NPCID.DukeFishron && TaskNpcObserved(npc)) return true;
-            return false;
-        }
+        private bool DukePresent() => LiveServiceNpc(NPCID.DukeFishron);
 
         private bool TryDukeBait(Actor actor,out int slot)
         {

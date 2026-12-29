@@ -10,7 +10,7 @@ namespace JueMingR.TerrariaHost.Companions
         private const int TicksPerSecond = 60;
         private const int DistanceHold = 2 * TicksPerSecond;
         private const int NativeHandoffAllowance = 2 * TicksPerSecond;
-        private const float PhysicalStep = 8f;
+        internal const float PhysicalStep = 8f;
         private const float RecentRadiusSquared = 10f * 10f;
         private const int RecentCapacity = 24;
         private const int SharedTravelPassages = 4;

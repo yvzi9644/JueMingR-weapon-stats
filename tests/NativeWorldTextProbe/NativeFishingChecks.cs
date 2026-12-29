@@ -48,7 +48,7 @@ namespace NativeWorldTextProbe
             var observation=Get(host,"Observation");var catalog=Get(host,"Catalog");var equipment=Get(host,"Equipment");
             long scans=(long)Get(observation,"Scans"),tiles=(long)Get(catalog,"TileReads"),sources=(long)Get(equipment,"SourceReads"),shapes=(long)Get(catalog,"ShapeReads"),versions=(long)Get(catalog,"VersionReads");
             for(int i=0;i<120;i++){NativeQuickItemChecks.BeginWorldStep();Call(host,"Update",(ulong)i);}
-            Require((long)Get(observation,"Scans")==scans && (long)Get(catalog,"TileReads")==tiles && (long)Get(equipment,"SourceReads")==sources && (long)Get(catalog,"ShapeReads")==shapes && (long)Get(catalog,"VersionReads")==versions,"all G10 consumers off with no return tail performs no projectile/water/source/rule reads");
+            Require((long)Get(observation,"Scans")==scans && (long)Get(catalog,"TileReads")==tiles && (long)Get(equipment,"SourceReads")==sources && (long)Get(catalog,"ShapeReads")==shapes && (long)Get(catalog,"VersionReads")==versions,"all G10 consumers off with no return tail performs no projectile/water/source/rule reads. Projectile delta="+((long)Get(observation,"Scans")-scans));
             textures=null;
         }
         internal static void InitializeNativeEnvironment()
@@ -153,8 +153,10 @@ namespace NativeWorldTextProbe
                 finally{Main.rand=priorRandom;}
                 NativeFishingOutcomeChecks.Run(context);
                 Truffle(context,host,tools,input);
+                NativeFishingChumChecks.Run(context,host,tools,input);
                 NativeFishingStorageChecks.Run(context);
                 NativeFishingEquipmentChecks.Run(context);
+
             }
             finally{Save(host,new FishingOptions());foreach(var method in audit.GetPatchedMethods().ToArray())audit.Unpatch(method,HarmonyPatchType.All,audit.Id);}
         }

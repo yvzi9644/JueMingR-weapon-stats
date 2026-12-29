@@ -21,7 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
     {
         // The embedded body omits the .plr file header. Verified 1.4.5.8 and
         // 1.4.6 serializers share this layout, including the 326 read path.
-        private const int NativePayloadFormat = 326;
+        private const int NativePayloadFormat = CompanionProfile.NativePayloadFormat;
         private static readonly MethodInfo Serialize = AccessTools.Method(typeof(Player), "Serialize", new[] { typeof(PlayerFileData), typeof(Player), typeof(BinaryWriter) });
         private static readonly MethodInfo Deserialize = AccessTools.Method(typeof(Player), "Deserialize", new[] { typeof(PlayerFileData), typeof(Player), typeof(BinaryReader), typeof(int), typeof(bool).MakeByRefType() });
         private static readonly MethodInfo SaveTemporary = AccessTools.Method(typeof(Player), "SaveTemporaryItemSlotContents");
@@ -48,7 +48,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (eligible.Count == preferences.MainWeapons.Length) return profile;
             // Classify v3's former unrestricted selection using native item
             // definitions on the game thread. Keep the original character bytes
-            // and revision, and write v4 only at its next accepted save.
+            // and revision. A rename preserves the saved selection. The next
+            // ordinary save persists the filtered gameplay preferences.
             preferences.MainWeapons = eligible.ToArray();
             return new CompanionProfile(profile.Id, profile.OwnerId, profile.Name, profile.Revision,
                 profile.DataEpoch, preferences, profile.NativeData, profile.PermanentlyDead, profile.CraftResultUnconfirmed);
@@ -64,7 +65,12 @@ namespace JueMingR.TerrariaHost.Companions
         internal void SetPublicationAllowed(bool allowed) { manager.SetPublicationAllowed(allowed); }
         internal void Pump() { manager.Pump(); }
         internal CompanionProfile Find(Guid id) { return manager.Find(id); }
+        internal string RenameLock(Guid id) => manager.RenameLock(id);
+        internal string RenameBlock(CompanionProfile profile) => manager.RenameBlock(profile);
+        internal CompanionRename Rename(CompanionProfile profile, string name, Action validateSession) =>
+            manager.RequestRename(profile, name, body => { LoadBody(body); validateSession(); });
         internal bool IsSaved(Guid id) { return manager.IsSaved(id); }
+        internal bool PathLineUnconfirmed(Guid id) => manager.PathLineUnconfirmed(id);
         internal bool IsRevisionSaved(CompanionProfile expected) => manager.IsRevisionSaved(expected);
         internal long SettingRevision(Guid id, CompanionSetting setting) => manager.SettingRevision(id, setting);
         internal long CompletedSettingRevision(Guid id, CompanionSetting setting, out bool succeeded) =>

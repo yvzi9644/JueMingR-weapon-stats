@@ -489,7 +489,7 @@ namespace NativeWorldTextProbe
                     return idle() && card()?.TaskId != first.TaskId && GetOptional(actor, "TaskTravel") != null;
                 });
                 var walking = card();
-                ObserveLocalRecovery(host, actor, walking.TaskId, card);
+                ObserveLocalRecovery(body, walking.TaskId, card, tick);
                 Require(idle() && System.Threading.Volatile.Read(ref modelEvents) == 1,
                     "the production scheduler retains native route recovery without a second model request");
                 NativeQuickItemChecks.Until(() =>
@@ -518,37 +518,41 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void ObserveLocalRecovery(object host, object actor, Guid taskId, Func<CompanionTaskSnapshot> card)
+        private static void ObserveLocalRecovery(Player body, Guid taskId, Func<CompanionTaskSnapshot> card, Action tick)
         {
-            var navigator = Get(Get(actor, "Behavior"), "Navigator");
-            var route = Get(navigator, "persistentRoute");
-            var oldStatus = Get(route, "Status");
-            var oldReads = GetOptional(route, "waitingReads");
-            var retry = Get(route, "waitingNativeRetry");
-            var world = Get(route, "world");
-            var readType = route.GetType().Assembly.GetType(route.GetType().Namespace + ".NavigationReadSet", true);
-            var read = Activator.CreateInstance(readType, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
-                null, new[] { world }, null);
+            const int wall = 66, floor = 55;
+            // This temporary obstruction is wholly inside the cloned corridor.
+            // The regular task and Player.Update have to observe the collision,
+            // request a new direction, then resume the very same marker task.
+            for (int row = 46; row < floor; ++row) NativeToolsChecks.Tile(wall, row, TileID.Stone);
             try
             {
-                // Supply the navigator's transient retry evidence on the live route.
-                // The original task loop still classifies and publishes its real outcome.
-                Set(route, "waitingReads", read);
-                Set(route, "waitingNativeRetry", (int)Get(route, "clock") + 60);
-                Set(route, "Status", Enum.Parse(oldStatus.GetType(), "NoRouteInKnownGraph"));
-                NativeQuickItemChecks.BeginWorldStep();
-                Call(host, "PumpTask", actor);
-                Call(host, "PumpChat");
-                var recovery = card();
-                Require(recovery?.TaskId == taskId && recovery.State == "blocked" &&
+                int contact = -1, away = -1, retry = -1;
+                CompanionTaskSnapshot recovery = null;
+                for (int frame = 0; frame < 300; ++frame)
+                {
+                    tick();
+                    recovery = card();
+                    Require(recovery?.TaskId == taskId && body.Right.X <= wall * 16 + .1f && !body.dead,
+                        "the obstruction leaves the actor and original MoveTo intact");
+                    if (contact < 0 && body.Right.X >= wall * 16 - 1) contact = frame;
+                    if (contact >= 0 && body.controlLeft && body.velocity.X < 0 && away < 0) away = frame;
+                    if (recovery.State == "blocked" && recovery.Attempts.LastOrDefault()?.Reason == "route_recovery")
+                    {
+                        retry = frame;
+                        break;
+                    }
+                    if (recovery.State == "failed") break;
+                }
+                Console.WriteLine($"GOAL RETRY contact={contact} away={away} retry={retry} feet={body.Bottom} " +
+                    $"state={recovery?.State} last={recovery?.Attempts.LastOrDefault()?.Reason} detail={recovery?.Detail}");
+                Require(contact >= 0 && away > contact && retry >= away && recovery?.TaskId == taskId && recovery.State == "blocked" &&
                     recovery.Attempts.LastOrDefault()?.Reason == "route_recovery",
                     "the real task observes a local route retry under the same native identity: " + recovery?.Detail);
             }
             finally
             {
-                Set(route, "Status", oldStatus);
-                Set(route, "waitingReads", oldReads);
-                Set(route, "waitingNativeRetry", retry);
+                for (int row = 46; row < floor; ++row) Main.tile[wall, row] = new Tile();
             }
         }
 

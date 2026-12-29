@@ -39,6 +39,8 @@ namespace NativeWorldTextProbe
         private static void CadenceCore(ProbeGraphics graphics, object context, object host)
         {
             object input=Get(context,"Input"),world=Get(host,"World");
+            PlayerInput.Triggers.Initialize();
+            Set(input,"ReadOnlyKeyboardSource",(Func<Microsoft.Xna.Framework.Input.KeyboardState>)(()=>Main.keyState));
             Set(input,"gameWindow",(Func<IntPtr>)(()=>new IntPtr(1)));Set(input,"foregroundWindow",(Func<IntPtr>)(()=>new IntPtr(1)));
             FocusHelper.IsSelectedApplication=true;Main.keyState=default(Microsoft.Xna.Framework.Input.KeyboardState);PlayerInput.MouseInfo=default(Microsoft.Xna.Framework.Input.MouseState);
             Call(input,"BeginUpdate");Call(input,"AfterMapping");Call(input,"AfterKeyboardRefresh");
@@ -61,7 +63,9 @@ namespace NativeWorldTextProbe
         private static void F5Cadence(ProbeGraphics graphics, object context, object input)
         {
             object shell=Get(context,"Shell"),state=Get(shell,"State"),renderer=Get(shell,"renderer");
-            Set(shell,"LayersReady",true);Set(state,"Ready",true);Call(state,"Navigate",1);Call(state,"RestoreVisible");Call(renderer,"Prepare",state,960f,640f,1f);
+            // Normal locked profiles have no merchant-test hint on Misc.
+            // Exercise the visible treasure hint through the same F5 drawing path.
+            Set(shell,"LayersReady",true);Set(state,"Ready",true);Call(state,"Navigate",2);Call(state,"RestoreVisible");Call(renderer,"Prepare",state,960f,640f,1f);
             typeof(PlayerInput).GetField("RawMouseScale",Flags).SetValue(null,Vector2.One);PlayerInput.Triggers.Initialize();
             Action<int,int> frame=(x,y)=>
             {
@@ -70,7 +74,7 @@ namespace NativeWorldTextProbe
                 PlayerInput.Triggers.Reset();Call(input,"BeginUpdate");Call(input,"AfterMapping");Call(input,"AfterKeyboardRefresh");Call(shell,"ProcessInput");Call(shell,"AfterUpdate");
             };
             frame(940,620);object layout=Get(state,"Layout"),view=Get(layout,"Viewport");
-            object name=((System.Collections.IEnumerable)Get(layout,"Elements")).Cast<object>().First(e=>GetOptional(e,"Description")!=null);object rect=Get(name,"Rect");
+            object name=((System.Collections.IEnumerable)Get(layout,"Elements")).Cast<object>().Single(e=>GetOptional(e,"Description")!=null && (string)Get(e,"Text")=="宝藏方向");object rect=Get(name,"Rect");
             frame((int)((float)Get(state,"X")+(float)Get(view,"X")+(float)Get(rect,"X")+8),(int)((float)Get(state,"Y")+(float)Get(view,"Y")+(float)Get(rect,"Y")-(float)Get(state,"Scroll")+8));
             var expected=graphics.Pixels(()=>Call(shell,"DrawLayer"),Matrix.Identity);
             Require(!(bool)Get(shell,"Failed")&&(bool)Get(Get(renderer,"HintLayout"),"Visible"),"actual F5 name hint pixels are prepared");

@@ -41,9 +41,10 @@ namespace JueMingR.TerrariaHost.Blueprint
         [ThreadStatic] private static int depth;
         internal static bool NativeTransformPending { get { return owner != null && WorldGen.TransformingWorld; } }
 #if DEBUG
-        internal static int DebugHookCount;
+        internal static int DebugHookCount, DebugDiscoveryReads;
         internal static long DebugMappedReads, DebugRecordedWrites;
         internal static readonly List<string> DebugHookTargets = new List<string>();
+        internal static readonly List<int> DebugHookTokens = new List<int>();
         internal static long DebugDiscoveryMilliseconds, DebugSelectionMilliseconds, DebugPatchMilliseconds;
         internal static int DebugScopeBuffers { get { return scopePool == null ? 0 : scopePool.Count; } }
         internal static int DebugGlobalScopeBuffers { get { lock (poolGate) { return pools.Sum(p => (p.Target as ScopePool)?.Count ?? 0); } } }
@@ -146,62 +147,14 @@ namespace JueMingR.TerrariaHost.Blueprint
                 var installTimer = System.Diagnostics.Stopwatch.StartNew();
 #endif
                 BlueprintNativePayload.Install(harmony, observer);
-                // These are actual .8 mutation mechanisms: local tools,
-                // natural tile changes, object/rail state, wiring and liquid,
-                // plus the receiving network paths. Drawing/lighting, all
-                // animation arrays, file IO and unrelated modules are absent.
-                var types = new List<Type> { typeof(WorldGen), typeof(Wiring), typeof(Liquid), typeof(Player), typeof(NPC), typeof(Projectile),
-                    typeof(TileObject), typeof(Tile), typeof(TileColorCache), typeof(Chest), typeof(Minecart), typeof(Framing), typeof(MessageBuffer), typeof(NetMessage),
-                    OriginalType("Terraria.GameContent.NetModules.NetLiquidModule"), OriginalType("Terraria.GameContent.Tile_Entities.TELogicSensor"),
-                    OriginalType("Terraria.WorldBuilding.WorldUtils") };
-                AddNested(typeof(WorldGen), types);
-                var originals = new Dictionary<MethodInfo, List<CodeInstruction>>();
-                foreach (Type type in types.Distinct())
-                    foreach (MethodInfo method in type.GetMethods(Flags | BindingFlags.DeclaredOnly))
-                        if (!method.ContainsGenericParameters && method.GetMethodBody() != null)
-                            originals[method] = PatchProcessor.GetOriginalInstructions(method);
+                var targets = SelectTargets(typeof(Main).Module);
 #if DEBUG
-                DebugDiscoveryMilliseconds = installTimer.ElapsedMilliseconds;
-#endif
-
-                // Propagate only Tile-taking mutators (e.g. paint cache and
-                // Minecart.FrontTrack), not the entire Main.Update call graph.
-                var mutators = new HashSet<MethodInfo>();
-                bool changed;
-                do
-                {
-                    changed = false;
-                    foreach (var pair in originals)
-                    {
-                        if (mutators.Contains(pair.Key) || pair.Key.DeclaringType != typeof(Tile) && !TakesTile(pair.Key)) continue;
-                        if (pair.Value.Any(c => ContentStore(c) || CallsMutator(c, mutators))) changed |= mutators.Add(pair.Key);
-                    }
-                } while (changed);
-
-                HashSet<MethodInfo> activeWorld = ActiveWorldMethods(originals);
-                AddRuntimeActions(originals, activeWorld);
-                var candidates = new HashSet<MethodInfo>();
-                foreach (var pair in originals)
-                {
-                    MethodInfo method = pair.Key;
-                    if (method == safeGet) continue;
-                    if (WorldGenMethod(method) && !activeWorld.Contains(method) && !pair.Value.Any(IdentityStore)) continue;
-                    // Array-Set-only native readers just fill null slots with
-                    // empty Tiles. They cannot invalidate a current content
-                    // match, and must not turn NPC.AI/Player.Update/Draw into
-                    // Blueprint mutation carriers. Real replacement/receive
-                    // writers are selected by their actual content stores.
-                    if (!pair.Value.Any(c => ContentStore(c) || IdentityStore(c) || CallsMutator(c, mutators))) continue;
-                    candidates.Add(method);
-                }
-#if DEBUG
-                DebugSelectionMilliseconds = installTimer.ElapsedMilliseconds - DebugDiscoveryMilliseconds;
                 long patchStart = installTimer.ElapsedMilliseconds;
 #endif
                 // Patch a native writer's callees before recompiling its
                 // caller. Otherwise the original tiny Tile/rail setters can
                 // already have been inlined into the newly generated caller.
-                foreach (MethodInfo method in PatchOrder(candidates, originals))
+                foreach (MethodInfo method in targets)
                 {
                     // Tile and paint-cache methods inherit the caller's world
                     // coordinates; standalone copies never become observations.
@@ -209,9 +162,10 @@ namespace JueMingR.TerrariaHost.Blueprint
                     // Only the finalizer can distinguish normal/exceptional
                     // native completion. A postfix must not certify a frame
                     // transaction before the exception boundary has closed.
-                    harmony.Patch(method, tileValue ? null : Hook(nameof(Enter)), null, Hook(nameof(Rewrite)), tileValue ? null : Hook(nameof(FinalizeScope)));
+                    StartupHooks.Patch(harmony, method, tileValue ? null : Hook(nameof(Enter)), null, Hook(nameof(Rewrite)), tileValue ? null : Hook(nameof(FinalizeScope)));
 #if DEBUG
                     DebugHookCount++;
+                    DebugHookTokens.Add(method.MetadataToken);
                     DebugHookTargets.Add(method.DeclaringType.FullName + "." + method.Name);
 #endif
                 }
@@ -229,6 +183,83 @@ namespace JueMingR.TerrariaHost.Blueprint
             }
         }
 
+        private static List<MethodInfo> SelectTargets(Module module)
+        {
+#if DEBUG
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+#endif
+            var known = BlueprintWorldChangeTargets.TryResolve(module);
+            if (known != null)
+            {
+#if DEBUG
+                DebugDiscoveryMilliseconds = timer.ElapsedMilliseconds;
+                DebugSelectionMilliseconds = 0;
+#endif
+                return known;
+            }
+
+            // These are the native mutation mechanisms: local tools,
+            // natural tile changes, object/rail state, wiring and liquid,
+            // plus the receiving network paths. Drawing/lighting, all
+            // animation arrays, file IO and unrelated modules are absent.
+            var types = new List<Type> { typeof(WorldGen), typeof(Wiring), typeof(Liquid), typeof(Player), typeof(NPC), typeof(Projectile),
+                typeof(TileObject), typeof(Tile), typeof(TileColorCache), typeof(Chest), typeof(Minecart), typeof(Framing), typeof(MessageBuffer), typeof(NetMessage),
+                OriginalType("Terraria.GameContent.NetModules.NetLiquidModule"), OriginalType("Terraria.GameContent.Tile_Entities.TELogicSensor"),
+                OriginalType("Terraria.WorldBuilding.WorldUtils") };
+            AddNested(typeof(WorldGen), types);
+            var originals = new Dictionary<MethodInfo, List<CodeInstruction>>();
+            foreach (Type type in types.Distinct())
+                foreach (MethodInfo method in type.GetMethods(Flags | BindingFlags.DeclaredOnly))
+                    if (!method.ContainsGenericParameters && method.GetMethodBody() != null)
+                        originals[method] = ReadOriginal(method);
+#if DEBUG
+            DebugDiscoveryMilliseconds = timer.ElapsedMilliseconds;
+#endif
+
+            // Propagate only Tile-taking mutators (e.g. paint cache and
+            // Minecart.FrontTrack), not the entire Main.Update call graph.
+            var mutators = new HashSet<MethodInfo>();
+            bool changed;
+            do
+            {
+                changed = false;
+                foreach (var pair in originals)
+                {
+                    if (mutators.Contains(pair.Key) || pair.Key.DeclaringType != typeof(Tile) && !TakesTile(pair.Key)) continue;
+                    if (pair.Value.Any(c => ContentStore(c) || CallsMutator(c, mutators))) changed |= mutators.Add(pair.Key);
+                }
+            } while (changed);
+
+            HashSet<MethodInfo> activeWorld = ActiveWorldMethods(originals);
+            AddRuntimeActions(originals, activeWorld);
+            var candidates = new HashSet<MethodInfo>();
+            foreach (var pair in originals)
+            {
+                MethodInfo method = pair.Key;
+                if (method == safeGet) continue;
+                if (WorldGenMethod(method) && !activeWorld.Contains(method) && !pair.Value.Any(IdentityStore)) continue;
+                // Array-Set-only native readers just fill null slots with
+                // empty Tiles. They cannot invalidate a current content
+                // match, and must not turn NPC.AI/Player.Update/Draw into
+                // Blueprint mutation carriers. Real replacement/receive
+                // writers are selected by their actual content stores.
+                if (!pair.Value.Any(c => ContentStore(c) || IdentityStore(c) || CallsMutator(c, mutators))) continue;
+                candidates.Add(method);
+            }
+            var ordered = PatchOrder(candidates, originals);
+#if DEBUG
+            DebugSelectionMilliseconds = timer.ElapsedMilliseconds - DebugDiscoveryMilliseconds;
+#endif
+            return ordered;
+        }
+
+        private static List<CodeInstruction> ReadOriginal(MethodInfo method)
+        {
+#if DEBUG
+            DebugDiscoveryReads++;
+#endif
+            return PatchProcessor.GetOriginalInstructions(method);
+        }
         private static Type OriginalType(string name) { return typeof(Main).Assembly.GetType(name, true); }
         private static void AddNested(Type type, List<Type> result)
         { foreach (Type child in type.GetNestedTypes(Flags)) { result.Add(child); AddNested(child, result); } }
@@ -325,7 +356,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             // by these runtime roots join the same content-store selection.
             foreach (Type type in actions)
                 foreach (MethodInfo method in type.GetMethods(Flags | BindingFlags.DeclaredOnly))
-                    if (!method.ContainsGenericParameters && method.GetMethodBody() != null && !originals.ContainsKey(method)) originals[method] = PatchProcessor.GetOriginalInstructions(method);
+                    if (!method.ContainsGenericParameters && method.GetMethodBody() != null && !originals.ContainsKey(method)) originals[method] = ReadOriginal(method);
         }
         private static List<MethodInfo> PatchOrder(HashSet<MethodInfo> candidates, Dictionary<MethodInfo, List<CodeInstruction>> originals)
         {

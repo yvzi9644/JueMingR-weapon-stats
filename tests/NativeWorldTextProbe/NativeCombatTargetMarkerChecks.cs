@@ -34,20 +34,19 @@ namespace NativeWorldTextProbe
             Require(!Elements(state).Any(e=>Get(e,"Command").ToString()=="ObservationMarker"),"Aim OFF hides settings controls and preserves the inactive marker preference.");
             SetAim(host,renderer,state,true);
             object Button()=>Elements(state).Single(e=>Get(e,"Command").ToString()=="ObservationMarker");
-            Require((string)Get(Button(),"Text")=="目标标记：开","Same-page initial marker text is committed ON.");
-            var control=Get(renderer,"CombatObservationControls");Call(control,"Execute",Get(Button(),"Command"));
+            var control=Get(renderer,"CombatObservationControls");
+            bool ShowsMarker(Color color)=>(string)Get(Button(),"Text")=="目标标记" && (Color)Call(control,"Selected",Get(Button(),"Command"))==color;
+            Require(ShowsMarker(Color.LightGreen),"Initial marker underline is committed ON.");
+            Call(control,"Execute",Get(Button(),"Command"));
             var settings=(ObservationSettings)Get(host,"Settings");NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return !settings.Busy;});
-            Call(renderer,"Prepare",state,960f,640f,1f);Require((string)Get(Button(),"Text")=="目标标记：关","Actual same-page command refreshes OFF after commit.");
+            Call(renderer,"Prepare",state,960f,640f,1f);Require(ShowsMarker(Color.IndianRed),"Same-page marker underline changes to OFF after commit.");
             var registry=(HotkeyRegistry)Get(Get(shell,"hotkeys"),"Registry");var bindings=(HotkeyBindings)Get(Get(shell,"hotkeys"),"Bindings");
             Require(bindings.Get("combat.target-marker")==null && registry.Find("combat.target-marker")==null,"Owner requires no marker public action or binding entrance.");
             Call(control,"Execute",Get(Button(),"Command"));
             NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return !settings.Busy;});Call(renderer,"Prepare",state,960f,640f,1f);
-            Require((string)Get(Button(),"Text")=="目标标记：开","Actual same-page command refreshes ON after commit.");
+            Require(ShowsMarker(Color.LightGreen),"Same-page marker underline changes to ON after commit.");
             Require(!Elements(state).Any(e=>(string)GetOptional(e,"HotkeyTarget")=="combat.target-marker"),"F5 has no marker key picker.");
-            var row=Elements(state).Where(e=>new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationMarker"}.Contains(Get(e,"Command").ToString())).ToArray();Require(row.Length==4 && row.All(e=>(float)Get(Get(e,"Rect"),"Y")== (float)Get(Get(Button(),"Rect"),"Y")),"Four settings share the same measured row.");
-            RequireTitleRow(Elements(state),row);
-            foreach(object element in row)
-            {var rect=Get(element,"Rect");Require((float)Get(rect,"X")>=0 && (float)Get(rect,"Right")<=522,"Measured marker controls stay inside their actual panel.");}
+            RequireTitleRow(Elements(state));
             SetAim(host,renderer,state,false);NativeCombatObservationChecks.Fresh(context,host);
             Require(((ObservationSettings)Get(host,"Settings")).Value.Marker && cache.Required==0 && GetOptional(source,"Native")==null && !(bool)Get(selection,"HasTarget"),"Closing the final parent preserves marker preference and retires its target with zero future work.");
             SetAim(host,renderer,state,true);NativeCombatObservationChecks.Fresh(context,host);
@@ -63,7 +62,7 @@ namespace NativeWorldTextProbe
             NativeCombatObservationChecks.Save(host,new ObservationOptions());
             Require(!(bool)Get(selection,"HasTarget"),"Final consumer OFF retires selection.");
             NativeCombatMarkerDemandChecks.Run(context);
-            Console.WriteLine("PASS TARGET-MARKER actual same-page command refresh, four same-row settings and no marker key, measured CPU layout, six native source-row pieces, current netOffset and replacement; marker-only zero prediction. No GPU Draw claim.");
+            Console.WriteLine("PASS TARGET-MARKER actual same-page command refresh, six same-row settings and no marker key, measured CPU layout, six native source-row pieces, current netOffset and replacement; marker-only zero prediction. No GPU Draw claim.");
         }
         internal static void Graphics(object context,ProbeGraphics graphics,string output)
         {
@@ -74,30 +73,32 @@ namespace NativeWorldTextProbe
             {
                 Main.screenWidth=size[0];Main.screenHeight=size[1];Terraria.GameInput.PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=size[2]/100f;NativeToolsUiChecks.UiFrame(context,Vector2.Zero,false);Call(ui,"RestoreVisible");NativeToolsUiChecks.UiFrame(context,Vector2.Zero,false);
                 Require(Math.Abs(Main.UIScale-size[2]/100f)<.001f && Math.Abs(Main.UIScaleMatrix.M11-size[2]/100f)<.001f && Math.Abs(((Matrix)Get(shell,"matrix")).M11-size[2]/100f)<.001f,"Requested actual UI scale and sampled Shell matrix match.");
-                var elements=Elements(ui);var button=elements.Single(e=>Get(e,"Command").ToString()=="ObservationMarker");
-                var row=elements.Where(e=>new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationMarker"}.Contains(Get(e,"Command").ToString())).ToArray();Require(row.Length==4 && row.All(e=>(float)Get(Get(e,"Rect"),"Y")== (float)Get(Get(button,"Rect"),"Y")),"Original font draws all four settings on the same row.");
-                RequireTitleRow(elements,row);
-                foreach(var e in row)Require((float)Get(Get(e,"Rect"),"Right")<=510,"Original Chinese font four controls fit panel at "+Main.UIScale);
+                RequireTitleRow(Elements(ui));
                 Call(ui,"ScrollTo",0f);Require((float)Get(ui,"Scroll")==0 && (bool)Get(ui,"Visible") && (bool)Get(ui,"Ready") && !(bool)Get(shell,"Failed"),"Real F5 draw gates ready with the full card top/title visible at scroll zero.");
                 var pixels=graphics.Pixels(()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,size[0],size[1]);Require(!(bool)Get(shell,"Failed") && pixels.Count(p=>p.A>0)>1000 && pixels.Any(p=>p.R>180 && p.G>180 && p.B>180 && p.A>0),"Actual F5 panel and text draw visible pixels, not a saved empty canvas.");
                 graphics.Image(System.IO.Path.Combine(output,"marker-f5-"+size[0]+"-"+size[1]+".png"),()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,size[0],size[1]);
             }
             SetAim(settingsHost,renderer,ui,false);
-            if(Environment.GetEnvironmentVariable("JUEMINGR_MARKER_F5_ONLY")=="1"){Console.WriteLine("PASS TARGET-MARKER F5 title plus four controls same row, full top at scroll0, real Chinese font and actual150%. No world Draw rerun.");return;}
+            if(Environment.GetEnvironmentVariable("JUEMINGR_MARKER_F5_ONLY")=="1"){Console.WriteLine("PASS TARGET-MARKER F5 title plus six controls same row, full top at scroll0, real Chinese font and actual150%. No world Draw rerun.");return;}
             Call(ui,"Close");Main.screenWidth=960;Main.screenHeight=640;Main.UIScale=1;Terraria.GameInput.PlayerInput.CacheOriginalScreenDimensions();
             var host=Get(context,"CombatObservation");var world=Get(host,"World");var marker=Get(world,"Marker");
             foreach(var n in Main.npc)n.active=false;var target=Main.npc[2];target.SetDefaults(2);target.whoAmI=2;target.active=true;target.position=new Vector2(720,450);target.target=0;Main.LocalPlayer.position=new Vector2(640,500);Main.dayTime=false;
             NativeCombatObservationChecks.Save(host,new ObservationOptions(marker:true).Toggle(6));NativeCombatObservationChecks.Fresh(context,host);Call(world,"Prepare");var markerOnlyPixels=graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);
             Require((bool)Get(marker,"Visible") && (int)Get(world,"StrokeCount")==0 && ((NpcPredictionCache)Get(Get(host,"Prediction"),"Cache")).Required==0 && markerOnlyPixels.Any(pixel=>pixel.A>0),"Actual marker-only Draw has pixels without future path work");
             NativeCombatObservationChecks.Save(host,new ObservationOptions(path:true));NativeCombatObservationChecks.Fresh(context,host);Call(world,"Prepare");var pathOnlyPixels=graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);
-            Require(!(bool)Get(marker,"Visible") && (int)Get(world,"StrokeCount")>5 && pathOnlyPixels.Count(pixel=>pixel.A>0 && pixel.R>pixel.G+10 && pixel.G>pixel.B+20)>20,"Actual path-only Draw has gold route pixels without marker commands");
+            Require(!(bool)Get(marker,"Visible") && (int)Get(world,"StrokeCount")>5 && pathOnlyPixels.Count(pixel=>pixel.A>0 && pixel.G>pixel.R+8 && pixel.B>pixel.R+6)>20,"Actual path-only Draw has teal route pixels without marker commands");
             NativeCombatObservationChecks.Save(host,new ObservationOptions(path:true,marker:true));NativeCombatObservationChecks.Fresh(context,host);Call(world,"Prepare");NativeCombatPresentationChecks.Project(world);Require((bool)Get(marker,"Visible") && (int)Get(world,"StrokeCount")>5,"Marker and real path both prepared.");
             graphics.Image(System.IO.Path.Combine(output,"marker-path.png"),()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);
             // Prepare world content under a different camera. Only the real
             // subsequent Draw may consume the final matrix and event once.
-            Main.screenPosition=new Vector2(200,200);Main.GameViewMatrix.Zoom=Vector2.One;Call(world,"Prepare");Main.screenPosition=new Vector2(470,330);Main.GameViewMatrix.Zoom=new Vector2(1.4f);var finalPixels=graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);Require(finalPixels.Any(p=>p.A>0),"Final-camera real Draw contains path and marker pixels.");Require(finalPixels.Count(p=>p.A>0 && p.R>p.G+10 && p.G>p.B+20)>20,"The selected approximate path has independent gold pixels under the final matrix.");var route=Get(world,"preparedPath") as NpcTrajectory;Require(route!=null && route.Count>2,"Final-camera oracle uses a real retained route.");var routeCenter=new Vector2(route[2].Bounds.CenterX,route[2].Bounds.CenterY);var projected=Vector2.Transform(routeCenter-Main.screenPosition,Main.GameViewMatrix.ZoomMatrix);int nearby=0;for(int y=Math.Max(0,(int)projected.Y-40);y<Math.Min(640,(int)projected.Y+40);y++)for(int x=Math.Max(0,(int)projected.X-40);x<Math.Min(960,(int)projected.X+40);x++){var pixel=finalPixels[y*960+x];if(pixel.A>0 && pixel.R>pixel.G+10 && pixel.G>pixel.B+20)nearby++;}Require(nearby>5,"Actual path gold pixels meet a captured future body projected by the final camera.");var finalPieces=(Array)Get(marker,"Pieces");var mean=Vector2.Zero;foreach(var piece in finalPieces)mean+=(Vector2)Get(piece,"Position");mean/=6;Require(Vector2.Distance(mean,target.Center-Main.screenPosition)<2,"Real Draw projects captured marker with the final camera after Prepare.");
+            Main.screenPosition=new Vector2(200,200);Main.GameViewMatrix.Zoom=Vector2.One;Call(world,"Prepare");Main.screenPosition=new Vector2(470,330);Main.GameViewMatrix.Zoom=new Vector2(1.4f);var finalPixels=graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);Require(finalPixels.Any(p=>p.A>0),"Final-camera real Draw contains path and marker pixels.");Require(finalPixels.Count(p=>p.A>0 && p.G>p.R+8 && p.B>p.R+6)>20,"The selected approximate path has independent teal pixels under the final matrix.");var route=Get(world,"preparedPath") as NpcTrajectory;Require(route!=null && route.Count>2,"Final-camera oracle uses a real retained route.");var routeCenter=new Vector2(route[2].Bounds.CenterX,route[2].Bounds.CenterY);var projected=Vector2.Transform(routeCenter-Main.screenPosition,Main.GameViewMatrix.ZoomMatrix);int nearby=0;for(int y=Math.Max(0,(int)projected.Y-40);y<Math.Min(640,(int)projected.Y+40);y++)for(int x=Math.Max(0,(int)projected.X-40);x<Math.Min(960,(int)projected.X+40);x++){var pixel=finalPixels[y*960+x];if(pixel.A>0 && pixel.G>pixel.R+8 && pixel.B>pixel.R+6)nearby++;}Require(nearby>5,"Actual path teal pixels meet a captured future body projected by the final camera.");var finalPieces=(Array)Get(marker,"Pieces");var mean=Vector2.Zero;foreach(var piece in finalPieces)mean+=(Vector2)Get(piece,"Position");mean/=6;Require(Vector2.Distance(mean,target.Center-Main.screenPosition)<2,"Real Draw projects captured marker with the final camera after Prepare.");
             NativeCombatObservationChecks.Save(host,new ObservationOptions(collision:true,path:true,marker:true));var geometry=Get(host,"Geometry");Call(geometry,"Clear");var pending=Call(geometry,"Event");Call(pending,"Rectangle",target.Hitbox,0,false);for(int i=0;i<6;i++){NativeQuickItemChecks.BeginWorldStep();Call(geometry,"PrepareEvents");}Call(world,"Prepare");graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);Require((bool)Get(pending,"Presented"),"Real XNA Draw consumes the six-update deferred event.");graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);Require((int)Get(world,"eventStart")== (int)Get(world,"eventEnd"),"Repeated real Draw does not replay the event.");Call(geometry,"Clear");Main.screenPosition=new Vector2(300,300);Main.GameViewMatrix.Zoom=Vector2.One;Call(world,"Prepare");
             Require(!atlas.Value.IsDisposed,"Drawing only borrows original atlas.");
+            // The preceding event test advanced six world ticks without
+            // observing NPCs. Require a new, valid route before isolating
+            // marker failure, never count stale geometry as evidence.
+            for(int i=0;i<12 && GetOptional(host,"DisplayPath")==null;i++)NativeCombatObservationChecks.Fresh(context,host);
+            Call(world,"Prepare");Require(GetOptional(world,"preparedPath")!=null,"marker failure fixture has a live route");
             Terraria.GameContent.TextureAssets.LockOnCursor=null;
             var survived=graphics.Pixels(()=>Call(world,"Draw"),Main.GameViewMatrix.ZoomMatrix);
             Require((bool)Get(marker,"Failed") && survived.Take(960*450).Any(p=>p.A>0),"Controlled marker resource failure still executes remaining path pixels above the label on real XNA device.");
@@ -124,11 +125,32 @@ namespace NativeWorldTextProbe
             Call(renderer,"Prepare",state,(float)Main.screenWidth/Main.UIScale,(float)Main.screenHeight/Main.UIScale,Main.UIScale);
             Require(Elements(state).Any(e=>Get(e,"Command").ToString()=="ObservationMarker")==enabled,"Committed Aim state controls settings hit geometry.");
         }
-        private static void RequireTitleRow(object[] elements,object[] row)
+        private static void RequireTitleRow(object[] elements)
         {
+            var row=new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationCritters","ObservationMarker","ObservationAimLock"}
+                .Select(name=>elements.Single(e=>Get(e,"Command").ToString()==name)).ToArray();
             var title=elements.Single(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置");var rect=Get(title,"Rect");var first=Get(row[0],"Rect");
-            Require(Math.Abs((float)Get(rect,"Y")+(float)Get(rect,"Height")*.5f-(float)Get(first,"Y")-(float)Get(first,"Height")*.5f)<.01f && (float)Get(rect,"Right")+4<=(float)Get(first,"X"),"Visible original title shares the four-control row without overlapping buttons.");
-            for(int i=0;i<row.Length;i++){var current=Get(row[i],"Rect");Require((float)Get(current,"Height")>=30 && (float)Get(current,"Right")<=510,"Measured controls retain readable, clickable bounds.");if(i>0)Require((float)Get(Get(row[i-1],"Rect"),"Right")+4<=(float)Get(current,"X"),"Measured row has nonoverlapping control gaps.");}
+            Require(Math.Abs((float)Get(rect,"Y")+(float)Get(rect,"Height")*.5f-(float)Get(first,"Y")-(float)Get(first,"Height")*.5f)<.01f && (float)Get(rect,"Right")+4<=(float)Get(first,"X"),"Visible original title shares the six-control row without overlapping buttons.");
+            for(int i=0;i<row.Length;i++)
+            {
+                var current=Get(row[i],"Rect");
+                Require((float)Get(current,"Y")== (float)Get(first,"Y") && (float)Get(current,"Height")>=30 &&
+                    (float)Get(current,"Height")== (float)Get(first,"Height") &&
+                    (float)Get(current,"X")>=0 && (float)Get(current,"Right")<=510 &&
+                    (float)Get(current,"Width")>=(float)Get(Get(row[i],"TextSize"),"Width")+8,"Same-row controls retain measured text, padding and clickable bounds.");
+                if(i>0)Require((float)Get(Get(row[i-1],"Rect"),"Right")+4<=(float)Get(current,"X"),"Measured row has nonoverlapping control gaps.");
+            }
+            var key=elements.Single(e=>(string)GetOptional(e,"HotkeyTarget")=="combat.aim-lock");
+            var slot=Get(key,"Rect");var body=Get(row[5],"Rect");
+            var radius=Get(elements.Single(e=>Get(e,"Command").ToString()=="ObservationRadius"),"Rect");
+            Require((float)Get(rect,"X")== (float)Get(radius,"X") && (float)Get(slot,"Right")== (float)Get(radius,"Right") &&
+                (float)Get(slot,"X")== (float)Get(body,"Right") && (float)Get(slot,"Y")== (float)Get(body,"Y") &&
+                (float)Get(slot,"Height")== (float)Get(body,"Height") && (float)Get(slot,"Width")==22 && Math.Abs((float)Get(slot,"Right")-514)<.001f,
+                "Keyboard is flush with the lock button inside the right panel margin. "+
+                $"titleX={Get(rect,"X"):R} radius={Get(radius,"X"):R}..{Get(radius,"Right"):R} "+
+                $"bodyRight={Get(body,"Right"):R} bodyY={Get(body,"Y"):R} bodyHeight={Get(body,"Height"):R} "+
+                $"key={Get(slot,"X"):R}..{Get(slot,"Right"):R} keyY={Get(slot,"Y"):R} keyHeight={Get(slot,"Height"):R} keyWidth={Get(slot,"Width"):R}");
+            NativeCombatAimUiChecks.RequireKeyColumn(elements);
         }
     }
 }

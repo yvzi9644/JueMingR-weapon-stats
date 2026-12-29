@@ -158,7 +158,7 @@ namespace NativeWorldTextProbe
                         if (firstCommitted < 0 && (bool)Get(activeNavigator, "ActionCommitted"))
                         {
                             firstCommitted = frame;
-                            firstDestination = (Vector2)Get(Get(activeNavigator, "ActionTransition"), "To");
+                            firstDestination = (Vector2)Get(Get(activeNavigator, "program"), "Goal");
                         }
                         if (task != null)
                             task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, task.TaskId);
@@ -177,9 +177,7 @@ namespace NativeWorldTextProbe
                             trip == BaseTrip.Outbound && Math.Abs(run.Body.Bottom.X - entrance) < 24f && frame % 6 == 0)
                         {
                             var nav = Navigator(run.Actor);
-                            var refine = Get(nav, "refine");
-                            var edge = Get(refine, "Edge");
-                            Console.WriteLine($"R2 N-base {trip} frame={frame} owner={human.Bottom} body={run.Body.Bottom}/{run.Body.velocity} routing={RouteStep(run.Actor)} {RouteTrace(nav)} {PlanStatus(nav)} refinement={Get(edge, "Kind")}/{Get(edge, "Detail")}/{Get(refine, "ticks")}/{Get(refine, "Entry")} down={run.Body.controlDown}");
+                            Console.WriteLine($"R2 N-base {trip} frame={frame} owner={human.Bottom} body={run.Body.Bottom}/{run.Body.velocity} routing={RouteStep(run.Actor)} {RouteTrace(nav)} {PlanStatus(nav)} down={run.Body.controlDown}");
                         }
                     }
                 }
@@ -200,41 +198,31 @@ namespace NativeWorldTextProbe
 
         private static void CausalEvictedPassage(object host, object profiles, Player human)
         {
-            Main.tile = new Tile[Width, Height];
-            for (int x = 0; x < Width; x++)
-                for (int y = 0; y < Height; y++) Main.tile[x, y] = new Tile();
-            var assembly = host.GetType().Assembly;
-            var budgetType = NavigationType(assembly, "NavigationBudget");
-            object Budget(int tiles) => Make(budgetType, tiles, 0, 0);
-            var world = Make(NavigationType(assembly, "NavigationWorld"));
-            Call(world, "Synchronize");
-            var gate = new Point(64, 25);
-            PlaceFixtureTile(gate.X, gate.Y, TileID.Stone);
-            Require((bool)Call(world, "Read", new object[] { gate, Budget(128), null }), "consult the original blocking tile");
-            var reads = Make(NavigationType(assembly, "NavigationReadSet"), world);
-            Call(reads, "Record", gate);
-            for (int i = 0; i < 191; i++) Call(world, "Discover", new Point(i % 20 * 8, 40 + i / 20 * 8), Budget(1));
-            int beforeCold = (int)Get(world, "Revision");
-            var resident = new object[] { gate, Point.Zero, 0 };
-            int noReads = (int)Get(world, "ChunkCount");
-            Require(noReads == 192, "fill the real shared navigation cache before a zero-budget request");
-            object exhausted = Budget(0);
-            bool deferred = !(bool)Call(world, "Read", new object[] { new Point(4, 5), exhausted, null });
-            bool blockerResident = (bool)Call(world, "TryVersion", resident);
-            int afterCold = (int)Get(world, "Revision");
-            Console.WriteLine($"NAV CACHE resident={noReads} deferred={deferred} blockerResident={blockerResident} revision={beforeCold}->{afterCold}");
-            Require(deferred && blockerResident && afterCold == beforeCold && (int)Get(world, "ChunkCount") == noReads,
-                "an exhausted cold lookup defers without evicting the other actor's resident blocker");
-            for (int i = 0; i < 260; i++) Call(world, "Discover", new Point(i % 20 * 8, 40 + i / 20 * 8), Budget(1));
-            var version = new object[] { gate, Point.Zero, 0 };
-            Require(!(bool)Call(world, "TryVersion", version), "the real resident cache has evicted the consulted blocker");
-            for (int i = 0; i < 6; i++) Require(!(bool)Call(reads, "ProbeChange", Budget(12), 12),
-                "reading unchanged original geometry after eviction is still stable");
-            WorldGen.KillTile(gate.X, gate.Y, fail: false, effectOnly: false, noItem: true);
-            bool woke = false;
-            for (int i = 0; i < 8 && !woke; i++) woke = (bool)Call(reads, "ProbeChange", Budget(12), 12);
-            Console.WriteLine($"R2 N-F removed={gate} evicted=True nativeTileActive={Main.tile[gate.X, gate.Y].active()} searchWoken={woke}");
-            Require(woke && !Main.tile[gate.X, gate.Y].active(), "an original edit to a consulted nonresident cell wakes its search");
+            // #203 replaced the shared chunk cache with immutable snapshots.
+            // Capture a second window, edit the first, and query the old copy
+            // again. Only a new capture may see the removed front tile.
+            const int row = 80, x = 64;
+            using (var run = new Scenario(host, profiles, human, "snapshot-gate", RoomX(60), row, () =>
+            {
+                Fill(45, 120, row, TileID.Stone);
+                PlaceFixtureTile(x, row - 1, TileID.Stone);
+            }))
+            {
+                var capture = NavigationType(host.GetType().Assembly, "CompanionRouteGrid").GetMethod("Capture", ReflectionMembers);
+                var observed = Get(Get(run.Actor, "Mobility"), "Observed");
+                object Read(float left) => capture.Invoke(null, new object[] { run.Body, observed,
+                    new Vector2(left, row * 16), new Vector2(RoomX(76), row * 16), Main.GameUpdateCount, false });
+                byte Cell(object grid) => (byte)Call(grid, "Cell", x, row - 1);
+                var before = Read(run.Body.Bottom.X);
+                var other = Read(RoomX(116));
+                Require((Cell(before) & 2) != 0 && !ReferenceEquals(Get(before, "Cells"), Get(other, "Cells")),
+                    "a second request cannot overwrite the captured blocking tile");
+                WorldGen.KillTile(x, row - 1, noItem: true);
+                var after = Read(run.Body.Bottom.X);
+                Require(!Main.tile[x, row - 1].active() && (Cell(before) & 2) != 0 && (Cell(after) & 1) != 0 &&
+                    (int)Get(before, "TerrainHash") != (int)Get(after, "TerrainHash"),
+                    "a native edit changes only the fresh route snapshot and invalidates the old terrain identity");
+            }
         }
 
         private static void CausalEvictedRoute(object context, object host, object profiles, Player human)
@@ -259,58 +247,42 @@ namespace NativeWorldTextProbe
                     "the second original companion uses the ordinary standby setting");
                 run.Step();
                 var nav = Navigator(run.Actor);
-                var route = Get(nav, "route");
-                for (int frame = 0; frame < 380 && GetOptional(route, "waitingReads") == null; frame++) run.Step();
-                Require(GetOptional(route, "waitingReads") != null && Get(route, "Status").ToString() == "NoRouteInKnownGraph",
+                for (int frame = 0; frame < 380 && Get(nav, "QueryStatus").ToString() != "NoRouteInKnownGraph"; frame++) run.Step();
+                Require(Get(nav, "QueryStatus").ToString() == "NoRouteInKnownGraph",
                     "the sealed original deck reaches a real no-route disposition");
-                int generation = (int)Get(route, "Generation");
-                var world = Get(host, "navigationWorld");
-                var budget = NavigationType(host.GetType().Assembly, "NavigationBudget");
-                for (int i = 0; i < 300; i++)
-                {
-                    int row = i / 20;
-                    // Skip the y=80 deck cache row so loading other windows
-                    // cannot rediscover the blocker before the native edit.
-                    if (row == 10) continue;
-                    Call(world, "Discover", new Point(i % 20 * 8, row * 8), Make(budget, 1, 0, 0));
-                }
-                var version = new object[] { new Point(gate, deck), Point.Zero, 0 };
-                Require(!(bool)Call(world, "TryVersion", version), "the followed outlet's actual chunk is gone");
+                int generation = (int)Get(nav, "revision");
                 for (int column = gate - 1; column <= gate + 1; column++)
                     WorldGen.KillTile(column, deck, fail: false, effectOnly: false, noItem: true);
                 int crossed = -1, landed = -1;
                 var peerNav = Navigator(run.PeerActor);
-                int? idleSlices = GetOptional(peerNav, "PlannerSlices") as int?;
-                int? idleObservations = GetOptional(peerNav, "MovementObservations") as int?;
+                int idleRequests = (int)Get(peerNav, "revision");
                 for (int frame = 0; frame < 530 && landed < 0; frame++)
                 {
                     run.Step();
                     if (crossed < 0 && run.Body.Bottom.Y > deck * 16 + 12 && Math.Abs(run.Body.Bottom.X - RoomX(gate)) < 25f) crossed = frame;
                     if (crossed >= 0 && OnFloor(run.Body, floor)) landed = frame;
                 }
-                Console.WriteLine($"R2 N-F native eviction generation={generation}->{Get(route, "Generation")} crossed={crossed} landed={landed} feet={run.Body.Bottom}");
-                Require((int)Get(route, "Generation") > generation && crossed >= 0 && landed > crossed &&
-                    run.NativeRelocations == 0, "the actual parked follower wakes and takes the physically edited nonresident opening");
-                if (idleSlices.HasValue && GetOptional(run.PeerActor, "LastNavigationRequestStep") != null)
-                {
-                    Require((int)Get(peerNav, "PlannerSlices") == idleSlices.Value &&
-                        (int)Get(peerNav, "MovementObservations") - idleObservations.Value == landed + 1 &&
-                        OnFloor(run.Peer, deck), "settled standby takes no heavy turn while the repaired route advances, with native controls and observation intact");
-                    Console.WriteLine($"NAV TEAM stationaryPeerSlices=0 nativePeerSteps={landed + 1} activeCross={crossed} activeLand={landed}");
-                }
+                Console.WriteLine($"R2 edit requests={generation}->{Get(nav, "revision")} crossed={crossed} landed={landed} feet={run.Body.Bottom}");
+                Require(crossed >= 0 && landed > crossed && OnFloor(run.Body, floor) &&
+                    run.NativeRelocations == 0, "the parked follower wakes and takes the physically edited opening");
+                Require((int)Get(peerNav, "revision") == idleRequests && OnFloor(run.Peer, deck) && !run.Peer.dead,
+                    "the standby peer starts no route searches and remains on its own support");
             }
         }
 
         private static void CausalAttachmentRecovery(object context, object host, object profiles, Player human)
         {
+            ConveyorAttachment(context, host, profiles, human, false);
+            ConveyorAttachment(context, host, profiles, human, true);
+        }
+
+        private static void ConveyorAttachment(object context, object host, object profiles, Player human, bool slow)
+        {
             const int first = 66, second = 85, start = 74, upper = 82, lower = 96;
             var departure = new Vector2(RoomX(start), upper * 16);
             var destination = new Vector2(RoomX(start), lower * 16);
             ushort belt = TileID.Sets.ConveyorDirection[421] > 0 ? (ushort)421 : (ushort)422;
-            var budgetOverride = host.GetType().GetField("NavigationBudgetOverride", ReflectionMembers);
-            if (budgetOverride == null) return;
-            var priorBudget = budgetOverride.GetValue(host);
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "attach-two-inlets",
+            using (var run = new NativeFollowWorld(context, host, profiles, human, slow ? "attach-drift" : "attach-two-inlets",
                 departure, destination, () =>
                 {
                     Fill(48, first - 2, upper, TileID.Stone);
@@ -328,68 +300,67 @@ namespace NativeWorldTextProbe
                 var task = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "经实际开口到下层",
                     new[] { command }, Call(host, "CaptureTaskSendAnchor", human), Guid.NewGuid());
                 Require(task.State == "accepted", "the genuine fixed task enters the route owner");
-                object route = null;
-                object failure = null;
-                Vector2 failedContact = default, rejectedFrom = default, rejectedTo = default, crossingFeet = default;
-                int firstFailure = -1, firstFailureGeneration = -1, crossed = -1, firstAction = -1;
-                int unchangedRejectedFrames = 0;
-                bool everReoffered = false;
-                try
+                // The ordinary body can counter-steer against the belt. A
+                // real Slow debuff prevents that until the same body has
+                // drifted outside the first route's attachment corridor.
+                if (slow) run.Body.AddBuff(BuffID.Slow, 120);
+                // The conveyor moves the actual body right while its first
+                // reply still describes an entrance to the left. Delaying
+                // collection exercises the worker, not a synthetic budget.
+                int initial = -1, released = -1, crossed = -1, request = -1;
+                Vector2 crossingFeet = default, firstEntrance = default;
+                using (var reply = new LateEdgeReply(run.Actor))
                 {
-                    budgetOverride.SetValue(host, Make(budgetOverride.FieldType, 480, 16, 16));
                     for (int frame = 0; frame < 1100 && task.IsActive; frame++)
                     {
+                        if (request > 0 && released < 0 && (slow ? run.Body.Left.X >= (start + 6) * 16 : frame >= 9))
+                        {
+                            reply.WatchFirstResult();
+                            reply.Release();
+                            released = frame;
+                        }
                         run.Step();
-                        route = route ?? Get(nav, "persistentRoute");
-                        long actionId = (long)Get(nav, "ActionId");
-                        if (firstAction < 0 && actionId != 0) firstAction = frame;
-                        if (failure == null)
+                        int pending = (int)Get(nav, "routeJobId");
+                        if (request < 0 && pending > 0)
                         {
-                            foreach (var result in (IList)Get(route, "failures"))
-                            {
-                                if (!(bool)Get(result, "Attachment")) continue;
-                                failure = Get(result, "Edge");
-                                failedContact = (Vector2)Get(result, "Contact");
-                                rejectedFrom = (Vector2)Get(failure, "From");
-                                rejectedTo = (Vector2)Get(failure, "To");
-                                firstFailure = frame;
-                                firstFailureGeneration = (int)Get(route, "Generation");
-                                break;
-                            }
+                            request = pending;
+                            initial = frame;
                         }
-                        if (failure != null && Vector2.DistanceSquared(run.Body.Bottom, failedContact) <= 8f * 8f)
+                        if (frame == released)
                         {
-                            if ((bool)Call(route, "IsRejected", failure)) unchangedRejectedFrames++;
-                            if (actionId != 0)
-                            {
-                                var same = route.GetType().GetMethod("SameFailure", ReflectionMembers);
-                                everReoffered |= (bool)same.Invoke(null, new[] { Get(nav, "ActionTransition"), failure });
-                            }
+                            var result = reply.Collected;
+                            Require(result != null && (int)Get(result, "JobId") == request &&
+                                Get(result, "Status").ToString() == "Reached", "the original conveyor request returned an actual route");
+                            var points = (Vector2[])Get(result, "FootPoints");
+                            int drop = Array.FindIndex(points, point => point.Y == lower * 16);
+                            Require(drop > 0 && Math.Abs(points[drop].X - RoomX(first)) < 48f &&
+                                (!slow || run.Body.Bottom.X - points[0].X > 40f), $"conveyor slow={slow} first reply from {points[0]} targets the left inlet before drift to {run.Body.Bottom}");
+                            firstEntrance = points[drop];
+                            Require((GetOptional(nav, "route") == null) == slow,
+                                $"conveyor slow={slow} accepts the nearby route and rejects the distant one at {run.Body.Bottom}");
                         }
-                        if (crossed < 0 && run.Body.Bottom.Y > upper * 16 + 8f && run.Body.Bottom.Y < lower * 16)
+                        if (slow && released >= 0 && crossed < 0 && GetOptional(nav, "route") is object route)
+                        {
+                            var vertices = (Vector2[])Get(route, "Points");
+                            Require(!Array.Exists(vertices, v => v == firstEntrance),
+                                "the unchanged rejected entrance is not reissued while the body is beside the other opening");
+                        }
+                        if (crossed < 0 && run.Body.Bottom.Y > upper * 16 + 8 && run.Body.Bottom.Y < lower * 16)
                         {
                             crossingFeet = run.Body.Bottom;
                             crossed = frame;
-                            // Keep the small slice through reattachment and
-                            // actual exit. The remaining walk uses its ordinary budget.
-                            budgetOverride.SetValue(host, priorBudget);
                         }
                         task = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, task.TaskId);
-                        if (frame == 0 || frame == 30 || frame == firstFailure || frame == 90 || frame == 210)
-                            Console.WriteLine($"R4 attach frame={frame} feet={run.Body.Bottom} query={Get(route, "Status")}/{Get(route, "Generation")} " +
-                                $"action={RouteStep(run.Actor)} {RouteTrace(nav)}");
+                        if (frame < 3 || frame == released || frame == crossed || frame % 60 == 0)
+                            Console.WriteLine($"R4 conveyor frame={frame} feet={run.Body.Bottom}/{run.Body.velocity} " +
+                                $"request={request}/{pending} release={released} {PlanStatus(nav)} {RouteTrace(nav)}");
                     }
                 }
-                finally { budgetOverride.SetValue(host, priorBudget); }
-                Console.WriteLine($"R4 attachment firstFailure={firstFailure} generation={firstFailureGeneration} contact={failedContact} " +
-                    $"primary={rejectedFrom}->{rejectedTo} unchangedRejectedFrames={unchangedRejectedFrames} " +
-                    $"firstNativeAction={firstAction} repeated={everReoffered} " +
+                Console.WriteLine($"R4 attachment slow={slow} first={initial} released={released} firstEntrance={firstEntrance} " +
                     $"crossed={crossed}:{crossingFeet} arrived={task.State} feet={run.Body.Bottom} relocations={run.NativeRelocations}");
-                Require(firstFailure >= 0 && firstAction > firstFailure && rejectedTo.X < rejectedFrom.X &&
-                    failedContact.X - rejectedFrom.X > 40f && unchangedRejectedFrames > 1 && !everReoffered &&
-                    crossed > firstAction && Math.Abs(crossingFeet.X - RoomX(second)) < 48f &&
+                Require(initial >= 0 && released > initial && crossed > released && Math.Abs(crossingFeet.X - RoomX(slow ? second : first)) < 48f &&
                     task.State == "succeeded" && OnFloor(run.Body, lower) && run.NativeRelocations == 0,
-                    "native conveyor drift breaks the coarse first inlet attachment and the unmodified control path consumes the second inlet");
+                    "native conveyor drift breaks the first attachment and the real fixed task consumes the second inlet");
             }
         }
 
@@ -619,7 +590,7 @@ namespace NativeWorldTextProbe
                         if (firstCommit < 0 && (bool)Get(activeNavigator, "ActionCommitted"))
                         {
                             firstCommit = frame;
-                            commitmentExit = (Vector2)Get(Get(activeNavigator, "ActionTransition"), "To");
+                            commitmentExit = (Vector2)Get(Get(activeNavigator, "program"), "Goal");
                         }
                         if (Vector2.DistanceSquared(run.Body.Bottom, slot) < 28f * 28f)
                         {

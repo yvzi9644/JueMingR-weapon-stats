@@ -284,7 +284,7 @@ namespace NativeWorldTextProbe
                     int originalCount = mixed.stack;
                     var hooks = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks", true);
                     var enter = hooks.GetMethod("Enter", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-                    using ((IDisposable)enter.Invoke(null, new[] { actor, mixed.Center, (object)true }))
+                    using ((IDisposable)enter.Invoke(null, new[] { actor, mixed.Center, (object)true, false }))
                     {
                         int foreignSlot = Item.NewItem(new EntitySource_WorldEvent(), mixed.Center, mixed.type,
                             3, mixed.prefix, NewItemOwnership.ReserveForLocalPlayer);
@@ -308,7 +308,7 @@ namespace NativeWorldTextProbe
                     id = Identity(host, actor);
                     Require(id.Activation != beforeRevival.Activation && id.WorldSession == beforeRevival.WorldSession,
                         "the pure original item's actual recipient has a renewed body activation in this world");
-                    using ((IDisposable)enter.Invoke(null, new[] { actor, pure.Center, (object)true }))
+                    using ((IDisposable)enter.Invoke(null, new[] { actor, pure.Center, (object)true, false }))
                     {
                         Require(pure.active && !pure.IsAir, "a second exact extraction result remains separate from the mixed item");
                         Call(body, "PickupItem", pure);

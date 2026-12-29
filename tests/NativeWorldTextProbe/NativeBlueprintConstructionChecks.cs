@@ -140,6 +140,7 @@ namespace NativeWorldTextProbe
                     if(family==null || family=="Special")check("exact native object chosen before start",()=>ConstructionExactChoiceRepair(context,host,tools,input));
                     if(family==null)check("moving mixed lanes and paint recovery",()=>ConstructionMovingMixed(context,host,tools,input));
                     }
+                    if(preparationOnly && first==null)check("clean shell failure during real material return",()=>ShellFailureReturn(context,host,tools,input));
                     if(first==null)check("native inventory manual takeover",()=>ConstructionPreparationManualTakeover(context,host,tools,input));
                     if(first!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
                 }
@@ -156,6 +157,45 @@ namespace NativeWorldTextProbe
                 Lighting.Clear();Lighting.Mode=lightingMode;
                 if(suppliesMain)Main.instance=previousMain;
             }
+        }
+
+        private static void ShellFailureReturn(object context,object host,object tools,object input)
+        {
+            var p=Reset(context,host,tools,input);
+            var shell=Get(context,"Shell");var preparation=Get(host,"buildMaterialPreparation");
+            p.inventory[12].SetDefaults(ItemID.RedPaint);p.inventory[12].stack=2;var desired=p.inventory[12];
+            p.inventory[54].SetDefaults(ItemID.BluePaint);p.inventory[54].stack=7;var priority=p.inventory[54];
+            var identity=new BlueprintProjectionIdentity(Guid.NewGuid(),Guid.NewGuid(),"shell-only", (long)Get(Get(tools,"Runtime"),"Generation"),1);
+            Step(context,input);
+            Call(preparation,"TryPrepare",p,12,54,identity,-1);
+            Require((bool)Get(preparation,"HasWork"),"the new shell return case starts with a real admitted preparation");
+            Until(context,input,()=>(bool)Get(preparation,"Ready"));
+            Require(ReferenceEquals(p.inventory[54],desired) && !Main.playerInventory,"real priority material is in use before retirement");
+            Call(preparation,"RequestReturn");
+            Call(shell,"FailClosed","draw",new InvalidOperationException("shell-only"));
+            Require((bool)Get(shell,"Failed") && GetOptional(shell,"CleanupFailure")==null &&
+                (bool)Get(Get(tools,"Runtime"),"IsSessionActive") && (bool)Get(preparation,"Returning"),
+                "only the display failed while the exact inverse receipt remains active");
+            long clicks=(long)Get(preparation,"NativeClicks");
+            Set(input,"HotkeyCapture",true);
+            try
+            {
+                for(int n=0;n<3;n++)Step(context,input);
+                Require((long)Get(preparation,"NativeClicks")==clicks && ReferenceEquals(p.inventory[54],desired),
+                    "a real UI owner still vetoes even the old return");
+            }
+            finally { Set(input,"HotkeyCapture",false); }
+            Until(context,input,()=>!(bool)Get(preparation,"HasWork"));
+            Require((bool)Get(shell,"Failed") && (long)Get(preparation,"NativeClicks")>clicks &&
+                ReferenceEquals(p.inventory[12],desired) && ReferenceEquals(p.inventory[54],priority) &&
+                Main.mouseItem.IsAir && desired.stack==2 && priority.stack==7,
+                "native inverse operation returns both exact stacks without reopening the failed shell");
+            NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
+            Require((bool)Get(input, "CanStartActions") && (bool)Get(host, "CanOpenMaterials"),
+                "the gameplay consumer and material provider are independently healthy");
+            Call(host, "OpenMaterials");
+            Require(!(bool)Get(Get(shell, "BlueprintMaterialsUi"), "Visible") && !(bool)Get(shell, "CanCreateMaterials"),
+                "the retired shell cannot create a background materials window");
         }
 
         private static void ConstructionMaterialPreparation(object context,object host,object tools,object input)
@@ -312,15 +352,20 @@ namespace NativeWorldTextProbe
             try{constructionInputTail();}
             finally{preparationReentry=null;foreach(var method in patch.GetPatchedMethods().ToArray())patch.Unpatch(method,HarmonyPatchType.All,patch.Id);}
             Require(reentered && !(bool)Get(preparation,"HasWork") && !(bool)Get(preparation,"Unknown"),"the old returning LeftClick stack cannot publish Ready or poison a new receipt");
-            // Independent unexpected mutation must retain the real Unknown
-            // source protection; the manual-only exit cannot unlock it.
+            // A changed endpoint invalidates the old inverse sequence.
+            // Its material must not be retried or take a new stack hostage.
             if(!Main.mouseItem.IsAir){if(!Main.playerInventory)p.ToggleInv();ManualPreparationClick(context,input,p,12);if(Main.playerInventory)p.ToggleInv();}
             Step(context,input);Call(preparation,"TryPrepare",args);
             Require((bool)Get(preparation,"HasWork"),"nonmanual counterexample owns a real fresh preparation");
             p.inventory[12].stack++;
             constructionInputTail();
-            Require((bool)Get(preparation,"Unknown") && (bool)Get(preparation,"HasWork") && (bool)Call(preparation,"Blocks",identity),
-                "an unexplained real endpoint mutation remains Unknown and keeps its original finite protection");
+            Require(!(bool)Get(preparation,"HasWork") && !(bool)Call(preparation,"Blocks",identity) &&
+                !(bool)Get(Get(Get(tools,"Items"),"Ownership"),"HasUse") && !(bool)Call(tools,"BuildInventoryEligible",12,p.inventory[12]),
+                "a nonmanual mutation retires the preparation, not the interrupted material's retry veto");
+            p.inventory[12]=p.inventory[12].Clone();
+            Step(context,input);Call(preparation,"TryPrepare",args);
+            Require((bool)Get(preparation,"HasWork") && (bool)Call(preparation,"Blocks",identity),
+                "an independent same-type replacement can start a new native preparation");
             Call(preparation,"ClearSession");
         }
         private static void ConstructionMovingMixed(object context,object host,object tools,object input)

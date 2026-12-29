@@ -227,6 +227,11 @@ namespace JueMingR.TerrariaHost.Recovery
             if(ready && v.Contains(x,y))foreach(var p in visible){var r=p.Element.Description!=null?p.Element.HintRect:p.Element.Rect;if(r.Contains(x,y) && p.Hint!=null){rect=F5HintLayout.Intersect(r,v);return p.Hint;}}
             rect=default(F5Rect);return null;
         }
+        internal void RetireFailedPointer()
+        {
+            pagePointer = pageLeft = pageRight = leftTail = rightTail = false;
+            PotionPopup.RetireFailedPointer();
+        }
         internal void Suspend(){ready=false;armed=null;pagePointer=false;editor=-1;page=-1;dirty=true;PotionPopup.Close();visible.Clear();logical.Clear();icons.Clear();renderer.Dispose();}
     }
 }

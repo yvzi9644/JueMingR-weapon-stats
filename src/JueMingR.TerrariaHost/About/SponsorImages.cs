@@ -9,6 +9,7 @@ namespace JueMingR.TerrariaHost.About
     // generation change; ordinary page re-entry cannot turn failure into a loop.
     internal sealed class SponsorImages : IDisposable
     {
+        internal Action<string,Exception> ReportFailure;
         private GraphicsDevice device;
         private readonly Texture2D[] textures = new Texture2D[2];
         private readonly bool[] attempted = new bool[2];
@@ -27,7 +28,7 @@ namespace JueMingR.TerrariaHost.About
                     using (Stream stream = typeof(SponsorImages).Assembly.GetManifestResourceStream("JueMingR.About." + name))
                     { if (stream == null) throw new InvalidDataException(); textures[index] = Texture2D.FromStream(device, stream); }
                 }
-                catch { Failed = true; }
+                catch (Exception error) { Failed = true; ReportFailure?.Invoke("sponsor-image", error); }
             }
             var texture = textures[index];
             if (texture != null)

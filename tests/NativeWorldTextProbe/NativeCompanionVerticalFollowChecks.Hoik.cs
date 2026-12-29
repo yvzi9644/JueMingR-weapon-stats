@@ -139,8 +139,8 @@ namespace NativeWorldTextProbe
                         finally { Main.projectile[slot] = previous; }
                     }
                     else run.Step(ownerInput);
-                    string kind = ObservedActionKind(navigation);
-                    if (kind == "Hoik" && observedAction < 0) observedAction = tick;
+                    if (observedAction < 0 && run.Body.controlRight && run.Body.position.X - oldX > 7 &&
+                        Math.Abs(run.Body.velocity.X) < 1) observedAction = tick;
                     if (run.Body.position.X - oldX > 7 && Math.Abs(run.Body.velocity.X) < 1)
                     { if (firstImpulse < 0) firstImpulse = tick; impulseCount++; }
                     if (exit < 0 && impulseCount >= 2 && run.Body.Left.X > (HoikMouth + HoikModuleWidth) * 16 && OnFloor(run.Body, HoikFloor))
@@ -158,12 +158,15 @@ namespace NativeWorldTextProbe
                     "ordinary Follow takes the directional Hoik away from the lower goal, observes the native displacements, changes layers and resumes following the native moving owner");
                 Require(projectedThreat > firstImpulse && projectedThreat < exit && keptNativeExit,
                     "the native hostile observation does not discard the only validated exit while the body is between live teeth");
-                Require(observedAction >= 0 && observedAction < exit, "the typed Hoik route offers and executes the native directional transit");
+                Require(observedAction >= 0 && observedAction < exit, "the delivered right input engages the native directional transit");
             }
         }
 
-        private static string ObservedActionKind(object navigation) =>
-            (long)Get(navigation, "ActionId") == 0 ? "none" : Get(navigation, "ActionKind").ToString();
+        private static string ObservedActionKind(object navigation)
+        {
+            var kind = Get(Get(navigation, "program"), "Kind").ToString();
+            return kind.StartsWith("Jump", StringComparison.Ordinal) ? "Jump" : kind == "Drop" ? "PlatformDrop" : kind;
+        }
 
         private sealed class NativeFollowWorld : IDisposable
         {

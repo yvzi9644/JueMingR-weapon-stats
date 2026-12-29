@@ -133,7 +133,7 @@ namespace NativeWorldTextProbe
             audit.Patch(a.GetType("JueMingR.TerrariaHost.Combat.CombatFacing",true).GetMethod("Apply",F),postfix:new HarmonyMethod(typeof(NativeCombatSkyActionChecks),nameof(Displace)));
             try
             {
-                if(!(bool)Get(host,"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);
+
                 foreach(int direction in new[]{5,1,-1,0,2,3,4})Scene(context,direction);
                 OffCosts(context);
             }

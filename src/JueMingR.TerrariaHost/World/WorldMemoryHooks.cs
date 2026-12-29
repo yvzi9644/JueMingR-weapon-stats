@@ -21,12 +21,13 @@ namespace JueMingR.TerrariaHost.World
         private static WorldFileData lastWorldFile;
         private static Task<string> lastLoadStamp;
         [ThreadStatic] private static bool primaryDecoder;
+        internal static event Action<Rectangle> PrimarySectionDecoded;
 
         internal static void Attach(WorldMemory memory)
         {
             owner = memory;
             if (installed) return;
-            try
+            StartupHooks.Install(() =>
             {
                 Patch(typeof(WorldGen), "KillTile", new[] { typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(bool) }, nameof(TileWrite));
                 Patch(typeof(WorldGen), "PlaceTile", new[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool), typeof(int), typeof(int) }, nameof(TileWrite));
@@ -35,7 +36,7 @@ namespace JueMingR.TerrariaHost.World
                 Patch(typeof(WorldGen), "Convert", new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) }, nameof(ConvertArea));
                 Patch(typeof(Liquid), "AddWater", new[] { typeof(int), typeof(int) }, nameof(EnqueueLiquid));
                 Patch(typeof(NetMessage), "DecompressTileBlock_Inner", null, nameof(ReceiveSection));
-                Harmony.Patch(AccessTools.Method(typeof(MessageBuffer), "GetData"),
+                StartupHooks.Patch(Harmony, AccessTools.Method(typeof(MessageBuffer), "GetData"),
                     prefix: new HarmonyMethod(typeof(WorldMemoryHooks), nameof(BeginDecode)),
                     postfix: new HarmonyMethod(typeof(WorldMemoryHooks), nameof(ReceiveDelta)),
                     finalizer: new HarmonyMethod(typeof(WorldMemoryHooks), nameof(EndDecode)));
@@ -44,15 +45,13 @@ namespace JueMingR.TerrariaHost.World
                     postfix: new HarmonyMethod(typeof(WorldMemoryHooks), nameof(ReceiveLiquids)));
                 Harmony.Patch(AccessTools.Method(typeof(WorldFile), nameof(WorldFile.LoadWorld)),
                     transpiler: new HarmonyMethod(typeof(WorldMemoryHooks), nameof(WitnessLoadedBytes)));
-                installed = true;
-            }
-            catch
+            }, error =>
             {
                 Harmony.UnpatchAll(Harmony.Id);
                 // Queries still recheck actual loaded terrain. Only the
                 // automatic invalidation hook set is unavailable.
                 memory.MarkHooksUnavailable();
-            }
+            }, () => installed = true);
         }
 
         private static IEnumerable<CodeInstruction> WitnessLoadedBytes(IEnumerable<CodeInstruction> instructions)
@@ -125,7 +124,10 @@ namespace JueMingR.TerrariaHost.World
 
         private static void ReceiveSection(int xStart, int yStart, int width, int height, bool __runOriginal)
         {
-            if (__runOriginal && primaryDecoder) owner?.Mark(new Rectangle(xStart, yStart, width, height));
+            if (!__runOriginal || !primaryDecoder) return;
+            var bounds = new Rectangle(xStart, yStart, width, height);
+            owner?.Mark(bounds);
+            PrimarySectionDecoded?.Invoke(bounds);
         }
 
         private static void BeginDecode(MessageBuffer __instance, out bool __state)

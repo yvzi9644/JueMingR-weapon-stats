@@ -17,7 +17,8 @@ namespace JueMingR.TerrariaHost.F5
         internal bool Captured {get;private set;}
         internal bool ConsumeLeft {get;private set;}
         internal bool ConsumeWheel {get;private set;}
-        internal bool OwnsPointer {get{return Captured || tail || ConsumeLeft;}}
+        internal bool ClaimsMappedPointer => Captured || tail;
+        internal bool OwnsPointer => ClaimsMappedPointer || ConsumeLeft;
         internal int Draft {get;private set;}
         internal int Value {get{return Captured?Draft:host.SwitchInterval;}}
         internal bool Available {get{return host.CanConfigure(2);}}

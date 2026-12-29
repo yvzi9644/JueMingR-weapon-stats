@@ -56,7 +56,7 @@ namespace NativeWorldTextProbe
             Require(!Main.mouseLeft&&!PlayerInput.Triggers.Current.MouseLeft,"native UI Draw does not return its held mouse sample to world actions");
             if(proveWorldUse)WorldBlocked();
         }
-        private static void NativeFrame(object context,Vector2 physical,bool left,Microsoft.Xna.Framework.Input.Keys[] keys)
+        private static void NativeFrame(object context,Vector2 physical,bool left,Microsoft.Xna.Framework.Input.Keys[] keys,bool expectClosed=false,int wheel=0)
         {
             var input=Get(context,"Input");var shell=Get(context,"Shell");Call(input,"BeginUpdate");if(!(bool)Get(input,"IsFocused"))Call(shell,"CancelForFocusLoss");
             clock+=TimeSpan.FromMilliseconds(250);Main.gameTimeCache=new GameTime(clock,TimeSpan.FromMilliseconds(250));
@@ -66,14 +66,16 @@ namespace NativeWorldTextProbe
             PlayerInput.SetZoom_UI();
             Main.InGameUI.Update(new GameTime(clock,TimeSpan.FromMilliseconds(250)));
             PlayerInput.SetZoom_Unscaled();Call(shell,"BeforeInput");
-            NativeToolsUiChecks.Mouse(physical,left);var mouseKeys=new List<string>();if(left)mouseKeys.Add("Mouse1");Call(input,"AfterNativeMouse",mouseKeys);
+            NativeToolsUiChecks.Mouse(physical,left);
+            PlayerInput.ScrollWheelDelta=PlayerInput.ScrollWheelDeltaForUI=wheel;
+            var mouseKeys=new List<string>();if(left)mouseKeys.Add("Mouse1");Call(input,"AfterNativeMouse",mouseKeys);
             PlayerInput.Triggers.Reset();var configuration=PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard];foreach(var token in mouseKeys)configuration.Processkey(PlayerInput.Triggers.Current,token,InputMode.Keyboard);foreach(var key in keys)configuration.Processkey(PlayerInput.Triggers.Current,key.ToString(),InputMode.Keyboard);PlayerInput.Triggers.Update();Main.mouseLeft=left;Main.mouseRight=false;Main.mouseX=(int)physical.X;Main.mouseY=(int)physical.Y;
             Call(input,"AfterMapping");PlayerInput.CacheMousePositionForZoom();PlayerInput.SetZoom_MouseInWorld();Main.keyState=new Microsoft.Xna.Framework.Input.KeyboardState(keys);Call(input,"AfterKeyboardRefresh");
             int worldX=Main.mouseX,worldY=Main.mouseY,width=Main.screenWidth,height=Main.screenHeight;
             bool modal=Session(Get(context,"Companions"))!=null;
             Call(context,"ProcessNativeCompanionCreationInput");
             Require(Main.mouseX==worldX&&Main.mouseY==worldY&&Main.screenWidth==width&&Main.screenHeight==height,"deferred UI dispatch restores the native world zoom coordinates and dimensions");
-            Call(shell,"ProcessInput");Call(context,"UpdateRuntime");Call(context,"UpdateShell");Require(!(bool)Get(shell,"Failed"),"live-order creator host frame remains healthy");
+            Call(shell,"ProcessInput");Call(context,"UpdateRuntime");Call(context,"UpdateShell");Require((bool)Get(shell,"Failed")==expectClosed,"live-order creator host frame observes the expected shell health");
             if(proveWorldUse&&(modal||Session(Get(context,"Companions"))!=null||(bool)Call(Get(shell,"CompanionUi"),"Contains",physical.X/Main.UIScale,physical.Y/Main.UIScale)))WorldBlocked();
         }
         private static void WorldBlocked()
@@ -351,11 +353,22 @@ namespace NativeWorldTextProbe
             graphics.Image(Path.Combine(output, "companion-deletion-recreated-config.png"), () => Call(shell, "DrawLayer"),
                 Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
             string bindingPrefix = "companions.profile." + original.OwnerId.ToString("N") + "." + replacement.ToString("N") + ".";
-            var expectedBindings = new HashSet<string>(new[] { "follow", "attack", "life", "mana", "buff", "growth",
-                "respawn", "nurse", "furniture", "auto-warp", "wormhole" }.Select(action => bindingPrefix + action), StringComparer.Ordinal);
-            var actualBindings = Controls(window).Select(control => GetOptional(control, "HotkeyId")).OfType<string>().ToArray();
-            Require(!(bool)Get(shell, "Failed") && actualBindings.Length == expectedBindings.Count && expectedBindings.SetEquals(actualBindings),
-                "re-entered F5 exposes the ten current switches and manual recall only for the rebuilt character");
+            // Personal shortcuts now live on two real panes. Check both
+            // after same-name recreation; world actions have a separate owner.
+            void RequireBindings(params string[] actions)
+            {
+                var actual=Controls(window).Select(control=>GetOptional(control,"HotkeyId")).OfType<string>()
+                    .Where(key=>key.StartsWith("companions.profile.",StringComparison.Ordinal)).ToArray();
+                var expected=new HashSet<string>(actions.Select(action=>bindingPrefix+action),StringComparer.Ordinal);
+                Require(!(bool)Get(shell,"Failed") && actual.Length==expected.Count && expected.SetEquals(actual),
+                    "re-entered F5 exposes only the new character's current pane bindings: "+String.Join(",",actual));
+            }
+            RequireBindings("attack","life","mana","buff","growth","respawn","nurse","furniture");
+            managerClick("configuration-action");
+            Neutral();
+            RequireBindings("follow","auto-warp","path-line","wormhole");
+            managerClick("configuration-general");
+            Neutral();
             string reports = Path.Combine((string)Get(context, "gameDirectory"), "JueMingRData", "diagnostics", "f5");
             Require(!File.Exists(Path.Combine(reports, "first-f5-shell.txt")) && !File.Exists(Path.Combine(reports, "first-companion-creation.txt")),
                 "the successful physical same-name flow does not emit a first failure report");
@@ -368,6 +381,63 @@ namespace NativeWorldTextProbe
             graphics.Render(()=>Main.InGameUI.Draw(Main.spriteBatch,new GameTime(clock,TimeSpan.FromMilliseconds(16))),Main.UIScaleMatrix);
         }
 
+        [ThreadStatic] private static object failingItems;
+        [ThreadStatic] private static int itemFailures;
+        private static void FailItems(object __instance)
+        {
+            if(!ReferenceEquals(__instance,failingItems))return;
+            itemFailures++;
+            throw new InvalidOperationException("fixture-items-draw");
+        }
+        private static void CheckRetiredPage(object context,ProbeGraphics graphics)
+        {
+            var shell=Get(context,"Shell");var state=Get(shell,"State");var items=Get(shell,"items");
+            var keys=Array.Empty<Keys>();var layout=Get(state,"Layout");
+            var guard=new Harmony("JueMingR.Tests.F5PagePointer");
+            var outside=new Vector2(1365,899);
+            NativeFrame(context,outside,false,keys);
+            var origin=new Vector2((float)Get(state,"X"),(float)Get(state,"Y"));
+            var point=(origin+NativeToolsUiChecks.Point(Get(layout,"Viewport")))*Main.UIScale;
+            NativeFrame(context,point,true,keys);
+            Require((int)Get(state,"Page")==0 && (bool)Get(items,"ConsumeLeft") && (bool)Get(items,"leftTail"),
+                "real item page captures a held physical click before draw failure");
+            try
+            {
+                failingItems=items;itemFailures=0;
+                guard.Patch(AccessTools.Method(items.GetType(),"Draw"),prefix:new HarmonyMethod(typeof(NativeCompanionNativeCreationChecks),nameof(FailItems)));
+                graphics.Render(()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix);
+                Require(itemFailures==1 && !(bool)Get(shell,"Failed") && (int)Get(state,"Page")==5 &&
+                    !(bool)Get(items,"ConsumeLeft") && !(bool)Get(items,"leftTail"),
+                    "failed item page retires flags and leaves a healthy About page");
+                for(int n=0;n<3;n++)
+                {
+                    NativeFrame(context,outside,true,keys);
+                    Require(!Main.mouseLeft && !PlayerInput.Triggers.Current.MouseLeft,
+                        "host protects held click outside retired page");
+                }
+                NativeFrame(context,outside,false,keys);
+                NativeFrame(context,outside,true,keys,wheel:120);
+                Require(Main.mouseLeft && PlayerInput.Triggers.Current.MouseLeft &&
+                    PlayerInput.ScrollWheelDelta==120 && PlayerInput.ScrollWheelDeltaForUI==120 &&
+                    !(bool)Get(shell,"TargetPointerOwned") && (int)Get(state,"Page")==5,
+                    "first fresh native click and wheel are usable without re-entering a failed page");
+                NativeFrame(context,outside,false,keys);
+                var next=(origin+NativeToolsUiChecks.Point(Call(layout,"Navigation",1)))*Main.UIScale;
+                NativeFrame(context,next,true,keys);NativeFrame(context,next,false,keys);
+                Require((int)Get(state,"Page")==1 && itemFailures==1,"a healthy navigation takes the next gesture");
+            }
+            finally {failingItems=null;guard.UnpatchAll(guard.Id);}
+            Console.WriteLine("PASS real held item page draw fault, trusted release, first native click/wheel and other page.");
+        }
+
+        [ThreadStatic] private static object failedRenderer;
+        [ThreadStatic] private static int cleanupAttempts;
+        private static void FailDispose(object __instance)
+        {
+            if(!ReferenceEquals(__instance,failedRenderer))return;
+            cleanupAttempts++;
+            throw new InvalidOperationException("fixture-cleanup");
+        }
         private static void CheckBrokenKeyboardReturn(object context,ProbeGraphics graphics,Action<string> managerClick)
         {
             var host=Get(context,"Companions");var shell=Get(context,"Shell");var window=Get(shell,"CompanionUi");
@@ -403,8 +473,10 @@ namespace NativeWorldTextProbe
                 log=File.ReadAllText(report);
                 return log.Contains("cleanup=");
             });
-            Require(log.Contains("phase=return-from-naming")&&log.Contains("first=System.InvalidOperationException: fixture-native-keyboard-return-failure")&&
-                log.Contains("cleanup=System.IO.IOException: fixture-owned-keyboard-cleanup-failure"),"real fault output stores the original failure and independent cleanup failure");
+            Require(log.Contains("phase=return-from-naming")&&log.Contains("first=System.InvalidOperationException hr=")&&
+                log.Contains("cleanup=System.IO.IOException hr=")&&log.Contains("  at ")&&
+                !log.Contains("fixture-native-keyboard-return-failure")&&!log.Contains("fixture-owned-keyboard-cleanup-failure"),
+                "real fault output preserves primary and cleanup evidence without disclosing either message");
             Call(window,"Close");
             var none=Array.Empty<Microsoft.Xna.Framework.Input.Keys>();
             var f5=new[]{Microsoft.Xna.Framework.Input.Keys.F5};
@@ -422,6 +494,34 @@ namespace NativeWorldTextProbe
             Require(Session(host)==null&&Main.InGameUI.CurrentState==null&&!Main.inFancyUI&&!(bool)Get(window,"Visible")&&
                 (bool)Get(shell,"Failed")&&ReadProfiles(host).Length==before,
                 "a real shell-wide retirement also disposes its exact native page and rejects the retired callback");
+            NativeFrame(context,Vector2.Zero,false,none,true);
+            NativeFrame(context,Vector2.Zero,false,f5);
+            var state=Get(shell,"State");
+            Require((bool)Get(state,"Ready") && (bool)Get(state,"Visible") && !(bool)Get(window,"Visible"),
+                "a clean retirement recreates renderer resources before routing one new F5 edge");
+            Call(shell,"FailClosed","draw",new InvalidOperationException("fixture-second-shell"));
+            for(int n=0;n<6;n++)NativeFrame(context,Vector2.Zero,false,f5,true);
+            Require(!(bool)Get(state,"Visible") && !(bool)Get(shell,"BlocksMapInput") && (bool)Get(shell,"CanMovementInput"),
+                "holding F5 never retries and the closed view cannot disable independent gameplay");
+            NativeFrame(context,Vector2.Zero,false,none,true);
+            NativeFrame(context,Vector2.Zero,false,f5);
+            Require((bool)Get(state,"Visible") && ReadProfiles(host).Length==before,
+                "another release/new press reopens without replaying any previous command");
+            CheckRetiredPage(context,graphics);
+            var guard=new Harmony("JueMingR.Tests.F5Cleanup");
+            var renderer=Get(shell,"renderer");
+            try
+            {
+                failedRenderer=renderer;cleanupAttempts=0;
+                guard.Patch(AccessTools.Method(renderer.GetType(),"Dispose"),prefix:new HarmonyMethod(typeof(NativeCompanionNativeCreationChecks),nameof(FailDispose)));
+                Call(shell,"FailClosed","draw",new InvalidOperationException("fixture-primary"));
+                NativeFrame(context,Vector2.Zero,false,none,true);
+                NativeFrame(context,Vector2.Zero,false,f5,true);
+                Require(cleanupAttempts==1 && GetOptional(shell,"CleanupFailure") is InvalidOperationException &&
+                    !(bool)Get(state,"Visible") && !(bool)Get(state,"Ready"),
+                    "failed cleanup prevents any blind renderer restart even after a new F5 edge");
+            }
+            finally {failedRenderer=null;guard.UnpatchAll(guard.Id);Call(renderer,"Dispose");}
         }
         internal static void Run(object context,ProbeGraphics graphics,string output)
         {

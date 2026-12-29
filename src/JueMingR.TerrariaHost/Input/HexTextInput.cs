@@ -111,15 +111,32 @@ namespace JueMingR.TerrariaHost.Input
         private bool Pressed(Keys key) { return input.Hotkeys.IsNew((int)key); }
         internal void End(bool cancel)
         {
-            if (editor != null && cancel) editor.CancelDraft();
+            var closing = editor;
             editor = null;
-            if (!leased) return;
-            bool foreign = OtherTextOwner;
-            if (!foreign) { ime.Toggle(false); Main.clrInput(); PlayerInput.WritingText = false; }
-            if (OwnsTextToken) Main.CurrentInputTextTakerOverride = null;
-            if (Main.blockInput) Main.blockInput = priorBlock;
-            leased = false; previousComposition = enterTail = escapeTail = false;
-            SuppressKeyboard();
+            if (!leased) { if (cancel) closing?.CancelDraft(); return; }
+            // Native IME retirement may throw, or synchronously transfer the
+            // text token. The block lease is still ours to return exactly once.
+            leased = false;
+            Exception failure = null;
+            try
+            {
+                if (cancel) try { closing?.CancelDraft(); } catch (Exception e) { failure = e; }
+                if (!OtherTextOwner)
+                    try { ime.Toggle(false); }
+                    catch (Exception e) { failure = failure == null ? e : new AggregateException(failure, e); }
+                if (!OtherTextOwner)
+                    try { Main.clrInput(); }
+                    catch (Exception e) { failure = failure == null ? e : new AggregateException(failure, e); }
+            }
+            finally
+            {
+                if (!OtherTextOwner) PlayerInput.WritingText = false;
+                if (OwnsTextToken) Main.CurrentInputTextTakerOverride = null;
+                if (Main.blockInput) Main.blockInput = priorBlock;
+                previousComposition = enterTail = escapeTail = false;
+                SuppressKeyboard();
+            }
+            if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         }
         private void SuppressKeyboard()
         {

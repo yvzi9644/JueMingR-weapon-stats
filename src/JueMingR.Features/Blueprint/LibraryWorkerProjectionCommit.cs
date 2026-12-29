@@ -5,6 +5,7 @@ using System.Threading;
 
 namespace JueMingR.Features.Blueprint
 {
+    public enum ProjectionAdmission { Accepted, Busy, Stopped, MissingReference, TrimConflict }
     internal sealed partial class LibraryWorker
     {
         private BlueprintProjectionCommitRequest projectionCommit;
@@ -13,20 +14,23 @@ namespace JueMingR.Features.Blueprint
         private BlueprintProjectionCommitRequest projectionActiveCommit;
         internal bool RetainsProjection(BlueprintProjectionIdentity identity)
         { lock (gate) return identity != null && !stopping && projectionReferences.ContainsKey(identity); }
-        internal bool RequestProjectionCommit(BlueprintProjectionCommitRequest request)
+        internal ProjectionAdmission AdmitProjectionCommit(BlueprintProjectionCommitRequest request)
         {
             if (request == null) throw new ArgumentNullException(nameof(request));
             lock (gate)
             {
-                if (stopping || projectionCommit != null || projectionActiveCommit != null || projectionCommitReceipt != null) return false;
-                if (!projectionReferences.ContainsKey(request.Candidate.Identity)) return false;
-                if (request.Kind != BlueprintProjectionEditKind.Trim && projectionTrimLease != null) return false;
+                // Decide ownership and the reason for rejection under the same lock.
+                // A busy slot may clear before the main thread sees this result.
+                if (stopping) return ProjectionAdmission.Stopped;
+                if (!projectionReferences.ContainsKey(request.Candidate.Identity)) return ProjectionAdmission.MissingReference;
+                if (projectionCommit != null || projectionActiveCommit != null || projectionCommitReceipt != null) return ProjectionAdmission.Busy;
+                if (request.Kind != BlueprintProjectionEditKind.Trim && projectionTrimLease != null) return ProjectionAdmission.TrimConflict;
                 if (request.Kind == BlueprintProjectionEditKind.Trim)
                 {
-                    if (projectionTrimLease != null && !SameTrimOperation(projectionTrimLease, request)) return false;
+                    if (projectionTrimLease != null && !SameTrimOperation(projectionTrimLease, request)) return ProjectionAdmission.TrimConflict;
                     if (projectionTrimLease == null) projectionTrimLease = request;
                 }
-                projectionCommit = request; Monitor.Pulse(gate); return true;
+                projectionCommit = request; Monitor.Pulse(gate); return ProjectionAdmission.Accepted;
             }
         }
         internal void CancelProjectionCommit(long session, long transaction)

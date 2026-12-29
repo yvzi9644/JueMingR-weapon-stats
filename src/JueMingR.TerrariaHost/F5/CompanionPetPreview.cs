@@ -24,19 +24,11 @@ namespace JueMingR.TerrariaHost.F5
         {
             if(!Visible(display)) {Clear();return;}
             int next=display.miscEquips[0].shoot;
-            var previousRandom=Main.rand;var previousEntity=Main.CurrentDrawnEntity;int previousShader=Main.CurrentDrawnEntityShader,previousMountShader=Mount.currentShader;
             Vector2 previousPosition=display.position;
-            var batch=Main.spriteBatch;var device=batch.GraphicsDevice;
-            bool began=false;batch.End();
-            // The private native image borrows this UI pass, whose continuation
-            // is text. Never infer its sampler from an unflushed deferred batch.
-            var blend=Microsoft.Xna.Framework.Graphics.BlendState.AlphaBlend;
-            var sampler=Microsoft.Xna.Framework.Graphics.SamplerState.LinearClamp;
-            var depth=Microsoft.Xna.Framework.Graphics.DepthStencilState.None;
-            var rasterizer=device.RasterizerState;
+            var pass=new CompanionPreviewPass(random,transform);
+            System.Exception primary=null;
             try
             {
-                Main.rand=random;
                 if(dummy==null||type!=next)
                 {
                     dummy=new Projectile();dummy.SetDefaults(next);dummy.isAPreviewDummy=true;dummy.owner=255;
@@ -53,23 +45,15 @@ namespace JueMingR.TerrariaHost.F5
                 ProjectileID.Sets.CharacterPreviewAnimations[type].ApplyTo(dummy,false);
                 display.position=Main.screenPosition-new Vector2(display.width/2f,display.height);
                 Matrix petMatrix=Matrix.CreateScale(scale)*Matrix.CreateTranslation(feet.X,feet.Y,0)*transform;
-                batch.Begin(Microsoft.Xna.Framework.Graphics.SpriteSortMode.Immediate,blend,Microsoft.Xna.Framework.Graphics.SamplerState.PointClamp,depth,rasterizer,null,petMatrix);began=true;
+                pass.Begin(petMatrix);
                 using(CompanionPetPreviewHooks.Enter(dummy,display,scale))
                     Main.instance.DrawProjDirect(dummy,display);
 #if DEBUG
                 Draws++;
 #endif
             }
-            finally
-            {
-                try {if(began)batch.End();}
-                finally
-                {
-                    display.position=previousPosition;Main.rand=previousRandom;
-                    Main.CurrentDrawnEntity=previousEntity;Main.CurrentDrawnEntityShader=previousShader;Mount.currentShader=previousMountShader;
-                    batch.Begin(Microsoft.Xna.Framework.Graphics.SpriteSortMode.Deferred,blend,sampler,depth,rasterizer,null,transform);
-                }
-            }
+            catch(System.Exception error) { primary=error;throw; }
+            finally { display.position=previousPosition;pass.Restore(primary); }
         }
     }
 }

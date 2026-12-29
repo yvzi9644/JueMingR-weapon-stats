@@ -22,6 +22,8 @@ namespace JueMingR.Features.Combat
             internal double X,Y;internal int Tick;internal bool Center;
         }
         public static AttackBallisticCandidates.Direction[] Generate(NpcTrajectory path,int age,float originX,float originY,AttackMotion motion)
+        {return GenerateForLaunch(path,age,originX,originY,motion,motion);}
+        public static AttackBallisticCandidates.Direction[] GenerateForLaunch(NpcTrajectory path,int age,float originX,float originY,AttackMotion motion,AttackMotion launch)
         {
             if(path==null || age< -1 || age+1>=path.Count || !Supports(motion))return new AttackBallisticCandidates.Direction[0];
             int limit=Math.Min(motion.Lifetime,motion.SubupdatesForOuters(path.Count-age-1));
@@ -44,14 +46,14 @@ namespace JueMingR.Features.Combat
                 double low=InverseY(motion,step,bottom),high=InverseY(motion,step,top);
                 double cx=(box.CenterX-originX-drift)/response,cy=InverseY(motion,step,box.CenterY-originY);
                 double length=Math.Sqrt(cx*cx+cy*cy);
-                if(length>0)Add(rows,cx/length*motion.Speed,cy/length*motion.Speed,tick,left,right,low,high,motion.Speed,true);
+                if(length>0)Add(rows,cx/length*motion.Speed,cy/length*motion.Speed,tick,left,right,low,high,motion.Speed,launch,true);
                 for(int edge=0;edge<4;edge++)
                 {
                     bool vertical=edge<2;double value=vertical?(edge==0?left:right):(edge==2?low:high);
                     double square=motion.Speed*motion.Speed-value*value;if(square<0)continue;
                     double other=Math.Sqrt(square);
-                    Add(rows,vertical?value:other,vertical?other:value,tick,left,right,low,high,motion.Speed);
-                    Add(rows,vertical?value:-other,vertical?-other:value,tick,left,right,low,high,motion.Speed);
+                    Add(rows,vertical?value:other,vertical?other:value,tick,left,right,low,high,motion.Speed,launch);
+                    Add(rows,vertical?value:-other,vertical?-other:value,tick,left,right,low,high,motion.Speed,launch);
                 }
             }
             // Reserve a separate late-arc set. An arbitrary moving NPC can
@@ -61,11 +63,20 @@ namespace JueMingR.Features.Combat
             Select(rows,result,false,4);Select(rows,result,true,8);
             return result.ToArray();
         }
-        private static void Add(Dictionary<int,Proposal> rows,double vx,double vy,int tick,double left,double right,double low,double high,float speed,bool center=false)
+        private static void Add(Dictionary<int,Proposal> rows,double vx,double vy,int tick,double left,double right,double low,double high,float speed,AttackMotion launch,bool center=false)
         {
             const double epsilon=.00001;
             if(vx<left-epsilon || vx>right+epsilon || vy<low-epsilon || vy>high+epsilon)return;
             double x=vx/speed,y=vy/speed;
+            // Near-parallel rays can straddle the component cap. Reject a
+            // different launch class BEFORE either lossy angular merge.
+            // Use the float direction actually exported to the host.
+            if(launch.ComponentBirthLimit && launch.Speed>=16)
+            {
+                float dx=(float)x*launch.Speed,dy=(float)y*launch.Speed;
+                launch.Launch(ref dx,ref dy);
+                if(Math.Abs((float)Math.Sqrt(dx*dx+dy*dy)-speed)>.002f)return;
+            }
             const int buckets=2048;int bucket=(int)((Math.Atan2(y,x)+Math.PI)*buckets/(2*Math.PI));if(bucket==buckets)bucket=0;
             for(int offset=-2;offset<=2;offset++)
             {

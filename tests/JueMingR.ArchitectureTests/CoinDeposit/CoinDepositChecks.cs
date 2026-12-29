@@ -31,8 +31,12 @@ namespace JueMingR.ArchitectureTests
             intent.Withdrawal(1, intent.Generation, 100, 0);
             intent.Configure(false, 2); intent.Configure(true, 3);
             if (intent.Pending || intent.Protected) failures.Add("Coins: explicit off/on retained old user intent.");
-            intent.Unconfirmed(); intent.Configure(false, 4); intent.Configure(true, 5);
-            if (!intent.Faulted || intent.Allows(1, intent.Generation)) failures.Add("Coins: toggle silently cleared an unknown transaction.");
+            long oldGeneration=intent.Generation;
+            intent.Unconfirmed();
+            if(!intent.Faulted || intent.Allows(1,oldGeneration))failures.Add("Coins: unknown transfer left its authorization live.");
+            intent.Configure(false, 4); intent.Configure(true, 5);
+            if (intent.Faulted || !intent.Allows(1,intent.Generation) || intent.Allows(1,oldGeneration)) failures.Add("Coins: explicit re-enable must admit new work only.");
+            intent.Unconfirmed();
             intent.BeginSession(2);
             if (intent.Faulted || intent.Protected || intent.Pending) failures.Add("Coins: new session inherited ended operation state.");
             intent.Withdrawal(1, before, 100, 100);
@@ -46,10 +50,10 @@ namespace JueMingR.ArchitectureTests
             owner.TryBeginStore(1, 1UL << 10);
             if (!owner.TryBeginCoins(1, 1UL << 50, 7)) failures.Add("Coins: unrelated noncoin store freezes currency.");
             if (owner.TryBeginSale(1) || owner.TryBeginUse(1, 10, 3)) failures.Add("Coins: shared operation ranges overlapped.");
-            owner.EndCoins(1, 6, false);
+            owner.EndCoins(1, 6);
             if (!owner.IsProtected(50)) failures.Add("Coins: wrong operation token released currency ownership.");
-            owner.EndCoins(1, 7, true);
-            if (!owner.IsProtected(50)) failures.Add("Coins: unknown transaction dropped its write range.");
+            owner.EndCoins(1, 7);
+            if (owner.IsProtected(50) || !owner.IsProtected(10)) failures.Add("Coins: ended writer should release only its own range.");
             owner.SetSession(2);
             if (owner.ProtectedSlots != 0) failures.Add("Coins: session retained old physical ownership.");
             var codec = new CoinPreferenceCodec();

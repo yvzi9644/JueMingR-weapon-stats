@@ -6,7 +6,16 @@ namespace JueMingR.Features.Recovery
 {
     public sealed class RecoverySettings : IDisposable
     {
-        private readonly DocumentWorker<RecoveryOptions> worker;
+        private DocumentWorker<RecoveryOptions> worker;
+        private readonly SettingsReadLease<RecoveryOptions> lease;
+        public bool CanReload => lease.Available && Loaded && !Busy;
+        public bool Reload()
+        {
+            if (!CanReload || !lease.Request(worker)) return false;
+            Loaded = feedback = false;
+            Revision++;
+            return true;
+        }
         private long command;
         private bool feedback;
         public RecoveryOptions Value {get;private set;}=new RecoveryOptions();
@@ -20,8 +29,16 @@ namespace JueMingR.Features.Recovery
         public long CompletedCommandId {get;private set;}
         public bool CompletionSucceeded {get;private set;}
         public string Message {get;private set;}
-        public RecoverySettings(IPreferenceStorage storage,int domain,IPreferenceCodec<RecoveryOptions> codec=null)
-        {codec=codec??new RecoveryCodec(domain);worker=new DocumentWorker<RecoveryOptions>(storage,codec.Decode,codec.Encode,Value);}
+        public RecoverySettings(IPreferenceStorage storage,int domain,IPreferenceCodec<RecoveryOptions> codec=null, Func<IPreferenceStorage> reopen = null, Func<IPreferenceStorage, IPreferenceCodec<RecoveryOptions>> reopenedCodec = null)
+        {
+            codec = codec ?? new RecoveryCodec(domain);
+            worker = new DocumentWorker<RecoveryOptions>(storage, codec.Decode,codec.Encode,Value);
+            lease = new SettingsReadLease<RecoveryOptions>(reopen, file =>
+            {
+                var next = reopenedCodec?.Invoke(file) ?? new RecoveryCodec(domain);
+                return new DocumentWorker<RecoveryOptions>(file, next.Decode, next.Encode, new RecoveryOptions());
+            });
+        }
         public bool Set(RecoveryOptions value)
         {
             if(!Loaded || Busy || Protected || value==null)return false;
@@ -33,7 +50,7 @@ namespace JueMingR.Features.Recovery
         }
         public void Poll()
         {
-            DocumentResult<RecoveryOptions> result;if(!worker.TryTake(out result))return;
+            DocumentResult<RecoveryOptions> result;if(!lease.TryTake(ref worker, out result))return;
             if(result.CommandId==0)Loaded=true;
             else {CompletedCommandId=result.CommandId;CompletionSucceeded=result.Success;}
             Busy=false;Protected=result.IsProtected || result.CommitUnconfirmed || result.CommandId==0 && !result.Success;
@@ -42,7 +59,7 @@ namespace JueMingR.Features.Recovery
             Revision++;
         }
         public void TakeFeedback(Action<string> display){if(feedback){display(Message);feedback=false;}}
-        public bool Stop(int milliseconds){return worker.Stop(milliseconds);}
-        public void Dispose(){worker.Dispose();}
+        public bool Stop(int milliseconds){return lease.Stop(ref worker, milliseconds);}
+        public void Dispose(){if (!Stop(3000)) throw new TimeoutException("Settings worker still owns storage.");}
     }
 }

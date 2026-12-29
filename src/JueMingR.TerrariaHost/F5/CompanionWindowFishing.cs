@@ -9,16 +9,10 @@ namespace JueMingR.TerrariaHost.F5
     internal sealed partial class CompanionWindow
     {
         private FishingPresentation fishingPane;
-        private bool fishingPage, shownFishing, shownFishingReady;
+        private bool shownFishing, shownFishingReady;
+        private bool fishingPage => pane == Pane.Fishing;
         private float fishingFilterTop;
         private bool FishingPageVisible => Visible && ready && page == 1 && fishingPage && !PasswordPromptVisible;
-
-        private void SelectFishingPage(bool value)
-        {
-            if (fishingPage == value) return;
-            RetireConfigurationInput();
-            fishingPage = value; bodyOffset = 0; notice = null; Invalidate();
-        }
 
         private void BuildFishingRows(CompanionProfile profile, float row)
         {
@@ -26,6 +20,7 @@ namespace JueMingR.TerrariaHost.F5
             ConfigurationPair(profile, behavior, CompanionSetting.FishingMode, CompanionSetting.FishingEquipment);
             ConfigurationPair(profile, behavior, CompanionSetting.FishingStorage, CompanionSetting.FishingLoadout);
             ConfigurationPair(profile, behavior, CompanionSetting.FishingTeleport, CompanionSetting.FishingCut);
+            ConfigurationPair(profile, behavior, CompanionSetting.FishingChum, null);
             if (host.SaveFailed(profile.Id))
                 ConfigurationAction("retry-fishing-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(profile.Id)), row);
             fishingFilterTop = contentY + bodyOffset - configurationViewport.Y;
@@ -36,7 +31,9 @@ namespace JueMingR.TerrariaHost.F5
             var profile = FishingPageVisible ? CurrentProfile() : null;
             if (profile == null)
             { RetireFishingPane(); return; }
-            if (fishingPane == null) fishingPane = new FishingPresentation(host, measure);
+            // A matching popup release calls Opened before creating its text
+            // buffer. Give up the name lease there, never on a mere hover.
+            if (fishingPane == null) fishingPane = new FishingPresentation(host, measure) { Opened = rename.CancelEdit };
             host.SetFishingPage(profile.OwnerId, profile.Id);
             fishingPane.PointAt(profile, host.CreationSessionToken, generation, panel, configurationViewport, bodyOffset - fishingFilterTop);
             if (resources) fishingPane.Prepare(true, transform, physical);
@@ -56,7 +53,17 @@ namespace JueMingR.TerrariaHost.F5
             if (fishingPane == null) return false;
             bool popup = fishingPane.Visible, editingFishing = fishingPane.Editor != null;
             fishingPane.ProcessPopup(true, keys, point, ready, focused, wheel);
-            fishingPane.ProcessInput(true, keys, point, ready, focused, dragging, wheel);
+            // Fishing claims its pointer before the parent can blur the name.
+            // Allow a popup handoff, but never arm a list mutation (e.g. Clear)
+            // on a dismissal press or a new editor during a pending rename.
+            bool press = left && !previousLeft;
+            bool dismiss = press && rename.Editor != null && !fishingPane.SecondaryEntryAt(point);
+            fishingPane.ProcessInput(true, keys, point, ready, focused, dragging || dismiss || rename.AwaitingReceipt, wheel);
+            if (press && fishingPane.ConsumeLeft)
+            {
+                if (dismiss) rename.CancelEdit();
+                else rename.ResetClick();
+            }
             bool escape = (popup || editingFishing) && input.Hotkeys.IsNew((int)Keys.Escape);
             if (escape) input.ConsumeCancellation((int)Keys.Escape);
             if (!escape && !fishingPane.OwnsPopupGesture) return false;

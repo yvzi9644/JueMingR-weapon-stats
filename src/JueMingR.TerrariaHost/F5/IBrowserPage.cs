@@ -6,6 +6,8 @@ namespace JueMingR.TerrariaHost.F5
     // Native catalog and world receivers remain outside shell composition.
     internal interface IBrowserPage
     {
+        bool Choosing { get; }
+        void CloseChoice();
         bool OwnsPointer { get; }
         bool OwnsTextToken { get; }
         bool ConsumeLeft { get; }
@@ -13,6 +15,7 @@ namespace JueMingR.TerrariaHost.F5
         bool ConsumeWheel { get; }
         bool RequestFinish();
         void Suspend();
+        void RetireFailedPointer();
         void BeforeInput(bool active);
         bool Wheel(float x, float y, int delta);
         void Process(bool active, Vector2 pointer, bool blocked, bool geometryCurrent);

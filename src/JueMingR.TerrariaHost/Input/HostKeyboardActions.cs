@@ -12,15 +12,18 @@ namespace JueMingR.TerrariaHost.Input
         }
 
         internal static bool HasHeldOperationKey(KeyboardState frozenSample)
+        { return FirstHeldOperationKey(frozenSample) != Keys.None; }
+
+        internal static Keys FirstHeldOperationKey(KeyboardState frozenSample)
         {
             // Consumption can clear Main.keyState before a tail checks release.
             // Read the frozen XNA bits without allocating a pressed-key array.
             for (int code = 0; code < 256; code++)
             {
                 var key = (Keys)code;
-                if (IsOperationKey(key) && frozenSample.IsKeyDown(key)) return true;
+                if (IsOperationKey(key) && frozenSample.IsKeyDown(key)) return key;
             }
-            return false;
+            return Keys.None;
         }
     }
 }

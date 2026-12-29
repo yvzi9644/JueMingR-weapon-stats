@@ -8,6 +8,7 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.GameContent;
 using Terraria.ID;
+using Terraria.ObjectData;
 
 namespace JueMingR.TerrariaHost.Items
 {
@@ -32,9 +33,10 @@ namespace JueMingR.TerrariaHost.Items
             }
 
             internal int? ExecuteBanks(Player player, ItemIdentity identity, Item[] items,
-                PlayerItemSlotID.SlotReference[] slots, ulong mask, Predicate<Chest> admitted, bool localPlayerSave = false)
+                PlayerItemSlotID.SlotReference[] slots, ulong mask, Predicate<Chest> admitted, bool localPlayerSave = false,
+                Predicate<Rectangle> entranceAllowed = null)
             {
-                List<PositionedChest> banks = ReachableBanks(player, items[0], admitted);
+                List<PositionedChest> banks = ReachableBanks(player, items[0], admitted, entranceAllowed);
                 if (banks == null || banks.Count == 0) return 0;
                 var input = new List<Item>();
                 var sourceSlots = new List<PlayerItemSlotID.SlotReference>();
@@ -56,8 +58,7 @@ namespace JueMingR.TerrariaHost.Items
                     long targetBefore = Quantity(targets, identity);
                     // Use the native matching and stack limits on just the
                     // admitted slots. Restore also seals any partial swaps.
-                    try { transferBanks.Invoke(null, new[] { native, (object)banks, null, false }); }
-                    finally { restoreBankSources.Invoke(null, new[] { (object)player, native }); }
+                    TransferSelected(player, native, banks);
                     int remaining = 0;
                     foreach (var slot in sourceSlots)
                     {
@@ -75,12 +76,29 @@ namespace JueMingR.TerrariaHost.Items
                 finally { if (localPlayerSave) Monitor.Exit(playerSaveLock); }
             }
 
-            private static List<PositionedChest> ReachableBanks(Player player, Item source, Predicate<Chest> admitted)
+            // Supply the selected local destinations directly. Re-entering
+            // QuickStackToNearbyChests would rediscover every excluded chest.
+            internal void TransferSelected(Player player, object native, List<PositionedChest> targets)
+            {
+                try { transferBanks.Invoke(null, new[] { native, (object)targets, null, false }); }
+                finally { restoreBankSources.Invoke(null, new[] { (object)player, native }); }
+            }
+
+            private static List<PositionedChest> ReachableBanks(Player player, Item source, Predicate<Chest> admitted,
+                Predicate<Rectangle> entranceAllowed)
+            {
+                return ReachableBanksForBatch(player, bank => HasMatchingCapacity(bank, source) && admitted(bank), entranceAllowed);
+            }
+
+            // An explicit multi-type click resolves all entrances once, even when many
+            // kinds have space. The caller still checks individual destination slots.
+            internal static List<PositionedChest> ReachableBanksForBatch(Player player, Predicate<Chest> eligible,
+                Predicate<Rectangle> entranceAllowed)
             {
                 var possible = new[] { player.bank, player.bank2, player.bank3, player.bank4 };
                 int pending = 0;
                 for (int i = 0; i < possible.Length; i++)
-                    if (HasMatchingCapacity(possible[i], source) && admitted(possible[i])) pending |= 1 << i;
+                    if (eligible(possible[i])) pending |= 1 << i;
                 if ((pending & 8) != 0)
                 {
                     if (player.disableVoidBag >= 0) pending &= ~8;
@@ -103,6 +121,15 @@ namespace JueMingR.TerrariaHost.Items
                         int index = -container - 2;
                         if (index < 0 || index >= possible.Length || (pending & 1 << index) == 0 ||
                             !area.Contains(provider.Hitbox.ClosestPointInRect(player.Center).ToTileCoordinates())) continue;
+                        // Test the physical entrance before consuming its bank
+                        // bit. A second provider for the same bank may be legal.
+                        if (entranceAllowed != null)
+                        {
+                            var box = provider.Hitbox;
+                            int left = box.Left / 16, top = box.Top / 16;
+                            if (!entranceAllowed(new Rectangle(left, top,
+                                (box.Right - 1) / 16 + 1 - left, (box.Bottom - 1) / 16 + 1 - top))) continue;
+                        }
                         banks.Add(new PositionedChest(possible[index], provider.Center));
                         pending &= ~(1 << index);
                         if ((pending & 9) == 0) break;
@@ -123,6 +150,8 @@ namespace JueMingR.TerrariaHost.Items
                             default: continue;
                         }
                         if ((pending & 1 << index) == 0 || !WorldTileKnowledge.CellKnown(x, y)) continue;
+                        if (entranceAllowed != null && (!TileObjectData.TryGetTileBounds(x, y, out var bounds) ||
+                            !entranceAllowed(bounds))) continue;
                         banks.Add(new PositionedChest(possible[index], new Vector2(x * 16 + 16, y * 16 + 16)));
                         pending &= ~(1 << index);
                     }

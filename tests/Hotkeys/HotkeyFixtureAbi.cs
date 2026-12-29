@@ -4,7 +4,13 @@ namespace Terraria.Testing
 }
 namespace Terraria.GameInput
 {
-    public static partial class PlayerInput { public static bool InBuildingMode; }
+    public enum CursorMode { Mouse, Gamepad }
+    public static partial class PlayerInput
+    {
+        public static bool InBuildingMode;
+        public static bool SteamDeckIsUsed { get; set; }
+        public static class SettingsForUI { public static CursorMode CurrentCursorMode { get; set; } }
+    }
     public class LockOnHelper { public static bool ForceUsability; }
 }
 namespace Terraria { public partial class Main { public static string blockKey = "None"; } }

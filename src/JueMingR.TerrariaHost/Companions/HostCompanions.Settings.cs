@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using JueMingR.Features.Companions;
 using JueMingR.Features.Fishing;
 using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Hotkeys;
@@ -9,9 +10,28 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class HostCompanions
     {
-        internal const string FishingDepositUnconfirmedMessage = "这名队友有尚未确认的储存结果，暂不能加入或转移物品。";
+        internal const string FishingDepositUnconfirmedMessage = "上次存放未确认，已保留背包物品。请核对箱子。";
         internal long CreationSessionToken => ArchiveIdentityCurrent() ? session : 0;
         internal Guid LastCreatedId { get; private set; }
+        internal bool Renaming(Guid id) => profiles.RenameLock(id) != null;
+        internal string RenameBlock(CompanionProfile profile)
+        {
+            if (failed || !ArchiveIdentityCurrent() || profile == null) return "当前人物不可用。";
+            if (actors.ContainsKey(profile.Id)) return "需要AI退出世界";
+            return profiles.RenameBlock(profile);
+        }
+
+        internal CompanionRename Rename(CompanionProfile profile, long expectedSession, string name)
+        {
+            void CheckSession()
+            {
+                if (expectedSession == 0 || expectedSession != CreationSessionToken) throw new InvalidOperationException("人物或世界已变化。");
+                var block = RenameBlock(profile);
+                if (block != null) throw new InvalidOperationException(block);
+            }
+            CheckSession();
+            return profiles.Rename(profile, name, CheckSession);
+        }
         internal CompanionProfile SettingProfile(Guid ownerId, Guid id)
         {
             var profile = Find(id);
@@ -27,6 +47,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var profile = Find(id);
             reason = failed || profile == null ? "当前人物不可用。" : null;
+            if (reason == null) reason = profiles.RenameLock(id);
             if (reason != null) return false;
             if (actors.TryGetValue(id, out var actor))
             {
@@ -37,11 +58,17 @@ namespace JueMingR.TerrariaHost.Companions
                     !recall || recalling ? Status(id) : null;
                 return recall && !recalling;
             }
-            reason = recall ? "人物已收回。" : profile.FishingDepositUnconfirmedSlots != 0 ? FishingDepositUnconfirmedMessage :
+            reason = recall ? "人物已收回。" :
                 profile.PermanentlyDead ? "永久死亡人物无法加入。" :
-                profiles.SaveFailed(id) ? Status(id) : null;
+                JoinSaveBlock(profile);
             return reason == null;
         }
+
+        // A fresh Join needs the exact offline revision, including an edit
+        // still in the worker queue. Recall of a live body remains available.
+        private string JoinSaveBlock(CompanionProfile profile) =>
+            profiles.SaveFailed(profile.Id) ? Status(profile.Id) :
+            profiles.IsRevisionSaved(profile) ? null : "正在保存，完成后可加入。";
 
         internal void ToggleCompanionSetting(Guid ownerId, Guid id, CompanionSetting setting)
         {
@@ -66,11 +93,14 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionSetting.Nurse: behavior.AllowNurse = !behavior.AllowNurse; break;
                 case CompanionSetting.Furniture: behavior.FurnitureEnabled = !behavior.FurnitureEnabled; break;
                 case CompanionSetting.Respawn: behavior.AutoRespawn = !behavior.AutoRespawn; break;
+                case CompanionSetting.AutoCapture: behavior.AutoCaptureEnabled = !behavior.AutoCaptureEnabled; break;
                 case CompanionSetting.AutoTeleportEnabled: behavior.AutoTeleportEnabled = !behavior.AutoTeleportEnabled; break;
+                case CompanionSetting.PathLine: behavior.PathLineEnabled = !behavior.PathLineEnabled; break;
                 case CompanionSetting.FishingTeleport: behavior.TeleportStopsFishing = !behavior.TeleportStopsFishing; break;
                 case CompanionSetting.FishingEquipment:
                 case CompanionSetting.FishingStorage:
                 case CompanionSetting.FishingCut:
+                case CompanionSetting.FishingChum:
                 case CompanionSetting.FishingLoadout:
                     behavior.Fishing = behavior.Fishing.Toggle(FishingFeature(setting));
                     break;
@@ -125,6 +155,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionSetting.FishingEquipment: return 2;
                 case CompanionSetting.FishingStorage: return 3;
                 case CompanionSetting.FishingCut: return 4;
+                case CompanionSetting.FishingChum: return 11;
                 case CompanionSetting.FishingLoadout: return 1;
                 default: throw new ArgumentOutOfRangeException(nameof(setting));
             }
@@ -145,7 +176,7 @@ namespace JueMingR.TerrariaHost.Companions
             ReferenceEquals(Find(id)?.Fishing, expected) && profiles.IsSaved(id);
 
         internal bool CanUseFishingPreferences(Guid id) =>
-            Find(id) != null && !RecallPending(id);
+            Find(id) != null && !Renaming(id) && !RecallPending(id);
         internal string RespawnStatus(Guid id)
         {
             var profile=Find(id);if(profile==null)return "";
@@ -162,6 +193,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if(team<0 || team>5 || !ArchiveIdentityCurrent())return Result(false,"当前不能更改队伍。");
             var profile=Find(id);if(profile==null)return Result(false,"未找到自己的队友。");
+            if (profiles.RenameLock(id) is string reason) return Result(false, reason);
             Actor a;
             if(!actors.TryGetValue(id,out a))
             {
@@ -288,15 +320,19 @@ namespace JueMingR.TerrariaHost.Companions
                     preferences.MainWeapons = current.ToArray();
                 }
             }
-            if (fishingDepositUnconfirmedSlots.HasValue)
+            // UI drafts can outlive a receipt. Only the current profile and
+            // this call's new deposit own storage evidence, never a stale edit.
+            if (fishingDepositUnconfirmedSlots.HasValue || preferences != null &&
+                preferences.FishingDepositUnconfirmedSlots != actor.Profile.FishingDepositUnconfirmedSlots)
             {
-                preferences = preferences ?? actor.Profile.Behavior;
-                preferences.FishingDepositUnconfirmedSlots |= fishingDepositUnconfirmedSlots.Value;
+                preferences = preferences?.Clone() ?? actor.Profile.Behavior;
+                preferences.FishingDepositUnconfirmedSlots = actor.Profile.FishingDepositUnconfirmedSlots |
+                    fishingDepositUnconfirmedSlots.GetValueOrDefault();
             }
             // Native inventory and moves/removals of weapon hints are captured
             // in one revision. A failed write retries that same latest body.
             actor.Profile = profiles.CapturePreferencesAndSave(actor.Profile.Id, actor.Body, actor.Generation, preferences,
-                actor.ResolvedDepositSlots, actor.CraftResultEvidenceUpdate);
+                actor.ResolvedDepositSlots & ~fishingDepositUnconfirmedSlots.GetValueOrDefault(), actor.CraftResultEvidenceUpdate);
             actor.ResolvedDepositSlots = 0;
             actor.CraftResultEvidenceUpdate = null;
         }

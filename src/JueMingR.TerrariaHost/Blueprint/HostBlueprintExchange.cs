@@ -104,7 +104,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!String.IsNullOrEmpty(receipt.Message)) projectionFeedback = receipt.Message;
             if (owns && exchangeSession == generation && HasSession && receipt.Kind == BlueprintExchangeKind.Import &&
                 (receipt.Status == BlueprintExchangeStatus.Completed || receipt.Status == BlueprintExchangeStatus.AlreadyExists))
-                Shell?.BlueprintUi?.AcceptExchangeAsset(receipt.AssetId, exchangeUi, exchangeResumedName);
+                Shell?.BlueprintUi?.AcceptExchangeAsset(receipt.AssetId, exchangeUi);
             if (owns) Shell?.BlueprintUi?.EndImportName(receipt.RequestId);
             if (owns) RetireExchange();
         }

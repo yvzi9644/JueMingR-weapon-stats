@@ -63,6 +63,7 @@ namespace NativeWorldTextProbe
             Require(!settings.Enabled && settings.Set(true), "fresh consumer context enables independent coin setting");
             NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return !settings.Busy; });
             ConsumerTail(context, host, null, true);
+            NativeCoinSeedWriteChecks.Run(context, host);
             Console.WriteLine("PASS: isolated existing coin Use/Network/Save/Workload/Ui and finite transaction-fault consumers; full CoinDepositCpu and world recovery NOT_EVALUATED.");
         }
         private static void ConsumerTail(object context, object host, Action<object> visual, bool finiteFaults = false)

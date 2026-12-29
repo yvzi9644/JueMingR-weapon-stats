@@ -34,6 +34,16 @@ namespace NativeWorldTextProbe
                     NativeCoinSeedAdmissionChecks.Fresh(context,host,targetKind);step=0;mode=test==10?1:test==11?3:test;
                     long total=Total(p.inventory,58)+Total(Bank(p,targetKind).item,40),calls=(long)Get(transfer,"NativeCalls");
                     string result=NativeCoinSeedChecks.Execute(host);
+                    if(test==5)
+                    {
+                        NativeFaultReportChecks.Drain(Get(Get(host,"Items"),"BusinessReport"));
+                        Require(Array.Exists(System.IO.Directory.GetFiles(System.IO.Path.Combine((string)Get(context,"gameDirectory"),
+                            "JueMingRData","diagnostics","faults")),path=>{
+                                string text=System.IO.File.ReadAllText(path);
+                                return text.Contains("phase=seed") && text.Contains("first=NativeWorldTextProbe.NativeCoinSeedWriteChecks+AfterStoreFailure ") &&
+                                    text.Contains("cleanup=NativeWorldTextProbe.NativeCoinSeedWriteChecks+BeforeRestoreFailure ") && text.Contains("outcome=unconfirmed");
+                            }),"seed preserves both interrupted assignment and failed restoration");
+                    }
                     if(test==1||test==2||test==7||test==10)
                     {
                         Require(result=="Failed" && !((CoinIntent)Get(host,"Intent")).Faulted && ReferenceEquals(p.inventory[50],source) &&
@@ -67,6 +77,8 @@ namespace NativeWorldTextProbe
             foreach(var instruction in instructions)
             {yield return instruction;if(instruction.opcode==OpCodes.Stelem_Ref)yield return new CodeInstruction(OpCodes.Call,typeof(NativeCoinSeedWriteChecks).GetMethod(nameof(AfterStore),Flags));}
         }
+        private sealed class AfterStoreFailure : InvalidOperationException { }
+        private sealed class BeforeRestoreFailure : InvalidOperationException { }
         private static void AfterStore()
         {
             step++;
@@ -75,9 +87,9 @@ namespace NativeWorldTextProbe
             if(step!=(mode==2||mode==4?2:1))return;
             if(mode==3||mode==4){Main.LocalPlayer.inventory[2].SetDefaults(8);Main.LocalPlayer.inventory[2].stack=17;}
             if(mode==9)source.stack++; // The detached object is still evidence, not a safe refill.
-            if(mode==6){var own=(ItemOperationOwnership)Get(Get(currentHost,"Items"),"Ownership");own.HoldInterruptedSource(own.Session,1UL<<50);}
-            throw new InvalidOperationException("after-actual-array-write-"+step);
+            if(mode==6){var own=(ItemOperationOwnership)Get(Get(currentHost,"Items"),"Ownership");own.EndCoins(own.Session,(long)Get(Get(currentHost,"Transfer"),"token"));Require(own.TryBeginStore(own.Session,1UL<<50),"competing store acquired interrupted source after lease loss");}
+            throw new AfterStoreFailure();
         }
-        private static void BeforeRestore(){if(mode==5)throw new InvalidOperationException("isolated-restore-failure");}
+        private static void BeforeRestore(){if(mode==5)throw new BeforeRestoreFailure();}
     }
 }

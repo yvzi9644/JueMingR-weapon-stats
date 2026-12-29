@@ -11,6 +11,7 @@ namespace JueMingR.TerrariaHost.About
     {
         internal static readonly Color Gold = new Color(255, 238, 204);
         internal static readonly Color Muted = new Color(204, 216, 236);
+        internal Action<string,Exception> ReportFailure;
         private Texture2D source;
         private Color panel, content, row, border;
         internal int PaletteReads { get; private set; }
@@ -21,9 +22,11 @@ namespace JueMingR.TerrariaHost.About
         { return new Color((int)(a.R + (b.R - a.R) * amount), (int)(a.G + (b.G - a.G) * amount), (int)(a.B + (b.B - a.B) * amount)); }
         internal void Prepare(Texture2D skin)
         {
+            if (skin != null && skin.IsDisposed) skin = null;
             if (ReferenceEquals(source, skin)) return;
             source = skin; SetPalette(new Color(75, 98, 154));
-            if (skin == null || skin.IsDisposed || (long)skin.Width * skin.Height > 1048576) return;
+            if (skin == null || skin.Width <= 0 || skin.Height <= 0 || skin.Format != SurfaceFormat.Color ||
+                (long)skin.Width * skin.Height > 1048576) return;
             try
             {
                 PaletteReads++; var pixels = new Color[skin.Width * skin.Height]; skin.GetData(pixels);
@@ -34,7 +37,7 @@ namespace JueMingR.TerrariaHost.About
                 if (weight == 0) for (int i = 0; i < pixels.Length; i += Math.Max(1, pixels.Length / 256)) Accumulate(pixels[i], ref r, ref g, ref b, ref weight);
                 if (weight > 0) SetPalette(new Color((int)(r / weight), (int)(g / weight), (int)(b / weight)));
             }
-            catch { /* Keep fallback for this resource generation, without retrying each frame. */ }
+            catch (Exception error) { ReportFailure?.Invoke("palette", error); }
         }
         private static void Accumulate(Color c, ref long r, ref long g, ref long b, ref long weight)
         { if (c.A < 32) return; r += c.R * c.A; g += c.G * c.A; b += c.B * c.A; weight += c.A; }

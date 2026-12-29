@@ -77,7 +77,7 @@ namespace NativeWorldTextProbe
                 bool mountedInAir = false, crossedWall = false;
                 var navigation = Get(Get(actor, "Behavior"), "Navigator");
                 var mobility = Get(actor, "Mobility");
-                int firstGeneration = (int)Get(navigation, "QueryGeneration");
+                int firstGeneration = (int)Get(navigation, "revision");
                 string previousNativeAction = null;
                 long cost = 0;
                 for (int t = 0; t < 340; t++)
@@ -118,17 +118,14 @@ namespace NativeWorldTextProbe
                     if (t % 24 == 0 || t == 339 || t == firstWing || t == mounted || nativeAction != previousNativeAction)
                     {
                         var observed = Get(mobility, "Observed");
-                        var delivery = GetOptional(navigation, "LastMovementDelivery");
-                        var transition = Get(navigation, "ActionTransition");
                         var choices = GetOptional(observed, "MountChoices") as Array;
                         Console.WriteLine($"FOLLOW TRACE t={t} owner={human.Bottom}/{human.velocity} actor={body.Bottom}/{body.velocity} jump={body.controlJump} wing={body.wingTime:F1}/{full:F1} " +
                             $"mount={body.mount.Type} ownedMountChoices={choices?.Length} native={nativeAction} " +
-                            $"route={Get(navigation, "ActionId")}/{Get(transition, "Kind")}/{Get(transition, "Detail")}:{Get(transition, "From")}→{Get(transition, "To")} " +
-                            $"delivery={(delivery == null ? null : Get(delivery, "Activation"))} query={Get(navigation, "QueryStatus")}/{Get(navigation, "QueryGeneration")} reason={Get(navigation, "LastDeferral")}");
+                            $"{NativeCompanionVerticalFollowChecks.PlanStatus(navigation)} {NativeCompanionVerticalFollowChecks.RouteTrace(navigation)}");
                     }
                     previousNativeAction = nativeAction;
                 }
-                Console.WriteLine(FormattableString.Invariant($"FOLLOW DYNAMIC ownerMoved={ownerMoved} ownerRise={ownerOrigin.Y-ownerTop:F1} actorMoved={bodyMoved} rise={origin.Y-bodyTop:F1} firstUp={firstUp} wing={firstWing} mount={mounted} airborneMount={mountedInAir} down={firstDown} turnUseful={turnUseful} reverse={firstReverse} crossed={crossedWall} starts={(int)Get(navigation, "QueryGeneration") - firstGeneration} blockedHold={directBlocked} longestMovingIdle={longestIdle} settled={firstSettled} stable={stable} healingInFlight={flyingHeal} actorMs={1000d*cost/Stopwatch.Frequency:F3}"));
+                Console.WriteLine(FormattableString.Invariant($"FOLLOW DYNAMIC ownerMoved={ownerMoved} ownerRise={ownerOrigin.Y-ownerTop:F1} actorMoved={bodyMoved} rise={origin.Y-bodyTop:F1} firstUp={firstUp} wing={firstWing} mount={mounted} airborneMount={mountedInAir} down={firstDown} turnUseful={turnUseful} reverse={firstReverse} crossed={crossedWall} starts={(int)Get(navigation, "revision") - firstGeneration} blockedHold={directBlocked} longestMovingIdle={longestIdle} settled={firstSettled} stable={stable} healingInFlight={flyingHeal} actorMs={1000d*cost/Stopwatch.Frequency:F3}"));
                 Require(ownerMoved > 90 && ownerOrigin.Y - ownerTop > 300 && human.position.X < 88 * 16,
                     "the scripted owner continuously flies above root planning range, releases, and reverses");
                 Require(!(bool)Get(actor, "Faulted"), "dynamic production player does not fault: " + Get(actor, "Status"));

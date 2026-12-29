@@ -27,12 +27,13 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         // Material/manual guards belong to shared Items, independently of its
         // automation preference. Missing installation is a capability failure.
         private readonly bool hooksReady;
-        internal bool Available { get { return hooksReady && Items.Available && Items.World.AdditionalProtection != null; } }
+        internal bool Available { get { return hooksReady && !Runtime.IsFeatureFailed(this) && Items.Available && Items.World.AdditionalProtection != null; } }
         internal Exception SetupError { get; private set; }
         internal string Status { get; private set; } = "已关闭";
         internal string Detail { get; private set; }
         private bool reportedUnavailable, reportedSsc, operationFeedback;
-        private long reportedFaultSession = -1;
+        private bool faultReported;
+        private const string InterruptedMessage = "存钱结果未确认。请核对余额，换一批钱币或重新开启后可继续。";
         private string operationError, noProgressHint;
         private int hintBank = -1;
         private long hintWalletRevision, hintBankRevision;
@@ -40,7 +41,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         {
             get
             {
-                if (Intent.Faulted) return "存钱结果未确认，已暂停。重新开关不会重做这笔交易，请保留当前状态供检查。";
+                if (Intent.Faulted) return InterruptedMessage;
                 if (!Available) return "自动存钱暂不可用，原版手动存取不受影响。";
                 if (Settings.Message != null) return Settings.Message;
                 if (operationError != null) return operationError;
@@ -88,7 +89,9 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         internal HostCoinDeposit(string directory, SingleFeatureRuntime runtime, HostItems items, HostInputState input)
         {
             Runtime = runtime; Items = items; Input = input;
-            Settings = new CoinSettings(new AtomicFileDocument(Path.Combine(directory, "JueMingRData", "config", "features", "coin-deposit.json"), 4096, true));
+            string path = Path.Combine(directory, "JueMingRData", "config", "features", "coin-deposit.json");
+            Settings = new CoinSettings(new AtomicFileDocument(path, 4096, true),
+                () => new AtomicFileDocument(path, 4096, true, true, true));
             Transfer = new CoinTransfer(this);
             try { CoinWithdrawalHooks.Install(this); hooksReady = true; }
             catch (Exception error) { SetupError = error; CoinWithdrawalHooks.Uninstall(); Status = "暂不可用"; Detail = "当前存钱入口未就绪，原版手动存取不受影响。"; }
@@ -104,9 +107,11 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         internal void SetEnabled(bool enabled) { if (ControlsEnabled && Settings.Set(enabled)) Poll(); }
         internal void Poll()
         {
-            Settings.Poll(); Intent.Configure(Settings.Enabled, Settings.Revision);
-            // Off stops new work; it does not settle an unknown transaction or
-            // hide the reason its original source range remains protected.
+            Settings.Poll();
+            if (Settings.Enabled && !Intent.Enabled) Transfer.BeginSession();
+            Intent.Configure(Settings.Enabled, Settings.Revision);
+            // Only explicit re-enable starts a new request for the same money.
+            if (!Intent.Faulted) faultReported = false;
             if (Intent.Faulted) { UnconfirmedStatus(); return; }
             if (!Available) { Unavailable(); return; }
             if (!Settings.Enabled) { Status = "已关闭"; Detail = Settings.Message; }
@@ -116,9 +121,8 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             Settings.TakeFeedback(display);
             if (!Available && !reportedUnavailable) { display("自动存钱暂不可用，原版手动存取不受影响。"); reportedUnavailable = true; }
             if (Available) reportedUnavailable = false;
-            if (Intent.Faulted && reportedFaultSession != identity)
-            { display("存钱结果未确认，已暂停。请保留当前状态供检查。"); reportedFaultSession = identity; }
-            if (!Intent.Faulted) reportedFaultSession = -1;
+            if (Intent.Faulted && !faultReported)
+            { display(InterruptedMessage); faultReported = true; }
             bool ssc = Settings.Enabled && ServerCharacter;
             if (ssc && !reportedSsc) { display("此服务器管理角色存档，暂不支持自动存钱。"); reportedSsc = true; }
             if (!ssc) reportedSsc = false;
@@ -127,18 +131,10 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         private void Unavailable()
         { Status = "暂不可用"; Detail = "存钱或物品保护入口未就绪，原版手动存取不受影响。"; }
         private void UnconfirmedStatus()
-        { Status = "结果未确认"; Detail = "已暂停新的自动存钱；重新开关不会重做这笔交易。请保留当前状态供检查。"; }
+        { Status = "结果未确认"; Detail = InterruptedMessage; }
         public void OnSessionStarted()
         {
             ConfirmIdentity();
-            // Runtime generations can restart after an unreadable world/socket.
-            // Restore only the unknown operation's finite conflict range for the
-            // same native player/session, before any feature updates. No token,
-            // Item reference, transaction permission or replay survives here.
-            object world = Main.ActiveWorldFileData, socket = Main.netMode == 1 ? Netplay.Connection?.Socket : null;
-            if (Intent.Faulted && ReferenceEquals(identityPlayer, Items.World.SessionPlayer) && identityPlayer != null && identityMode == Main.netMode &&
-                (world == null || ReferenceEquals(world, identityWorld)) && (Main.netMode == 0 || socket == null || ReferenceEquals(socket, identitySocket)))
-                Items.Ownership.HoldInterruptedSource(Runtime.Generation, Transfer.UnconfirmedSources);
             nextWallet = nextRangeFailure = nextCommit = 0;
         }
         private void ConfirmIdentity()
@@ -157,7 +153,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             Intent.Invalidate(); CoinWithdrawalHooks.Retire(); Range.Clear();
             if (Main.gameMenu) { identityPlayer = null; identityWorld = identitySocket = null; Intent.BeginSession(++identity); Transfer.BeginSession(); ClearPresentationResult(); }
         }
-        private void ClearPresentationResult() { operationError = noProgressHint = null; operationFeedback = false; hintBank = -1; }
+        private void ClearPresentationResult() { faultReported = false; operationError = noProgressHint = null; operationFeedback = false; hintBank = -1; }
         public void FailClosed() { if (Transfer.Executing) Intent.Unconfirmed(); else Intent.Invalidate(); }
         internal long Session { get { return identity; } }
         public void Update(ulong tick)
@@ -171,7 +167,6 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             if (!TrustedIdentity) ConfirmIdentity();
             Player p = Player;
             if (p == null || !Input.CanRunAutomaticActions || Main.gamePaused) return;
-            if (Intent.Faulted) { UnconfirmedStatus(); return; }
             if (Intent.Protected || Intent.Pending)
             {
                 Status = Intent.Pending ? "正在确认取出" : "取出保护中";
@@ -197,6 +192,17 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             nextWallet = tick + 6;
             if (!ReadWallet(p)) { Status = "等待可读状态"; return; }
             hasCoins = HasMovableCoins(p);
+            if (hasCoins && Transfer.HasInterruptedSource(p))
+            {
+                hasCoins=false; UnconfirmedStatus(); return;
+            }
+            if (Intent.Faulted)
+            {
+                // Only after a complete wallet read. Native MoveCoins cannot
+                // omit one uncertain stack while transferring its neighbours.
+                if (!hasCoins) { hasCoins=false; UnconfirmedStatus(); return; }
+                Intent.NewSources(); faultReported=false;
+            }
             if (!hasCoins) { Status = "没有可存钱币"; Detail = "手持或收藏的钱币不自动存入。"; return; }
             ulong sourceMask;
             if (!TrySources(p, out sourceMask))
@@ -292,7 +298,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         {
             blocked = false;
             // MoveCoins may normalize or fill target coin/Air slots. G07
-            // payment and void-use uncertainty protect exactly those slots.
+            // payment and void-use leases protect exactly those slots.
             // Invalid members are not an account-local conflict or a fallback
             // license; even a later bad slot invalidates the entire read.
             Item[] target = entrance.Bank?.item;
@@ -322,7 +328,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             {
                 Item item = p.inventory[i]; if (item == null || item.stack < 0) return false;
                 if (!CoinRules.IsCoin(item.type) || item.stack <= 0 || item.favorited) continue;
-                if (Items.World.IsProtected(p, item, i)) return false;
+                if (Transfer.Interrupted(item) || Items.World.IsProtected(p, item, i)) return false;
                 mask |= 1UL << i;
             }
             return mask != 0;

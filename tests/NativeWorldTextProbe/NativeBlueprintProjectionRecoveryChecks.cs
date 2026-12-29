@@ -324,9 +324,25 @@ namespace NativeWorldTextProbe
                     NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Get(restored,"Opened");});
                     if(!cancelBeforeOpen)
                     {
+                        long request=(long)Get(host,"projectionTransaction");
+                        Require(ReferenceEquals(GetOptional(host,"editorTarget"),restored) && (bool)Call(host,"EditorTargetCurrent") &&
+                            GetOptional(restored,"MirrorProfile")==null,"first click locks the unqualified restored source before its native profile is bound");
                         NativeBlueprintWorldMatchChecks.AwaitMovable(context,host,restored);
-                        Call(host,"AcceptWorldPointer",true,false,false,21,21,120,120);Call(host,"AcceptWorldPointer",true,true,false,21,21,120,120);
-                        Require(Mode(host)=="Moving","fresh click selects the restored source after actual Open and complete zero-Match proof"); Call(host,"CancelProjection");
+                        // Qualification replaces the effective view with its
+                        // native profile. An old pick cannot cross that change.
+                        Require(GetOptional(restored,"MirrorProfile")!=null && Mode(host)=="Fixed" &&
+                            GetOptional(host,"editorTarget")==null && (long)Get(host,"projectionTransaction")>request &&
+                            ((string)Get(host,"projectionFeedback")).Contains("本次移动已取消"),
+                            "binding the native profile revokes the old pick and explains cancellation");
+                        NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());Call(host,"MoveProjection");
+                        Call(host,"AcceptWorldPointer",true,true,false,21,21,120,120);
+                        Require(Mode(host)=="SelectingMove","held left cannot revive the pre-Open pick");
+                        Call(host,"AcceptWorldPointer",true,false,false,21,21,120,120);
+                        Call(host,"AcceptWorldPointer",true,true,false,21,21,120,120);
+                        Require(Mode(host)=="Moving" && ReferenceEquals(Get(host,"ProjectionMovingSource"),restored),
+                            "fresh selection moves only the restored source with current zero-Match proof");
+                        Call(host,"AcceptWorldPointer",true,true,false,21,21,120,120);
+                        Require(Mode(host)=="Moving","holding the selection click cannot commit"); Call(host,"CancelProjection");
                     }
                     // No camera/window update after selection: unchanged source
                     // coverage must already have its rollback drawing commands.
@@ -384,16 +400,28 @@ namespace NativeWorldTextProbe
                         NativeQuickItemChecks.Until(()=>{lock(gate)return GetOptional(worker,"projectionCommitReceipt")!=null;});
                     }
                     else Require(entered.WaitOne(10000),"actual overlap computation reaches held source block before publication");
-                    // Host consumes the real saved bad-native-type window first,
-                    // then its failure retires the opponent read reference.
-                    Call(host,"Poll");release.Set();
-                    NativeQuickItemChecks.Until(()=>{lock(gate)return GetOptional(worker,"projectionActiveCommit")==null && GetOptional(worker,"projectionCommit")==null;});
-                    Require((long)Get(host,"projectionSceneRevision")>oldRevision && !Scene(host).Contains(opponent),"real renderer window failure retired the fixed opponent");
-                    Require(Mode(host)=="Fixed" && GetOptional(host,"ProjectionCandidate")==null && Scene(host).Contains(moving) && (int)Get(moving,"OriginX")==0 && (int)Get(moving,"OriginY")==0 && ReferenceEquals(oldMask,Get(moving,"Mask")),"opponent failure terminates Committing, restores Moving origin and never half-applies masks; published="+published);
+                    // Invalid renderer input retires only the derived window.
+                    // IdentityReadFailure independently revokes actual sources.
+                    var candidate = Get(host, "ProjectionCandidate");
+                    Call(host,"Poll");
+                    Require(GetOptional(opponent, "DrawFailureView") != null && GetOptional(opponent, "Window") == null,
+                        "real renderer failure drops the affected view");
+                    if (!published)
+                        Require(Mode(host) == "Committing" && Scene(host).Contains(opponent) && Scene(host).Contains(moving) &&
+                            (long)Get(host, "projectionSceneRevision") == oldRevision && ReferenceEquals(oldMask, Get(moving, "Mask")),
+                            "an unavailable derived view cannot mutate a fixed instance or abandon the in-flight move");
+                    release.Set();
+                    NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return Mode(host)=="Fixed";});
+                    // Moving one tile right covers the former opponent with
+                    // source (9,10). The old cut at (10,10) moves with us.
+                    Require((long)Get(host,"projectionSceneRevision")==oldRevision+1 && Scene(host).Single()==candidate &&
+                        GetOptional(host,"ProjectionCandidate")==null && (int)Get(candidate,"OriginX")==1 && (int)Get(candidate,"OriginY")==0 &&
+                        ((BlueprintProjectionMask)Get(candidate,"Mask")).RemovedLayerCount==1,
+                        "only the accepted atomic move can retire the covered opponent; published="+published);
                     for(int i=0;i<12;i++)Call(host,"Poll");
-                    Require(Mode(host)=="Fixed" && ReferenceEquals(oldMask,Get(moving,"Mask")),"late commit cannot revive or mutate the restored scene");
-                    open(fresh);fixedAt(800,800);Require(Scene(host).Length==2 && Mode(host)=="Fixed","a new legitimate operation completes after failed confirmation");
-                    Console.WriteLine("PASS Host Committing recovery published="+published+" actual bad-native window retirement; old mask/origin retained and next operation Fixed");
+                    Require(Mode(host)=="Fixed" && (long)Get(host,"projectionSceneRevision")==oldRevision+1 && Scene(host).Single()==candidate,"late receipt cannot replay the accepted move");
+                    open(fresh);fixedAt(800,800);Require(Scene(host).Length==2 && Mode(host)=="Fixed","a new legitimate operation completes after renderer failure");
+                    Console.WriteLine("PASS Host Committing recovery published="+published+" failed display isolated, accepted move applied once, next operation Fixed");
                     Call(host,"ClearProjection");
                 }
             }

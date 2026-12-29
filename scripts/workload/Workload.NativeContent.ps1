@@ -31,6 +31,10 @@ function Get-WorkloadNativeContentFiles {
             $files+=@($supplyIcons | ForEach-Object {'Images/Item_'+$_+'.xnb'})
         }
         if($Scope -ceq 'CompanionVisual'){$files+=@('Images/Item_90.xnb','Images/Item_1007.xnb','Images/Armor_Head_2.xnb')}
+        if($Scope -cin @('CompanionVisual','CompanionShowcaseVisual')){
+            $files+=@(10..13 | ForEach-Object {'Images/Acc_Face_'+$_+'.xnb'})
+        }
+        if($Scope -ceq 'CompanionShowcaseVisual'){$files+='Images/Item_193.xnb'}
         $files+=@('Images/Item_603.xnb','Images/Item_2420.xnb','Images/Projectile_111.xnb','Images/Projectile_380.xnb')
         $files+=@('Images/Extra_54.xnb','Fonts/Death_Text.xnb','Images/ColorBar.xnb','Images/ColorBlip.xnb','Images/ColorSlider.xnb','Images/UI/Slider_Highlight.xnb')
         if($Scope -ceq 'CompanionVisual'){$files+=@('Images/Armor_Head_3.xnb','Images/Armor/Armor_3.xnb','Images/Armor_Legs_3.xnb')}

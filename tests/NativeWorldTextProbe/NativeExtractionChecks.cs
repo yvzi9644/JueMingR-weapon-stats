@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.Linq;
+using JueMingR.Features.Processing;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
@@ -44,12 +45,40 @@ namespace NativeWorldTextProbe
             Require(p.selectedItem==0 && !p.controlUseItem && !Main.mouseLeft,"extraction restores its selection and input");
             Require(GetOptional(host,"Error")==null,"normal depletion and delayed native Air cleanup are confirmed, not an unknown result");
             NativeExtractionPickupChecks.Run(context,host,input);
+            Configured(context,host,input);
             Matrix(context,host,input);
             StableMachine(context,host,input);
             NativeExtractionBoundaryChecks.Run(context,host,input);
             EmptyCancellation(context,host,input);
             NativeExtractionTradeChecks.Run(context,host,input);
+            InterruptedStack(context,host,input);
             Console.WriteLine("PASS G08 extraction: actual native ItemCheck, material consumption, world products and own input return.");
+        }
+        private static int productCalls;
+        private static void ChangeDuringDrop(Player __instance)
+        {
+            if(++productCalls==1)__instance.inventory[10].stack++;
+        }
+        private static void InterruptedStack(object context,object host,object input)
+        {
+            var p=Main.LocalPlayer;
+            foreach(var item in p.inventory)item.TurnToAir();
+            p.position=new Vector2(640,640);p.inventory[10]=new Item();p.inventory[10].SetDefaults(424);p.inventory[10].stack=5;
+            p.selectedItemState.Select(0);p.selectedItemState.Update();p.itemAnimation=p.itemTime=0;Machine(42,40,219);
+            var audit=new Harmony("JueMingR.Tests.ExtractionMismatch");
+            var drop=typeof(Player).GetMethod("DropItemFromExtractinator",BindingFlags.Instance|BindingFlags.NonPublic);
+            productCalls=0;audit.Patch(drop,postfix:new HarmonyMethod(typeof(NativeExtractionChecks),nameof(ChangeDuringDrop)));
+            try
+            {
+                NativeExtractionBoundaryChecks.Enable(host,true);
+                for(int i=0;i<100;i++)Frame(context,input);
+                var ownership=(JueMingR.Platform.Items.ItemOperationOwnership)Get(Get(host,"Items"),"Ownership");
+                Require(productCalls==1 && p.inventory[10].stack==5 && !ownership.IsProtected(10),"mismatched real product stops only that stack after animation");
+                Item first=p.inventory[10];p.inventory[11]=first;p.inventory[10]=new Item();p.inventory[10].SetDefaults(424);p.inventory[10].stack=2;
+                for(int i=0;i<100;i++)Frame(context,input);
+                Require(first.stack==5 && p.inventory[10].IsAir && productCalls==3 && !ownership.IsProtected(10),"moved source stays skipped while same-slot replacement extracts normally");
+            }
+            finally{audit.Unpatch(drop,HarmonyPatchType.All,audit.Id);NativeExtractionBoundaryChecks.Enable(host,false);}
         }
         private static void EmptyCancellation(object context,object host,object input)
         {
@@ -79,9 +108,36 @@ namespace NativeWorldTextProbe
             Call(host,"Set",1,false);NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Call(host,"Controls",1);});
             before=(long)field.GetValue(null);for(int i=0;i<600;i++)Frame(context,input);Require(before==(long)field.GetValue(null),"disabled extraction does no machine work even with materials present");
         }
+        private static void Configured(object context,object host,object input)
+        {
+            var setting=((ProcessingSettings[])Get(host,"Settings"))[1];var p=Main.LocalPlayer;
+            foreach(var item in p.inventory)item.TurnToAir();
+            p.position=new Vector2(640,640);p.selectedItemState.Select(0);p.selectedItemState.Update();
+            p.itemAnimation=p.itemTime=0;Machine(42,40,219);
+            p.inventory[0].SetDefaults(173);p.inventory[0].stack=10;
+            p.inventory[10].SetDefaults(4090);p.inventory[10].stack=10;
+            NativeProcessingUiChecks.Save(setting,new ProcessingOptions(true));
+            for(int i=0;i<50 && p.inventory[10].stack==10;i++)Frame(context,input);
+            Require(p.inventory[0].stack==10 && p.inventory[10].stack==9 && (bool)Get(Get(host,"Extraction"),"Active"),
+                "default skips selected obsidian and handles allowed shell piles of the same native mode");
+            // Commit before any subsequent game step so the busy guard alone
+            // cannot make the final authorization test pass.
+            NativeProcessingUiChecks.Save(setting,new ProcessingOptions(true,materials:1));
+            for(int i=0;i<70;i++)Frame(context,input);
+            Require(p.inventory[0].stack==10 && p.inventory[10].stack==9 && p.selectedItem==0 && !(bool)Get(Get(host,"Extraction"),"Active"),
+                "removed group invalidates an in-progress extraction and returns selection");
+            NativeProcessingUiChecks.Save(setting,new ProcessingOptions(true,materials:0));
+            p.inventory[11].SetDefaults(424);p.inventory[11].stack=3;
+            for(int i=0;i<80;i++)Frame(context,input);
+            Require(p.inventory[11].stack==3 && !(bool)Get(Get(host,"Extraction"),"Active"),"empty list permits no automatic use");
+            Call(host,"Set",1,false);NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return !setting.Busy;});
+            Require(setting.Ready && !setting.Value.Enabled && setting.Value.Materials==0,"main switch preserves empty list");
+        }
         private static void Matrix(object context,object host,object input)
         {
             var p=Main.LocalPlayer;var extraction=Get(host,"Extraction");
+            var setting=((ProcessingSettings[])Get(host,"Settings"))[1];
+            NativeProcessingUiChecks.Save(setting,new ProcessingOptions(false,materials:ProcessingOptions.AllMaterials));
             int[] materials=Enumerable.Range(1,Terraria.ID.ItemID.Count-1).Where(t=>Terraria.ID.ItemID.Sets.ExtractinatorMode[t]>=0).ToArray();
             Require(materials.Length==16 && materials.Select(t=>Terraria.ID.ItemID.Sets.ExtractinatorMode[t]).Distinct().Count()==7,"native .8 auto input is exactly 16 types / 7 modes");
             var audit=new Harmony("JueMingR.Tests.ExtractionTarget");
@@ -103,6 +159,7 @@ namespace NativeWorldTextProbe
                 }
             }
             finally{audit.Unpatch(drop,HarmonyPatchType.All,audit.Id);}
+            NativeProcessingUiChecks.Save(setting,new ProcessingOptions());
             Console.WriteLine("PASS G08 extraction matrix: all 16 native inputs on both machines, movement changes nearest part without stale output target.");
         }
         private static void CheckTarget()

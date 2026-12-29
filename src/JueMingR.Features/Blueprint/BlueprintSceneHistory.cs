@@ -14,7 +14,7 @@ namespace JueMingR.Features.Blueprint
         {
             internal string Scope;
             internal DocumentWorker<BlueprintSceneDocument> Worker;
-            internal bool Failed, Unknown;
+            internal bool Failed, Unknown, Verified;
             internal string Error, Identity;
             internal bool RecordsOnly;
             internal BlueprintSceneDocument Recovery;
@@ -131,17 +131,25 @@ namespace JueMingR.Features.Blueprint
         // cannot release protection without a new storage lease.
         public void CompleteRecordRecovery()
         {
-            if (!recordsOnly || current == null || repair != null || CommitUnconfirmed) return;
+            if (!recordsOnly || current == null || !current.Verified || repair != null || CommitUnconfirmed) return;
             failures.Remove(requestedScope); Protected = recordsOnly = current.Failed = current.RecordsOnly = false;
             Error = current.Error = null;
             latest = confirmed = Confirmed;
         }
+        // Preserve the original cause, document and identity, not the
+        // command. Another explicit request or session must verify those
+        // bytes again. A cache can supply visuals but never a writable lease.
+        private static bool BusyVerification(Lease lease, DocumentResult<BlueprintSceneDocument> result)
+            => lease.RecordsOnly && !lease.Unknown && result.InitialReadBusy;
+
         private void TakeRepairResult(DocumentResult<BlueprintSceneDocument> result)
         {
             if (!result.Success || result.IsProtected || result.CommitUnconfirmed)
             {
                 CommitUnconfirmed |= result.CommitUnconfirmed;
                 current.Unknown |= result.CommitUnconfirmed;
+                if (BusyVerification(current, result))
+                { repair = null; repairFailed = true; return; }
                 // A definite non-protected write rejection can be retried
                 // from the same authoritative base. Conflicts cannot.
                 SetProtected(result.Error ?? "blueprint-scene-repair-failed",
@@ -153,6 +161,7 @@ namespace JueMingR.Features.Blueprint
             {
                 if (!String.Equals(result.StorageIdentity, repair.Identity, StringComparison.Ordinal))
                 { Protect(PreferenceStatus.Conflict.ToString()); repair = null; repairFailed = true; return; }
+                current.Verified = true;
                 if (!repair.Remove)
                 {
                     repaired = repair.Record; repair = null;
@@ -189,10 +198,11 @@ namespace JueMingR.Features.Blueprint
                     {
                         verifyCachedRestore = false;
                         if (result.Success && String.Equals(result.StorageIdentity, confirmedIdentity, StringComparison.Ordinal))
-                            latest = confirmed = Restored = result.Value;
+                        { current.Verified = true; latest = confirmed = Restored = result.Value; }
                         else if (result.Success) Protect(PreferenceStatus.Conflict.ToString());
                     }
-                    else if (result.Success && !Protected) { latest = confirmed = Restored = result.Value; confirmedIdentity = result.StorageIdentity; }
+                    else if (result.Success && !Protected)
+                    { current.Verified = true; latest = confirmed = Restored = result.Value; confirmedIdentity = result.StorageIdentity; }
                 }
                 else
                 {
@@ -200,7 +210,15 @@ namespace JueMingR.Features.Blueprint
                     sent = null;
                 }
                 CommitUnconfirmed |= result.CommitUnconfirmed;
-                if (!result.Success || result.IsProtected || result.CommitUnconfirmed) Protect(result.Error ?? "blueprint-scene-save-failed");
+                if (BusyVerification(current, result)) return;
+                if (result.InitialReadUnavailable && !Protected && confirmedIdentity == null)
+                {
+                    // This session can edit a temporary scene only. Do not
+                    // replace it on recovery or offer it over an unread file.
+                    Protected = true;
+                    Error = result.Error;
+                }
+                else if (!result.Success || result.IsProtected || result.CommitUnconfirmed) Protect(result.Error ?? "blueprint-scene-save-failed");
                 current.Unknown |= result.CommitUnconfirmed;
             }
             if (Loaded && !Protected && sent == null && latest != null && !ReferenceEquals(latest, confirmed) && current.Worker.TrySubmit(++command, latest)) sent = latest;
@@ -225,10 +243,19 @@ namespace JueMingR.Features.Blueprint
             DocumentResult<BlueprintSceneDocument> result;
             if (retired.Worker.TryTake(out result))
             {
+                if (BusyVerification(retired, result) ||
+                    result.InitialReadUnavailable && !retired.Failed && retired.Identity == null)
+                { retired = null; return; }
                 if (!result.Success)
                 {
                     retired.Failed = true; retired.Unknown |= result.CommitUnconfirmed; retired.Error = result.Error;
                     if (result.IsProtected || result.CommitUnconfirmed || result.CommandId == 0) retired.RecordsOnly = false;
+                }
+                else if (result.CommandId == 0 && retired.RecordsOnly && retired.Identity != result.StorageIdentity)
+                {
+                    // Retirement can win the race with Poll. A changed file
+                    // still invalidates the cached single-record authority.
+                    retired.RecordsOnly = false; retired.Error = PreferenceStatus.Conflict.ToString();
                 }
                 else if (!retired.Unknown && (result.CommandId != 0 || retired.Recovery == null))
                 { retired.Recovery = result.Value; retired.Identity = result.StorageIdentity; }

@@ -173,6 +173,7 @@ namespace JueMingR.TerrariaHost.Companions
             var tile = Main.tile[chest.x, chest.y];
             return tile.active() && TileID.Sets.BasicChest[tile.type] &&
                 TileObjectData.TryGetTileBounds(chest.x, chest.y, out Rectangle bounds) && bounds.X == chest.x && bounds.Y == chest.y &&
+                !CompanionZones.Current.Intersects(bounds.Left, bounds.Top, bounds.Right - 1, bounds.Bottom - 1, ZoneKind.Interact) &&
                 WorldTileKnowledge.RegionKnown(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom) &&
                 (!requireReach || HitboxInReach(actor.Body, ActorTileReach(actor.Body), new Rectangle(bounds.X * 16, bounds.Y * 16, bounds.Width * 16, bounds.Height * 16))) &&
                 CraftingRequests.CanCraftFromChest(chest, actor.Body.whoAmI);

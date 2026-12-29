@@ -43,6 +43,10 @@ namespace JueMingR.TerrariaHost.Recovery
             bool same=Visible && feature==target;Close();if(same)return;
             feature=target;anchor=button;Candidates=host.Catalog.Get(target==0);firstRow=0;session=host.Runtime.Generation;Opened?.Invoke();
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = ConsumeWheel = false;
+        }
         internal void Close(){feature=-1;armed=-1;cells.Clear();icons.Clear();renderer.Dispose();}
         internal bool Contains(float x,float y){return Visible && Panel.Contains(x,y);}
         internal bool Captured {get{return armed!=-1 || leftTail || rightTail;}}

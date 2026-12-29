@@ -186,7 +186,18 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(input, "IsFocused") && !(bool)Get(state, "Visible"), "focused modal takes actual controls down without an OS focus-loss sample");
                 dialog.Select(); step(); NativeQuickItemChecks.Until(() => files.Entered.IsSet);
                 neutral(); Require((bool)Get(input, "CanStartActions") && (bool)Get(host, "ExchangeBusy") && !(bool)Get(state, "Visible"), "neutral can finish while real source IO remains held");
-                files.Release(); complete(); step(); AssertSelected(state, ui, host, imported, "healthy duplicate after neutral returns to the original exact asset");
+                frame(new[] { Keys.W }, 0);
+                files.Release();
+                NativeQuickItemChecks.Until(() =>
+                {
+                    frame(new[] { Keys.W }, 0);
+                    Require(Main.keyState.IsKeyDown(Keys.W) &&
+                        !((JueMingR.Platform.Hotkeys.HotkeyInput)Get(input, "Hotkeys")).IsSuppressed((int)Keys.W),
+                        "an unrenamed import receipt cannot acquire a later movement key");
+                    return !(bool)Get(host, "ExchangeBusy");
+                });
+                frame(new[] { Keys.W }, 0); AssertSelected(state, ui, host, imported, "healthy duplicate after neutral returns to the original exact asset");
+                step();
                 NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return !library.Snapshot.Busy; });
                 Require(library.TryList(902, 0), "duplicate leaves the ordinary list available");
                 var duplicate = NativeBlueprintLibraryWait.AcceptedList(library, "healthy duplicate local name").Page;

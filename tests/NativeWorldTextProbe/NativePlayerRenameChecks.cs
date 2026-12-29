@@ -138,7 +138,7 @@ namespace NativeWorldTextProbe
         }
         // Only the external cloud service is replaced. Serialization, native
         // Rename/SavePlayer and production write/result observers remain real.
-        private sealed class MemoryCloud : CloudSocialModule
+        internal sealed class MemoryCloud : CloudSocialModule
         {
             internal int Mode;
             private readonly Dictionary<string,byte[]> files=new Dictionary<string,byte[]>();
@@ -151,7 +151,7 @@ namespace NativeWorldTextProbe
             public override Stream OpenRead(string path){return new MemoryStream(files[path],false);}
             public override bool HasFile(string path){return files.ContainsKey(path);}
             public override int GetFileSize(string path){return files[path].Length;}
-            public override bool Delete(string path){return files.Remove(path);}
+            public override bool Delete(string path){return Mode!=4 && files.Remove(path);}
             public override bool Forget(string path){return files.Remove(path);}
         }
     }

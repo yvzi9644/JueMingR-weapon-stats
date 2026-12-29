@@ -242,6 +242,7 @@ namespace NativeWorldTextProbe
                     foreach (var range in ((IEnumerable)Get(match, "Ranges")).Cast<object>())
                     {
                         var material = GetOptional(range, "Materials");
+                        Console.Error.WriteLine("NEAR " + NearRangeSummary(host,range));
                         Console.Error.WriteLine("RANGE current=" + Get(range, "Current") + " reading=" + Get(range, "Reading") + " demanded=" + Get(range, "Demand") +
                             " material=" + (material == null ? "null" : "current=" + Get(material, "Current") + " cursor=" + Get(material, "CandidateCursor") + " exhausted=" + Get(material, "BuildExhausted") + " candidate=" + (GetOptional(material, "Candidate") != null)));
                     }

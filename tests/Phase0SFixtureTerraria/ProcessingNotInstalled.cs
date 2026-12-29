@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using JueMingR.TerrariaHost.F5;
 using JueMingR.TerrariaHost.Items;
@@ -11,6 +11,7 @@ namespace JueMingR.TerrariaHost.Processing
     internal sealed class ProcessingPanel
     {
         private static Exception Missing(){return new InvalidOperationException("Use the real G08 native fixture.");}
+        internal Action<F5Rect> Configure {get{throw Missing();}}
         internal ProcessingPanel(HostProcessing host){throw Missing();}
         internal bool NeedsBuild {get{throw Missing();}}
         internal float Height {get{throw Missing();}}

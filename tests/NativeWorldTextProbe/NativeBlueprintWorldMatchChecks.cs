@@ -3,6 +3,10 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
 using JueMingR.Features.Blueprint;
 using JueMingR.Platform.WorldTargets;
 using Microsoft.Xna.Framework.Input;
@@ -231,8 +235,14 @@ namespace NativeWorldTextProbe
                 step(); Call(host, "MoveProjection"); point(x, y, false); point(x, y, false); point(x, y, true); point(x, y, true);
                 Require(Mode(host) == "SelectingMove" && GetOptional(host, "ProjectionCandidate") == null && ReferenceEquals(GetOptional(host, "ProjectionHover"), first) && Get(host, "ProjectionHoverMoveEligibility").ToString() == "Matched",
                     "real native Move click shares the visible matched qualification and cannot seize the built instance");
-                Call(host, "CancelProjection"); step(); Call(host, "RemoveProjection"); point(x, y, false); point(x, y, false); point(x, y, true); point(x, y, true);
+                Call(host, "CancelProjection"); WorldGen.PlaceWall(x, y, 7, true);
+                NativeQuickItemChecks.Until(() => { step(); return Result(first, 0, 0).MatchBits == 3; });
+                Call(host, "RemoveProjection"); point(x, y, false); point(x, y, false); point(x, y, true);
+                Require(!(bool)Get(Get(first,"Renderer"),"SubmittedPoint") && (bool)Get(Get(first,"Renderer"),"Submitted"),
+                    "native Draw suppresses every layer at the matched cell, retaining pixels only on the independent wire");
+                point(x, y, true);
                 Require(!Scene(host).Contains(first) && Scene(host).Contains(second), "real native Remove click still selects the partially hidden matched instance");
+                WorldGen.KillWall(x, y);
                 first = place(x); AwaitReady(first, step); NativeQuickItemChecks.Until(() => { step(); return Result(first, 0, 0).MatchBits == 1; });
                 WorldGen.KillTile(x, y, false, false, true); NativeQuickItemChecks.Until(() => { step(); return Result(first, 0, 0).MatchBits == 0; });
                 AssertCommand(first, 1, true, false); image("blueprint-original-match-restored");
@@ -423,12 +433,17 @@ namespace NativeWorldTextProbe
                 step();
             };
             var placed = Place(host, input, entry, ox, oy, operating);
+            // Fixed publishes before asynchronous qualification creates Match.
+            // Keep toggling while it arrives, inside the original 320 updates.
+            int remaining = 320;
+            while (remaining > 0 && GetOptional(placed,"Match")==null)
+            { operating(); remaining--; System.Threading.Thread.Sleep(2); }
             var initial=Get(placed,"Match");var ordinary=((IEnumerable)Get(initial,"Ranges")).Cast<object>().Single(r=>((BlueprintProjectionSourceRange)Get(r,"Source")).TargetLayerCount>3);
             long indexBytes=library.DebugProjectionStatistics.SourceIndexBytes;
             Require((int)Get(host,"ProjectionMatchWatchCount")==1 && ((Array)Get(initial,"Ranges")).Length==lamps.Length+1,"native watch count remains one physical block while only declared object Tile proofs are separated");
             try
             {
-                for (int i = 0; i < 320 && Scene(host).Contains(placed); i++) { operating(); System.Threading.Thread.Sleep(2); }
+                for (int i = 0; i < remaining && Scene(host).Contains(placed); i++) { operating(); System.Threading.Thread.Sleep(2); }
                 var state = GetOptional(placed,"Match");
                 Console.WriteLine("OPERATING completion kind="+(doors?"door":"lamp")+" blockedUnusedWing="+blockedLeft+" records="+records+" objects="+lamps.Length+" ordinaryTileBetween="+multiple+" nativeWatches=1 logicalProofs="+(lamps.Length+1)+" sharedIndexBytes="+indexBytes+" updates="+updates+" realToggle="+changes+" invalidations="+((long)Get(host,"ProjectionMatchInvalidations")-invalidations)+" ordinaryInvalidations="+Get(ordinary,"Version")+" worldReads="+((long)Get(host,"ProjectionMatchCellReads")-reads)+" current="+(state==null?"retired":Get(state,"Current"))+" ranges="+(state==null?0:((Array)Get(state,"Ranges")).Length)+" retired="+!Scene(host).Contains(placed));
                 Require(changes >= 2 && (long)Get(ordinary,"Version")==0 && !Scene(host).Contains(placed), "complete canonical operating objects and same-block stable layers converge under genuine every-update transitions without a union-bounds ordinary Tile invalidation");
@@ -591,7 +606,10 @@ namespace NativeWorldTextProbe
                 "Moving candidate at built destination stays alive and cannot borrow original-location qualification");
             Pointer(host, true, 180, 70); NativeQuickItemChecks.Until(() => { step(); return Mode(host) == "Fixed"; });
             var moved = Scene(host).Single(); AwaitReady(moved, step);
-            Require((int)Get(moved, "OriginX") == 180 && Matches(moved) == 1, "destination Match does not reject a legal move from independently empty restore location"); Call(host, "ClearProjection");
+            Require((int)Get(moved, "OriginX") == 180 && Matches(moved) == 1, "destination Match does not reject a legal move from independently empty restore location");
+            NativeQuickItemChecks.Until(() => { Call(host,"UpdateProjectionWindow",new WorldTargetView(140,60,60,24,0)); step(); return Result(moved,0,0).MatchBits == 1 && GetOptional(moved,"Window") != null; });
+            MatchedRemoval(host,input,moved);
+            Call(host, "ClearProjection");
 
             Require(WorldGen.PlaceTile(200, 70, 1, true, true), "fully built Following destination");
             var completed = Small(library, new CaptureCell { Layers = CaptureLayer.Tile, TileType = 1 });
@@ -704,6 +722,13 @@ namespace NativeWorldTextProbe
             var before = ((LibraryState)Get(host,"Library")).DebugProjectionStatistics;
             Func<bool> advance = () =>
             {
+                // A cold directory needs mapping opportunities. Use the same
+                // staged physical levels as Run, including held controls.
+                if (GetOptional(host,"MaterialCatalog")==null)
+                {
+                    object mapped=Get(context,"Input");
+                    Call(mapped,"BeginUpdate");Call(mapped,"AfterMapping");Call(mapped,"AfterKeyboardRefresh");
+                }
                 NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime");
                 return CallResult(host, "ProjectionMoveEligibility", item).ToString() == "Movable";
             };
@@ -749,6 +774,12 @@ namespace NativeWorldTextProbe
             catch
             {
                 var state = GetOptional(item,"Match"); var stats = ((LibraryState)Get(host,"Library")).DebugProjectionStatistics;
+                if (state == null)
+                {
+                    Console.Error.WriteLine("MOVE proof unavailable: catalog="+(GetOptional(host,"MaterialCatalog")!=null)+
+                        " qualified="+Call(host,"ProjectionQualificationCurrent",item)+" open="+Get(item,"Opened")+" mode="+Mode(host));
+                    throw;
+                }
                 Console.WriteLine("MOVE proof timeout summaryRecords=" + ((CaptureSummary)Get(item,"Summary")).ContentCount + " current=" + GetOptional(state,"Current") + "/" + ((Array)Get(state,"Ranges")).Length + " targets=" + GetOptional(state,"Targets") + " matches=" + GetOptional(state,"Matches") + " unknown=" + GetOptional(state,"Unknown") + " worldReads=" + GetOptional(state,"WorldReads") + " bodyReads=" + (stats.BlockReads-before.BlockReads) + " decoded=" + (stats.DecodedRecords-before.DecodedRecords) + " sourceBatches=" + Get(host,"ProjectionMatchSourceBatches") + " pendingRead=" + Get(host,"ProjectionMatchReading"));
                 Console.WriteLine("MOVE range offsets=" + String.Join(",", ((IEnumerable)Get(state,"Ranges")).Cast<object>().Select(r => Get(r,"Offset").ToString()))); throw;
             }
@@ -785,6 +816,100 @@ namespace NativeWorldTextProbe
             var renderer = Get(item, "Renderer"); object[] args = { x, y, default(BlueprintWorldMatchResult) };
             if (!(bool)renderer.GetType().GetMethod("TryGetMatch", Flags).Invoke(renderer, args)) return default(BlueprintWorldMatchResult);
             return (BlueprintWorldMatchResult)args[2];
+        }
+        // Sink just the native texture and SpriteBatch endpoint. Keep the
+        // production gravity conversion, rectangle rounding and outline test.
+        private static int submittedEdges;
+        private static void EdgeSink(SpriteBatch batch,Texture2D texture,Rectangle bounds,Color color)
+        { submittedEdges++; }
+        private static IEnumerable<CodeInstruction> OutlineSink(IEnumerable<CodeInstruction> instructions)
+        {
+            bool pixel=false;
+            foreach(var op in instructions)
+            {
+                if(op.operand is FieldInfo field && field.Name=="MagicPixel")
+                { pixel=true; op.opcode=OpCodes.Ldnull; op.operand=null; }
+                else if(pixel && op.operand is MethodInfo get && get.Name=="get_Value")
+                { pixel=false; op.opcode=OpCodes.Nop; op.operand=null; }
+                else if(op.operand is MethodInfo draw && draw.DeclaringType==typeof(SpriteBatch) && draw.Name=="Draw")
+                { op.opcode=OpCodes.Call; op.operand=typeof(NativeBlueprintWorldMatchChecks).GetMethod(nameof(EdgeSink),Flags); }
+                yield return op;
+            }
+        }
+        private static void MatchedRemoval(object host,object input,object item)
+        {
+            // Controlled CPU submission sink. Both cells, the Match result and
+            // the actual hit decision are real. RunOriginal verifies GPU output.
+            var layer = Get(host,"World"); var renderer = Get(item,"Renderer");
+            var command = ((IEnumerable)Get(renderer,"commands")).Cast<object>().First(c => (int)Get(c,"CellX")==0 && (ushort)Get(c,"SemanticBits")==1);
+            var geometry=Get(layer,"geometry");
+            var outlineMethod=layer.GetType().GetMethod("Outline",Flags);
+            bool Admits(bool resource, bool outline)
+            {
+                Call(layer,"BeginPass"); long pass=(long)Get(layer,"Pass");
+                Call(renderer,"ObservePoint",0,0);
+                if (resource) Require(!(bool)Call(renderer,"ResolveObserved",command,default(BlueprintWorldMatchResult)),"real Match suppresses the first cell");
+                Call(item,"RecordDisplay",pass,180,70,false);
+                if (outline)
+                {
+                    Call(geometry,"BeginTick");
+                    object[] view={0,default(WorldTargetView)};
+                    Require((bool)Call(geometry,"TryView",view),"native tile view available");
+                    submittedEdges=0;
+                    if ((bool)outlineMethod.Invoke(null,new object[]{180,70,4,1,view[1],Color.White}))
+                        Call(item,"RecordOutline",pass);
+                    Require(submittedEdges==3,"all three candidate edges are drawn even if an earlier edge is visible");
+                }
+                Call(layer,"CompletePass");
+                return (bool)Call(host,"DisplayedPress",180,70,(Main.screenPosition.X+6)/16-180,(Main.screenPosition.Y+4)/16-70);
+            }
+            var patch=new Harmony("JueMingR.Tests.BlueprintOutlinePixels");
+            var camera=Main.screenPosition; var matrix=Main.GameViewMatrix;
+            int width=Main.screenWidth,height=Main.screenHeight;float gravity=Main.LocalPlayer.gravDir;
+            try
+            {
+                patch.Patch(layer.GetType().GetMethod("FillPixels",Flags),
+                    transpiler:new HarmonyMethod(typeof(NativeBlueprintWorldMatchChecks),nameof(OutlineSink)));
+                // A small viewport inside the first tile keeps the other three
+                // edges out of sight. Its center remains on this exact target.
+                Main.screenWidth=12;Main.screenHeight=8;Main.LocalPlayer.gravDir=1;
+                Main.GameViewMatrix=new Terraria.Graphics.SpriteViewMatrix(null);
+                Main.GameViewMatrix.SetViewportOverride(new Viewport(0,0,12,8));
+                void Camera(float x,float y) => Main.screenPosition=new Vector2(180*16+x,70*16+y);
+                Camera(0,4);
+                StartSelection(host,input,false); Pointer(host,false,180,70);
+                Require(!Admits(true,true),"a removal outline cannot grant a hidden move");
+                Call(host,"CancelProjection"); StartSelection(host,input,true); Pointer(host,false,180,70);
+                Require(!Admits(false,true) && !Admits(true,false),"unavailable target texture or absent outline cannot certify removal");
+                Camera(8,4);
+                Require(!Admits(true,true),"the matched cell remains visible but the one-pixel edge is eight pixels offscreen");
+                Camera(1,4);
+                Require(!Admits(true,true),"a left edge ending exactly at screen zero cannot authorize removal");
+                Camera(.5f,4);
+                Require(Admits(true,true),"the integer destination truncates a fractional left edge to visible pixel zero");
+                Main.GameViewMatrix.Zoom=new Vector2(2,2);
+                Camera(-2,4);
+                Require(!Admits(true,true),"zoom crops an otherwise positive destination outside the screen");
+                Camera(-3,4);
+                Require(Admits(true,true),"first visible zoomed edge permits removal");
+                Main.GameViewMatrix.Zoom=Vector2.One; Main.LocalPlayer.gravDir=-1;
+                Camera(2,1);
+                Require(!Admits(true,true),"inverted gravity places the top edge beyond the last screen row");
+                Camera(2,0);
+                Require(Admits(true,true),"one visible inverted-gravity row permits removal");
+                Call(layer,"BeginPass");
+                Require(!(bool)Call(host,"DisplayedPress",180,70,.5f,.5f),"a skipped outline cannot reuse the last pass");
+                Main.LocalPlayer.gravDir=1; Camera(0,4);
+                Require(Admits(true,true),"one visible left column authorizes a fresh click");
+                Pointer(host,true,180,70);
+                Require(!Scene(host).Contains(item) && Main.tile[180,70].active(),"only this projection is removed, preserving the matched tile");
+            }
+            finally
+            {
+                Main.screenWidth=width;Main.screenHeight=height; Main.LocalPlayer.gravDir=gravity;
+                Main.screenPosition=camera;Main.GameViewMatrix=matrix;Call(geometry,"BeginTick");
+                patch.UnpatchAll(patch.Id);
+            }
         }
         private static void AssertCommand(object item, ushort bit, bool visible, bool red)
         {

@@ -7,7 +7,7 @@ namespace JueMingR.Platform.Items
     public sealed class ItemOperationOwnership
     {
         private const ulong AllInventorySlots = (1UL << 58) - 1;
-        private ulong saleSlots, discardSlots, storeSlots, interruptedSourceSlots, useSlots, coinSlots;
+        private ulong saleSlots, discardSlots, storeSlots, useSlots, coinSlots;
         private long useToken, coinToken, nextUseToken;
         private int useSource = -1;
         private ulong fallInventory;
@@ -24,7 +24,7 @@ namespace JueMingR.Platform.Items
         public ItemOperationResult SaleResult { get; private set; }
         public ItemOperationResult DiscardResult { get; private set; }
         public ItemOperationResult StoreResult { get; private set; }
-        public ulong ProtectedSlots { get { return saleSlots | discardSlots | storeSlots | interruptedSourceSlots | useSlots | coinSlots | recoverySlots[0] | processingSlots[0] | fallInventory; } }
+        public ulong ProtectedSlots { get { return saleSlots | discardSlots | storeSlots | useSlots | coinSlots | recoverySlots[0] | processingSlots[0] | fallInventory; } }
         // Only the real fall equipment endpoints live here. This does not own
         // loadouts, schedule actions, or block unrelated inventory/UI work.
         public bool IsFallEquipmentSlot(bool misc, int slot)
@@ -52,7 +52,8 @@ namespace JueMingR.Platform.Items
         public bool IsProtected(int account,int slot)
         { return account==5?IsFallEquipmentSlot(false,slot):account==6?IsFallEquipmentSlot(true,slot):account>=0 && account<5 && slot>=0 && slot<(account==0?58:40) && (account==0?IsProtected(slot):((recoverySlots[account]|processingSlots[account])&(1UL<<slot))!=0); }
         // A separate owner from recovery: same finite account masks, but no
-        // shared payment bypass, token, cancellation or unknown-result release.
+        // shared payment bypass, token or cancellation. Unknown results are
+        // business facts, not inventory leases once the native writer returns.
         public bool TryBeginProcessing(long generation,ulong[] slots,long token)
         {
             if(generation<=0 || generation!=Session || token<=0 || processingToken!=0 || slots==null || slots.Length!=5)return false;
@@ -60,13 +61,11 @@ namespace JueMingR.Platform.Items
             for(int a=0;a<5;a++)if((slots[a]&~((1UL<<(a==0?58:40))-1))!=0 || (slots[a]&(a==0?ProtectedSlots:recoverySlots[a]|processingSlots[a]))!=0)return false;
             for(int a=0;a<5;a++)processingSlots[a]|=slots[a];processingToken=token;return true;
         }
-        public void EndProcessing(long generation,ulong[] slots,long token,bool unknown)
+        public void EndProcessing(long generation,ulong[] slots,long token)
         {
             if(generation!=Session || token!=processingToken)return;
-            if(!unknown)for(int a=0;a<5;a++)processingSlots[a]&=~slots[a];processingToken=0;
+            for(int a=0;a<5;a++)processingSlots[a]&=~slots[a];processingToken=0;
         }
-        public void HoldProcessing(long generation,ulong[] slots)
-        {if(generation==Session && generation>0)for(int a=0;a<5;a++)processingSlots[a]|=slots[a];}
         public bool TryBeginRecovery(long generation,ulong[] slots,long token)
         {
             if(generation<=0 || generation!=Session || token<=0 || recoveryToken!=0 || slots==null || slots.Length!=5)return false;
@@ -74,36 +73,32 @@ namespace JueMingR.Platform.Items
             for(int a=0;a<5;a++)if((slots[a]&~((1UL<<(a==0?58:40))-1))!=0 || (slots[a]&(a==0?ProtectedSlots:recoverySlots[a]|processingSlots[a]))!=0)return false;
             for(int a=0;a<5;a++)recoverySlots[a]|=slots[a];recoveryToken=token;return true;
         }
-        public void EndRecovery(long generation,ulong[] slots,long token,bool unknown)
+        public void EndRecovery(long generation,ulong[] slots,long token)
         {
             if(generation!=Session || token!=recoveryToken)return;
-            if(!unknown)for(int a=0;a<5;a++)recoverySlots[a]&=~slots[a];
+            for(int a=0;a<5;a++)recoverySlots[a]&=~slots[a];
             recoveryToken=0;
         }
-        public void HoldRecovery(long generation,ulong[] slots)
-        { if(generation==Session && generation>0)for(int a=0;a<5;a++)recoverySlots[a]|=slots[a]; }
         public bool TryBeginCoins(long generation, ulong slots, long token)
         {
             if (slots == 0 || (slots & ~AllInventorySlots) != 0 || token <= 0 || generation <= 0 ||
                 generation != Session || coinSlots != 0 || (ProtectedSlots & slots) != 0) return false;
             coinSlots = slots; coinToken = token; return true;
         }
-        public void EndCoins(long generation, long token, bool unconfirmed)
+        public void EndCoins(long generation, long token)
         {
-            // Unknown native writes retain only this operation's real source
-            // range. Toggling its preference is not a settlement or unlock.
-            if (generation == Session && token == coinToken && !unconfirmed) { coinSlots = 0; coinToken = 0; }
+            if (generation == Session && token == coinToken) { coinSlots = 0; coinToken = 0; }
         }
         public bool OwnsCoins(long generation, ulong slots, long token)
         {
             return generation > 0 && generation == Session && token == coinToken && slots != 0 && coinSlots == slots &&
-                ((saleSlots | discardSlots | storeSlots | interruptedSourceSlots | useSlots) & slots) == 0;
+                ((saleSlots | discardSlots | storeSlots | useSlots) & slots) == 0;
         }
         public bool IsUseSlot(int slot) { return slot >= 0 && slot < 50 && (useSlots & (1UL << slot)) != 0; }
         // Planning a finite handoff may inspect a current use source, but not
         // a sale/recovery/transfer range overlapping it. This grants no use.
         public bool OnlyUseProtects(long generation, long token, int slot)
-        { return OwnsUse(generation, token) && IsUseSlot(slot) && ((saleSlots | discardSlots | storeSlots | interruptedSourceSlots | coinSlots | recoverySlots[0] | processingSlots[0] | fallInventory) & (1UL << slot)) == 0; }
+        { return OwnsUse(generation, token) && IsUseSlot(slot) && ((saleSlots | discardSlots | storeSlots | coinSlots | recoverySlots[0] | processingSlots[0] | fallInventory) & (1UL << slot)) == 0; }
         public bool HasUse {get{return useToken!=0;}}
         // A retained native preparation may continue only its current lease;
         // protected slots alone cannot distinguish a later use owner.
@@ -158,7 +153,7 @@ namespace JueMingR.Platform.Items
             if (saleSlots != 0) SaleResult = Unknown();
             if (discardSlots != 0) DiscardResult = Unknown();
             if (storeSlots != 0) StoreResult = Unknown();
-            saleSlots = discardSlots = storeSlots = interruptedSourceSlots = useSlots = coinSlots = 0; useToken = coinToken = 0;
+            saleSlots = discardSlots = storeSlots = useSlots = coinSlots = 0; useToken = coinToken = 0;
             useSource = -1;
             fallInventory=0;fallArmor=fallMisc=0;fallToken=0;
             Session = generation;
@@ -170,11 +165,6 @@ namespace JueMingR.Platform.Items
         }
         public bool IsProtected(int slot)
         { return slot >= 0 && slot < 58 && (ProtectedSlots & (1UL << slot)) != 0; }
-        public void HoldInterruptedSource(long generation, ulong slots)
-        {
-            if ((slots & ~AllInventorySlots) != 0) throw new ArgumentOutOfRangeException(nameof(slots));
-            if (generation == Session && generation > 0) interruptedSourceSlots |= slots;
-        }
         public bool TryBeginSale(long generation)
         {
             if (generation != Session || generation <= 0 || SaleBlocked) return false;
@@ -196,15 +186,20 @@ namespace JueMingR.Platform.Items
             StoreResult = new ItemOperationResult(ItemOperationState.Executing); return true;
         }
         public void FinishSale(long generation, ItemOperationResult result)
-        { if (generation == Session && saleSlots != 0) { SaleResult = Validate(result); if (!RetainsOwnership(result.State)) saleSlots = 0; } }
+        { if (generation == Session && saleSlots != 0) { SaleResult = Validate(result); saleSlots = 0; } }
         public void FinishDiscard(long generation, ItemOperationResult result)
-        { if (generation == Session && discardSlots != 0) { DiscardResult = Validate(result); if (!RetainsOwnership(result.State)) discardSlots = 0; } }
-        public void FinishStore(long generation, ItemOperationResult result)
-        { if (generation == Session && storeSlots != 0) { StoreResult = Validate(result); if (!RetainsOwnership(result.State)) storeSlots = 0; } }
-        private static bool RetainsOwnership(ItemOperationState state)
+        { if (generation == Session && discardSlots != 0) { DiscardResult = Validate(result); discardSlots = 0; } }
+        // Only the game-thread receipt owner may shrink an active batch.
+        // Keep the shared native scratch lease until its final reply is sealed.
+        public void RetainStoreSources(long generation, ulong remaining)
         {
-            return state == ItemOperationState.Executing || state == ItemOperationState.Unconfirmed ||
-                state == ItemOperationState.TimedOut || state == ItemOperationState.Failed;
+            if (generation == Session && remaining != 0 && (remaining & ~storeSlots) == 0) storeSlots = remaining;
+        }
+        public void FinishStore(long generation, ItemOperationResult result, bool waitingForReplies = false)
+        {
+            if (generation != Session || storeSlots == 0) return;
+            StoreResult = Validate(result);
+            if (!waitingForReplies) storeSlots = 0;
         }
         private static ItemOperationResult Validate(ItemOperationResult result)
         { return result ?? throw new ArgumentNullException(nameof(result)); }

@@ -42,7 +42,7 @@ namespace JueMingR.TerrariaHost.Fishing
             catch(Exception){Dispose();Status="渔夫任务连续提交暂不可用，原版交任务不受影响。";host.Report(Status);}
         }
         private bool Enabled
-        {get{return Available && host.Available && host.Settings.Loaded && !host.Settings.Protected && host.Settings.Value.AnglerContinuous && !(host.Settings.Busy && host.Settings.Requested!=null && !host.Settings.Requested.AnglerContinuous);}}
+        {get{return Available && host.Available && host.Settings.Loaded && !host.Settings.Protected && host.Settings.Message==null && host.Settings.Value.AnglerContinuous && !(host.Settings.Busy && host.Settings.Requested!=null && !host.Settings.Requested.AnglerContinuous);}}
         private bool Valid(Submission value)
         {
             var p=host.Player;

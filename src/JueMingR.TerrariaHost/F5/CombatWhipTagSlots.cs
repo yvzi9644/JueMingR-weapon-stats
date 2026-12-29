@@ -1,3 +1,4 @@
+using JueMingR.TerrariaHost.Combat;
 using Terraria;
 using Terraria.ID;
 
@@ -23,15 +24,16 @@ namespace JueMingR.TerrariaHost.F5
         {
             if(TextIndex(player)==0)return null;
             Item silver=null,mobius=null,wicked=null;
-            // Mirror the functional equip pass for names, including shared loadout
-            // items and extra slots. The game flags choose the rows. Each row uses
-            // its first effective source when multiple accessories grant that flag.
+            // The native counters and flags own the result. Name the first
+            // effective source, preferring functional gear to active social gear.
             if(player.accSilverBracer || player.accMobiusStrip || player.accWickedArmlet)
-                for(int slot=3;slot<10;slot++)
+            {
+                int end=SocialEquipment.Enabled(player)?20:10;
+                for(int slot=3;slot<end;slot++)
                 {
-                    if(!player.IsItemSlotUnlockedAndUsable(slot))continue;
-                    Item item=player.GetEffectiveArmor(slot);
-                    if(item.IsAir || item.expertOnly && !Main.expertMode)continue;
+                    if(slot>=10 && slot<13 || !player.IsItemSlotUnlockedAndUsable(slot))continue;
+                    Item item=slot<10?player.GetEffectiveArmor(slot):SocialEquipment.ActiveItem(player,slot);
+                    if(item==null || item.IsAir || item.expertOnly && !Main.expertMode)continue;
                     switch(item.type)
                     {
                         case ItemID.TwilightGrasp:
@@ -53,6 +55,7 @@ namespace JueMingR.TerrariaHost.F5
                             break;
                     }
                 }
+            }
             string nextSilver=player.accSilverBracer?silver?.Name:null;
             string nextMobius=player.accMobiusStrip?mobius?.Name:null;
             string nextWicked=player.accWickedArmlet?wicked?.Name:null;

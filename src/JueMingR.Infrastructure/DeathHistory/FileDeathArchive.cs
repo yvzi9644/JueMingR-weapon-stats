@@ -17,7 +17,7 @@ namespace JueMingR.Infrastructure.DeathHistory
         public FileDeathArchive(string directory)
         {
             if (String.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory) || Path.GetFullPath(directory) != directory.TrimEnd(Path.DirectorySeparatorChar)) throw new ArgumentException("absolute-death-directory-required");
-            pages = Path.Combine(directory, "pages"); root = new AtomicFileDocument(Path.Combine(directory, "root.json"), 65536, true);
+            pages = Path.Combine(directory, "pages"); root = AtomicFileDocument.ForArchiveRead(Path.Combine(directory, "root.json"), 65536);
         }
         public PreferenceReadResult ReadRoot()
         {

@@ -40,8 +40,13 @@ namespace NativeWorldTextProbe
                     var layout = Get(state, "Layout"); var view = Get(layout, "Viewport");
                     var element = ((IEnumerable)Get(layout, "Elements")).Cast<object>().Single(e => (string)GetOptional(e, "HotkeyTarget") == id);
                     var rect = Get(element, "Rect");
+                    // The map rows are scrollable. Keep the tested physical
+                    // point inside the real viewport, including later rows.
+                    Call(state, "ScrollTo", Math.Max(0f, (float)Get(rect, "Y") + (float)Get(rect, "Height") - (float)Get(view, "Height")));
                     int x = (int)((float)Get(state, "X") + (float)Get(view, "X") + (float)Get(rect, "X") + 4);
                     int y = (int)((float)Get(state, "Y") + (float)Get(view, "Y") + (float)Get(rect, "Y") - (float)Get(state, "Scroll") + 4);
+                    float top = (float)Get(state, "Y") + (float)Get(view, "Y");
+                    Require(y >= top && y < top + (float)Get(view, "Height"), "announcement binding is inside the map viewport");
                     frame(x, y, false); frame(x, y, true); frame(x, y, false);
                     Require(!(bool)Get(popup, "Visible"), "one click does not open either binding entry");
                     frame(x, y, true); frame(x, y, false);

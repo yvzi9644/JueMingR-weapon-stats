@@ -2,6 +2,7 @@ using System;
 using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
@@ -58,6 +59,33 @@ namespace JueMingR.TerrariaHost.Companions
         }
         private const float NativeSlopeRestSpeed = .0101f;
 
+        // Mount.Acceleration is the unmodified definition. Mount.Hover
+        // halves both lift and drag for dry, unboosted Fishron. Player's
+        // separate releaseUp launch still uses the raw value.
+        internal static float HoverAcceleration(Player body) =>
+            body.mount.Type == MountID.CuteFishron && !body.MountFishronSpecial
+                ? body.mount.Acceleration * .5f : body.mount.Acceleration;
+
+        // Speed along the requested vertical direction, before reversal.
+        // Bat and Pixie hard-clamp to dash speed. An external impulse above
+        // the ordinary hover cap is not erased by pressing the same key.
+        internal static float HoverPressSpeed(Player body, float speed)
+        {
+            bool compact = body.mount.Type == MountID.Bat || body.mount.Type == MountID.Pixie;
+            return Math.Min(speed + HoverAcceleration(body), compact ? body.mount.DashSpeed : Math.Max(speed, 8f));
+        }
+
+        // In the non-hover Flight branch a positive Y speed loses five
+        // impulses per tick. Selective flight borrows the live wing stats.
+        internal static float FlightImpulse(Player body) =>
+            body.mount.Type == MountID.Velociraptor && body.wingsLogic > 0
+                ? .1f * body.GetWingStats(body.wingsLogic).AccRunAccelerationMult : .1f;
+
+        // Player.Update repeats DryCollision with X zero for a slime jump.
+        // The second displacement does not double the stored velocity.
+        internal static float FlightTravel(Player body, float vertical) =>
+            body.mount.IsConsideredASlimeMount && !body.SlimeDontHyperJump ? 2f * vertical : vertical;
+
         // Hover uses the same Down key as platform release. Keep just enough
         // descent to coast into support with Down up, including one stairFall
         // update while crossing the receiving platform's slope.
@@ -73,7 +101,7 @@ namespace JueMingR.TerrariaHost.Companions
                 float next = DropSpeed(body, descent, false);
                 return crossIntermediate && remaining > Math.Max(5f, next + 1f);
             }
-            float acceleration = body.mount.Acceleration;
+            float acceleration = HoverAcceleration(body);
             float coast = Math.Max(0f, descent - acceleration);
             return remaining > Math.Max(.01f, coast + Math.Max(0f, coast - acceleration));
         }
@@ -82,8 +110,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!body.mount.CanHover())
                 return Math.Min(descent + Math.Max(.05f, body.gravity), Math.Max(4f, body.maxFallSpeed));
-            if (down) return Math.Min(8f, descent + body.mount.Acceleration);
-            return Math.Max(0f, descent - body.mount.Acceleration);
+            if (down) return HoverPressSpeed(body, descent);
+            return Math.Max(0f, descent - HoverAcceleration(body));
         }
 
         internal static bool CanReleasePlatform(Player body, Vector2 position, Vector2 velocity, bool stairFall)
@@ -114,24 +142,39 @@ namespace JueMingR.TerrariaHost.Companions
                     body.grappling[0] >= 0);
             }
         }
-        internal static bool Loaded(int x,int y)
+        internal static bool Loaded(int x,int y) => y < Main.maxTilesY - 42 && CollisionTile(x, y);
+
+        // Collision can inspect neighbors beyond the playable area. Keep
+        // that read separate from ordinary terrain/interaction candidates.
+        internal static bool CollisionTile(int x, int y)
         {
 #if DEBUG
             reads++;
 #endif
-            return Main.tile != null && x>=1 && y>=1 && x<Main.maxTilesX-1 && y<Main.maxTilesY-42 && Main.tile[x,y]!=null &&
-                (Main.netMode!=1 || Main.sectionManager!=null && Main.sectionManager.TileLoaded(x,y));
+            return Main.tile != null && x>=1 && y>=1 && x<Main.maxTilesX-1 && y<Main.maxTilesY-1 && Main.tile[x,y]!=null &&
+                (Main.netMode!=1 || Main.sectionManager!=null && Main.sectionManager.TileLoaded(x,y)) &&
+                !CompanionPendingSteps.Contains(x, y);
         }
 
         internal static Point? FirstUnknownFootprint(Player body, Vector2 from, Vector2 velocity) =>
-            WorldTileKnowledge.FirstUnknownSection(FootprintBounds(body.width, body.height, from, velocity));
+            FirstUnknownFootprint(body.width, body.height, from, velocity);
 
-        private static bool Footprint(int width,int height,Vector2 from,Vector2 velocity)
+        internal static Point? FirstUnknownFootprint(int width, int height, Vector2 from, Vector2 velocity)
         {
+            var bounds = FootprintBounds(width, height, from, velocity);
+            return WorldTileKnowledge.FirstUnknownSection(bounds) ?? CompanionPendingSteps.FirstIn(bounds);
+        }
+
+        internal static bool Footprint(int width,int height,Vector2 from,Vector2 velocity)
+        {
+            // Player.BordersMovement limits the body (in skyblock its
+            // top), not the two extra rows used by StepDown. Test the
+            // actual pose, never an unclipped velocity into a solid floor.
+            if (from.Y + (Main.skyblockWorld ? 0 : height) > Main.bottomWorld - 640f) return false;
             var bounds = FootprintBounds(width, height, from, velocity);
             if (hasReadScope && hasLoadedBounds && loadedBounds.Contains(bounds)) return true;
             for(int x=bounds.Left;x<bounds.Right;x++) for(int y=bounds.Top;y<bounds.Bottom;y++)
-                if (!Loaded(x, y)) return false;
+                if (!CollisionTile(x, y)) return false;
             if (hasReadScope)
             {
                 loadedBounds = bounds;
@@ -140,7 +183,7 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private static Rectangle FootprintBounds(int width, int height, Vector2 from, Vector2 velocity)
+        internal static Rectangle FootprintBounds(int width, int height, Vector2 from, Vector2 velocity)
         {
             // Two tiles cover Tile/SlopeCollision neighbors plus StepUp headroom
             // and StepDown's two foot rows, including the swept body.
@@ -173,7 +216,7 @@ namespace JueMingR.TerrariaHost.Companions
             result = default;
             if (!Footprint(width, height, position, velocity))
             {
-                result.MissingCell = WorldTileKnowledge.FirstUnknownSection(FootprintBounds(width, height, position, velocity));
+                result.MissingCell = FirstUnknownFootprint(width, height, position, velocity);
                 return false;
             }
             int direction = body.gravDir < 0 ? -1 : 1;
@@ -196,7 +239,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (!Footprint(width, height, position, velocity))
                 {
-                    result.MissingCell = WorldTileKnowledge.FirstUnknownSection(FootprintBounds(width, height, position, velocity));
+                    result.MissingCell = FirstUnknownFootprint(width, height, position, velocity);
                     return false;
                 }
             }
@@ -212,7 +255,7 @@ namespace JueMingR.TerrariaHost.Companions
                 slope.W * direction <= NativeSlopeRestSpeed;
             result=new Step{Position=position,Velocity=new Vector2(slope.Z,slope.W),Ground=ground,Wall=wall,
                 Known=Footprint(width, height, position,Vector2.Zero),WaterSurface=waterSurface && position.Y == advanced.Y,StairFall=stairFall};
-            if (!result.Known) result.MissingCell = WorldTileKnowledge.FirstUnknownSection(FootprintBounds(width, height, position, Vector2.Zero));
+            if (!result.Known) result.MissingCell = FirstUnknownFootprint(width, height, position, Vector2.Zero);
             return result.Known && ClearBody(body,width,height,position,throughDoor);
         }
         internal static bool Supported(Player body,Vector2 position,bool platforms=true)
@@ -281,9 +324,16 @@ namespace JueMingR.TerrariaHost.Companions
                 Collision.TileCollision(from, velocity, width, height, contact.FallThrough, contact.IgnorePlatforms,
                     direction, hoik: hoik);
             if (direction < 0 || actual.Y <= 0 || body.wet || !(body.waterWalk || body.waterWalk2)) return actual;
+            return WaterStep(from, actual, width, height, contact.FallThrough, out waterSurface);
+        }
+
+        internal static Vector2 WaterStep(Vector2 from, Vector2 actual, int width, int height, bool fallThrough,
+            out bool waterSurface)
+        {
+            waterSurface = false;
             // DryCollision checks the liquid surface after solid collision.
             // Limit shared support to the confirmed ordinary-water contact.
-            var liquid = Collision.WaterCollision(from, actual, width, height, contact.FallThrough, lavaWalk: false);
+            var liquid = Collision.WaterCollision(from, actual, width, height, fallThrough, lavaWalk: false);
             if (liquid.Y == actual.Y) return actual;
             float bottom = from.Y + liquid.Y + height;
             int row = (int)Math.Floor((bottom + .01f) / 16);

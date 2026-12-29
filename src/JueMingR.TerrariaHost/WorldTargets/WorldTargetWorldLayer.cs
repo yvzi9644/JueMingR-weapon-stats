@@ -16,7 +16,17 @@ namespace JueMingR.TerrariaHost.WorldTargets
         private Texture2D arrow;
         internal WorldTargetWorldLayer(IReadOnlyList<WorldTarget> targets, Func<bool> sessionActive, Func<WorldTargetSettings> settings)
         { this.targets = targets; this.sessionActive = sessionActive; this.settings = settings; }
+        internal Action<string, Exception> Report { get; set; }
         internal string Failure { get; private set; }
+        // A rendering error invalidates only this layer. Retire the failed
+        // projection until a new session or an explicit settings change.
+        internal void Recover() { Failure = null; }
+        internal void Suspend(Exception error, string phase = "draw")
+        {
+            Failure = "world-target-" + phase + "-" + error.GetType().Name;
+            Clear();
+            Report?.Invoke(phase, error);
+        }
 #if DEBUG
         internal int LastDrawn { get; private set; }
         internal int ResourceCreations { get; private set; }
@@ -25,7 +35,7 @@ namespace JueMingR.TerrariaHost.WorldTargets
         {
             Texture2D owned = arrow; arrow = null;
             // Cleanup must not escape a local draw failure into later native UI.
-            if (owned != null) try { owned.Dispose(); } catch { }
+            if (owned != null) try { owned.Dispose(); } catch (Exception error) { Report?.Invoke("dispose", error); }
 #if DEBUG
             LastDrawn = 0;
 #endif
@@ -69,7 +79,7 @@ namespace JueMingR.TerrariaHost.WorldTargets
                     }
                 }
             }
-            catch (Exception e) { Failure = "world-target-draw-" + e.GetType().Name; Clear(); }
+            catch (Exception e) { Suspend(e); }
             return true;
         }
         internal static Vector2 Screen(float x, float y, float gravity)

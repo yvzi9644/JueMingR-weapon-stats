@@ -18,6 +18,8 @@ namespace JueMingR.ArchitectureTests
             Run(failures, "marker unknown receipt reentry", MarkerUnknown);
             Run(failures, "summary workerless retirement", SummaryRetirement);
             Run(failures, "summary old failure isolation", SummaryIsolation);
+            Run(failures, "first read busy before polling", () => FirstReadBusy(false));
+            Run(failures, "first read busy after polling", () => FirstReadBusy(true));
             Run(failures, "acknowledged marker navigation", MarkerNavigation);
         }
         private static void Run(List<string> failures, string name, Action action)
@@ -87,6 +89,61 @@ namespace JueMingR.ArchitectureTests
             }
             finally { first.Release(); second.Release(); Require(owner.Stop(5000), "stop"); first.DisposeEvents(); second.DisposeEvents(); }
         }
+        private static void FirstReadBusy(bool poll)
+        {
+            string id = new string('1', 32);
+            var seed = new MarkerDocument(A, 128, 64, 1, new[] { new MarkerRecord(id, 2.5, 3.5, 8, "原名") });
+            var gates = new List<Gate>();
+            bool busy = true;
+            long clock = 0;
+            Gate Open(byte[] bytes)
+            {
+                var next = new Gate(bytes, holdRead: busy && !poll) { BusyRead = busy };
+                gates.Add(next);
+                return next;
+            }
+            var markers = new MarkerLibrary(pair => Open(pair == A ? MarkerCodec.Encode(seed) : null));
+            var summaries = new ExplorationHistory(pair => Open(new ExplorationSummary(128, 64, 17, DateTime.UtcNow.Ticks).Encode(pair)), () => clock);
+            try
+            {
+                // Exercise both the public Poll and the terminal worker receipt.
+                for (int i = 0; i < (poll ? 32 : 1); i++)
+                {
+                    string pair = i == 0 ? A : i.ToString("x64");
+                    markers.BeginSession(i, 128, 64); markers.UsePair(pair);
+                    summaries.BeginSession(128, 64); summaries.UsePair(pair);
+                    if (poll)
+                    {
+                        Until(markers.Poll, () => markers.Loaded); Until(summaries.Poll, () => summaries.Loaded);
+                        Require(!markers.CanEdit && summaries.Historical == null, "unread baseline protects the current session");
+                    }
+                    else summaries.Offer(99, DateTime.UtcNow.Ticks);
+                    markers.EndSession(); summaries.EndSession();
+                    foreach (var gate in gates) gate.Release();
+                }
+                busy = false;
+                markers.BeginSession(33, 128, 64); markers.UsePair(B); Until(markers.Poll, () => markers.Loaded);
+                Require(markers.CanEdit && markers.Saved.Records.Count == 0, "unrelated pair can open after unavailable first reads");
+                markers.BeginSession(34, 128, 64); markers.UsePair(A); Until(markers.Poll, () => markers.Loaded);
+                Require(markers.CanEdit && markers.Saved.Records[0].Name == "原名", "reopen reads the original marker");
+                long op = markers.Rename(id, "复核"); Require(op > 0, "rename admitted");
+                Until(markers.Poll, () => markers.LastOperation == op);
+                var saved = MarkerCodec.Decode(gates[gates.Count - 1].Inner.Bytes, A, 128, 64);
+                Require(markers.LastSuccess && saved.Revision == 2 && saved.Records[0].Name == "复核", "confirmed rename stored in the same pair");
+                summaries.BeginSession(128, 64); summaries.UsePair(A); Until(summaries.Poll, () => summaries.Loaded);
+                Require(summaries.Historical?.Count == 17, "historical summary read after unavailable lease");
+                summaries.Offer(23, DateTime.UtcNow.Ticks); clock = 10000;
+                Until(summaries.Poll, () => summaries.Saved);
+                Require(ExplorationSummary.Decode(gates[gates.Count - 1].Inner.Bytes, A, 128, 64).Count == 23, "fresh complete scan persisted");
+                Require(gates[0].Writes == 0 && gates[1].Writes == 0, "no late writes without the initial read");
+            }
+            finally
+            {
+                foreach (var gate in gates) gate.Release();
+                Require(markers.Stop(5000) && summaries.Stop(5000), "map leases stopped");
+                foreach (var gate in gates) gate.DisposeEvents();
+            }
+        }
         private static void MarkerNavigation()
         {
             foreach (string mode in new[] { "success", "failure", "unknown", "later-text", "composition", "suspend", "session" })
@@ -131,7 +188,8 @@ namespace JueMingR.ArchitectureTests
             internal int Writes;
             internal Gate(byte[] seed = null, bool holdRead = false, bool holdWrite = false, bool fail = false, bool unknown = false)
             { Inner = new HotkeyCoreChecks.MemoryStorage { Bytes = seed, Fail = fail, Unknown = unknown }; ReadRelease = new ManualResetEventSlim(!holdRead); WriteRelease = new ManualResetEventSlim(!holdWrite); }
-            public PreferenceReadResult Read() { Worker = Thread.CurrentThread; ReadEntered.Set(); if (!ReadRelease.Wait(5000)) throw new TimeoutException("read gate"); return Inner.Read(); }
+            internal bool BusyRead;
+            public PreferenceReadResult Read() { Worker = Thread.CurrentThread; ReadEntered.Set(); if (!ReadRelease.Wait(5000)) throw new TimeoutException("read gate"); return BusyRead ? new PreferenceReadResult(PreferenceReadStatus.Busy, null, null, "another-writer") : Inner.Read(); }
             public PreferenceWriteResult Write(string identity, byte[] bytes) { Interlocked.Increment(ref Writes); WriteEntered.Set(); if (!WriteRelease.Wait(5000)) throw new TimeoutException("write gate"); return Inner.Write(identity, bytes); }
             public void Dispose() { Inner.Dispose(); }
             internal void Release() { ReadRelease.Set(); WriteRelease.Set(); }

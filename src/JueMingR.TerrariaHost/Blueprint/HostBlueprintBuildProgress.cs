@@ -109,6 +109,10 @@ namespace JueMingR.TerrariaHost.Blueprint
             var previousReach = buildItemReach; buildItemReach = buildNextItemReach; buildNextItemReach = previousReach;
             buildEnvelopeBoost = envelopeBoost;
             if (reachChanged) { MaterialBuildEligibilityRevision++; buildFocusPermissionRevision++; buildNearTickSet = false;
+                // A single source can gain reach while another source keeps
+                // the outer search area unchanged. Wake the bounded visitor;
+                // NearFactReachCurrent still checks each fact's own type.
+                if (observeNear) { nearVisitEpoch++; nearVisitNeeded = nearPlanDirty = true; }
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 BlueprintBuildTrace.Count(BuildTraceReason.SignalItemReach);
 #endif

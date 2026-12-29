@@ -20,6 +20,8 @@ namespace JueMingR.Features.DeathHistory
             this.files = files; this.pair = pair; this.cancelled = cancelled ?? (() => false); index = new DeathTimeIndex(files, this.cancelled);
         }
         public long Count { get; private set; }
+        internal string RootIdentity => identity;
+        internal bool RootBusy { get; private set; }
         public bool IsProtected { get { return protectedFile; } }
         public bool CommitUnconfirmed { get; private set; }
         public void Load()
@@ -28,6 +30,7 @@ namespace JueMingR.Features.DeathHistory
             try
             {
                 var result = files.ReadRoot(); identity = result.Identity;
+                RootBusy = result.Status == PreferenceReadStatus.Busy;
                 if (result.Status == PreferenceReadStatus.Loaded)
                 {
                     long count; DeathArchiveCodec.Root(result.Contents, pair, out count, out tree, out last, out position); index.Validate(tree, count);

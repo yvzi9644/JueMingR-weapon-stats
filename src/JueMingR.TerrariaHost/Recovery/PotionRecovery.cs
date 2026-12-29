@@ -91,6 +91,7 @@ namespace JueMingR.TerrariaHost.Recovery
             Array.Clear(lease,0,5);lease[source.Account]=1UL<<source.Slot;
             if(!host.Items.Ownership.TryBeginRecovery(source.Session,lease,++nextToken))return false;
             token=nextToken;current=source;Kind=kind;Effect=false;bool unknown=false;
+            Exception failure=null;
             try
             {
 #if DEBUG
@@ -103,11 +104,17 @@ namespace JueMingR.TerrariaHost.Recovery
                 if(!Effect && (source.Item.type!=source.Type || source.Item.stack!=source.Stack))unknown=true;
                 return Effect;
             }
-            catch{unknown=true;return false;}
+            catch(Exception error){failure=error;unknown=true;return false;}
             finally
             {
-                if(unknown){host.UnknownSlots[source.Account]|=lease[source.Account];host.Report("药品使用结果未确认，已保护来源并停止重复使用。");}
-                host.Items.Ownership.EndRecovery(source.Session,lease,token,unknown);Kind=0;current=default(RecoverySource);host.Items.World.InvalidateObservation();
+                host.Items.Ownership.EndRecovery(source.Session,lease,token);Kind=0;current=default(RecoverySource);host.Items.World.InvalidateObservation();
+                if(unknown)
+                {
+                    if(source.Item.type==source.Type)host.InterruptedUses.Hold(source.Item);
+                    if(failure!=null)host.Items.BusinessReport?.Report("recovery",kind==1?"heal":"mana",failure,
+                        Effect?"effect-observed":"unconfirmed");
+                    host.Report("药品使用结果未确认，已跳过这堆物品。其他来源仍可使用。");
+                }
             }
         }
         internal void Applied(Player player,Item item,int lifeBefore,int manaBefore)

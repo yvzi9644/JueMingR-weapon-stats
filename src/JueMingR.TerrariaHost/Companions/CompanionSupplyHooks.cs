@@ -50,7 +50,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var method = AccessTools.DeclaredMethod(type, name, parameters);
             if (method == null) throw new MissingMethodException(type.FullName, name);
-            Harmony.Patch(method, Method(prefix), Method(postfix), Method(transpiler), Method(finalizer));
+            StartupHooks.Patch(Harmony, method, Method(prefix), Method(postfix), Method(transpiler), Method(finalizer));
         }
 
         private static HarmonyMethod Method(string name)

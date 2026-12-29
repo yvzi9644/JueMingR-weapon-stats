@@ -48,7 +48,7 @@ namespace NativeWorldTextProbe
                 Reject(context, host, "withdrawal protection", () => { var intent=(CoinIntent)Get(host,"Intent"); intent.Withdrawal((long)Get(host,"Session"),intent.Generation,100,100); });
                 Reject(context, host, "manual operation", () => p.chest=-2);
                 Reject(context, host, "vanilla lock", () => p.inventoryChestStack[50]=true);
-                Reject(context, host, "shared occupancy", () => { var own=(ItemOperationOwnership)Get(Get(host,"Items"),"Ownership"); own.HoldInterruptedSource(own.Session,1UL<<50); });
+                Reject(context, host, "shared occupancy", () => { var own=(ItemOperationOwnership)Get(Get(host,"Items"),"Ownership"); Require(own.TryBeginStore(own.Session,1UL<<50),"actual competing store starts after release"); },true);
                 Reject(context, host, "post-release protection", () => { var intent=(CoinIntent)Get(host,"Intent"); intent.Withdrawal((long)Get(host,"Session"),intent.Generation,100,100); },true);
                 Reject(context, host, "exception", () => { throw new InvalidOperationException("after-actual-native-zero"); });
                 Reject(context, host, "abnormal result", () => nonzero=true);

@@ -21,7 +21,17 @@ namespace JueMingR.TerrariaHost.WorldObjectText
         private DynamicSpriteFont font, stackFont;
         private object language;
         internal WorldObjectTextWorldLayer(WorldObjectDiscovery discovery, Func<bool> available) { this.discovery = discovery; this.available = available; }
+        internal Action<string, Exception> Report { get; set; }
         internal string Failure { get; private set; }
+        // A rendering error invalidates only this layer. Retire the failed
+        // projection until a new session or an explicit settings change.
+        internal void Recover() { Failure = null; }
+        internal void Suspend(Exception error, string phase = "draw")
+        {
+            Failure = "world-text-" + phase + "-" + error.GetType().Name;
+            Clear();
+            Report?.Invoke(phase, error);
+        }
         internal bool FontUnavailable { get; private set; }
 #if DEBUG
         internal int LastDrawn { get; private set; }
@@ -98,7 +108,7 @@ namespace JueMingR.TerrariaHost.WorldObjectText
                 // Retire a finite tail of no-longer-near entries per update.
                 for (int i = 0; i < 8 && age.First != null && epoch - cache[age.First.Value].Seen > 120; i++) Remove(cache[age.First.Value]);
             }
-            catch (Exception e) { Failure = "world-text-prepare-" + e.GetType().Name; Clear(); }
+            catch (Exception e) { Suspend(e, "prepare"); }
         }
         internal bool Draw()
         {
@@ -124,7 +134,7 @@ namespace JueMingR.TerrariaHost.WorldObjectText
 #endif
                 }
             }
-            catch (Exception e) { Failure = "world-text-draw-" + e.GetType().Name; Clear(); }
+            catch (Exception e) { Suspend(e); }
             return true;
         }
         private void Remove(Entry entry)

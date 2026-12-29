@@ -154,7 +154,7 @@ namespace NativeWorldTextProbe
                     Require(Total(p.inventory, 58) == 0 && Total(p.bank2.item, 40) == 20001 && ReferenceEquals(p.bank4.item[0], protectedItem) && own.IsProtected(4, 0),
                         "only the protected target write set is skipped; later account deposits without releasing its owner");
                 }
-                finally { own.EndRecovery(own.Session, slots, 7001, false); }
+                finally { own.EndRecovery(own.Session, slots, 7001); }
             }
             NativeCoinMatrix.Reset(p, host); Main.tile[40, 40].type = 491;
             p.inventory[50] = Coin(73, 2); p.bank4.item[0].SetDefaults(8); p.bank4.item[0].stack = 3;
@@ -166,7 +166,7 @@ namespace NativeWorldTextProbe
                 Require(Total(p.inventory, 58) == 0 && Total(p.bank4.item, 40) == 20000 && ReferenceEquals(p.bank4.item[0], noncoin) && noncoin.stack == 3,
                     "protected noncoin outside MoveCoins write set does not block a valid first deposit");
             }
-            finally { own.EndRecovery(own.Session, noncoinSlots, 7002, false); }
+            finally { own.EndRecovery(own.Session, noncoinSlots, 7002); }
         }
         private static void SourceAndIntent(object host)
         {
@@ -183,7 +183,7 @@ namespace NativeWorldTextProbe
                 Require((long)Get(Get(host, "Transfer"), "NativeCalls") == calls && p.inventory[50].stack == 2,
                     "source conflict stops the whole round instead of falling through to another bank");
             }
-            finally { own.EndRecovery(own.Session, slots, 7003, false); }
+            finally { own.EndRecovery(own.Session, slots, 7003); }
             var intent = (CoinIntent)Get(host, "Intent"); intent.Withdrawal((long)Get(host, "Session"), intent.Generation, 100, 100);
             NativeCoinMatrix.Tick(host, 180, 360);
             Require(intent.Protected && (long)Get(Get(host, "Transfer"), "NativeCalls") == calls && p.inventory[50].stack == 2,

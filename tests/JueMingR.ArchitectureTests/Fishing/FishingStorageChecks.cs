@@ -27,8 +27,17 @@ namespace JueMingR.ArchitectureTests
                 capture(2);scope(2,0,0,false);feature.Update(24);Require(port.Stores.Count==2 && !feature.Enabled,"off retires unsubmitted fish-only work");
                 scope(3,2,2290,true);feature.Update(30);Require(port.Stores.Count==3,"quest mode evaluates current old inventory without fabricated acquisition");
                 feature.Update(36);Require(port.Stores.Count==3,"same inventory quest snapshot does not resend");
+                feature.InvalidateFishingStorage();
+                Require(!feature.FishingStorageEnabled && !feature.Enabled, "unreadable intent admits neither capture nor dispatch");
+                scope(3,2,2290,true);feature.Update(37);
+                Require(port.Stores.Count==3,"same quest revision cannot replay after recovery");
                 port.Set(Slot(1,2290,9),Slot(2,2290,3));scope(3,2,0,true);feature.Update(42);Require(port.Stores.Count==3,"completed or unavailable current quest gives no eligibility");
                 scope(4,1,0,false);capture(4);feature.Update(48);Require(port.Stores.Count==3,"paused fishing intent does not execute");scope(4,1,0,true);feature.Update(54);Require(port.Stores.Count==4,"retained finite fish intent resumes after admission opens");
+                scope(5,1,0,true);capture(5);feature.InvalidateFishingStorage();capture(5);
+                scope(5,1,0,true);feature.Update(60);
+                Require(port.Stores.Count==4,"lost read retires pre-fault opportunities and rejects grants during the fault");
+                capture(5);feature.Update(66);
+                Require(port.Stores.Count==5,"fresh grant stores after recovery on the original owner");
                 foreach(bool sell in new[]{true,false})
                 {
                     var next=new Boundary();var selector=new ItemAutomationFeature(next,next);selector.Configure(new ItemAutomationSettings(true,sell,true,new[]{2290},new[]{2290}));selector.OnSessionStarted();

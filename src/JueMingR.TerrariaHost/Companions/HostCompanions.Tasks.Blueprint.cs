@@ -303,6 +303,11 @@ namespace JueMingR.TerrariaHost.Companions
                 Point = point, Before = current, Operation = operation, ExpectedPaint = paint, ExpectedCoating = coating,
                 Facing = facing, ObjectReady = objectReady, ObjectPlaced = objectPlaced
             };
+            if (objectBounds.HasValue)
+            {
+                var box = objectBounds.Value;
+                work.Placement = new Rectangle(box.Left, box.Top, box.Width, box.Height);
+            }
             if(Main.netMode==1)
             {
                 var target=objectBounds??new BlueprintProjectionBounds(point.X,point.Y,1,1);

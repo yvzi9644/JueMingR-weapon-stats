@@ -25,8 +25,6 @@ namespace NativeWorldTextProbe
             var combat=Get(context,"Combat");var host=Get(context,"CombatObservation");var attack=Get(combat,"Attack");var control=Get(attack,"Control");var input=Get(context,"Input");
             // Path-only is an intentional surviving parent when Aim is off.
             // Its real hidden qualification is a premise, not a control lease.
-            bool pathAccessBefore=(bool)Get(host,"PathAccess");if(!pathAccessBefore)NativeHiddenEntryChecks.RevealForComposition(context);
-            Console.WriteLine("DIRECTIONAL PATH QUALIFICATION before="+pathAccessBefore+" after="+Get(host,"PathAccess")+" settingsReady="+Get(Get(host,"Settings"),"Ready"));
             foreach(int weapon in new[]{3368,4144,3835,3858,6155})
             {
                 NativeCombatObservationChecks.Save(host,new ObservationOptions());

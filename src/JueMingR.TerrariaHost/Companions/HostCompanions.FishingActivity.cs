@@ -91,6 +91,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal ushort SeatType;
             internal short SeatFrameX, SeatFrameY;
             internal bool Hold, SeatPending, Seated, Reported, AnnouncedSeat, AnnouncedBlocked, AnnouncedWater;
+            internal string StandNotice;
+            internal bool WaitingForStand;
+            internal uint? NextStandCheck;
             internal int GearNotice, Candidate, Approach;
             internal int ActiveCandidate = -1;
             internal string ChatTaskId;
@@ -143,6 +146,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             internal readonly FishingThreats Threats = new FishingThreats();
             internal bool Defending;
+            internal bool CheckedChum;
             internal uint LastDefenseThreat;
             internal string Status;
             internal readonly Func<int, int, Tile> ReadWaterTile;
@@ -402,6 +406,58 @@ namespace JueMingR.TerrariaHost.Companions
             using (CompanionHooks.Enter(actor, actor.Body.Center)) actor.Body.sitting.SitUp(actor.Body);
         }
 
+        // The frozen request, not a fallback approach or the owner's later
+        // position, determines whether this bank exists. Task-selected banks
+        // have their own footing search and rejection protocol.
+        private bool WaitForFishingStand(Actor actor, FishingActivity activity)
+        {
+            if (activity.OwnerTaskId.HasValue) return false;
+            var body = actor.Body;
+            uint now = Main.GameUpdateCount;
+            string notice = null;
+            bool unknown = !CompanionZones.Current.Ready;
+            bool restricted = !unknown && CompanionZoneMotion.AtFeet(body, activity.RequestedFeet);
+            if (restricted)
+                notice = "无法前往禁区中的钓位";
+            else if (!unknown && !activity.Seat.HasValue && body.gravDir == activity.Gravity)
+            {
+                // A stationary rider may ignore a platform which a standing
+                // angler can use. Probe geometry with Down released. A failed
+                // sweep (missing terrain or an obstructed pose) cannot prove air.
+                if (activity.NextStandCheck is uint next && unchecked((int)(now - next)) < 0)
+                    return activity.WaitingForStand;
+                // Collision at the live body remains per tick. The remote bank
+                // only needs a bounded retry, like the native seat check below.
+                activity.NextStandCheck = now + 15;
+                var top = CompanionNativeContact.TopLeft(body, activity.RequestedFeet);
+                if (CompanionNativeContact.TryMove(body, top, new Vector2(0, 2 * activity.Gravity),
+                    CompanionNativeContact.PlatformContact.Geometry(true), false, out var contact))
+                {
+                    if (!contact.Ground) notice = "无法前往空中的钓位";
+                }
+                else if (!contact.Known)
+                {
+                    unknown = true;
+                    if (contact.MissingCell is Point missing) RegisterFishingTerrain(actor, missing, activity);
+                }
+            }
+            if (restricted || !CompanionZones.Current.Ready || activity.Seat.HasValue) activity.NextStandCheck = null;
+            bool wait = unknown || notice != null;
+            if (activity.WaitingForStand != wait)
+            {
+                activity.WaitingForStand = wait;
+                activity.FeetGoal = activity.RequestedFeet;
+                activity.Approach = 0;
+                activity.BlockedAt = activity.RetryOriginalAt = 0;
+                actor.Behavior.Navigator.IntentChanged(actor.Mobility);
+            }
+            if (!wait) { activity.StandNotice = null; return false; }
+            activity.Hold = false;
+            activity.Status = notice ?? "等待钓位地形";
+            if (notice != null && activity.StandNotice != notice && SayFishing(actor, notice)) activity.StandNotice = notice;
+            return true;
+        }
+
         private void PrepareFishingLocation(Actor actor)
         {
             var activity = actor.Fishing;
@@ -409,6 +465,7 @@ namespace JueMingR.TerrariaHost.Companions
             var body = actor.Body;
             var feet = CompanionNativeContact.Feet(body);
             activity.SeatPending = false;
+            if (WaitForFishingStand(actor, activity)) return;
             bool hold = false;
             if (activity.Seat is Point seat)
             {
@@ -419,7 +476,12 @@ namespace JueMingR.TerrariaHost.Companions
                     RegisterFishingTerrain(actor, seat, activity);
                     activity.Status = "等待钓位地形";
                 }
+                // A reachable chair never enters the navigator's no-route
+                // fallback. Retire only its interaction, retaining the same
+                // bank and the ordinary standing/entry checks. Unknown rules
+                // cannot establish that the chair must be abandoned.
                 else if (!tile.active() || tile.type != activity.SeatType || tile.frameX != activity.SeatFrameX || tile.frameY != activity.SeatFrameY ||
+                    CompanionZones.Current.Ready && !SameFishingSeat(body, seat) && !ObjectPermitted(seat.X, seat.Y, ZoneKind.Interact) ||
                     !PlayerSittingHelper.GetSittingTargetInfo(body, seat.X, seat.Y, out _, out Vector2 sitting, out _, out _))
                     DropFishingSeat(actor);
                 else
@@ -431,7 +493,9 @@ namespace JueMingR.TerrariaHost.Companions
                         hold = true;
                         activity.AnnouncedSeat = false;
                     }
-                    else if (body.gravDir > 0 && body.IsWithinSnappngRangeToTile(seat.X, seat.Y, PlayerSittingHelper.ChairSittingMaxDistance) &&
+                    else if (CompanionZones.Current.Ready &&
+                        !CompanionZoneMotion.Enters(body, body.position, sitting - new Vector2(body.width * .5f, body.height)) &&
+                        body.gravDir > 0 && body.IsWithinSnappngRangeToTile(seat.X, seat.Y, PlayerSittingHelper.ChairSittingMaxDistance) &&
                         body.CanSnapToPosition(sitting - body.Bottom))
                     {
                         hold = true;
@@ -445,9 +509,22 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 bool horizontal = Math.Abs(feet.X - activity.FeetGoal.X) <= 14f;
                 bool elevation = Math.Abs(feet.Y - activity.FeetGoal.Y) <= 16f;
-                hold = horizontal && elevation && Math.Abs(body.velocity.X) <= 1.5f &&
+                hold = horizontal && elevation && !CompanionZoneMotion.AtFeet(body, activity.FeetGoal) &&
+                    Math.Abs(body.velocity.X) <= 1.5f &&
                     Math.Abs(body.velocity.Y) <= 1.0f && body.gravDir == activity.Gravity &&
                     !body.pulley && body.grappling[0] < 0 && actor.Behavior.Navigator.Supported;
+                // Leave a descending rider to land on a reachable bank or
+                // platform. At its edge the broom can instead settle just
+                // beside the floor. Never add this tolerance to a fallback
+                // approach or infer support from an obstructed stand probe.
+                if (!hold && body.mount.Active && !activity.OwnerTaskId.HasValue && !body.noItems &&
+                    !HandlessShape(body) && !body.cursed && body.gravDir == activity.Gravity &&
+                    feet.Y >= activity.RequestedFeet.Y && CompanionMobilityGeometry.StableHoverNear(body, activity.RequestedFeet))
+                {
+                    var top = CompanionNativeContact.TopLeft(body, activity.RequestedFeet);
+                    hold = CompanionNativeContact.TryMove(body, top, new Vector2(0, 2),
+                        CompanionNativeContact.PlatformContact.Geometry(true), false, out var stand) && stand.Ground;
+                }
             }
 
             if (hold != activity.Hold)
@@ -483,7 +560,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void ObserveFishingApproach(Actor actor, CompanionMobilityFrame frame)
         {
             var activity = actor.Fishing;
-            if (activity == null || activity.Hold || frame.TemporaryGoal) return;
+            if (activity == null || activity.Hold || activity.WaitingForStand || frame.TemporaryGoal) return;
             var navigator = actor.Behavior.Navigator;
             Vector2 feet = CompanionNativeContact.Feet(actor.Body);
             uint now = Main.GameUpdateCount;
@@ -552,6 +629,9 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (ReadFishingTile(seat.X, seat.Y) is Tile tile && tile.active() && tile.type == activity.SeatType &&
                 tile.frameX == activity.SeatFrameX && tile.frameY == activity.SeatFrameY &&
+                ObjectPermitted(seat.X, seat.Y, ZoneKind.Interact) &&
+                PlayerSittingHelper.GetSittingTargetInfo(body, seat.X, seat.Y, out _, out Vector2 sitting, out _, out _) &&
+                (!CompanionZoneMotion.Enabled || !CompanionZoneMotion.Swept(body, body.position, sitting - new Vector2(body.width * .5f, body.height))) &&
                 body.IsWithinSnappngRangeToTile(seat.X, seat.Y, PlayerSittingHelper.ChairSittingMaxDistance))
             {
                 // The original chair interaction uses this same method and

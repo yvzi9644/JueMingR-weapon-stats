@@ -102,7 +102,9 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool TryQueueItemOnce(Actor actor, int slot, bool portable, out string reason)
         {
-            if (itemDraft != null || Main.mouseItem?.IsAir == false)
+            // Opening the next storage is part of carrying a stack across
+            // pages. Its real summoning item must still be free and usable.
+            if (!portable && itemDraft != null || Main.mouseItem?.IsAir == false)
             { reason = "请先放回手中的物品。"; return false; }
             if (ManualHandBusy(actor))
             { reason = "队友正在使用物品。"; return false; }
@@ -117,7 +119,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool ManualHandBusy(Actor actor)
         {
             var state = actor.Supplies;
-            return state.Once != null || state.HeldSource.Found || state.Quick.Found || state.RestoreSelection >= 0 ||
+            return actor.ManualHand!=null || state.Once != null || state.HeldSource.Found || state.Quick.Found || state.RestoreSelection >= 0 ||
                 state.ChatFinishingOnce != null;
         }
 
@@ -137,6 +139,15 @@ namespace JueMingR.TerrariaHost.Companions
             if (!SupplyAdmitted(actor, body.inventory, 0, slot))
             { reason = "该物品正在使用或等待同步。"; return false; }
             var item = body.inventory[slot];
+            // The picker asks about every slot every frame. Only a queued
+            // command may pay for a full housing and spawn-floor query.
+            var teleport = ItemTeleportKind(item.type);
+            if (teleport != ChatItemTeleport.None && (!CompanionZones.Current.Ready ||
+                CompanionZoneMotion.Enabled && teleport != ChatItemTeleport.Home && teleport != ChatItemTeleport.WorldSpawn ||
+                alreadyAccepted && !ZoneItemDestination(body, teleport)))
+            { reason = "无法确认这件物品的传送落点符合禁区规则。"; return false; }
+            if (item.useAmmo <= 0 && TerrainShotRestricted(item, null))
+            { reason = "当前拆建限制不允许使用这件物品。"; return false; }
             if (portable)
             {
                 if (IsPortableBankItem(item.type)) return true;
@@ -181,7 +192,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (NeedsManualWorldPoint(item))
             { reason = "这件物品需要指定世界中的地点。"; return false; }
             if (IsManualPlacement(item))
-            { reason = "队友暂时不能放置物品。"; return false; }
+            { reason = "请拿起物品，指向世界中的放置位置。"; return false; }
             if (item.type == ItemID.GolfWhistle)
             { reason = "队友没有自己的高尔夫球可召回。"; return false; }
             if (item.useStyle <= 0 || item.useAnimation <= 0)
@@ -250,6 +261,8 @@ namespace JueMingR.TerrariaHost.Companions
             var ammo = AttackAmmoSnapshot.Source(body, item);
             if (ammo == null || !AttackSourceAvailable(actor, Array.IndexOf(body.inventory, ammo)))
             { reason = "队友没有可用的弹药。"; return false; }
+            if (TerrainShotRestricted(item, ammo))
+            { reason = "当前拆建限制不允许使用这种弹药。"; return false; }
             // Match the actual launcher as well as the selected rocket. For
             // example Celebration Mk2 converts liquid ammo to its ordinary
             // celebration projectile; the Rocket Launcher really adds liquid.

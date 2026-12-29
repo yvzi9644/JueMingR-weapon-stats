@@ -48,9 +48,9 @@ namespace JueMingR.TerrariaHost.ChestLocator
         }
         internal ChestReceiveObserver()
         {
-            try
+            if (current != null) return;
+            StartupHooks.Install(() =>
             {
-                if (current != null) return;
                 current = this;
                 Patch(typeof(MessageBuffer), "GetData", new[] { typeof(int), typeof(int), typeof(int).MakeByRefType() }, nameof(Before), nameof(After));
                 Patch(typeof(RemoteServer), "ClientReadCallBack", new[] { typeof(object), typeof(int) }, nameof(ReadBefore), null);
@@ -61,15 +61,13 @@ namespace JueMingR.TerrariaHost.ChestLocator
                 if (source == null) throw new MissingMemberException("selective-storage-source-abi");
                 Patch(typeof(Terraria.GameContent.QuickStacking), "QuickStackToNearbyChests", new[] { typeof(Player), source, typeof(bool) }, nameof(LocalWrite), null);
                 Patch(typeof(Terraria.GameContent.CraftingRequests), "CraftItem", new[] { typeof(Recipe), typeof(int), typeof(bool) }, nameof(LocalWrite), null);
-                Ready = true;
-            }
-            catch { Dispose(); }
+            }, error => Dispose(), () => Ready = true);
         }
         private void Patch(Type type, string name, Type[] signature, string before, string after)
         {
             var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static, null, signature, null);
             if (method == null) throw new MissingMethodException(type.FullName, name);
-            patches.Add(method); harmony.Patch(method, Hook(before), Hook(after));
+            patches.Add(method); StartupHooks.Patch(harmony, method, Hook(before), Hook(after));
         }
         private static HarmonyMethod Hook(string name) { return name == null ? null : new HarmonyMethod(typeof(ChestReceiveObserver).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)); }
         private static void LocalWrite() { if (current != null) current.LocalMutation++; }

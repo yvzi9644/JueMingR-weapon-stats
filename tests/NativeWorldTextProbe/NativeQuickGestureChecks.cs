@@ -4,6 +4,8 @@ using JueMingR.Features.QuickItems;
 using JueMingR.Platform.Hotkeys;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
+using Terraria.GameContent;
+using Terraria.GameContent.Bestiary;
 using Terraria.GameInput;
 using Terraria.ID;
 using static NativeWorldTextProbe.NativeInformationChecks;
@@ -54,6 +56,9 @@ namespace NativeWorldTextProbe
                 Frame(input,shell,p,0);Frame(input,shell,p,0);
                 Frame(input,shell,p,1);Require(p.inventory[2].stack==1 && p.statLife>20,"plain independent click after chord release uses original potion");
                 Aliases(context,entry,bindings);
+                InventoryHover(context,entry,bindings);
+                Merchant(context,entry,bindings);
+                BlueprintCapture(context,entry);
                 Prepare(input,shell,p);object gesture=Get(input,"UseGesture");long checks=(long)Get(gesture,"SourceChecks");
                 for(int i=0;i<240;i++)Frame(input,shell,p,0);
                 Require((long)Get(gesture,"SourceChecks")==checks,"idle has zero source scans after all physical tails release");
@@ -74,6 +79,35 @@ namespace NativeWorldTextProbe
             p.inventory[2].SetDefaults(ItemID.LesserHealingPotion);p.inventory[2].stack=2;
             p.statLifeMax2=100;p.statLife=20;p.potionDelay=0;p.inventory[17].SetDefaults(ItemID.MagicMirror);
         }
+        private static void InventoryHover(object context,QuickItemEntry entry,HotkeyBindings bindings)
+        {
+            object input=Get(context,"Input"),shell=Get(context,"Shell"),use=Get(Get(context,"QuickItems"),"Use");
+            var p=Main.LocalPlayer;
+            bool open=Main.playerInventory,hover=p.mouseInterface;
+            try
+            {
+                Bind(bindings,entry.ActionId,"Mouse1");
+                Prepare(input,shell,p);
+                Main.playerInventory=p.mouseInterface=true;
+                Frame(input,shell,p,1);
+                Require(!(bool)Get(use,"Active") && Main.mouseLeft && PlayerInput.Triggers.Current.MouseLeft,
+                    "inventory hover preserves the native click even with a bound Mouse1");
+                Frame(input,shell,p,0);
+                Bind(bindings,entry.ActionId,"J");
+                Frame(input,shell,p,2,Keys.J);
+                Require(!(bool)Get(use,"Active") && PlayerInput.Triggers.Current.MouseRight,
+                    "real right press preempts keyboard quick item");
+                Frame(input,shell,p,0,Keys.J);
+                Require(!(bool)Get(use,"Active"),"refused keyboard press is never replayed");
+                Frame(input,shell,p,0);
+                int x=Main.mouseX,y=Main.mouseY;
+                p.delayUseItem=true;
+                Mirror(input,shell,p,use,0,new[]{Keys.J},"keyboard over an open inventory");
+                Require(Main.playerInventory && p.mouseInterface && Main.mouseX==x && Main.mouseY==y && !Main.mouseLeft,
+                    "native recall leaves open UI, mouse and hover intact");
+            }
+            finally { Main.playerInventory=open;p.mouseInterface=hover;Frame(input,shell,p,0); }
+        }
         private static void Mirror(object input,object shell,Player p,object use,int mouse,Keys[] keys,string scenario)
         {
             int recalls=NativeQuickItemChecks.Recalls;
@@ -82,6 +116,127 @@ namespace NativeWorldTextProbe
                 scenario+" uses mirror exactly once without original potion; recalls="+(NativeQuickItemChecks.Recalls-recalls)+" original="+p.inventory[2].stack);
             Require(p.itemAnimation==0 && p.itemTime==0 && p.reuseDelay==0,"native use fully completes: "+scenario);
             NativeQuickUseMatrix.Returned(p,use,2,scenario);
+        }
+        private static void Merchant(object context,QuickItemEntry entry,HotkeyBindings bindings)
+        {
+            object input=Get(context,"Input"),shell=Get(context,"Shell"),use=Get(Get(context,"QuickItems"),"Use");
+            var p=Main.LocalPlayer;
+            var instance=Main.instance;var shops=instance?.shop;var npc=Main.npc[22];
+            var settings=p.currentShoppingSettings;var helper=Main.ShopHelper;
+            var tracker=Main.BestiaryTracker;var database=Main.BestiaryDB;
+            var portrait=Main.npcChatPortrait;string chat=Main.npcChatText;
+            int frame=Main.npcChatPortraitFrameCounter,talk=p.talkNPC,page=Main.npcShop,split=Main.stackSplit,corner=Main.npcChatCornerItem;
+            bool open=Main.playerInventory,hover=p.mouseInterface,paused=Main.gamePaused;
+            var aliases=PlayerInput.CurrentProfile.InputModes[InputMode.Keyboard].KeyStatus["MouseLeft"];
+            var original=aliases.ToArray();
+            try
+            {
+                Prepare(input,shell,p);
+                if(instance==null)
+                {
+                    Main.instance=(Main)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(Main));
+                    GC.SuppressFinalize(Main.instance);
+                }
+                Main.ShopHelper=new ShopHelper();Main.BestiaryTracker=new BestiaryUnlocksTracker();Main.BestiaryDB=new BestiaryDatabase();
+                Main.instance.shop=new Chest[100];var stock=Main.instance.shop[2]=Chest.CreateShop();
+                var dealer=Main.npc[22]=new NPC{whoAmI=22};dealer.SetDefaults(NPCID.ArmsDealer);
+                dealer.active=dealer.homeless=true;dealer.Center=p.Center;
+                p.SetTalkNPC(22);Main.instance.OpenShop(2);
+                // No shortcut in the shop and no intervening inventory draw.
+                p.ToggleInv();
+                Require(!Main.playerInventory && p.talkNPC<0 && Main.npcShop==2 && !(bool)Get(shell,"CanTargetInput"),
+                    "native inventory close leaves stale page and the shared gate unchanged");
+                Mirror(input,shell,p,use,0,new[]{Keys.J},"first press after inventory-key shop close");
+                Require(Main.npcShop==2,"quick use does not rewrite the native shop index");
+                Prepare(input,shell,p);Main.SetNPCShopIndex(0);p.SetTalkNPC(22);
+                Frame(input,shell,p,0,Keys.J);
+                Require(!(bool)Get(use,"Active"),"ordinary conversation still blocks keyboard use");
+                Frame(input,shell,p,0);Main.instance.OpenShop(2);
+                var wares=stock.item[0];var terms=p.currentShoppingSettings;
+                Require(wares.type==ItemID.MusketBall && !(bool)Get(shell,"CanTargetInput"),"real Arms Dealer shop remains private to quick-item admission");
+                Mirror(input,shell,p,use,0,new[]{Keys.J},"keyboard in open shop");
+                Prepare(input,shell,p);p.mouseInterface=true;
+                Bind(bindings,entry.ActionId,"Mouse1");Frame(input,shell,p,1);
+                Require(!(bool)Get(use,"Active") && Main.mouseLeft,"bound click over wares remains a shop click");
+                Frame(input,shell,p,0);Bind(bindings,entry.ActionId,"J");
+                aliases.Clear();aliases.Add("Mouse1");aliases.Add("J");
+                foreach(int button in new[]{1,2})
+                {
+                    Frame(input,shell,p,button,Keys.J);
+                    Require(!(bool)Get(use,"Active") && (button==1?Main.mouseLeft:Main.mouseRight),"real trade click preempts keyboard use");
+                    Frame(input,shell,p,0);Frame(input,shell,p,0);
+                }
+                Main.mouseItem=new Item(ItemID.IronBar);Frame(input,shell,p,0,Keys.J);
+                Require(!(bool)Get(use,"Active") && Main.mouseItem.type==ItemID.IronBar,"real held item protected");
+                Main.mouseItem=new Item();Frame(input,shell,p,0);Frame(input,shell,p,0);
+                Main.gamePaused=true;Frame(input,shell,p,0,Keys.J);
+                Require(!(bool)Get(use,"Active"),"pause wins over shopping shortcut");
+                Main.gamePaused=false;Frame(input,shell,p,0);Frame(input,shell,p,0);
+                int recalls=NativeQuickItemChecks.Recalls;
+                for(int i=0;i<160;i++)
+                {
+                    Frame(input,shell,p,0,Keys.J);
+                    Require(!Main.mouseLeft && !PlayerInput.Triggers.Current.MouseLeft,"held UseItem alias cannot click shop on frame "+i);
+                }
+                Require(NativeQuickItemChecks.Recalls==recalls+1 && Main.playerInventory && Main.npcShop==2 && p.talkNPC==22 &&
+                    p.mouseInterface && ReferenceEquals(stock.item[0],wares) && terms.Equals(p.currentShoppingSettings),
+                    "keyboard over wares uses mirror once with native shop and hover intact");
+                NativeQuickUseMatrix.Returned(p,use,2,"held shop keyboard alias");
+                aliases.Clear();aliases.AddRange(original);Frame(input,shell,p,0);Frame(input,shell,p,0);
+                p.SetTalkNPC(-1);
+                Require(Main.playerInventory && Main.npcShop==2,"distance-close state before inventory redraw");
+                Mirror(input,shell,p,use,0,new[]{Keys.J},"first press after conversation ends with stale shop page");
+                Console.WriteLine("PASS: merchant keyboard use, held native alias, physical purchase priority and both stale-page exits.");
+            }
+            finally
+            {
+                aliases.Clear();aliases.AddRange(original);Main.instance=instance;if(instance!=null)instance.shop=shops;
+                Main.npc[22]=npc;Set(p,"talkNPC",talk);p.currentShoppingSettings=settings;Main.ShopHelper=helper;
+                Main.BestiaryTracker=tracker;Main.BestiaryDB=database;Main.npcChatPortrait=portrait;Main.npcChatText=chat;
+                Main.npcChatPortraitFrameCounter=frame;Main.npcChatCornerItem=corner;Main.SetNPCShopIndex(page);Main.stackSplit=split;
+                Main.playerInventory=open;p.mouseInterface=hover;Main.gamePaused=paused;Frame(input,shell,p,0);
+            }
+        }
+        private static void BlueprintCapture(object context,QuickItemEntry entry)
+        {
+            object input=Get(context,"Input"),shell=Get(context,"Shell"),quick=Get(context,"QuickItems"),use=Get(quick,"Use");
+            var p=Main.LocalPlayer;var previous=GetOptional(quick,"BlueprintCapture");
+            var capture=new JueMingR.Features.Blueprint.BlueprintCaptureState();
+            var tools=GetOptional(quick,"YieldTools");var afk=GetOptional(quick,"AfkYield");
+            try
+            {
+                NativeQuickUseMatrix.Change(quick,entry.With(5360,QuickItemMode.SetStateAndUse,false,true));
+                Prepare(input,shell,p);p.inventory[17].SetDefaults(5358);
+                long operation=(long)Get(use,"Operation");int yields=0;
+                Set(quick,"BlueprintCapture",capture);Set(quick,"YieldTools",(Action)(()=>yields++));
+                Set(quick,"AfkYield",(Func<bool>)(()=>{yields++;return false;}));
+                var messages=new List<string>();Call(quick,"TakeFeedback",(Action<string>)(_=>{}));
+                capture.Enter();
+                for(int i=0;i<64;i++)
+                {
+                    if(i==60)capture.Exit();
+                    Frame(input,shell,p,0,Keys.J);Call(quick,"TakeFeedback",(Action<string>)messages.Add);
+                    Require(p.inventory[17].type==5358 && (long)Get(use,"Operation")==operation && yields==0,
+                        "capture veto before change of form, use reservation and tool/AFK yield; held key never replays");
+                    NativeQuickUseMatrix.Returned(p,use,2,"capture rejection");
+                }
+                Require(messages.Count==1 && messages[0]=="正在采集蓝图，请退出采集后再使用物品。","capture explains the rejection exactly once");
+                Frame(input,shell,p,0);
+                NativeQuickUseMatrix.Change(quick,entry.With(ItemID.MagicMirror,QuickItemMode.Use,false,true));
+                p.inventory[17].SetDefaults(ItemID.MagicMirror);
+                Mirror(input,shell,p,use,0,new[]{Keys.J},"fresh press after capture exit");
+                Frame(input,shell,p,0);capture.Enter();
+                NativeQuickUseMatrix.Change(quick,entry.With(5360,QuickItemMode.SetState,false,true));p.inventory[17].SetDefaults(5358);
+                Frame(input,shell,p,0,Keys.J);
+                Require(p.inventory[17].type==5360 && capture.Active,"capture still permits setting a form without use");
+                NativeQuickUseMatrix.Returned(p,use,2,"pure state change during capture");
+                Console.WriteLine("PASS: blueprint rejection once, no yield/selection/transformation or replay, fresh use and pure state setting.");
+            }
+            finally
+            {
+                capture.Exit();Set(quick,"BlueprintCapture",previous);Set(quick,"YieldTools",tools);Set(quick,"AfkYield",afk);
+                Frame(input,shell,p,0);NativeQuickUseMatrix.Change(quick,entry.With(ItemID.MagicMirror,QuickItemMode.Use,false,true));
+            }
         }
         private static void Aliases(object context,QuickItemEntry entry,HotkeyBindings bindings)
         {

@@ -33,30 +33,44 @@ namespace JueMingR.Features.ItemBrowser
         {
             if (type <= 0) return;
             if (Selected == type && Uses == uses) { Detail = true; return; }
+            Open(type, uses, false);
+        }
+        // A pick replaces the filter even when its target is already selected.
+        // Capture before clearing so Back crosses exactly one history boundary.
+        public void Pick(int type)
+        {
+            if (type > 0) Open(type, false, true);
+        }
+        private void Open(int type, bool uses, bool pick)
+        {
             history[cursor] = Capture();
-            if (CanForward) history.RemoveRange(cursor + 1, history.Count - cursor - 1);
-            Selected = type; Uses = uses; RelationOffset = 0; Kind = -1; Detail = true;
-            DetailScroll = GroupPage = 0; Group = -1;
+            DiscardForward();
+            if (pick) { Query = ""; Category = CatalogOffset = 0; }
+            Select(type, uses);
             history.Add(Capture());
             if (history.Count > 64) history.RemoveAt(0);
             cursor = history.Count - 1;
         }
+        private void DiscardForward()
+        {
+            if (CanForward) history.RemoveRange(cursor + 1, history.Count - cursor - 1);
+        }
+        private void Select(int type, bool uses)
+        {
+            Selected = type; Uses = uses; Detail = type > 0;
+            Kind = Group = -1; RelationOffset = DetailScroll = GroupPage = 0;
+        }
+        // Typing and its eventual unique match edit the current position.
+        // Neither is a link or a new history entry.
+        public void Filter(string query, int category)
+        {
+            DiscardForward();
+            Query = query; Category = category; CatalogOffset = 0;
+            Select(0, false);
+        }
+        public void SelectOnlyMatch(int type) { Select(type, false); }
         public void Back() { if (CanBack) Move(cursor - 1); }
         public void Forward() { if (CanForward) Move(cursor + 1); }
-        // Only an explicit page command resets browsing. Locator expiry and
-        // world changes do not own this state; Back can recover the prior view.
-        public void ResetToCatalog()
-        {
-            if (Query == "" && Category == 0 && !SortByName && CatalogOffset == 0 && Selected == 0 && !Uses && !Detail &&
-                RelationOffset == 0 && Kind == -1 && DetailScroll == 0 && Group == -1 && GroupPage == 0) return;
-            history[cursor] = Capture();
-            if (CanForward) history.RemoveRange(cursor + 1, history.Count - cursor - 1);
-            Query = ""; Category = CatalogOffset = RelationOffset = Selected = DetailScroll = GroupPage = 0;
-            SortByName = Uses = Detail = false; Kind = Group = -1;
-            history.Add(Capture());
-            if (history.Count > 64) history.RemoveAt(0);
-            cursor = history.Count - 1;
-        }
         private void Move(int target)
         {
             history[cursor] = Capture(); cursor = target; Position p = history[cursor];

@@ -123,7 +123,7 @@ namespace NativeWorldTextProbe
                 CheckPersistence(host, archive, feedback, display, second, secondLife, press, release, saved, shown);
                 CheckAutoTeleport(host, archive, feedback, display, first, second, autoTeleport, press, release, saved, shown);
                 var oldAction = registry.Find(secondLife);
-                Rename(archive, Profile(host, second), "更名队友");
+                Rename(host, archive, Profile(host, second), "更名队友");
                 Require(!oldAction.Invoke(HotkeyContext.SinglePlayer), "old action cannot label the renamed character before registry refresh");
                 saved(second);
                 press(Keys.F19); saved(second);
@@ -138,21 +138,29 @@ namespace NativeWorldTextProbe
                     Require((int)Get(display, "Count") == 0, "a new owner's display never retains the old character's result");
                 }
                 finally { Main.ActivePlayerFileData = previousOwner; }
-                Rename(archive, Profile(host, second), originalSecond.Name);
+                Rename(host, archive, Profile(host, second), originalSecond.Name);
                 saved(second);
                 Require(!NativeShortFeedbackChecks.Entries(display).Any(e => (string)Get(e, "Id") == secondLife),
                     "the former name's active result is retired after an actual archive revision and roster change");
                 Call(shell, "OpenCompanions", Get(Get(Get(shell, "State"), "Layout"), "Viewport"));
                 release(); click("profile:" + first + "/"); release();
-                var icons = ((IEnumerable)Get(window, "controls")).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).ToArray();
+                click("configuration-general/");
+                var generalIcons = ((IEnumerable)Get(window, "controls")).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).ToArray();
+                click("configuration-action/");
+                var icons = ((IEnumerable)Get(window, "controls")).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).Concat(generalIcons).ToArray();
                 string recallId = firstKeys + "wormhole";
                 var recallIcon = icons.Single(icon => (string)Get(icon, "HotkeyId") == recallId);
-                Require(icons.Length == 11 && icons.Any(icon => (string)Get(icon, "HotkeyId") == autoTeleport) &&
+                var editIcon = icons.Single(icon => (string)Get(icon, "HotkeyId") == "companions.zones.edit");
+                Require(generalIcons.Length == 9 && icons.Length == 18 &&
+                    icons.Count(icon => ((string)Get(icon, "HotkeyId")).StartsWith(firstKeys, StringComparison.Ordinal)) == 13 &&
+                    icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "capture") &&
+                    icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "path-line") && icons.Any(icon => (string)Get(icon, "HotkeyId") == autoTeleport) &&
                     icons.Any(icon => (string)Get(icon, "HotkeyId") == firstKeys + "nurse") &&
-                    icons.Where(icon => icon != recallIcon).All(icon =>
+                    icons.Where(icon => icon != recallIcon && icon != editIcon).All(icon =>
                     (string)Get(icon, "Hint") == "双击设置功能开关快捷键") &&
+                    (string)Get(editIcon, "Hint") == "双击设置编辑禁区快捷键" &&
                     (string)Get(recallIcon, "Hint") == "双击设置传送AI到玩家快捷键",
-                    "the ten switches include the original nurse bind, while recall describes the separate one-shot action");
+                    "twelve personal and four world switches use toggle hints, while recall and editing describe their distinct actions");
                 NativeToolsUiChecks.UiFrame(context, NativeToolsUiChecks.Point(Get(icons[0], "Rect")), false);
                 var hint = Get(window, "hint");
                 Require((bool)Get(hint, "Visible") && (string)Get(hint, "text") == "双击设置功能开关快捷键",
@@ -215,7 +223,7 @@ namespace NativeWorldTextProbe
                     release(); click("profile:" + first + "/"); release();
                 }
                 finally { actorBody.position = oldPosition; actorBody.inventory[slot] = previousItem; }
-                Console.WriteLine("PASS ten companion switch keys plus the actual one-shot recall key, shared physical binding popup, exact archive receipts, and native short feedback.");
+                Console.WriteLine("PASS eleven companion switch keys plus the actual one-shot recall key, shared physical binding popup, exact archive receipts, and native short feedback.");
             }
             finally
             {
@@ -224,7 +232,9 @@ namespace NativeWorldTextProbe
                 Main.showItemText = showItems;
                 Call(host, "SetBehavior", first, originalFirst.Behavior);
                 Call(host, "SetBehavior", second, originalSecond.Behavior);
-                release();
+                // The following activation needs the restored revision, while
+                // an arbitrary number of UI frames is not a disk receipt.
+                saved(first); saved(second);
             }
         }
 
@@ -368,16 +378,12 @@ namespace NativeWorldTextProbe
             saved(id);
         }
 
-        private static void Rename(object archive, CompanionProfile profile, string name)
+        private static void Rename(object host, object archive, CompanionProfile profile, string name)
         {
-            // Present a valid newly named roster entry to the registry. There
-            // is no companion rename button; do not invent one for the check.
-            var body = (Player)Call(archive, "LoadBody", profile);
-            body.name = name;
-            var bytes = (byte[])Call(archive, "Capture", body);
-            var renamed = new CompanionProfile(profile.Id, profile.OwnerId, name, profile.Revision + 1, profile.DataEpoch,
-                profile.Behavior, bytes, profile.PermanentlyDead);
-            Call(Get(archive, "manager"), "Update", renamed, 0L);
+            var command = Call(host, "Rename", profile, Get(host, "CreationSessionToken"), name);
+            NativeQuickItemChecks.Until(() => { Call(archive, "Pump"); return (bool)Get(command, "Completed"); });
+            Require(GetOptional(command, "Error") == null && Profile(host, profile.Id).Name == name,
+                "production worker published the renamed profile before the next hotkey refresh");
         }
     }
 }

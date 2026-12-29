@@ -271,7 +271,7 @@ namespace NativeWorldTextProbe
         {
             // The receive-time marker is part of the hidden path display. Run
             // the same real unlock as the neighboring composition fixtures.
-            if(!(bool)Get(host,"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);
+
             var attack=Get(combat,"Attack");int cases=0,hits=0,negative=0,wallHits=0;var failures=new List<string>();
             string only=Environment.GetEnvironmentVariable("JMR_GEM_NATURAL_CASE");
             foreach(int weapon in weapons)foreach(int robe in robes)foreach(bool blocked in new[]{false,true})

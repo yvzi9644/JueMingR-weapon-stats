@@ -193,6 +193,14 @@ namespace NativeWorldTextProbe
                 Call(window,"Toggle",Get(Get(Get(shell,"State"),"Layout"),"Viewport"));
                 Set(window,"selected",second);Set(window,"page",1);Call(window,"Invalidate");
                 Call(window,"PrepareLayout",Matrix.Identity,new Vector2(1280,900));
+                var actionTab=((IEnumerable)Get(window,"controls")).Cast<object>().Single(control=>
+                    ((string)Get(control,"Key")).StartsWith("configuration-action/",StringComparison.Ordinal));
+                var tabPoint=NativeToolsUiChecks.Point(Get(actionTab,"Rect"));
+                ManualRecallInput(window,tabPoint,false);ManualRecallInput(window,tabPoint,true);ManualRecallInput(window,tabPoint,false);
+                Call(window,"PrepareLayout",Matrix.Identity,new Vector2(1280,900));
+                Require(((IEnumerable)Get(window,"controls")).Cast<object>().Any(control=>
+                    Equals(GetOptional(control,"ProfileId"),second) && (bool)GetOptional(control,"ManualRevive")),
+                    "Action pane supplies a real revive control");
                 var pressedRevive=ManualRecallControl(context,host,second);
                 Call(window,"RefreshDynamicPresentation");
                 var actionRect=Get(pressedRevive,"Rect");
@@ -204,6 +212,29 @@ namespace NativeWorldTextProbe
                     (string)Get(pressedRevive,"Hint")=="点击复活", "the prepared ready action shows the revive prompt");
                 ManualRecallInput(window,actionPoint,false);ManualRecallInput(window,actionPoint,true);
                 Require((bool)Get(window,"Captured"),"native mouse-down arms the visible revive action through CompanionWindow input dispatch");
+                var drainingActor=Call(host,"Owned",b);
+                Call(host,"NotifyFishUnconfirmed",drainingActor);
+                Call(window,"RefreshNotice");
+                Call(window,"ShowNotice","当前按钮反馈");
+                Call(window,"RefreshNotice");
+                Require((string)Get(window,"displayedNotice")=="当前按钮反馈" &&
+                    !(bool)Call(window,"CanDisplayFishNotice") && Call(host,"PendingFishNotice")!=null,
+                    "the existing short notice keeps its full slot ahead of an unread storage result");
+                Call(host,"FishNoticeDisplayed",Call(host,"PendingFishNotice"));
+                Set(drainingActor,"RecallAfterItemReceipt",true);
+                try
+                {
+                    Call(window,"RefreshDynamicPresentation");
+                    ManualRecallInput(window,actionPoint,false);
+                    reviveState=new object[]{second,null,null};
+                    Require((bool)Call(host,"ManualReviveState",reviveState) && !(bool)reviveState[1] && b.dead &&
+                        !(bool)Call(host,"TryManualRevive",second,(long)Get(host,"CreationSessionToken"),activation,epochSecond,b) &&
+                        b.dead && !(bool)Get(window,"Captured"), "a held revive cannot cross receipt retirement");
+                }
+                finally {Set(drainingActor,"RecallAfterItemReceipt",false);}
+                Call(window,"RefreshDynamicPresentation");
+                ManualRecallInput(window,actionPoint,false);ManualRecallInput(window,actionPoint,true);
+                Require((bool)Get(window,"Captured"),"after the drain control the healthy action can be armed again");
                 Require((bool)Call(host,"TryManualRevive",second,(long)Get(host,"CreationSessionToken"),activation,epochSecond,b) &&
                     !b.dead && !Profile(host,second).Behavior.AutoRespawn &&
                     human.inventory.Where(item=>item.type==ItemID.WormholePotion).Sum(item=>item.stack)==ownerWormholes &&

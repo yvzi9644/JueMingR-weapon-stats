@@ -95,7 +95,8 @@ namespace NativeWorldTextProbe
             }))
             {
                 int planned = -1;
-                long oldAction = 0, previousAction = -1;
+                object oldRoute = null;
+                long previousAction = -1;
                 var navigator = Navigator(run.Actor);
                 for (int tick = 0; tick < 150 && planned < 0; tick++)
                 {
@@ -103,15 +104,15 @@ namespace NativeWorldTextProbe
                     Player body = run.Body;
                     float room = lip - body.Left.X;
                     if (OnFloor(body, upper) && body.velocity.X > 1 && room > OriginalBrakeRoom(body) + 3 &&
-                        RouteStep(run.Actor).StartsWith("Drop:", StringComparison.Ordinal))
+                        PredictsLedgeLanding(run.Actor, body, lower, edge + 2))
                     {
                         if (!(bool)Get(navigator, "ActionCommitted"))
                         {
                             planned = tick;
-                            oldAction = (long)Get(navigator, "ActionId");
+                            oldRoute = GetOptional(navigator, "route");
                         }
                     }
-                    long action = (long)Get(navigator, "ActionId");
+                    long action = (long)Get(navigator, "actionId");
                     if (tick % 25 == 0 || action != previousAction)
                         Console.WriteLine($"FOLLOW owner warp preparation tick={tick} feet={body.Bottom}/{body.velocity} room={room:F2} " +
                             $"brake={OriginalBrakeRoom(body):F2} committed={Get(navigator, "ActionCommitted")} {RouteStep(run.Actor)} {PlanStatus(navigator)} {RouteTrace(navigator)}");
@@ -129,9 +130,8 @@ namespace NativeWorldTextProbe
                     run.StepOwner(Vector2.Zero);
                     if (tick == 0)
                     {
-                        var delivered = GetOptional(navigator, "LastMovementDelivery");
-                        retainedOldDrop = (long)Get(navigator, "ActionId") == oldAction ||
-                            delivered != null && (long)Get(delivered, "ActionId") == oldAction;
+                        retainedOldDrop = oldRoute != null && ReferenceEquals(oldRoute, GetOptional(navigator, "route")) ||
+                            PredictsLedgeLanding(run.Actor, companion, lower, edge + 2) || companion.controlRight;
                     }
                     if (firstAway < 0 && companion.velocity.X < -.1f) firstAway = tick;
                     maxDrop = Math.Max(maxDrop, companion.Bottom.Y - upper * 16);
@@ -169,16 +169,32 @@ namespace NativeWorldTextProbe
                 float initialSpeed = body.velocity.X;
                 human.Bottom = new Vector2(targetX, floor * 16);
                 var navigation = Navigator(run.Actor);
-                int brake = -1;
+                int brake = -1, reverse = -1;
+                float stoppedAt = 0, peakStep = 0;
                 for (int t = 0; t < 55; t++)
                 {
+                    var prior = body.position;
                     run.StepOwner(Vector2.Zero);
-                    if (brake < 0 && Math.Abs(body.velocity.X) < .3f) brake = t;
+                    float step = Vector2.Distance(prior, body.position);
+                    peakStep = Math.Max(peakStep, step);
+                    if (brake < 0 && Math.Abs(body.velocity.X) < .3f)
+                    {
+                        brake = t;
+                        stoppedAt = Vector2.Distance(origin, body.position);
+                    }
+                    if (body.controlLeft && reverse < 0) reverse = t;
+                    // The route can back out again after it has actually stopped.
+                    // Check every pose, including the entire retreat, so that a
+                    // false reset behind the wall cannot mask a failed brake.
+                    Require(body.Right.X <= wall * 16 && step <= body.maxRunSpeed + body.runAcceleration + .01f &&
+                        (body.Left.X >= origin.X || reverse >= 0) && !body.dead,
+                        $"moving-root tick={t} step={step} max={body.maxRunSpeed} accel={body.runAcceleration} " +
+                        $"wallGap={wall * 16 - body.Right.X} reverse={reverse} velocity={body.velocity} origin={origin} body={body.position}");
                 }
-                float distance = Vector2.Distance(origin, body.position);
-                Console.WriteLine($"FOLLOW brake root initialSpeed={initialSpeed:F2} brake={brake} walked={distance:F1} {PlanStatus(navigation)}");
-                Require(brake >= 0 && distance < 42 && body.Right.X <= wall * 16 && !body.dead,
-                    "the real moving body brakes at the unchanged wall without tunneling or manufacturing a different root pose");
+                Console.WriteLine($"FOLLOW brake root initialSpeed={initialSpeed:F2} brake={brake} stoppedAt={stoppedAt:F1} " +
+                    $"reverse={reverse} final={body.Left.X-origin.X:F1} peakStep={peakStep:F2} {PlanStatus(navigation)}");
+                Require(brake >= 0 && stoppedAt < 42,
+                    "the real moving body brakes at the unchanged wall without manufacturing a different root pose");
             }
         }
 
@@ -220,7 +236,7 @@ namespace NativeWorldTextProbe
                     Player first = run.Body;
                     int joined = -1, lowerLanding = -1, stable = 0, otherMoves = 0, maxSamplesInStep = 0;
                     int leftExit = -1, crown = -1, farSide = -1;
-                    int unplannedFirst = 0, unplannedSecond = 0, maxTeamWork = 0, previousTeamWork = 0;
+                    int unplannedFirst = 0, unplannedSecond = 0, maxTeamWork = 0;
                     float leftmost = first.Bottom.X, largestStep = 0f;
                     Require(OnFloor(first, top) && Math.Abs(first.Bottom.X - start) <= .1f && first.Right.X < wall * 16,
                         "the first native body starts on the unchanged upper shelf strictly to the west of the wall");
@@ -231,7 +247,6 @@ namespace NativeWorldTextProbe
                     bool together = false;
                     var navigation = Navigator(run.Actor);
                     var peerNavigation = Navigator(secondActor);
-                    bool debugWork = GetOptional(navigation, "ExpansionWork") != null;
                     for (int tick = 0; tick < observationFrames; tick++)
                     {
                         Vector2 target = tick < 16 ? new Vector2(59 * 16, top * 16) : tick < 46 ? new Vector2(59 * 16, lower * 16) :
@@ -239,36 +254,35 @@ namespace NativeWorldTextProbe
                             new Vector2((delayed ? 89 : 75) * 16, lower * 16);
                         if (!delayed && tick >= 93 && tick < 108) target.X = 82 * 16;
                         Vector2 firstBefore = run.Body.position, before = second.position;
-                        int firstSlice = (int)(GetOptional(navigation, "PlannerSlices") ?? 0), secondSlice = (int)(GetOptional(peerNavigation, "PlannerSlices") ?? 0);
+                        int firstSlice = (int)Get(navigation, "revision"), secondSlice = (int)Get(peerNavigation, "revision");
                         long used = run.StepToward(target, new Vector2(8, 6.5f), measure: true, peer: second);
-                        attachedWitness = Math.Max(attachedWitness, (long)(GetOptional(navigation, "OwnerPassageWitness") ?? 0L));
-                        offeredWitness = Math.Max(offeredWitness, (long)(GetOptional(navigation, "ActiveOwnerWitness") ?? 0L));
+                        offeredWitness = Math.Max(offeredWitness, (long)Get(navigation, "attemptedEntrance"));
                         Measure(used, ref elapsed, ref peak);
                         largestStep = Math.Max(largestStep, Vector2.Distance(firstBefore, first.position));
                         if (Vector2.DistanceSquared(before, second.position) > .25f) otherMoves++;
-                        if (firstSlice == (int)(GetOptional(navigation, "PlannerSlices") ?? 0) &&
+                        if (firstSlice == (int)Get(navigation, "revision") &&
                             Vector2.DistanceSquared(firstBefore, run.Body.position) > .25f)
                             unplannedFirst++;
-                        if (secondSlice == (int)(GetOptional(peerNavigation, "PlannerSlices") ?? 0) &&
+                        if (secondSlice == (int)Get(peerNavigation, "revision") &&
                             Vector2.DistanceSquared(before, second.position) > .25f)
                             unplannedSecond++;
-                        if (debugWork)
-                        {
-                            int total = (int)Get(navigation, "ExpansionWork") + (int)Get(peerNavigation, "ExpansionWork");
-                            maxTeamWork = Math.Max(maxTeamWork, total - previousTeamWork);
-                            previousTeamWork = total;
-                        }
+                        maxTeamWork = Math.Max(maxTeamWork, CapturedCells(run.Actor));
                         object trail = GetOptional(host, "ownerTrail");
                         if (trail != null)
                         {
                             long latest = (long)Get(trail, "Latest");
                             if (previous != 0) maxSamplesInStep = Math.Max(maxSamplesInStep, (int)(latest - previous));
                             previous = latest;
-                            together |= ReferenceEquals(GetOptional(Get(run.Actor, "Behavior"), "OwnerTrail"),
-                                GetOptional(Get(secondActor, "Behavior"), "OwnerTrail")) && latest > 3;
+                            together |= ReferenceEquals(GetOptional(navigation, "ownerTrail"), trail) &&
+                                ReferenceEquals(GetOptional(peerNavigation, "ownerTrail"), trail) && latest > 3;
+                            if (delayed && tick == releaseAfter)
+                                foreach (object sample in (Array)Get(trail, "witnesses"))
+                                    if ((long)Get(sample, "Sequence") != 0 && (uint)Get(sample, "Tick") + 150 < Main.GameUpdateCount)
+                                        attachedWitness = Math.Max(attachedWitness, (long)Get(sample, "Sequence"));
                         }
-                        string action = ObservedActionKind(navigation);
-                        if (joined < 0 && (action == "Drop" || action == "PlatformDrop")) joined = tick;
+                        // Edge drops can start on the walk's coast. Observe the
+                        // native downward motion before recording lower contact.
+                        if (joined < 0 && first.velocity.Y > 0 && first.Bottom.Y > top * 16 && !OnFloor(first, lower)) joined = tick;
                         leftmost = Math.Min(leftmost, first.Bottom.X);
                         if (leftExit < 0 && first.Right.X <= leftEdge * 16 + .1f && first.Bottom.Y > top * 16 + 4 && first.velocity.Y > 0)
                             leftExit = tick;
@@ -288,20 +302,20 @@ namespace NativeWorldTextProbe
                             if (delayed && tick == releaseAfter && trail != null) TraceStoredWitnesses(trail);
                         }
                     }
-                    Console.WriteLine($"FOLLOW trail turn delay={releaseAfter} witness={offeredWitness}/{attachedWitness} dropAction={joined} nativeLower={lowerLanding} leftmost={leftmost:F1} leftExit={leftExit} wallCrown={crown} east={farSide} maxStep={largestStep:F2} stable={stable} peerMoves={otherMoves} shared={together} maxSamples={maxSamplesInStep} ownerRest={ownerRemainedStill}/{observedAtOwnerRest}→{previous} unplannedSteps={unplannedFirst}/{unplannedSecond} teamWork={(debugWork ? maxTeamWork : -1)}");
+                    Console.WriteLine($"FOLLOW trail turn delay={releaseAfter} witness={offeredWitness}/{attachedWitness} dropAction={joined} nativeLower={lowerLanding} leftmost={leftmost:F1} leftExit={leftExit} wallCrown={crown} east={farSide} maxStep={largestStep:F2} stable={stable} peerMoves={otherMoves} shared={together} maxSamples={maxSamplesInStep} ownerRest={ownerRemainedStill}/{observedAtOwnerRest}→{previous} unplannedSteps={unplannedFirst}/{unplannedSecond} teamWork={maxTeamWork}");
                     work.Report("owner-trail-team", observationFrames, elapsed, peak);
                     // The peer can spend most of the search budget while
                     // the first actor is legitimately frozen. The ordinary
                     // two-active run retains its original overlap threshold.
                     int unplannedMinimum = delayed ? 0 : 20;
-                    Require(together && maxSamplesInStep <= 2 && (!debugWork ||
-                        unplannedFirst > unplannedMinimum && unplannedSecond > unplannedMinimum && maxTeamWork <= 96) &&
+                    Require(together && maxSamplesInStep <= 2 &&
+                        unplannedFirst > unplannedMinimum && unplannedSecond > unplannedMinimum && maxTeamWork <= 96 * 64 &&
                         otherMoves > 30 && ownerRemainedStill && observedAtOwnerRest != 0 && observedAtOwnerRest == previous,
                         "two native followers observe one shared bounded owner trail and a stationary owner creates no duplicate samples");
                     bool exitedLeft = leftExit >= 0 && lowerLanding > leftExit;
                     bool crossedCrown = crown >= 0 && farSide >= crown && farSide < lowerLanding;
-                    Require(!delayed || !debugWork || attachedWitness != 0,
-                        "after more than 150 world steps, the delayed body actually reaches a preserved owner route witness");
+                    Require(!delayed || attachedWitness != 0,
+                        "the shared trail still has an entrance witness when the delayed follower resumes after 150 updates");
                     Require(joined >= 0 && lowerLanding > joined && (exitedLeft || crossedCrown) && stable >= 24 &&
                         ReferenceEquals(first, Main.player[first.whoAmI]) && largestStep < 24 && first.wingsLogic == 0 && !first.mount.Active,
                         "the blocked ground-only follower uses a real descent path into the lower tier and settles after the owner's reversal");

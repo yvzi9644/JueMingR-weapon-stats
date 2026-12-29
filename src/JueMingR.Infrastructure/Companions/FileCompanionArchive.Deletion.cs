@@ -14,8 +14,12 @@ namespace JueMingR.Infrastructure.Companions
     public sealed partial class FileCompanionArchive
     {
         private const string DeletionFormat = "JueMingR.CompanionDeletion.v1";
+        private const string ExtendedDeletionFormat = "JueMingR.CompanionDeletion.v2";
         private const int MaximumDeletionBytes = 1024;
-        private static readonly string[] DeletedSuffixes = { "", ".bak", ".tmp" };
+        // Keep v1's first three entries in order. Absent v2 claims remain
+        // null during replay, so a v1 intent can never remove later files.
+        private static readonly string[] DeletedSuffixes =
+            { "", ".bak", ".tmp", DisplaySuffix, DisplaySuffix + ".bak", DisplaySuffix + ".tmp", RetainedV10 };
         private sealed class DeletionRecord
         {
             internal CompanionDeletion Deletion;
@@ -53,6 +57,7 @@ namespace JueMingR.Infrastructure.Companions
                 for (int i = 0; i < DeletedSuffixes.Length; i++)
                     DeleteVerified(path + DeletedSuffixes[i], record.Files[i]);
                 if (current != null) Release(current);
+                displayWarnings.TryRemove(request.ProfileId, out _);
             }
         }
 
@@ -134,6 +139,7 @@ namespace JueMingR.Infrastructure.Companions
             // capture. A matching GUID and revision alone do not authorize a
             // replacement body. An uncommitted draft may have no files at all.
             byte[] expectedPrimary = current?.Contents;
+            CompanionProfile primary = null;
             for (int i = 0; i < hashes.Length; i++)
             {
                 string member = path + DeletedSuffixes[i];
@@ -146,11 +152,29 @@ namespace JueMingR.Infrastructure.Companions
                 if (current == null) throw new IOException("没有已确认的原档案，未清理现有文件。");
                 using (var stream = new FileStream(member, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    var bytes = ReadExact(stream, MaximumBytes);
+                    bool display = DeletedSuffixes[i].StartsWith(DisplaySuffix, StringComparison.Ordinal);
+                    var bytes = ReadExact(stream, display ? DisplayLimit : MaximumBytes);
+                    if (display)
+                    {
+                        ReadDisplay(bytes, deletion.OwnerId, deletion.ProfileId, primary?.DataEpoch ?? long.MaxValue);
+                        if (DeletedSuffixes[i] == DisplaySuffix &&
+                            (current.Display?.Contents == null || !EqualBytes(current.Display.Contents, bytes)))
+                            throw new IOException("路径线设置已变化，已保留档案。");
+                        hashes[i] = Hash(bytes);
+                        continue;
+                    }
                     var profile = Decode(bytes);
                     if (profile.Id != deletion.ProfileId || profile.OwnerId != deletion.OwnerId || profile.Revision > maximumRevision ||
+                        (DeletedSuffixes[i] == RetainedV10 && !HasEmbeddedDisplay(bytes)) ||
                         (i == 0 && (expectedPrimary == null || !EqualBytes(expectedPrimary, bytes))))
                         throw new IOException("档案文件身份或内容已变化，相关文件已保留。");
+                    // A different name in .bak is legitimate only for the exact
+                    // predecessor of the verified primary. Check before creating
+                    // an intent. Replay still uses its committed hashes alone.
+                    if (i == 0) primary = profile;
+                    else if (DeletedSuffixes[i] == ".bak" && profile.Name != (primary?.Name ?? deletion.Name) &&
+                        (primary == null || !IsRename(profile, primary)))
+                        throw new IOException("无法确认改名前的队友备份，已保留档案和备份。");
                     hashes[i] = Hash(bytes);
                 }
             }
@@ -162,12 +186,14 @@ namespace JueMingR.Infrastructure.Companions
             using (var stream = new MemoryStream())
             using (var writer = new BinaryWriter(stream, new UTF8Encoding(false, true)))
             {
-                writer.Write(DeletionFormat);
+                bool extended = Array.FindIndex(record.Files, 3, hash => hash != null) >= 0;
+                writer.Write(extended ? ExtendedDeletionFormat : DeletionFormat);
                 writer.Write(record.Deletion.OwnerId.ToByteArray());
                 writer.Write(record.Deletion.ProfileId.ToByteArray());
                 writer.Write(record.Deletion.Name);
-                foreach (byte[] hash in record.Files)
+                for (int i = 0; i < (extended ? record.Files.Length : 3); i++)
                 {
+                    byte[] hash = record.Files[i];
                     writer.Write(hash != null);
                     if (hash != null) writer.Write(hash);
                 }
@@ -195,12 +221,14 @@ namespace JueMingR.Infrastructure.Companions
             using (var stream = new MemoryStream(bytes, 0, payloadLength, false))
             using (var reader = new BinaryReader(stream, new UTF8Encoding(false, true)))
             {
-                if (reader.ReadString() != DeletionFormat || new Guid(reader.ReadBytes(16)) != owner || new Guid(reader.ReadBytes(16)) != profile)
+                string format = reader.ReadString();
+                if ((format != DeletionFormat && format != ExtendedDeletionFormat) ||
+                    new Guid(reader.ReadBytes(16)) != owner || new Guid(reader.ReadBytes(16)) != profile)
                     throw new InvalidDataException("队友删除记录身份或版本无效。");
                 string name = reader.ReadString();
                 if (String.IsNullOrWhiteSpace(name) || name.Length > 64) throw new InvalidDataException("队友删除记录中的姓名无效。");
                 var hashes = new byte[DeletedSuffixes.Length][];
-                for (int i = 0; i < hashes.Length; i++)
+                for (int i = 0; i < (format == DeletionFormat ? 3 : hashes.Length); i++)
                     if (ReadBoolean(reader))
                     {
                         hashes[i] = reader.ReadBytes(32);

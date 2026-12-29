@@ -11,11 +11,36 @@ namespace JueMingR.ArchitectureTests
     // absent/present. The original-Terraria UI check owns real host publication.
     internal static class HiddenPathBindingChecks
     {
-        private const string PathId = "combat.npc-path", OrdinaryId = "combat.aim", BusyId = "combat.busy";
+        private const string PathId = "combat.hidden-fixture", OrdinaryId = "combat.aim", BusyId = "combat.busy";
         internal static void Run()
         {
-            ExactReservation(); LockedSaveAndUnlock(); ExistingSharedKey(); CleanUnlockAndReload(); InvalidRecords();
+            PublicPath(); ExactReservation(); LockedSaveAndUnlock(); ExistingSharedKey(); CleanUnlockAndReload(); InvalidRecords();
             Console.WriteLine("PASS hidden binding: exact-ID isolation; locked K save/dispatch; preserved disk record; explicit unlock conflict; reload; malformed/duplicate and temporary configuration guards.");
+        }
+        // Existing owners can have assigned the same key while the legacy
+        // record was hidden. Both public IDs now participate on first load.
+        private static void PublicPath()
+        {
+            const string id = "combat.npc-path";
+            int path = 0, aim = 0;
+            foreach (bool conflict in new[] { false, true })
+            {
+                var registry = new HotkeyRegistry();
+                registry.Register(new HotkeyAction(id, "敌怪路径预测", HotkeyContext.Gameplay, () => true, () => path++));
+                registry.Register(new HotkeyAction(OrdinaryId, "辅助瞄准", HotkeyContext.Gameplay, () => true, () => aim++));
+                registry.Freeze();
+                var bytes = conflict ? Document(id, "K", OrdinaryId, "K") : Document(id, "K");
+                using (var file = new IsolatedDocument(registry, bytes))
+                {
+                    var bindings = file.Bindings;
+                    Require(conflict ? bindings.Protected && bindings.Get(id) == null && bindings.Get(OrdinaryId) == null &&
+                        bindings.Error(id) != null && bindings.Error(OrdinaryId) != null :
+                        !bindings.Protected && bindings.Get(id)?.Text == "K" && bindings.Validate(OrdinaryId, HotkeyCoreChecks.Parse("K")) != null,
+                        "legacy path key reloads or protects both conflicting bindings");
+                    Press(bindings, 75);
+                    Require(path == 1 && aim == 0 && file.Bytes.SequenceEqual(bytes), "one edge invokes one action, conflicts dispatch neither and preserve original");
+                }
+            }
         }
         private static HotkeyRegistry Registry(out DynamicHotkeyOwner hidden, Action ordinary = null)
         {
@@ -106,7 +131,7 @@ namespace JueMingR.ArchitectureTests
             }
         }
         private static HotkeyAction PathAction(Action command)
-        { return new HotkeyAction(PathId, "寻路预测", HotkeyContext.Gameplay, () => true, command); }
+        { return new HotkeyAction(PathId, "隐藏测试动作", HotkeyContext.Gameplay, () => true, command); }
         private static byte[] Document(params string[] fields)
         {
             var entries = new List<KeyValuePair<string, string>>();

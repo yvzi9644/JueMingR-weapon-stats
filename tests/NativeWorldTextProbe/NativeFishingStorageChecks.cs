@@ -19,6 +19,35 @@ namespace NativeWorldTextProbe
         private static bool pauseProduct,observedBusyProduct;
         private static bool checkOverflow,overflowObserved;
         private static int productCount;
+        private static bool enteredStorage;
+        private static void BeforeStorage()
+        {
+            enteredStorage=true;
+            Main.anglerQuestItemNetIDs=null;
+        }
+        private static int[] quests;
+        private static void AfterStorage() { Main.anglerQuestItemNetIDs=quests; }
+        internal static void InterruptStorage(object context, object items, Player player)
+        {
+            object host=Get(context,"Fishing"), runtime=Get(Get(context,"Runtime"),"SharedRuntime");
+            var method=host.GetType().GetMethod("SyncStorage",BindingFlags.Instance|BindingFlags.NonPublic);
+            var audit=new Harmony("JueMingR.Tests.FishingStorageRead");
+            long generation=(long)Get(runtime,"Generation");
+            quests=Main.anglerQuestItemNetIDs; enteredStorage=false;
+            try
+            {
+                // Only the actual registered reader sees an unavailable array.
+                // Other features and the existing session stay on normal data.
+                audit.Patch(method,prefix:new HarmonyMethod(typeof(NativeFishingStorageChecks),nameof(BeforeStorage)),
+                    finalizer:new HarmonyMethod(typeof(NativeFishingStorageChecks),nameof(AfterStorage)));
+                Call(context,"UpdateRuntime");
+                Require(enteredStorage && (long)Get(runtime,"Generation")==generation && !(bool)Get(context,"RuntimeFailed") &&
+                    !(bool)Get(Get(items,"Feature"),"FishingStorageEnabled") && ReferenceEquals(Get(Get(items,"World"),"Player"),player),
+                    "bad storage read revokes intent without retiring player observation");
+            }
+            finally { Main.anglerQuestItemNetIDs=quests; audit.Unpatch(method,HarmonyPatchType.All,audit.Id); quests=null; }
+            NativeFaultReportChecks.RequireReport(context,"fishing","storage-read","intent-cancelled");
+        }
         private static void AfterGive(){productCount++;if(checkOverflow)overflowObserved=Main.LocalPlayer.inventory.Where(x=>x.type==ItemID.Bass).Sum(x=>x.stack)==9999;}
         private static void BeforeGive()
         {if(!pauseProduct)return;pauseProduct=false;Require(pendingSettings.Set(pendingSettings.Value.Change(5,2)),"unrelated filter save admitted during returning product");observedBusyProduct=pendingSettings.Busy;}
@@ -57,6 +86,7 @@ namespace NativeWorldTextProbe
                 var p=Reset(context,host,tools,input);Main.anglerQuest=0;Main.anglerQuestFinished=false;int type=Main.anglerQuestItemNetIDs[0];p.inventory[12].SetDefaults(type);p.inventory[12].stack=3;var chest=Chest(type);
                 NativeFishingChecks.Save(host,new FishingOptions(storeMode:2));Cast(context,input);
                 Require(p.inventory[12].IsAir && chest.item.Where(x=>x.type==type).Sum(x=>x.stack)==4,"Quest-only active manual fishing session stores current old quest fish without any automatic pull");
+                InterruptStorage(context,items,p);
                 Main.anglerQuestFinished=true;p.inventory[12].SetDefaults(type);p.inventory[12].stack=2;
                 for(int i=0;i<24;i++)NativeFishingChecks.Step(context,input,new Vector2(850,718),false,0);
                 Require(p.inventory[12].stack==2,"today-completed quest revokes current inventory eligibility");Main.anglerQuestFinished=false;

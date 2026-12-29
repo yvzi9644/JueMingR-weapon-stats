@@ -196,7 +196,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static Projectile Portal(Vector2 position, int owner, int slot, int side, float angle)
+        internal static Projectile Portal(Vector2 position, int owner, int slot, int side, float angle)
         {
             var shot = new Projectile();
             shot.SetDefaults(ProjectileID.PortalGunGate);

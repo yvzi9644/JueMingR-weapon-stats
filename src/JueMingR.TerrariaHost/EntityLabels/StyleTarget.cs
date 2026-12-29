@@ -25,9 +25,16 @@ namespace JueMingR.TerrariaHost.EntityLabels
         internal Action Reset;
         internal bool Same(StyleTarget other) { return other != null && Entity == other.Entity && World == other.World && WorldObject == other.WorldObject && Information == other.Information && Guidance == other.Guidance; }
         internal static StyleTarget For(IGuidanceControls host, Features.Guidance.GuidanceKind kind)
-        { return new StyleTarget { Guidance = kind, Title = GuidanceControls.Name(kind), CanConfigure = () => host.ControlsEnabled,
+        { var target = new StyleTarget { Guidance = kind, Title = GuidanceControls.Name(kind), CanConfigure = () => host.ControlsEnabled,
             Color = () => host.Settings.Style(kind).Rgb, Message = () => host.PreferenceMessage, SetColor = rgb => host.SetColor(kind, rgb),
-            Size = () => host.Settings.Style(kind).Size, StepSize = direction => host.StepSize(kind, direction), Reset = () => host.ResetStyle(kind) }; }
+            Reset = () => host.ResetStyle(kind) };
+            if (kind != Features.Guidance.GuidanceKind.Treasure)
+            {
+                target.Size = () => host.Settings.Style(kind).Size;
+                target.StepSize = direction => host.StepSize(kind, direction);
+            }
+            return target;
+        }
         internal static StyleTarget For(Information.IInformationControls host, Platform.Information.InformationKind kind)
         { return new StyleTarget { Information = kind, Title = TerrariaHost.Information.InformationControls.Name(kind), CanConfigure = () => host.CanConfigure,
             Color = () => host.Settings.Style(kind).Rgb, Message = () => host.PreferenceMessage, SetColor = rgb => host.SetColor(kind, rgb),

@@ -26,21 +26,15 @@ namespace NativeWorldTextProbe
                 for (int x = 0; x < Width; x++) Main.tile[x, y] = new Tile();
             PlaceFixtureStrip(48, 90, 80, TileID.Stone);
             var assembly = host.GetType().Assembly;
-            var world = Make(NavigationType(assembly, "NavigationWorld"));
-            var traversal = Make(NavigationType(assembly, "NavigationTraversal"), world);
-            var caps = Make(NavigationType(assembly, "NavigationCapabilities"), 20, 42, 1, 80f, 112f,
-                0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
-            Call(traversal, "Begin", caps, Make(NavigationType(assembly, "NavigationBudget"), 1800, 72, 72), null);
             var target = new Vector2(RoomX(72), 80 * 16);
             var feet = target - new Vector2(25f, 0f);
-            var stance = Call(traversal, "Anchor", feet, true, true);
-            var goal = Call(traversal, "Anchor", target, true, false);
             var goalKind = NavigationType(assembly, "NavigationGoalKind");
             var acceptanceType = NavigationType(assembly, "NavigationAcceptance");
             var follow = Make(acceptanceType, Enum.Parse(goalKind, "Follow"), 34f, 10f);
             var fixedStand = Make(acceptanceType, Enum.Parse(goalKind, "FixedStand"), 20f, 10f);
-            Require((bool)Call(traversal, "GoalEndpoint", stance, goal, target, follow) &&
-                !(bool)Call(traversal, "GoalEndpoint", stance, goal, target, fixedStand) &&
+            Require((bool)Call(follow, "ObservesArrival", feet, target, Vector2.Zero, true) &&
+                !(bool)Call(fixedStand, "ObservesArrival", target, target, Vector2.Zero, false) &&
+                !(bool)Call(fixedStand, "ObservesArrival", target, target, new Vector2(2, 0), true) &&
                 !(bool)Call(fixedStand, "ObservesArrival", feet, target, Vector2.Zero, true) &&
                 (bool)Call(fixedStand, "ObservesArrival", target, target, Vector2.Zero, true),
                 "the 20px original body has an explicit fixed reception, even where the same contact can satisfy Follow");
@@ -48,6 +42,25 @@ namespace NativeWorldTextProbe
 
         private static void RetainRealOpenAcrossPages(object host, object profiles, Player human)
         {
+            if (host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionRoutePlanner") != null)
+            {
+                // On the worker the open set lives for one bounded snapshot.
+                // A genuine westward detour must survive scoring toward the east.
+                using (var run = new Scenario(host, profiles, human, "west-exit", RoomX(78), 82, () =>
+                {
+                    Fill(48, 85, 82, TileID.Stone);
+                    Fill(48, 85, 77, TileID.Stone);
+                    Fill(41, 85, 97, TileID.Stone);
+                    for (int y = 78; y <= 97; y++) Fill(85, 85, y, TileID.Stone);
+                }))
+                {
+                    var result = SearchRun(run, run.Body.Bottom, new Vector2(RoomX(82), 97 * 16));
+                    Require(Get(result, "Status").ToString() == "Reached" &&
+                        Array.Exists((Point[])Get(result, "Nodes"), cell => cell.X < 48),
+                        "the only open detour exits left before reaching the real lower goal");
+                }
+                return;
+            }
             Main.tile = new Tile[Width, Height];
             for (int y = 0; y < Height; y++)
                 for (int x = 0; x < Width; x++) Main.tile[x, y] = new Tile();
@@ -92,6 +105,13 @@ namespace NativeWorldTextProbe
 
         private static void RouteGraphContracts(object host, object profiles, Player human)
         {
+            if (host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionRoutePlanner") != null)
+            {
+                CurrentGraphContracts(host, profiles, human);
+                return;
+            }
+            // A comparison with the pre-worker implementation retains its
+            // original graph, per-slice budgets and late receipt assertions.
             Main.tile = new Tile[Width, Height];
             for (int y = 0; y < Height; y++)
                 for (int x = 0; x < Width; x++) Main.tile[x, y] = new Tile();
@@ -506,6 +526,19 @@ namespace NativeWorldTextProbe
                     Require((int)Get(observed, "HookType") == gear.shoot && distance > 200 && distance <= reach,
                         "the original equipped hook can reach the actual distant solid tile");
                     Assembly assembly = host.GetType().Assembly;
+                    if (assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionRoutePlanner") != null)
+                    {
+                        // The current grapple checks each six-pixel native footprint
+                        // in a single bounded sweep. A new obstruction must revoke it.
+                        var check = NavigationType(assembly, "CompanionMobilityGeometry").GetMethod("HookAnchor", ReflectionMembers);
+                        bool CanHook() => (bool)check.Invoke(null, new object[] { run.Body, anchorCenter, gear.shoot, reach, true });
+                        Require(CanHook(), "the equipped hook clears the long lane");
+                        var obstruction = ((run.Body.Center + anchorCenter) * .5f).ToTileCoordinates();
+                        PlaceFixtureTile(obstruction.X, obstruction.Y, TileID.Stone);
+                        Require(!CanHook() && run.Body.Bottom == entry && run.NativeRelocations == 0,
+                            "the same shot detects intervening contact without relocating the live body");
+                        return;
+                    }
                     object transition = Make(NavigationType(assembly, "NavigationTransition"),
                         Enum.Parse(NavigationType(assembly, "NavigationAction"), "Hook"), run.Body.Bottom, anchorCenter,
                         default(Point), anchor, 0, false, Enum.ToObject(NavigationType(assembly, "NavigationTraversalDetail"), 0), Vector2.Zero);
@@ -542,7 +575,7 @@ namespace NativeWorldTextProbe
                 object nav = Navigator(run.Actor);
                 object native = Get(run.Actor, "Mobility");
                 for (int tick = 0; tick < 55; tick++) run.Step(1);
-                long priorId = (long)Get(nav, "ActionId");
+                long priorId = (long)Get(nav, "actionId");
                 int priorRevision = (int)Get(native, "PositionRevision");
                 Require(priorId > 0 && body.controlRight && body.Bottom.X < human.Bottom.X,
                     "the ordinary body has a real delivered movement action before separate relocation");
@@ -551,20 +584,19 @@ namespace NativeWorldTextProbe
                 Require(body.position == destination && (int)Get(native, "PositionRevision") == priorRevision + 1,
                     "the separate original non-wormhole teleport actually reaches its new native position");
                 run.Step(-1);
-                object delivery = GetOptional(nav, "LastMovementDelivery");
-                long firstDelivered = delivery == null ? -1 : (long)Get(delivery, "ActionId");
-                long after = (long)Get(nav, "ActionId");
+                long after = (long)Get(nav, "actionId");
+                bool replayed = body.controlRight || (bool)Get(nav, "ActionCommitted");
                 int resumed = -1;
                 for (int tick = 0; tick < 35; tick++)
                 {
                     float priorX = body.Bottom.X;
                     run.Step(-1);
                     if (resumed < 0 && body.controlLeft && body.Bottom.X < priorX - .5f &&
-                        (long)Get(nav, "ActionId") != priorId) resumed = tick;
+                         (long)Get(nav, "actionId") != priorId) resumed = tick;
                 }
-                Console.WriteLine($"NAV NATIVE RELOCATION oldAction={priorId} firstDelivered={firstDelivered} after={after} " +
+                Console.WriteLine($"NAV NATIVE RELOCATION oldAction={priorId} replayed={replayed} after={after} " +
                     $"revision={priorRevision}->{Get(native, "PositionRevision")} resumedLeft={resumed} feet={body.Bottom}");
-                Require(after != priorId && (delivery == null || firstDelivered != priorId) && resumed >= 0 &&
+                Require(after != priorId && !replayed && resumed >= 0 &&
                     ReferenceEquals(body, Get(run.Actor, "Body")),
                     "the first effective body step after native relocation retires old movement and continues from today's real position");
             }
@@ -584,46 +616,18 @@ namespace NativeWorldTextProbe
                 Player body = run.Body;
                 body.armor[3] = new Item(ItemID.EoCShield);
                 var nav = Navigator(run.Actor);
-                Assembly assembly = host.GetType().Assembly;
-                Type transitionType = NavigationType(assembly, "NavigationTransition");
-                Type budgetType = NavigationType(assembly, "NavigationBudget");
                 var mobility = Get(run.Actor, "Mobility");
                 for (int tick = 0; tick < 4 && body.dashType == 0; tick++) run.Step();
                 var observed = Get(mobility, "Observed");
                 Require(body.dashType != 0 && (bool)Get(observed, "DashReady") && OnFloor(body, upper),
                     "the same body has observed its real shield and stands on the original runway");
-                var readCaps = NavigationType(assembly, "CompanionMotionProfile").GetMethod("Read", ReflectionMembers);
-                object caps = readCaps.Invoke(null, new[] { body, observed, true });
-                object world = Get(host, "navigationWorld");
-                var traversal = Make(NavigationType(assembly, "NavigationTraversal"), world);
-                Call(traversal, "Begin", caps, Make(budgetType, 512, 96, 96), null);
-                var from = Call(traversal, "Anchor", body.Bottom, true, true);
-                var runway = new[] { from, (object)32, Activator.CreateInstance(from.GetType()), Activator.CreateInstance(transitionType), 0f };
-                Require((bool)Call(traversal, "IsApplicable", from, 32) && (bool)Call(traversal, "Offer", runway) &&
-                    Get(runway[3], "Kind").ToString() == "Walk", "the live graph keeps the original support runway available as a walking edge");
-                var outlet = new[] { runway[2], (object)4, Activator.CreateInstance(from.GetType()), Activator.CreateInstance(transitionType), 0f };
-                Require((bool)Call(traversal, "Offer", outlet) && Get(outlet[3], "Kind").ToString() == "PlatformDrop",
-                    $"the whole native body can pass through the runway's platform to a real lower contact from {Get(runway[3], "To")}");
-                var route = Get(nav, "route");
-                Call(route, "Advance", body.Bottom, human.Bottom, caps, Make(budgetType, 256, 24, 24));
-                Call(route, "ClearCorridor");
-                // Supply the graph's own two edges to the consumer at the
-                // publication boundary, before the remaining verification slice.
-                Call(route, "AddCorridorEdge", runway[3]);
-                Call(route, "AddCorridorEdge", outlet[3]);
-                var slice = Make(budgetType, 2, 1, 1);
-                Call(route, "Prepare", body.Bottom, slice);
-                var approach = new[] { (object)body.Bottom, Vector2.Zero };
-                var offer = new[] { (object)body.Bottom, Activator.CreateInstance(transitionType) };
-                Require((int)Get(slice, "Expansions") == 1 && !(bool)Call(route, "TrySelect", offer) &&
-                    (bool)Call(route, "TryTraversalApproach", approach), "ordinary nonzero work leaves a real, still-unissued runway prefix");
                 human.Bottom = new Vector2(RoomX(exitColumn + 5), lower * 16);
                 float before = body.Bottom.X;
+                // Submit through the normal Control pass. No worker result can
+                // be consumed before the first command for the new goal.
                 run.Step(1);
-                Console.WriteLine($"NAV PENDING RUNWAY from={Get(runway[3], "From")} to={Get(runway[3], "To")} " +
-                    $"approach={approach[1]} nativeRight={body.controlRight} dx={body.Bottom.X - before:F2} nativeDash={body.dashDelay} {RouteTrace(nav)}");
-                Require((Vector2)approach[1] == (Vector2)Get(runway[3], "To") && body.controlRight && !body.controlLeft &&
-                    body.Bottom.X > before + .05f && body.dashDelay >= 0 && OnFloor(body, upper),
+                Require(body.controlRight && !body.controlLeft && body.Bottom.X > before + .05f &&
+                    body.dashDelay >= 0 && OnFloor(body, upper),
                     "a pending runway prefix keeps native walking toward its exit until the actual outlet is ready");
                 int down = -1, land = -1;
                 float lastGroundX = body.Bottom.X;
@@ -637,7 +641,7 @@ namespace NativeWorldTextProbe
                     {
                         // A later independently prepared direct dash is legal.
                         // The graph Walk itself cannot supply an impulse.
-                        bool direct = (bool)Get(Get(nav, "action"), "Direct") && Get(nav, "ActionKind").ToString() == "Dash";
+                        bool direct = body.dashType != 0 && body.controlRight && !body.controlDown && !body.controlJump;
                         if (direct && body.dashDelay < 0) directPulses++;
                         else borrowedDash = true;
                     }

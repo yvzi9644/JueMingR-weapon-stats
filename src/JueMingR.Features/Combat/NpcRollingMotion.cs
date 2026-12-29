@@ -153,6 +153,11 @@ namespace JueMingR.Features.Combat
             if(n.CollideX || n.CollideY){n.ObservedTurn=n.ObservedAccelerationX=n.ObservedAccelerationY=0;n.TrendBaseVx=n.Vx;n.TrendBaseVy=n.Vy;}
             float curve=elapsed<=12?elapsed*(13-elapsed)/12f:0;
             float boost=elapsed<=8?elapsed*(9-elapsed)/8f:0;
+            // A measured free-flight turn keeps contributing throughout
+            // the short visible prefix. Subsequent weapon-only steps taper
+            // back to the native baseline instead of accumulating a spiral.
+            if(n.NoGravity && n.PositionRelation==0 && n.Style!=3)
+                curve=boost=elapsed<=24?elapsed*(49-elapsed)/48f:elapsed<40?12.5f*(40-elapsed)/16f:0;
             float angle=n.NoGravity?n.ObservedTurn*curve:0,c=(float)Math.Cos(angle),sin=(float)Math.Sin(angle);
             n.Vx=n.TrendBaseVx*c-n.TrendBaseVy*sin+n.ObservedAccelerationX*boost;
             if(n.NoGravity)n.Vy=n.TrendBaseVx*sin+n.TrendBaseVy*c+n.ObservedAccelerationY*boost;

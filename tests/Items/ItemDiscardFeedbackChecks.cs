@@ -111,8 +111,14 @@ namespace Terraria
                 Main.LocalPlayer.inventory[10] = new Item { type = 8, stack = 5 };
                 ItemSlot.TrashFailure = failure;
                 try { result = Discard(host, 10); } finally { ItemSlot.TrashFailure = 0; }
-                Check(result.State == ItemOperationState.Unconfirmed && result.ConfirmedQuantity == 0 && PopupText.Calls == 0 && host.Ownership.DiscardBlocked,
-                    "interrupted, no-op or mismatching trash must not report completed feedback: " + failure);
+                bool committed = failure == 1;
+                Check(!host.Ownership.DiscardBlocked && result.State == (committed ? ItemOperationState.Completed : ItemOperationState.Unconfirmed) &&
+                    result.ConfirmedQuantity == (committed ? 5 : 0) && PopupText.Calls == (committed ? 1 : 0),
+                    "source and trash readback distinguish committed feedback faults from incomplete writes: " + failure);
+                if (failure == 2) Check(Discard(host, 10).State == ItemOperationState.Rejected && Main.LocalPlayer.inventory[10].stack == 5,
+                    "an uncertain source is never discarded a second time");
+                Main.LocalPlayer.inventory[10] = new Item { type = 8, stack = 6 };
+                Check(Discard(host, 10).State == ItemOperationState.Completed, "a fresh stack can be discarded after the failed action");
             }
             newSession(); PopupText.Reset();
             Main.LocalPlayer.inventory[10] = new Item { type = 8, stack = 6 };

@@ -43,10 +43,29 @@ namespace JueMingR.TerrariaHost.Input
             }
         }
         private static void PermissionPostfix(ref bool __result) { if (state != null) __result = state.RestrictNativePermission(__result); }
-        private static void MappingPostfix() { if (state != null) state.AfterMapping(); }
-        private static void MousePostfix(System.Collections.Generic.List<string> ___MouseKeys) { if (state != null) state.AfterNativeMouse(___MouseKeys); }
+        private static void MappingPostfix()
+        {
+            if (state == null || state.SampleFaulted) return;
+            try { state.AfterMapping(); }
+            catch (Exception error) { state.RejectSample("mapping", error); }
+        }
+        private static void MousePostfix(System.Collections.Generic.List<string> ___MouseKeys)
+        {
+            if (state == null) return;
+            if (state.SampleFaulted) { state.FilterOwnedMouseSources(___MouseKeys); return; }
+            try { state.AfterNativeMouse(___MouseKeys); }
+            catch (Exception error)
+            {
+                state.FilterOwnedMouseSources(___MouseKeys);
+                state.RejectSample("mouse", error);
+            }
+        }
         private static void KeyPostfix(KeyConfiguration __instance, TriggersSet __0, string __1, InputMode __2)
-        { if (state != null) state.UseGesture.ObserveMapping(__instance, __0, __1, __2); }
+        {
+            if (state == null || state.SampleFaulted) return;
+            try { state.UseGesture.ObserveMapping(__instance, __0, __1, __2); }
+            catch (Exception error) { state.RejectSample("key", error); }
+        }
         private static bool TextPrefix(string oldString, ref string __result)
         {
             // .8 chat/menu/sign consumers call after DoUpdate_HandleInput's

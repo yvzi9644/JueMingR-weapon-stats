@@ -30,6 +30,8 @@
     <Compile Include="..\..\src\JueMingR.TerrariaHost\WorldObjectText\NativeWorldObjectBounds.cs" />
     <Compile Include="..\..\src\JueMingR.TerrariaHost\World\WorldTileObservation.cs" />
     <Compile Include="..\..\src\JueMingR.TerrariaHost\World\WorldTileKnowledge.cs" />
+    <Compile Include="..\..\src\JueMingR.TerrariaHost\Map\TerrainScan.cs" />
+    <Compile Include="..\..\src\JueMingR.TerrariaHost\Map\TerrainFile.cs" />
     <Compile Include="..\..\src\JueMingR.TerrariaHost\Rendering\WorldPresentation.cs" />
   </ItemGroup>
 </Project>

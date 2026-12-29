@@ -102,7 +102,7 @@ namespace NativeWorldTextProbe
             var elements=((IEnumerable)Get(Get(shell,"MiscUi"),"elements")).Cast<object>()
                 .Concat(((IEnumerable)Get(Get(shell,"MiningUi"),"elements")).Cast<object>())
                 .Concat(((IEnumerable)Get(Get(shell,"ReforgeUi"),"Parts")).Cast<object>().Select(p=>Get(p,"Element"))).ToArray();
-            foreach(var expected in new[]{new[]{"自动重铸","按住重铸键直到名单内前缀停下(要按两下)"},new[]{"自动挖矿","自动连续挖掘矿脉"},new[]{"自动捕捉","附近有小动物时自动挥网捕捉"},new[]{"自动收获","携带再生法杖自动收获草药"},new[]{"自动存钱","靠近存钱罐自动存钱"}})
+            foreach(var expected in new[]{new[]{"自动重铸","按住原版锤子连续重铸，松手或命中勾选的前缀就停。一直未命中可能花光钱币。"},new[]{"自动挖矿","自动连续挖掘矿脉"},new[]{"自动捕捉","附近有小动物时自动挥网捕捉"},new[]{"自动收获","携带再生法杖自动收获草药"},new[]{"自动存钱","靠近个人银行时自动存钱，优先使用存钱罐"}})
             {
                 var e=elements.Single(p=>GetOptional(p,"Description")!=null && (string)GetOptional(p,"Text")==expected[0]);
                 Require((string)Get(Get(e,"Description"),"Text")==expected[1],"ordinary name source is the exact owner wording for "+expected[0]);

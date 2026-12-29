@@ -79,8 +79,14 @@ namespace NativeWorldTextProbe
                 var registry = (HotkeyRegistry)Get(hotkeys,"Registry");
                 string prefix = "companions.profile." + owner.ToString("N") + "." + first.Id.ToString("N") + ".";
                 var fishingActions = registry.Actions.Where(action => action.Id.StartsWith(prefix + "fish", StringComparison.Ordinal)).ToArray();
-                Require(fishingActions.Length == 6 && fishingActions.All(action => HotkeyAction.ValidId(action.Id)),
-                    "all six actual dynamic registrations honor the complete stored profile identity and ID limit");
+                Require(fishingActions.Length == 7 && fishingActions.All(action => HotkeyAction.ValidId(action.Id)),
+                    "all seven actual dynamic registrations honor the complete stored profile identity and ID limit");
+                var chumKey = fishingActions.Single(action => action.Id == prefix + "fish-chum");
+                Require(!Current(first.Id).Fishing.Chum, "automatic chum is initially off");
+                ClickControl("config-FishingChum/开启");
+                Require(Current(first.Id).Fishing.Chum && !Current(second.Id).Fishing.Chum &&
+                    chumKey.Invoke(HotkeyContext.SinglePlayer) && !Current(first.Id).Fishing.Chum,
+                    "independent chum switch and its dynamic binding share one preference");
                 var storageKey = fishingActions.Single(action => action.Id == prefix + "fish-store");
                 ClickControl("config-FishingEquipment/开启");
                 Require(Current(first.Id).Fishing.Equipment && !Current(second.Id).Fishing.Equipment, "the equipment choice belongs to the selected profile");

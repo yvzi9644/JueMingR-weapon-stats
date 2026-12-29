@@ -64,6 +64,8 @@ namespace JueMingR.TerrariaHost.Movement
         private long mountReturnTick = -1;
         private bool mountReturnPending;
         internal SmartFallResult Result { get; private set; }
+        internal Exception MountSetupError { get; private set; }
+        internal Exception CobwebSetupError, CobwebCleanupError;
         internal SmartFallResult ReturnResult { get { return borrow.ReturnResult; } }
         internal long TileReads = 0, SourceScans = 0, Plans = 0, NativeActions = 0, Protections = 0;
         internal long OppositeTileReads = 0, DismountObservations = 0;
@@ -87,7 +89,10 @@ namespace JueMingR.TerrariaHost.Movement
                 previousNativeUse = items.World.AllowsOwnedFallNativeUse;
                 items.World.AllowsOwnedFallNativeUse = AllowsNativeUse;
             }
-            try { SmartFallCapabilities.Bind(); } catch { /* Mount data unavailable: other native families remain independent. */ }
+            // Each rescue capability has its own native prerequisites. Preserve
+            // the reason until composition can report it on the game thread.
+            try { SmartFallCapabilities.Bind(); }
+            catch (Exception error) { MountSetupError = error; }
             SmartFallGrappleHooks.Install();
         }
         internal void BeginUpdate(Player p, long epoch, long updateTick)

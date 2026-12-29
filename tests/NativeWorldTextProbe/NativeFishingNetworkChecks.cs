@@ -71,7 +71,11 @@ namespace NativeWorldTextProbe
                 foreach(int scenario in new[]{0,1,2,3})
                 {
                     Call(state,"Close");Main.netMode=0;Call(context,"UpdateRuntime");var p=reset();
+                    object runtime=Get(Get(context,"Runtime"),"SharedRuntime");
+                    long generation=(long)Get(runtime,"Generation");
                     Netplay.Connection=new RemoteServer{PendingTermination=true};NetMessage.buffer[256]=new MessageBuffer();Main.clientPlayer=new Player();Main.sectionManager=new WorldSections(1,1);Main.sectionManager.SetAllSectionsLoaded();Main.netMode=1;Call(context,"UpdateRuntime");
+                    Require((long)Get(runtime,"Generation")>generation && ReferenceEquals(Get(Get(items,"World"),"Player"),p) && !ownership.StoreBlocked,
+                        "new connection gets its own live player and no expired storage claim");
                     Main.anglerQuest=0;Main.anglerQuestFinished=false;int type=Main.anglerQuestItemNetIDs[0];
                     p.inventory[12].SetDefaults(type);p.inventory[12].stack=3;p.inventory[14].SetDefaults(type);p.inventory[14].stack=2;p.inventory[13].SetDefaults(type);p.inventory[13].favorited=true;
                     var target=chest(type);
@@ -86,8 +90,17 @@ namespace NativeWorldTextProbe
                         Sync();
                     }
                     packets.Clear();NativeFishingChecks.Save(host,new FishingOptions(storeMode:2));cast();
-                    ulong mask=(1UL<<12)|(1UL<<14);
+                    // The batch owns the shared scratch area, but only slots still
+                    // awaiting a world reply are leased. A fully banked source
+                    // (case 3) never has a world reply to wait for.
+                    ulong mask=scenario==3 ? 1UL<<14 : (1UL<<12)|(1UL<<14);
                     Require(packets.Count(b=>b[2]==85)==1 && p.inventoryChestStack[12]==(scenario!=3) && p.inventoryChestStack[14] && !p.inventoryChestStack[13] && ownership.ProtectedSlots==mask && ownership.StoreResult.State==ItemOperationState.Executing && target.item[0].stack==1,"real fish-only client request locks only the remaining nonfavorite members without claiming server movement");
+                    if(scenario==0)
+                    {
+                        NativeFishingStorageChecks.InterruptStorage(context,items,p);
+                        Require(packets.Count(b=>b[2]==85)==1 && ownership.ProtectedSlots==mask && ownership.StoreResult.State==ItemOperationState.Executing,
+                            "a read failure cannot discard or retransmit the in-flight request");
+                    }
                     var receive=new MessageBuffer{whoAmI=256};
                     void Reply(int slot,int id,int quantity)
                     {NativeChestLocatorChecks.Receive(receive,5,w=>{w.Write((byte)p.whoAmI);w.Write((short)slot);w.Write((short)quantity);w.Write((byte)0);w.Write((short)id);w.Write((byte)0);});Call(context,"UpdateRuntime");}
@@ -95,7 +108,9 @@ namespace NativeWorldTextProbe
                     if(scenario==0)
                     {
                         NativeFishingChecks.Save(host,new FishingOptions());Call(state,"RestoreVisible");Reply(12,type,1);Reply(12,type,1);
-                        Require(ownership.StoreResult.State==ItemOperationState.Executing && ownership.ProtectedSlots==mask,"duplicate first source packet does not complete or release the group while disabled/F5");
+                        Require(ownership.StoreResult.State==ItemOperationState.Executing && ownership.ProtectedSlots==(1UL<<14) &&
+                            ownership.StoreBlocked && !p.inventoryChestStack[12] && p.inventoryChestStack[14] && p.inventory[12].stack==1,
+                            "duplicate first reply frees only source 12, never source 14 or the active batch while disabled/F5");
                         Reply(14,0,0);Require(ownership.StoreResult.State==ItemOperationState.PartiallyCompleted && ownership.StoreResult.ConfirmedQuantity==4 && !ownership.StoreBlocked,"actual final source settles partial transfer after disabling fish storage");
                         Reply(12,type,1);Reply(14,0,0);Require(ownership.StoreResult.ConfirmedQuantity==4,"completed duplicate packets never double count");
                     }
@@ -107,9 +122,25 @@ namespace NativeWorldTextProbe
                     }
                     else if(scenario==2)
                     {
-                        Reply(12,ItemID.Wood,1);Reply(14,0,0);p.inventory[16].SetDefaults(type);Call(Get(items,"World"),"InvalidateObservation");
+                        Reply(12,ItemID.Wood,1);
+                        Require(ownership.StoreResult.State==ItemOperationState.Unconfirmed && ownership.ProtectedSlots==(1UL<<14) &&
+                            ownership.StoreBlocked && p.inventoryChestStack[14],"unexpected first source cannot release the second native reply");
+                        Reply(14,0,0);
+                        var interrupted=Get(Get(items,"World"),"Interrupted");
+                        Require(ownership.StoreResult.State==ItemOperationState.Unconfirmed && ownership.ProtectedSlots==0 && !ownership.StoreBlocked &&
+                            p.inventory[12].type==ItemID.Wood && !p.inventoryChestStack[12] && !p.inventoryChestStack[14] &&
+                            (bool)Call(interrupted,"Contains",p.inventory[12]) && packets.Count(b=>b[2]==85)==1,
+                            "final reply releases the batch and keeps the unexpected item guarded against retry");
+                        p.inventory[16].SetDefaults(type);Call(Get(items,"World"),"InvalidateObservation");
                         for(int i=0;i<30;i++)Call(context,"UpdateRuntime");NativeFishingChecks.Save(host,new FishingOptions());NativeFishingChecks.Save(host,new FishingOptions(storeMode:2));Call(state,"RestoreVisible");Call(state,"Close");
-                        Require(ownership.StoreResult.State==ItemOperationState.Unconfirmed && ownership.ProtectedSlots==mask && ownership.StoreBlocked && p.inventory[12].type==ItemID.Wood && !p.inventoryChestStack[12],"unknown source reply preserves actual slots and owner protection even after native locks clear and switches change");
+                        byte[] fresh=packets.Last(b=>b[2]==85);
+                        Require(ownership.StoreResult.State==ItemOperationState.Executing && ownership.ProtectedSlots==(1UL<<16) &&
+                            p.inventoryChestStack[16] && BitConverter.ToInt32(fresh,3)==1 && BitConverter.ToInt16(fresh,7)==PlayerItemSlotID.Inventory0+16 &&
+                            (bool)Call(interrupted,"Contains",p.inventory[12]) && !(bool)Call(interrupted,"Contains",p.inventory[16]),
+                            "the next request contains only new slot 16, never the unexpected or already acknowledged source");
+                        Reply(16,0,0);
+                        Require(!ownership.StoreBlocked && ownership.StoreResult.State==ItemOperationState.Completed &&
+                            ownership.StoreResult.ConfirmedQuantity==1,"the new source settles independently");
                     }
                     else
                     {
@@ -126,9 +157,9 @@ namespace NativeWorldTextProbe
                             "bank contribution and one authoritative world remainder settle exactly once");
                         Console.WriteLine("PASS G10 original private-bank item5, one world remainder in message85, combined quantity after original source receipt.");
                     }
-                    Require(packets.Count(b=>b[2]==85)==1,"paused, duplicate, timed-out or unknown fish storage never blindly resends the batch");
+                    Require(packets.Count(b=>b[2]==85)==(scenario==2?2:1),"paused, duplicate, timed-out or unknown fish storage never blindly resends the batch");
                 }
-                Console.WriteLine("PASS G10 real client dedicated-store85 and original MessageBuffer.GetData source receipts: disabled/F5 partial+duplicate, timeout+late, unknown group protection. Isolated client only.");
+                Console.WriteLine("PASS G10 real client dedicated-store85 and original MessageBuffer.GetData source receipts: disabled/F5 partial+duplicate, timeout+late, exact pending leases and unexpected-item retry guard. Isolated client only.");
             }
             finally{Call(state,"Close");NativeFishingChecks.Save(host,new FishingOptions());Main.netMode=0;Netplay.Connection=connection;NetMessage.buffer[256]=buffer;Main.clientPlayer=baseline;Main.sectionManager=sections;audit.Unpatch(send,HarmonyPatchType.All,audit.Id);Call(context,"UpdateRuntime");packets.Clear();}
         }

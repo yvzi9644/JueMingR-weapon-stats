@@ -970,7 +970,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             // collision rectangle inside that region. Only actual A-player
             // negatives own this fence; completed world facts do not.
             foreach(var fact in nearProofPlayers)
-                if(!NearFactPlayerCurrent(fact,p)){nearVisitNeeded=true;return false;}
+                if(!NearFactPlayerCurrent(fact,p) || !NearFactReachCurrent(fact)){nearVisitNeeded=true;return false;}
             // Completed world-only A facts have no supply dependency. In
             // particular, release of our own selection must not revoke them.
             // These are only the actual A-negative dependencies captured at

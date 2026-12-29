@@ -21,7 +21,17 @@ namespace JueMingR.TerrariaHost.EntityLabels
         private DynamicSpriteFont font;
         internal EntityWorldLayer(IReadOnlyList<EntityLabel> labels, Func<bool> sessionActive)
         { this.labels = labels; this.sessionActive = sessionActive; }
+        internal Action<string, Exception> Report { get; set; }
         internal string Failure { get; private set; }
+        // A rendering error invalidates only this layer. Retire the failed
+        // projection until a new session or an explicit settings change.
+        internal void Recover() { Failure = null; }
+        internal void Suspend(Exception error, string phase = "draw")
+        {
+            Failure = "entity-world-" + phase + "-" + error.GetType().Name;
+            Clear();
+            Report?.Invoke(phase, error);
+        }
         internal bool FontUnavailable { get; private set; }
 #if DEBUG
         // Verification only. Release retains no draw/measurement probe.
@@ -83,7 +93,7 @@ namespace JueMingR.TerrariaHost.EntityLabels
             {
                 // A false return or escaped exception stops Terraria's remaining
                 // interface layers. Disable only this capability and keep UI alive.
-                Failure = "entity-world-draw-" + e.GetType().Name; Clear();
+                Suspend(e);
             }
             return true;
         }

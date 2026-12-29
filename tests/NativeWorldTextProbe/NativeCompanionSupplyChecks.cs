@@ -1,11 +1,13 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Items;
+using JueMingR.Testing;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.Achievements;
@@ -67,9 +69,25 @@ namespace NativeWorldTextProbe
                 CheckPortableVoid(host, first);
                 Configure(host, first, new CompanionBehavior { HealthRecoveryEnabled = false, ManaRecoveryEnabled = false,
                     GrowthEnabled = false, BuffEnabled = false });
-                NativeCompanionItemOnceChecks.Run(host, first, human, () => Step(host, (Player)Get(first, "Body"), first));
-                NativeCompanionFurnitureChecks.Run(host, first, second);
-                CheckNurse(host, first, second, human, harness);
+                // Item and furniture fixtures restore their local world and
+                // inventory in finally. The nurse fixture establishes its own
+                // patients and wallets and retires bodies, so it runs last.
+                var failures = new List<BusinessAssertionException>();
+                void Check(string name, Action exercise)
+                {
+                    Console.WriteLine("BEGIN companion supplies " + name);
+                    try { exercise(); }
+                    catch (BusinessAssertionException error)
+                    {
+                        Console.WriteLine("FAIL companion supplies " + name + ": " + error.Message);
+                        failures.Add(error);
+                    }
+                }
+                Check("manual hand", () => NativeCompanionItemOnceChecks.Run(host, first, human, () => Step(host, (Player)Get(first, "Body"), first)));
+                Check("furniture", () => NativeCompanionFurnitureChecks.Run(host, first, second));
+                Check("nurse", () => CheckNurse(host, first, second, human, harness));
+                if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+                if (failures.Count > 1) throw new BusinessAssertionException(string.Join(Environment.NewLine, failures));
             }
             finally
             {
@@ -141,24 +159,37 @@ namespace NativeWorldTextProbe
                 body.statLife = body.statLifeMax2;
                 body.statMana = body.statManaMax2;
             }
-            for (int frame = 0; frame < 90; frame++)
+            // New profiles opt in to 13 growth types. Measure the enabled
+            // empty bag separately from a genuinely empty permission list.
+            foreach (bool newDefaults in new[] { true, false })
             {
-                NativeQuickItemChecks.BeginWorldStep();
                 foreach (var actor in tested)
                 {
-                    Call(host, "TryCompanionLife", actor);
-                    Call(host, "TryCompanionMana", actor, spell);
-                    Call(host, "TryCompanionBuff", actor);
-                    Require((int)Call(host, "CompanionHeldSlot", actor, true) == -1, "empty long-term permits never activate growth");
+                    if (!newDefaults) Configure(host, actor, new CompanionBehavior());
+                    var settings = ((CompanionProfile)Get(actor, "Profile")).Behavior;
+                    Require(settings.GrowthEnabled && settings.AllowedGrowthTypes.Length == (newDefaults ? 13 : 0),
+                        "the measured profile has the requested growth permission set");
                 }
-            }
-            foreach (var actor in tested)
-            {
-                var state = Get(actor, "Supplies");
-                if (GetOptional(state, "SourceReads") != null)
-                    Require((long)Get(state, "SourceReads") == 0 && (long)Get(state, "GrowthReads") == 0 &&
-                        (long)Get(state, "NurseReads") == 0 && (long)Get(state, "WalletPlans") == 0,
-                        "default stable two-actor frames perform zero inventory and nurse discovery/payment work");
+                for (int frame = 0; frame < 90; frame++)
+                {
+                    NativeQuickItemChecks.BeginWorldStep();
+                    foreach (var actor in tested)
+                    {
+                        Call(host, "TryCompanionLife", actor);
+                        Call(host, "TryCompanionMana", actor, spell);
+                        Call(host, "TryCompanionBuff", actor);
+                        Require((int)Call(host, "CompanionHeldSlot", actor, true) == -1, "no eligible growth item can be used");
+                    }
+                }
+                foreach (var actor in tested)
+                {
+                    var state = Get(actor, "Supplies");
+                    if (GetOptional(state, "SourceReads") != null)
+                        Require((long)Get(state, "SourceReads") == 0 && (long)Get(state, "GrowthReads") == 6 * 50 &&
+                            (long)Get(state, "NurseReads") == 0 && (long)Get(state, "WalletPlans") == 0,
+                            "only six enabled growth scans per actor and zero extra work with empty permissions: defaults=" +
+                            newDefaults + " reads=" + Get(state, "GrowthReads"));
+                }
             }
         }
 
@@ -195,6 +226,27 @@ namespace NativeWorldTextProbe
             Configure(host, first, settings);
             Call(host, "TryCompanionLife", first);
             Require(body.statLife == 400 && body.inventory[15].stack == 1, "fast on equivalent facts spends only the allowed actor potion");
+
+            var supplies = Get(first, "Supplies");
+            var chooser = AccessTools.Method(host.GetType(), "ChooseQuick");
+            object kind = Enum.Parse(chooser.GetParameters()[1].ParameterType, "Life");
+            object Choose() => Call(host, "ChooseQuick", first, kind, 120, false);
+            var previous = body.inventory[15];
+            var replacement = new Item(ItemID.HealingPotion);
+            var spare = body.inventory[14];
+            try
+            {
+                Set(supplies, "QuickKind", kind);
+                Set(supplies, "Quick", Choose());
+                Call(host, "FinishQuick", first, false, null);
+                body.inventory[14] = previous;
+                body.inventory[15] = replacement;
+                Require(ReferenceEquals(Get(Choose(), "Item"), replacement) &&
+                    !(bool)Call(host, "SupplySlotBlocked", body, body.inventory, 14) &&
+                    !(bool)Call(host, "SupplySlotBlocked", body, body.inventory, 15),
+                    "ambiguous automatic use follows the old stack only, without denying manual use of either cell");
+            }
+            finally { body.inventory[14] = spare; body.inventory[15] = new Item(ItemID.HealingPotion); }
 
             AdvanceClock();
             var spell = new Item(ItemID.MagicMissile) { mana = 20 };
@@ -485,7 +537,7 @@ namespace NativeWorldTextProbe
             Require(Call(host, "TryCompanionNurse", first).ToString() == "Unpaid" &&
                 NativeRecoveryServiceChecks.Total(body) == 12 && NativeRecoveryServiceChecks.Total(human) == original &&
                 body.statLife == bodyLife - 120, "owner bank refusal leaves also the patient's first share unspent");
-            ownerOperations.EndRecovery(ownerOperations.Session, locked, token, false);
+            ownerOperations.EndRecovery(ownerOperations.Session, locked, token);
             Configure(host, first, new CompanionBehavior { HealthRecoveryEnabled = false, AllowNurse = true });
             AdvanceClock();
             Call(host, "TryCompanionLife", first);
@@ -778,6 +830,23 @@ namespace NativeWorldTextProbe
             Require(NativeRecoveryServiceChecks.Total(reopened) == committed &&
                 Call(host, "TryCompanionNurse", reopenedActor).ToString() == "NotRun",
                 "uncertain nurse receipt survives ordinary restore and retry without repeating payment");
+            Configure(host, reopenedActor, new CompanionBehavior { AllowNurse = false, HealthRecoveryEnabled = false });
+            reopened.position += new Microsoft.Xna.Framework.Vector2(900, 0);
+            Call(host, "TryCompanionLife", reopenedActor);
+            Require(((IDictionary)Get(host, "pendingNurse")).Contains(id), "leaving and disabling cannot end the paid visit");
+            reopened.statLife = reopened.statLifeMax2;
+            Call(host, "TryCompanionLife", reopenedActor);
+            Require(!((IDictionary)Get(host, "pendingNurse")).Contains(id) &&
+                NativeRecoveryServiceChecks.Total(reopened) == committed, "recovery outside nurse range with both policies off ends the paid visit");
+            Configure(host, reopenedActor, new CompanionBehavior { AllowNurse = true });
+            reopened.position = body.position;
+            reopened.statLife -= 50;
+            AdvanceClock();
+            int newQuote = Quote(host, reopenedActor, Main.npc[0]);
+            Require(newQuote > 0 && Call(host, "TryCompanionNurse", reopenedActor).ToString() == "Treated" &&
+                reopened.statLife == reopened.statLifeMax2 && NativeRecoveryServiceChecks.Total(reopened) == committed - newQuote,
+                "the later independent injury receives one real treatment at its own price");
+            Console.WriteLine("PASS paid AI nurse uncertainty survives rejoin without replay, ends on recovery with policies off and permits one new treatment.");
         }
 
         internal static void SetNursePlayerCoins(object host, object actor, bool allowed)
@@ -790,7 +859,7 @@ namespace NativeWorldTextProbe
         private static IDisposable ActorScope(object host, object actor)
         {
             var hooks = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks", true);
-            return (IDisposable)hooks.GetMethod("Enter", Flags).Invoke(null, new[] { actor, ((Player)Get(actor, "Body")).Center, (object)false });
+            return (IDisposable)hooks.GetMethod("Enter", Flags).Invoke(null, new[] { actor, ((Player)Get(actor, "Body")).Center, (object)false, false });
         }
 
         private static int Quote(object host, object actor, NPC nurse)

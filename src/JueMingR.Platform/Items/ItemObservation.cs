@@ -22,8 +22,16 @@ namespace JueMingR.Platform.Items
         public int MaximumStack { get; }
         public long Instance { get; }
         public bool Protected { get; }
+        // A disputed companion delivery follows its physical descendants. It
+        // vetoes fishing storage only, never ordinary inventory operations.
+        public bool FishingStorageBlocked { get; }
         public ItemSlotObservation(int slot, ItemIdentity identity, int stack, int maximumStack, long instance, bool isProtected)
-        { Slot = slot; Identity = identity; Stack = stack; MaximumStack = maximumStack; Instance = instance; Protected = isProtected; }
+            : this(slot, identity, stack, maximumStack, instance, isProtected, false) { }
+        public ItemSlotObservation(int slot, ItemIdentity identity, int stack, int maximumStack, long instance, bool isProtected, bool fishingStorageBlocked)
+        {
+            Slot = slot; Identity = identity; Stack = stack; MaximumStack = maximumStack; Instance = instance;
+            Protected = isProtected; FishingStorageBlocked = fishingStorageBlocked;
+        }
         public bool IsCandidate
         { get { return (Slot >= 0 && Slot < 50 || Slot >= 54 && Slot < 58) && Stack > 0 && Identity.Type > 0 &&
                     (Identity.Type < 71 || Identity.Type > 74) && !Protected; } }

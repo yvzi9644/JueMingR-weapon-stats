@@ -12,6 +12,43 @@ namespace JueMingR.Features.Combat
     // phase and relationships; style alone never grants a modeled route.
     public static class NpcMotion
     {
+        // The host has established a flat, supported corridor and a walking
+        // prefix. Reuse the common horizontal law (including scale, distance
+        // and life), never advance a second combat/target/obstacle simulation.
+        public static bool StepDisplayWalk(ref NpcMotionState n,ref PredictionEnvironment e)
+        {
+            int type=n.EffectiveType;
+            if(n.Style!=3 || n.Vy!=0 || n.Vx*n.Direction<=0 || type==120 || type==166 || type==258 ||
+                NpcWallMotion.Ground(type) || NpcFighterFlightMotion.Known(type) ||
+                NpcFighterClockMotion.Shooter(type) || NpcFighterClockMotion.Waiting(type) ||
+                NpcFighterEntryMotion.Known(type) || !FighterHorizontalMotion.Step(ref n,e) || n.Vy!=0)return false;
+            n.X+=n.Vx;
+            return true;
+        }
+
+        public static bool StepDisplayTwin(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,out PredictionStop stop)
+        {return NpcEyeBossMotion.StepDisplayTwin(ref n,e,terrain,out stop);}
+
+        // For the display reader only. The host supplies the captured target
+        // and any flight peers / Wall owner. Never run body health, births,
+        // attacks or chain retirement merely to predict the head's centre.
+        public static bool StepDisplayHead(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,NpcMotionState[] context,int count,out PredictionStop stop)
+        {
+            stop=PredictionStop.UnsupportedMechanism;
+            if(n.A1>0 || !n.NoTileCollide || !n.NoGravity || n.Target!=e.PlayerIndex || e.PlayerDead)return false;
+            if(n.Style==37 && n.Identity.Type==134 && !e.MechQueenUp || n.Style==6 && NpcWormMotion.KnownHead(n.Identity.Type))
+            {
+                if(!NpcWormMotion.Head(ref n,e,terrain,n.Target,false,out stop,true))return false;
+            }
+            else if(NpcSegmentedWormMotion.Known(n) && NpcSegmentedWormMotion.Head(n.Identity.Type))
+            {
+                if(!NpcSegmentedWormMotion.DisplayHead(ref n,e,terrain,context,count,out stop))return false;
+            }
+            else return false;
+            n.X+=n.Vx;n.Y+=n.Vy;
+            return true;
+        }
+
         public static PredictionAssumption Assumptions(NpcMotionState n)
         {
             var result=PredictionAssumption.TargetPlayerStationary|PredictionAssumption.FixedTarget|PredictionAssumption.NoNewHits|PredictionAssumption.LocalTerrain;
@@ -21,6 +58,8 @@ namespace JueMingR.Features.Combat
             // not evidence that every variant has the same movement formula.
             if(!n.NoTileCollide || n.Style==3 || n.Style==6 || n.Style==37 || n.Style==1 || !KnownMotion(n))result|=PredictionAssumption.ApproximateMechanism;
             if(n.BuffFingerprint!=0)result|=PredictionAssumption.ApproximateMechanism|PredictionAssumption.UnmodeledStatusEffects;
+            if(n.Style==65 || n.Style==112 || n.Style==114 || n.EffectiveType==677)
+                result|=PredictionAssumption.CurrentConnection|PredictionAssumption.ObservedTrackingMotion;
             if(n.TrackingKind>=2)result|=PredictionAssumption.ObservedTrackingMotion|PredictionAssumption.ApproximateMechanism;
             if(n.CasterRelationsCaptured || n.WormRelationsCaptured || n.PositionRelation!=0 || n.MechQueenIdentity.Token!=null || n.CrowdCaptured || n.PlantRelationsCaptured || n.EyeRelationsCaptured || n.SkeletonRelationsCaptured || n.WeaponRelationsCaptured || n.MageRelationsCaptured || n.GolemRelationsCaptured || n.BrainRelationsCaptured || n.WallRelationsCaptured || n.TowerRelationsCaptured || n.CultistRelationsCaptured || n.MoonRelationsCaptured || n.RitualRelationsCaptured || n.WindyRelationsCaptured || n.TownRelationsCaptured || n.BirdRelationsCaptured || n.DD2TargetFactsCaptured)result|=PredictionAssumption.CurrentConnection|PredictionAssumption.ApproximateMechanism;
             return result;
@@ -36,7 +75,7 @@ namespace JueMingR.Features.Combat
             var lifetimeEnvironment=env;
             // AI83's tablet releases other raw-slot actors and retargets those
             // actors. Its own target255 must not replace their player timeline.
-            bool euclideanSearch=(n.Style==24 && NpcBirdMotion.Known(n)) || (n.Style==82 && NpcMoonLeechMotion.Known(n)) || n.EffectiveType==437 && n.Style==83 || ((n.Style==27 || n.Style==28 || n.Style==29) && NpcWallBossMotion.Known(n)) || (n.Style==7 && NpcTownCritterMotion.Known(n)) || n.EffectiveType==399 && n.Style==80 || (n.Style==109 && NpcDarkMageMotion.Known(n)) || (n.Style==110 && NpcBetsyMotion.Known(n)) || (n.Style==111 && NpcInvasionLightningMotion.Known(n)) || (n.Style==108 && NpcInvasionFlightMotion.Known(n)) || (n.Style==107 && NpcInvasionGroundMotion.Known(n));
+            bool euclideanSearch=NpcFlyingCritterMotion.Known(n.Style,n.EffectiveType) || (n.Style==24 && NpcBirdMotion.Known(n)) || (n.Style==82 && NpcMoonLeechMotion.Known(n)) || n.EffectiveType==437 && n.Style==83 || ((n.Style==27 || n.Style==28 || n.Style==29) && NpcWallBossMotion.Known(n)) || (n.Style==7 && NpcTownCritterMotion.Known(n)) || n.EffectiveType==399 && n.Style==80 || (n.Style==109 && NpcDarkMageMotion.Known(n)) || (n.Style==110 && NpcBetsyMotion.Known(n)) || (n.Style==111 && NpcInvasionLightningMotion.Known(n)) || (n.Style==108 && NpcInvasionFlightMotion.Known(n)) || (n.Style==107 && NpcInvasionGroundMotion.Known(n));
             if(!euclideanSearch){env.PlayerTimelineActive&=!n.TargetCaptured || n.PlayerIndex==env.PlayerIndex;env=NpcTargeting.Player(n,env);}
             bool playerNeededThisAction=NeedsPlayerMotion(n,env,1,group,count,terrain);
             if(!n.Active){stop=PredictionStop.Despawn;return false;}
@@ -282,6 +321,10 @@ namespace JueMingR.Features.Combat
             // A structural AI needs its root/liquid/wall constraints. A free
             // trend would invent a long path while silently ignoring them.
             else if(n.Style==13 || n.Style==16 || n.Style==40){stop=PredictionStop.UnsupportedMechanism;return false;}
+            else if(NpcFlyingCritterMotion.Known(n.Style,n.EffectiveType))
+            {if(!NpcFlyingCritterMotion.Step(ref n,env,terrain,elapsed,out stop))return false;}
+            else if(NpcWaterStriderMotion.Known(n.Style,n.EffectiveType))
+            {if(!NpcWaterStriderMotion.Step(ref n,env,terrain,out stop))return false;}
             else if(rolling)NpcRollingMotion.Trend(ref n,elapsed);
             else if(elapsed>12){stop=PredictionStop.UnsupportedMechanism;return false;}
             if(n.TargetChoiceUnavailable){stop=PredictionStop.TerrainUnavailable;return false;}
@@ -336,6 +379,9 @@ namespace JueMingR.Features.Combat
         }
         public static bool NeedsPlayerMotion(NpcMotionState n,PredictionEnvironment e,int remaining=120,NpcMotionState[] group=null,int count=0,IPredictionTerrain terrain=null)
         {
+            if(NpcWaterStriderMotion.Known(n.Style,n.EffectiveType))return false;
+            if(NpcFlyingCritterMotion.Known(n.Style,n.EffectiveType))
+                return n.EffectiveType==661 || n.Style==112 && n.A2!=1 || (n.Style==114 || n.EffectiveType==677) && e.Players!=null && e.Players.SearchCaptured && e.Players.Count>0;
             if(((n.Style==27 || n.Style==28 || n.Style==29) && NpcWallBossMotion.Known(n)))return NpcWallBossMotion.NeedsPlayer(n,e);
             if(((n.Style==75 || n.Style==76 || n.Style==93) && NpcAttachedWeaponMotion.Known(n)))return NpcAttachedWeaponMotion.NeedsPlayer(n,e);
             if(n.Style==3 && n.EffectiveType==415 && !n.JustHit && n.A2<0 && n.A2>-42)return false;
@@ -447,7 +493,9 @@ namespace JueMingR.Features.Combat
         }
         private static bool Intersects(MotionRect a,MotionRect b){return a.X<b.X+b.Width && a.X+a.Width>b.X && a.Y<b.Y+b.Height && a.Y+a.Height>b.Y;}
         private static bool FlyingType(int t){return NpcFlyingMotion.Known(t);}
-        private static bool KnownEye(int t){return NpcEyeMotion.Known(t);}
+        // These motors also establish noGravity inside AI. SetDefaults
+        // alone does not tell the presentation whether a fresh eye can fly.
+        public static bool KnownEye(int t){return NpcEyeMotion.Known(t);}
         // The default route owns one player timeline. Choose the numbered
         // player actually read after the first modeled TargetClosest phase;
         // later changes to a different required player end the bounded route.
@@ -460,6 +508,12 @@ namespace JueMingR.Features.Combat
         public static int MageReadyAction(NpcMotionState n,int maximum){return NpcDarkMageMotion.FirstReadyAction(n,maximum);}
         public static int PlayerPremiseTarget(NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain=null,NpcMotionState[] group=null,int count=0)
         {
+            if(n.Style==114 || n.EffectiveType==677 || n.Style==112 && n.A2==0)
+            {
+                if(n.HasClosestPlayer)return n.ClosestPlayerIndex;
+                if(e.Players!=null && e.Players.SearchCaptured)
+                    for(int i=0;i<e.Players.Count;i++)if(e.Players.SearchAliveAt(i))return e.Players.SlotAt(i);
+            }
             if(((n.Style==27 || n.Style==28 || n.Style==29) && NpcWallBossMotion.Known(n)))return NpcWallBossMotion.SelectPlayerPremise(n,e);
             if(((n.Style==75 || n.Style==76 || n.Style==93) && NpcAttachedWeaponMotion.Known(n)))return NpcAttachedWeaponMotion.PlayerPremise(n,e,group,count);
             if((n.Style==7 && NpcTownCritterMotion.Known(n)))return NpcTownCritterMotion.PlayerPremise(n,e);
@@ -526,7 +580,7 @@ namespace JueMingR.Features.Combat
         private static bool VultureType(int t){return t==61 || t==301;}
         private static bool BatType(int t){return NpcBatMotion.Known(t);}
         private static bool KnownMotion(NpcMotionState n)
-        {int t=n.EffectiveType;return (n.Style==8 && NpcCasterMotion.Known(n)) || (n.Style==6 && NpcSegmentedWormMotion.Known(n)) || (n.Style==73 && NpcMartianTurretMotion.Known(n)) || (n.Style==24 && NpcBirdMotion.Known(n)) || (n.Style==120 && NpcEmpressMotion.Known(n)) || (n.Style==123 && NpcDeerclopsMotion.Known(n)) || (n.Style==113 && NpcWindyBalloonMotion.Known(n)) || (n.Style==121 && NpcQueenSlimeMotion.Known(n)) || (n.Style==82 && NpcMoonLeechMotion.Known(n)) || ((n.Style==77 || n.Style==78 || n.Style==79) && NpcMoonLordMotion.Known(n)) || ((n.Style==83 || n.Style==3) && NpcCultistRitualMotion.Known(n)) || (n.Style==84 && NpcCultistBossMotion.Known(n)) || (n.Style==60 && NpcIceQueenMotion.Known(n)) || ((n.Style==58 || n.Style==59) && NpcPumpkingMotion.Known(n)) || ((n.Style==27 || n.Style==28 || n.Style==29) && NpcWallBossMotion.Known(n)) || (n.Style==43 && NpcQueenBeeMotion.Known(n)) || ((n.Style==54 || n.Style==55) && NpcBrainSwarmMotion.Known(n)) || ((n.Style==45 || n.Style==46 || n.Style==47 || n.Style==48) && NpcGolemMotion.Known(n)) || (n.Style==117 && NpcBloodNautilusMotion.Known(n)) || (n.Style==109 && NpcDarkMageMotion.Known(n)) || ((n.Style==75 || n.Style==76 || n.Style==93) && NpcAttachedWeaponMotion.Known(n)) || (n.Style==7 && NpcTownCritterMotion.Known(n)) || (n.Style==74 && NpcDiveFlightMotion.Known(n)) || (n.Style==110 && NpcBetsyMotion.Known(n)) || (n.Style==11 && NpcSkeletonBossMotion.Known(n)) || (n.Style==94 && NpcCelestialTowerMotion.Known(n)) || (n.Style==57 && NpcTreeBossMotion.Known(n)) || (n.Style==61 && NpcSantaTankMotion.Known(n)) || (n.Style==15 && NpcKingSlimeMotion.Known(n)) || (n.Style==38 && NpcSnowmanMotion.Known(n)) || ((n.Style==4 || n.Style==30 || n.Style==31) && NpcEyeBossMotion.Known(n)) || (n.Style==32 && NpcMechanicalBossMotion.Known(n)) || (n.Style==107 && NpcInvasionGroundMotion.Known(n)) || (n.Style==111 && NpcInvasionLightningMotion.Known(n)) || (n.Style==108 && NpcInvasionFlightMotion.Known(n)) || (n.Style==105 && NpcInvasionCrystalMotion.Known(n)) || (n.Style==87 && NpcBigMimicMotion.Known(n)) || ((n.Style==51 || n.Style==52 || n.Style==53) && NpcPlanteraMotion.Known(n)) || ((n.Style==102 || n.Style==103 || n.Style==119) && NpcTerrainFlightMotion.Known(n)) || ((n.Style==101 || n.Style==80 || n.Style==76 || n.Style==54 || n.Style==77) && NpcRelatedMotion.Known(n)) || ((n.Style==86 || n.Style==42 || n.Style==122 || n.Style==125) && NpcAmbientFlightMotion.Known(n)) || ((n.Style==44 || n.Style==85 || n.Style==88 || n.Style==89 || n.Style==90 || n.Style==56 || n.Style==62 || n.Style==63 || n.Style==95 || n.Style==96 || n.Style==97 || n.Style==99 || n.Style==100 || n.Style==104 || n.Style==91) && NpcPhasedFlightMotion.Known(n)) || ((n.Style==50 || n.Style==49 || n.Style==10 || n.Style==22) && NpcFiniteFlightMotion.Known(n)) || t==488 || t>=370 && t<=373 || n.Style==1 || n.Style==3 || n.Style==6 || n.Style==8 || n.Style==37 || n.Style==23 && NpcChargeMotion.Known(t) || n.Style==25 && NpcMimicMotion.Known(t) || n.Style==18 && NpcJellyfishMotion.Known(t) || n.Style==26 && NpcRunningMotion.Known(t) || n.Style==19 && NpcSupportMotion.Known(t) || n.PositionRelation==7 || n.Style==9 && NpcStraightMotion.Known(t) || n.Style==39 && NpcRollingMotion.TortoiseType(t) || n.Style==41 && NpcRollingMotion.Hopper(t) || n.Style==17 && VultureType(t) || n.Style==2 && KnownEye(t) || n.Style==5 && FlyingType(t) || n.Style==14 && BatType(t);}
+        {int t=n.EffectiveType;return NpcWaterStriderMotion.Known(n.Style,t) || NpcFlyingCritterMotion.Known(n.Style,t) || (n.Style==8 && NpcCasterMotion.Known(n)) || (n.Style==6 && NpcSegmentedWormMotion.Known(n)) || (n.Style==73 && NpcMartianTurretMotion.Known(n)) || (n.Style==24 && NpcBirdMotion.Known(n)) || (n.Style==120 && NpcEmpressMotion.Known(n)) || (n.Style==123 && NpcDeerclopsMotion.Known(n)) || (n.Style==113 && NpcWindyBalloonMotion.Known(n)) || (n.Style==121 && NpcQueenSlimeMotion.Known(n)) || (n.Style==82 && NpcMoonLeechMotion.Known(n)) || ((n.Style==77 || n.Style==78 || n.Style==79) && NpcMoonLordMotion.Known(n)) || ((n.Style==83 || n.Style==3) && NpcCultistRitualMotion.Known(n)) || (n.Style==84 && NpcCultistBossMotion.Known(n)) || (n.Style==60 && NpcIceQueenMotion.Known(n)) || ((n.Style==58 || n.Style==59) && NpcPumpkingMotion.Known(n)) || ((n.Style==27 || n.Style==28 || n.Style==29) && NpcWallBossMotion.Known(n)) || (n.Style==43 && NpcQueenBeeMotion.Known(n)) || ((n.Style==54 || n.Style==55) && NpcBrainSwarmMotion.Known(n)) || ((n.Style==45 || n.Style==46 || n.Style==47 || n.Style==48) && NpcGolemMotion.Known(n)) || (n.Style==117 && NpcBloodNautilusMotion.Known(n)) || (n.Style==109 && NpcDarkMageMotion.Known(n)) || ((n.Style==75 || n.Style==76 || n.Style==93) && NpcAttachedWeaponMotion.Known(n)) || (n.Style==7 && NpcTownCritterMotion.Known(n)) || (n.Style==74 && NpcDiveFlightMotion.Known(n)) || (n.Style==110 && NpcBetsyMotion.Known(n)) || (n.Style==11 && NpcSkeletonBossMotion.Known(n)) || (n.Style==94 && NpcCelestialTowerMotion.Known(n)) || (n.Style==57 && NpcTreeBossMotion.Known(n)) || (n.Style==61 && NpcSantaTankMotion.Known(n)) || (n.Style==15 && NpcKingSlimeMotion.Known(n)) || (n.Style==38 && NpcSnowmanMotion.Known(n)) || ((n.Style==4 || n.Style==30 || n.Style==31) && NpcEyeBossMotion.Known(n)) || (n.Style==32 && NpcMechanicalBossMotion.Known(n)) || (n.Style==107 && NpcInvasionGroundMotion.Known(n)) || (n.Style==111 && NpcInvasionLightningMotion.Known(n)) || (n.Style==108 && NpcInvasionFlightMotion.Known(n)) || (n.Style==105 && NpcInvasionCrystalMotion.Known(n)) || (n.Style==87 && NpcBigMimicMotion.Known(n)) || ((n.Style==51 || n.Style==52 || n.Style==53) && NpcPlanteraMotion.Known(n)) || ((n.Style==102 || n.Style==103 || n.Style==119) && NpcTerrainFlightMotion.Known(n)) || ((n.Style==101 || n.Style==80 || n.Style==76 || n.Style==54 || n.Style==77) && NpcRelatedMotion.Known(n)) || ((n.Style==86 || n.Style==42 || n.Style==122 || n.Style==125) && NpcAmbientFlightMotion.Known(n)) || ((n.Style==44 || n.Style==85 || n.Style==88 || n.Style==89 || n.Style==90 || n.Style==56 || n.Style==62 || n.Style==63 || n.Style==95 || n.Style==96 || n.Style==97 || n.Style==99 || n.Style==100 || n.Style==104 || n.Style==91) && NpcPhasedFlightMotion.Known(n)) || ((n.Style==50 || n.Style==49 || n.Style==10 || n.Style==22) && NpcFiniteFlightMotion.Known(n)) || t==488 || t>=370 && t<=373 || n.Style==1 || n.Style==3 || n.Style==6 || n.Style==8 || n.Style==37 || n.Style==23 && NpcChargeMotion.Known(t) || n.Style==25 && NpcMimicMotion.Known(t) || n.Style==18 && NpcJellyfishMotion.Known(t) || n.Style==26 && NpcRunningMotion.Known(t) || n.Style==19 && NpcSupportMotion.Known(t) || n.PositionRelation==7 || n.Style==9 && NpcStraightMotion.Known(t) || n.Style==39 && NpcRollingMotion.TortoiseType(t) || n.Style==41 && NpcRollingMotion.Hopper(t) || n.Style==17 && VultureType(t) || n.Style==2 && KnownEye(t) || n.Style==5 && FlyingType(t) || n.Style==14 && BatType(t);}
         private static void Vulture(ref NpcMotionState n,PredictionEnvironment env,int direction,int vertical,bool confused)
         {
             n.NoGravity=true;

@@ -269,39 +269,90 @@ namespace NativeWorldTextProbe
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 NativeQuickItemChecks.Run(context=>{NativeCompanionSessionChecks.Run(context);NativeScopeDispatch.Enter("companions-session");},processing:true,shortFeedback:true);return 0;
             }
-            if(scope=="CompanionNavigationCpu" || scope=="CompanionNavigationDiagnostic")
+            if (scope == "CompanionPathLineVisual")
+            {
+                Directory.CreateDirectory(output);
+                Terraria.Program.SavePath = Path.Combine(Path.GetFullPath(output), "isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                NativeQuickItemChecks.Run(context =>
+                {
+                    NativeCombatAimChecks.Initialize();
+                    NativeCombatLiveContextChecks.InitializeMount();
+                    using (var graphics = new ProbeGraphics(content))
+                        NativeCompanionVerticalFollowChecks.Run(context, visual: (host, profiles, human) =>
+                            NativeCompanionVerticalFollowChecks.PathLine(context, host, profiles, human, graphics, output));
+                    NativeScopeDispatch.Enter("companions-path-line");
+                }, processing: true, shortFeedback: true);
+                return 0;
+            }
+            if(scope=="CompanionInstinctCpu")
+            {
+                Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                NativeQuickItemChecks.Run(context=>{NativeCombatAimChecks.Initialize();NativeCombatLiveContextChecks.InitializeMount();NativeCompanionInstinctChecks.Run(context);NativeScopeDispatch.Enter("companions-instinct");},processing:true,shortFeedback:true);return 0;
+            }
+            if(scope=="CompanionPredictCpu")
+            {
+                Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                NativeQuickItemChecks.Run(context=>{NativeCombatAimChecks.Initialize();NativeCombatLiveContextChecks.InitializeMount();NativeCompanionMotionForecastChecks.Run(context);NativeScopeDispatch.Enter("companions-predict");},processing:true,shortFeedback:true);return 0;
+            }
+            if(scope=="CompanionNavigationCpu" || scope=="CompanionNavigationDiagnostic" ||
+                scope=="CompanionNavigationSafetyCpu" || scope=="CompanionNavigationAbilitiesCpu")
             {
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 string comparison = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_NAV_COMPARISON");
-                if (scope == "CompanionNavigationCpu" && comparison != null ||
-                    scope == "CompanionNavigationDiagnostic" &&
+                if (scope != "CompanionNavigationDiagnostic" && comparison != null ||
+                    scope != "CompanionNavigationCpu" &&
                     Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") != null)
                     throw new InvalidOperationException("Explicit navigation comparisons have no formal scope qualification.");
                 NativeQuickItemChecks.Run(context=>{
                     NativeCombatAimChecks.Initialize();
                     NativeCombatLiveContextChecks.InitializeMount();
-                    if (scope == "CompanionNavigationDiagnostic")
+                    if (scope == "CompanionNavigationAbilitiesCpu")
+                    {
+                        NativeCompanionVerticalFollowChecks.Run(context, "abilities");
+                        return;
+                    }
+                    if (scope == "CompanionNavigationSafetyCpu")
+                    {
+                        NativeCompanionVerticalFollowChecks.Run(context, "nav-safety");
+                        return;
+                    }
+                    // A full historical comparison executes the same groups
+                    // without entering the current product's workload leaf.
+                    bool diagnostic = scope == "CompanionNavigationDiagnostic";
+                    if (diagnostic && Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_NAV_FOCUS") != "all")
                     {
                         var host = NativeInformationChecks.Get(context, "Companions");
                         bool historical = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionNavigator") == null;
                         string focus = Environment.GetEnvironmentVariable("JUEMINGR_COMPANION_NAV_FOCUS");
-                        if (!historical && (focus == "integration" || focus == "planned" || focus == "tail"))
-                            NativeCompanionNavigationChecks.Run(context, plannedOnly: focus == "planned", facilityOnly: focus == "tail");
-                        else if (!historical && (focus == "vertical-all" || focus == "system-repair" || focus == "r5-navigation"))
-                            NativeCompanionVerticalFollowChecks.Run(context, focus);
-                        else if (!historical && (focus == "timing" || focus == "flat-profile"))
-                            NativeCompanionVerticalFollowChecks.Run(context, focus);
-                        else if (!historical && focus == "deep-route")
-                            NativeCompanionVerticalFollowChecks.Run(context, "deep-route");
-                        else if (!historical && focus == "warp-return")
-                            NativeCompanionVerticalFollowChecks.Run(context, "warp-return");
+                        if (!historical && focus == "instinct")
+                            NativeCompanionInstinctChecks.Run(context);
+                        else if (!historical && (focus == "integration" || focus == "planned" || focus == "tail" || focus == "dynamic" ||
+                            focus == "doors" || focus == "hooks" || focus == "wired"))
+                            NativeCompanionNavigationChecks.Run(context, focus);
                         else
-                            NativeCompanionVerticalFollowChecks.Run(context, !historical && focus == "graph" ? "graph" : "moving-room", historical);
+                            // Keep the actual selection list in one place. An
+                            // unknown name must not run the default room instead.
+                            NativeCompanionVerticalFollowChecks.Run(context,
+                                historical || string.IsNullOrEmpty(focus) ? "moving-room" : focus, historical);
                         return;
                     }
-                    NativeCompanionVerticalFollowChecks.Run(context);
-                    NativeCompanionNavigationChecks.Run(context);
-                    NativeScopeDispatch.Enter("companions-navigation");},processing:true,shortFeedback:true,
+                    // Integration owns a fresh actor and world. A failed
+                    // vertical case must neither hide it nor sign a PASS.
+                    Exception verticalFailure = null;
+                    try { NativeCompanionVerticalFollowChecks.Run(context); }
+                    catch (Exception failure) when (NativeCompanionVerticalFollowChecks.CaseFailure(failure))
+                    {
+                        Console.WriteLine("NAV VERTICAL FAILED: " + failure);
+                        verticalFailure = failure;
+                    }
+                    try { NativeCompanionNavigationChecks.Run(context); }
+                    catch (Exception failure) when (verticalFailure != null)
+                    { throw new AggregateException(verticalFailure, failure); }
+                    if (verticalFailure != null)
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(verticalFailure).Throw();
+                    if (!diagnostic) NativeScopeDispatch.Enter("companions-navigation");},processing:true,shortFeedback:true,
                     candidateAssembly:comparison);return 0;
             }
             if(scope=="CompanionItemsCpu")
@@ -816,6 +867,25 @@ namespace NativeWorldTextProbe
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetTempPath(),"JueMingR-events-cpu-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 NativeQuickItemChecks.Run(NativeCombatEventRetirementChecks.Cpu,processing:true,shortFeedback:true,candidateAssembly:Environment.GetEnvironmentVariable("JUEMINGR_COMBAT_GEOMETRY_CANDIDATE"));return 0;
             }
+            if(scope=="NpcPredictionVisual" || scope=="NpcHeadForecast" || scope=="NpcFlyingCritter" || scope=="NpcSparseTrend" || scope=="NpcFlightVisual" || scope=="NpcWaterStrider")
+            {
+                Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");
+                Directory.CreateDirectory(Terraria.Program.SavePath);
+                NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                NativeQuickItemChecks.Run(context=>
+                {
+                    if(scope=="NpcHeadForecast")NativeCombatHeadForecastChecks.Run(context.GetType().Assembly,output);
+                    else if(scope=="NpcFlyingCritter")NativeFlyingCritterChecks.Run(context,output);
+                    else if(scope=="NpcWaterStrider")NativeWaterStriderChecks.Run(context,output);
+                    else if(scope=="NpcSparseTrend")NativeCombatSparseTrendChecks.Run(context,output);
+                    else using(var graphics=new ProbeGraphics(content))
+                    {
+                        if(scope=="NpcFlightVisual")NativeFlightVisualChecks.Run(context,graphics,output);
+                        else NativeCombatPredictionVisualChecks.Run(context,graphics,output);
+                    }
+                },processing:true,shortFeedback:true);
+                return 0;
+            }
             if(scope=="NpcTargetMarker")
             {
                 Directory.CreateDirectory(output);
@@ -1020,6 +1090,12 @@ namespace NativeWorldTextProbe
                 NativeScopeDispatch.EnterSelected("combat-experiments");
                 NativeQuickItemChecks.Run(NativeCombatExperimentChecks.Run,processing:true,shortFeedback:true);return 0;
             }
+            if(scope=="SocialEquipmentCpu")
+            {
+                Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
+                NativeScopeDispatch.EnterSelected("social-equipment");
+                NativeQuickItemChecks.Run(NativeSocialEquipmentChecks.Run,processing:true,shortFeedback:true);return 0;
+            }
             if(scope=="CombatIntegrationCpu")
             {
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetTempPath(),"JueMingR-native-integration-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
@@ -1219,7 +1295,9 @@ namespace NativeWorldTextProbe
             if (scope == "ExplorationRelease") scope = "ExplorationCpu";
             if (scope != "Full" && scope != "SelectionCpuCosts" && scope != "SelectionCpuChecks" && scope != "WorkloadCpu" && scope != "InformationCpu" && scope != "GuidanceCpu" && scope != "GuidanceVisual" && scope != "DeathCpu" && scope != "DeathVisual" && scope != "ExplorationCpu" && scope != "MapVisual" && scope != "MapAlignment" && scope != "FootprintsCpu" && scope != "FootprintsVisual" && scope != "FootprintsPopupVisual") throw new ArgumentException("Unknown probe scope");
             if (IntPtr.Size != 4 || typeof(object).Assembly.GetName().Name != "mscorlib") throw new InvalidOperationException("Native workload requires .NET Framework x86.");
-            string isolated = Path.Combine(Path.GetTempPath(), "JueMingR-native-text-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(isolated);
+            // Death pages include two full content hashes below this directory.
+            // Leave room for their real filenames on the .NET Framework host.
+            string isolated = Path.Combine(Path.GetTempPath(), (scope == "DeathCpu" || scope == "ExplorationCpu" ? "" : "JueMingR-native-text-") + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(isolated);
             // Main's beforefieldinit constructor reads Program.SavePath. This is
             // set before a separate no-inline method touches any Main field.
             Terraria.Program.SavePath = isolated;
@@ -1283,7 +1361,7 @@ namespace NativeWorldTextProbe
             var parsed = ChatManager.ParseMessage("[c/ff0000:literal]", Color.White);
             Require(parsed.Count == 1 && parsed[0].Text == "literal" && parsed[0].Color == Color.Red, "actual native color parser");
             Console.WriteLine("PASS: real ChatManager assembly, MVID, hash and parser; no fixture Terraria assembly.");
-            if (scope == "ExplorationCpu") { NativeExplorationChecks.Run(); NativeMapMarkerChecks.Run(output); return 0; }
+            if (scope == "ExplorationCpu") { NativeExplorationChecks.Run(); NativeMapMarkerChecks.Run(output); NativeMapSearchChecks.Run(); return 0; }
             if (scope == "FootprintsCpu") { NativeFootprintTimingChecks.Run(); NativeFootprintChecks.Run(output); return 0; }
             if (scope == "DeathCpu")
             {

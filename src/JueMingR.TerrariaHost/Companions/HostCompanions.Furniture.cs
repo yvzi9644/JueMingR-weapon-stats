@@ -23,7 +23,11 @@ namespace JueMingR.TerrariaHost.Companions
                     // effects. Only its actual use runs under this actor/socket.
                     using (CompanionHooks.Enter(actor, new Vector2(x * 16 + 8, y * 16 + 8)))
                         FurnitureRecovery.NativeUse(player, x, y);
-                }, message => Feedback = message);
+                }, message => Feedback = message)
+                {
+                    AdmitFurniture = (x, y, width, height) => !CompanionZones.Current.Intersects(
+                        x, y, x + width - 1, y + height - 1, ZoneKind.Interact)
+                };
             actor.Furniture.UpdateInRange(body, Main.GameUpdateCount, actor.Generation, ActorTileReach(body));
         }
 

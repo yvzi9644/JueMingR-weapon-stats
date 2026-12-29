@@ -10,6 +10,7 @@ param(
     [switch] $BlueprintDiagnostic,
     [switch] $TargetGestureDiagnostic,
     [switch] $ManualTest,
+    [switch] $SkipCleanup,
     [switch] $Rebuild
 )
 
@@ -158,6 +159,8 @@ if ($outputRoot.StartsWith($repositoryPrefix, [System.StringComparison]::Ordinal
 
 $harmonyPath = Join-Path $repositoryRoot 'external\Harmony\0Harmony.dll'
 $harmonyLicensePath = Join-Path $repositoryRoot 'external\Harmony\LICENSE'
+$manualBuild = $null
+$runtimeLease = $null
 try {
 if ($ManualTest) {
     & (Join-Path $PSScriptRoot 'prepare-terraria-references.ps1') -VerifyOnly | ForEach-Object { Write-Host $_ }
@@ -169,6 +172,8 @@ if ($ManualTest) {
     $manualBuild = Get-ManualTestRelease $repositoryRoot $sourceCommit $manualInputs ([bool]$Rebuild) ($status.Count -eq 0)
     $releaseWorkRoot = $manualBuild.root
     $buildRecordPath = $manualBuild.recordPath
+    # Keep the selected cache leased across the read-window reset and promotion.
+    $runtimeLease = [IO.File]::OpenRead($buildRecordPath)
 } else {
 # One bounded phase shares parsed records and digests; rebuild and promotion
 # each cross a fresh verification boundary. Leases forbid in-phase replacement.
@@ -307,6 +312,15 @@ foreach ($key in $sourceRecord.Keys) { $externalBuildRecord[$key] = $sourceRecor
 if ($productVersion) { $externalBuildRecord['productVersion'] = $productVersion }
 $recordPath=Join-Path $stagingRoot 'phase-0-s-build-record.json'
 Write-Phase0SBuilderTextCreateNew $recordPath (($externalBuildRecord|ConvertTo-Json -Depth 12)+"`n")
+# This read-only snapshot cannot authorise deletion until verification and
+# promotion both succeed. Cleanup support failures do not change admission.
+$cleanupPlan = $null
+if (!$SkipCleanup) {
+    try {
+        . (Join-Path $PSScriptRoot 'phase0s/TransientBuildCleanup.ps1')
+        $cleanupPlan = New-JmrPackageCleanupPlan $repositoryRoot $stagingRoot $outputRoot $externalBuildRecord $manualBuild
+    } catch { Write-Host "Package cleanup skipped: $($_.Exception.Message)" }
+} else { Write-Host 'Package cleanup disabled (-SkipCleanup).' }
 # The public consumer verifies both independently produced channels before promotion.
 $verificationArguments=@()
 if($productVersion){$verificationArguments+=@('-ExpectedProductVersion',$productVersion)}
@@ -325,8 +339,11 @@ if ($ManualTest) {
         ($admission|ConvertTo-Json -Depth 8 -Compress) -cne ($promotionAdmission|ConvertTo-Json -Depth 8 -Compress) -or
         -not (Test-PackageBuildAdmission $buildRecord -ExpectedBlueprintDiagnostic ([bool]$BlueprintDiagnostic) -ExpectedTargetGestureDiagnostic ([bool]$TargetGestureDiagnostic))){throw 'Package inputs or evidence changed before promotion.'}
 }
-# Keep build intermediates and verification as package-external developer evidence.
 [IO.Directory]::Move($stagingRoot,$outputRoot)
+if ($cleanupPlan) {
+    try { $null = Invoke-JmrPackageCleanup $cleanupPlan }
+    catch { Write-Host "Package cleanup incomplete: $($_.Exception.Message)" }
+}
 $result = [ordered]@{schemaVersion=1;status='success';packageId=$packageId;directoryName=$packageDirectoryName;archiveFileName=$zipFileName;archiveSha256=$externalBuildRecord.archive.sha256;setupFileName=$setupFileName;setupSha256=$externalBuildRecord.setup.sha256;buildRecordFileName='phase-0-s-build-record.json'}
 if ($ManualTest) {
     $result['archivePath'] = Join-Path $outputRoot $zipFileName
@@ -337,4 +354,7 @@ if ($ManualTest) {
     $result['fullQualification'] = 'INCOMPLETE'
 }
 $result | ConvertTo-Json -Compress
-} finally { Stop-WorkloadReadWindow }
+} finally {
+    if ($runtimeLease) { $runtimeLease.Dispose() }
+    Stop-WorkloadReadWindow
+}

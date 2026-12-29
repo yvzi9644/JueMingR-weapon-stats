@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using HarmonyLib;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -27,6 +28,28 @@ namespace NativeWorldTextProbe
             var oldHumanAmmo = human.inventory[54].Clone();
             var portBuffer = NetMessage.buffer[256];
             var itemsBefore = body.inventory.Skip(32).Take(6).ToArray();
+            var zones = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionZones", true);
+            bool restoreForbid = false;
+            void WaitForRules(bool forbid)
+            {
+                var pump = AccessTools.Method(zones, "Pump");
+                var directory = new[] { Get(host, "zoneGameDirectory") };
+                NativeQuickItemChecks.Until(() =>
+                {
+                    pump.Invoke(null, directory);
+                    return (bool)AccessTools.Property(zones, "CanEdit").GetValue(null);
+                });
+                var rules = AccessTools.Property(zones, "Current").GetValue(null);
+                Require((bool)Get(rules, "ForbidBuild") == forbid && (int)Get(rules, "RunCount") == 0,
+                    "isolated world has the intended construction permission and no local restrictions");
+            }
+            void SetForbid(bool forbid)
+            {
+                Require((bool)AccessTools.Method(zones, "SetForbidBuild").Invoke(null, new object[] { forbid }),
+                    "the isolated world accepts the construction permission change");
+                restoreForbid = !forbid;
+                WaitForRules(forbid);
+            }
             try
             {
                 NetMessage.buffer[256] = new MessageBuffer { whoAmI = 256 };
@@ -48,6 +71,17 @@ namespace NativeWorldTextProbe
                         !(bool)Call(host, "UseItemOnce", id, CompanionInventoryArea.Inventory, pair.Item1),
                         "unavailable action explains its actual location/placement constraint: " + pair.Item2);
                 }
+                // The default construction rule rejects terrain shots first.
+                // Exercise both that actual rejection and the independent
+                // manual placement checks with construction explicitly allowed.
+                WaitForRules(true);
+                var ice = body.inventory[37] = new Item(ItemID.FreezeBomb) { stack = 2 };
+                var blocked = new object[] { id, CompanionInventoryArea.Inventory, 37, null };
+                Require(!(bool)Call(host, "CanUseItemOnce", blocked) && Equals(blocked[3], "当前拆建限制不允许使用这件物品。") &&
+                    !(bool)Call(host, "UseItemOnce", id, CompanionInventoryArea.Inventory, 37) &&
+                    ReferenceEquals(body.inventory[37], ice) && ice.stack == 2 && GetOptional(Get(actor, "Supplies"), "Once") == null,
+                    "the default terrain rule rejects FreezeBomb without queuing or consuming it: " + blocked[3]);
+                SetForbid(false);
                 foreach (int type in new[] { ItemID.LawnMower, ItemID.GravediggerShovel, ItemID.Firefly, ItemID.EmptyBucket,
                     ItemID.YellowWrench, ItemID.RubblemakerSmall, ItemID.QueenSpiderStaff, ItemID.ChestLock, ItemID.StarTopper1,
                     ItemID.BlueAndYellowLights, ItemID.OldShoe, ItemID.Paintbrush, ItemID.SpectrePaintScraper, ItemID.FreezeBomb,
@@ -59,7 +93,7 @@ namespace NativeWorldTextProbe
                         (((string)args[3]).Contains("指定") || ((string)args[3]).Contains("放置")) &&
                         !(bool)Call(host, "UseItemOnce", id, CompanionInventoryArea.Inventory, 37) &&
                         ReferenceEquals(body.inventory[37], restricted) && restricted.stack == 2,
-                        "manual use requires a location or places in the world for original item " + type);
+                        "manual use requires a location or places in the world for original item " + type + ": " + args[3]);
                 }
                 foreach (int type in new[] { ItemID.PalworldDigtoise, ItemID.PalworldTrustyDigtoise })
                 {
@@ -79,6 +113,8 @@ namespace NativeWorldTextProbe
                     "the admitted launcher's real liquid ammunition cannot place water");
                 body.inventory[37] = new Item(ItemID.Celeb2);
                 Require((bool)Call(host, "CanUseItemOnce", launcher), "Celebration Mk2 converts that very same ammo to a non-placing native projectile");
+                SetForbid(true);
+                Console.WriteLine("PASS default terrain rejection and independent original placement refusals with construction explicitly enabled.");
                 body.inventory[54] = new Item(ItemID.WoodenArrow) { stack = 11 };
                 body.position = new Vector2(42 * 16, 60 * 16 - body.height);
                 body.velocity = Vector2.Zero;
@@ -162,6 +198,7 @@ namespace NativeWorldTextProbe
                 body.inventory[54] = oldAmmo;
                 Array.Copy(itemsBefore, 0, body.inventory, 32, itemsBefore.Length);
                 NetMessage.buffer[256] = portBuffer;
+                if (restoreForbid) SetForbid(true);
             }
         }
     }

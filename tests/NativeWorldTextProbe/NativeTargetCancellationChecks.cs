@@ -19,7 +19,7 @@ namespace NativeWorldTextProbe
             var input = Get(context, "Input"); var shell = Get(context, "Shell");
             var state = Get(shell, "State");
             var bindings = (HotkeyBindings)Get(Get(shell, "hotkeys"), "Bindings");
-            var oldSend = bindings.Get("announcement.send"); var oldQuery = bindings.Get("item-browser.query");
+            var oldSend = bindings.Get("announcement.send");
             var announcements = Get(browser, "Announcements"); bool wasEnabled = (bool)Get(announcements, "Enabled");
             bool layersReady=(bool)Get(shell,"LayersReady");
             bool stateReady = (bool)Get(state, "Ready");
@@ -39,8 +39,8 @@ namespace NativeWorldTextProbe
                 // establish the same isolated readiness as NativeQuickItemChecks.
                 Set(shell,"LayersReady",true);
                 Call(announcements, "SetEnabled", true);
-                bind("announcement.send", null); bind("item-browser.query", null);
-                foreach (string action in new[] { "announcement.send", "item-browser.query" })
+                bind("announcement.send", null);
+                foreach (string action in new[] { "announcement.send" })
                 {
                     bind(action, mouse);
                     foreach (bool escape in new[] { false, true })
@@ -66,13 +66,13 @@ namespace NativeWorldTextProbe
                     bind(action, null);
                 }
                 CheckF5Handoff(context, replay, bind);
-                Console.WriteLine("PASS Targets cancellation: separate legal Mouse2 announcement/query, actual Targets then Shell, F5/W handoff and real release; cold transitions use controlled CPU observer callbacks, not rendered Draw proof.");
+                Console.WriteLine("PASS Targets cancellation: legal Mouse2 announcement and page pick, actual Targets then Shell, F5/W handoff and real release; cold transitions use controlled CPU observer callbacks, not rendered Draw proof.");
             }
             finally
             {
                 Call(targets, "Cancel", (object)null); Call(shell, "CloseAndSubmitPosition");
-                bind("announcement.send", null); bind("item-browser.query", null);
-                bind("announcement.send", oldSend); bind("item-browser.query", oldQuery);
+                bind("announcement.send", null);
+                bind("announcement.send", oldSend);
                 Call(announcements, "SetEnabled", wasEnabled);
                 Set(shell,"LayersReady",layersReady);
                 Set(state, "Ready", stateReady);
@@ -88,16 +88,18 @@ namespace NativeWorldTextProbe
         {
             private readonly object input, hotkeys;
             internal InputReplay(object input) { this.input = input; hotkeys = Get(input, "Hotkeys"); }
+            internal bool Left;
             internal void Sample(bool right, params Keys[] keys)
             {
                 var physical = new KeyboardState(keys);
                 Set(input, "ReadOnlyKeyboardSource", (Func<KeyboardState>)(() => physical));
                 Call(input, "BeginUpdate");
-                PlayerInput.MouseInfo = new MouseState(20, 20, 0, ButtonState.Released, ButtonState.Released,
+                PlayerInput.MouseInfo = new MouseState(20, 20, 0, Left ? ButtonState.Pressed : ButtonState.Released, ButtonState.Released,
                     right ? ButtonState.Pressed : ButtonState.Released, ButtonState.Released, ButtonState.Released);
-                Main.mouseX = Main.mouseY = PlayerInput.MouseX = PlayerInput.MouseY = 20; Main.mouseLeft = false; Main.mouseRight = right;
+                Main.mouseX = Main.mouseY = PlayerInput.MouseX = PlayerInput.MouseY = 20; Main.mouseLeft = Left; Main.mouseRight = right;
                 Main.LocalPlayer.mouseInterface = Main.mouseText = false;
                 var mouseKeys = new List<string>(right ? new[] { "Mouse2" } : Array.Empty<string>());
+                if (Left) mouseKeys.Add("Mouse1");
                 Call(input, "AfterNativeMouse", mouseKeys);
                 // Equivalent declared Up/W mapping, with the actual native
                 // cache source and owned mouse-token filtering. No device runs.
@@ -122,10 +124,9 @@ namespace NativeWorldTextProbe
             int picked = 0, announced = 0;
             var originalPicked = (Delegate)Get(targets, "Picked"); var originalAnnounced = (Delegate)Get(targets, "Announced");
             Set(targets, "Picked", Count(originalPicked, () => picked++)); Set(targets, "Announced", Count(originalAnnounced, () => announced++));
-            HotkeyChord query, send; string reason;
-            Require(HotkeyChord.TryParse("K", out query, out reason), "isolated query chord parses");
+            HotkeyChord send; string reason;
             Require(HotkeyChord.TryParse("L", out send, out reason), "isolated announcement chord parses");
-            bind("item-browser.query", query); bind("announcement.send", send);
+            bind("announcement.send", send);
             Action<bool, string> expect = (ok, message) => { if (!ok) { failures.Add(message); Console.WriteLine("FAIL F5 handoff: " + message); } };
             Action<bool, Keys[]> frame = (right, keys) =>
             {
@@ -151,15 +152,22 @@ namespace NativeWorldTextProbe
                         Main.tileFrameImportant[21] = true; Main.LocalPlayer.position = new Microsoft.Xna.Framework.Vector2(800, 800);
                         NativeTargetMotionInputChecks.Pass(targets);
                     }
-                    if (scenario.StartsWith("pick-", StringComparison.Ordinal))
+                    if (!declaration)
                     {
                         Call(targets, "BeginPick"); Require((bool)Get(targets, "Picking"), "real point selection begins: " + scenario);
                         frame(false, new[] { Keys.W }); // real mouse release arms point selection
+                        if (scenario.Contains("query"))
+                        {
+                            replay.Left = true;
+                            frame(false, new[] { Keys.W });
+                            replay.Left = false;
+                            Require((int)Get(targets, "pending") == 1, "fresh click creates pending query: " + scenario);
+                        }
                     }
                     else
                     {
-                        frame(false, new[] { Keys.W, declaration ? Keys.L : Keys.K });
-                        Require((int)Get(targets, "pending") == (declaration ? 2 : 1), "actual Shell binding creates request: " + scenario);
+                        frame(false, new[] { Keys.W, Keys.L });
+                        Require((int)Get(targets, "pending") == 2, "actual Shell binding creates request: " + scenario);
                     }
                     if (cold)
                     {
@@ -206,7 +214,7 @@ namespace NativeWorldTextProbe
                 Call(targets, "Cancel", (object)null); Set(targets, "Picked", originalPicked); Set(targets, "Announced", originalAnnounced);
                 Main.tile[1, 1] = savedTile; Main.LocalPlayer.position = savedPosition;
                 Main.tileFrameImportant[21] = savedFrameImportant;
-                bind("item-browser.query", null); bind("announcement.send", null);
+                bind("announcement.send", null);
             }
         }
 

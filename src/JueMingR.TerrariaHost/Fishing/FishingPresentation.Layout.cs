@@ -89,14 +89,27 @@ namespace JueMingR.TerrariaHost.Fishing
         }
         private void BuildPlayerControls(ref float y)
         {
-            for(int feature=0;feature<5;feature++)
+            // Read the retained business result every layout revision. A
+            // temporary notice or rename outcome cannot hide the reason.
+            string problem=host.Available ? host.Settings.Message : "钓鱼辅助暂不可用，自动操作已暂停。";
+            if(problem!=null)
+            {
+                int first=pageParts.Count;
+                Text(pageParts,problem,0,ref y,view.Width);
+                for(int i=first;i<pageParts.Count;i++){pageParts[i].Name="settings-problem";pageParts[i].Ink=Color.Orange;}
+                if(host.Available && host.Settings.CanReload)
+                    Buttons(pageParts,ref y,0,view.Width,new[]{"重新读取"},new[]{Command.Reload},configure:p=>p.Enabled=true);
+                y+=6;
+            }
+            foreach(int feature in new[]{0,11,1,2,3,4})
             {
                 var elements=new List<F5Element>();var labels=feature==3?new[]{"所有","任务鱼","关闭","键"}:new[]{"开启","关闭","键"};
-                new F5RowLayout(elements,Measure).Row(ref y,0,view.Width,HostFishing.Names[feature],labels,description:new F5RowDescription(HostFishing.Actions[feature],help[feature]));
+                string hint=feature==11?HostFishing.ChumHelp:help[feature];
+                new F5RowLayout(elements,Measure).Row(ref y,0,view.Width,feature==11?HostFishing.ChumName:HostFishing.Names[feature],labels,description:new F5RowDescription(HostFishing.ActionFor(feature),hint));
                 foreach(var e in elements)
                 {
                     var p=Make(e,e.Kind==F5ElementKind.Hotkey?Command.Hotkey:e.Kind==F5ElementKind.Button?Command.Feature:Command.None);
-                    p.Feature=feature;p.Value=e.Text=="关闭"?0:e.Text=="任务鱼"?2:1;p.Selected=p.Command==Command.Feature && Value.State(feature)==p.Value;p.Hint=e.Description!=null?help[feature]:null;pageParts.Add(p);
+                    p.Feature=feature;p.Value=e.Text=="关闭"?0:e.Text=="任务鱼"?2:1;p.Selected=p.Command==Command.Feature && Value.State(feature)==p.Value;p.Hint=e.Description!=null?hint:null;pageParts.Add(p);
                     if(feature==3 && p.Command==Command.Feature && p.Value!=0)p.Hint=p.Value==1?"把自动收竿的鱼获堆叠到附近已有同类的容器":"把当前任务鱼堆叠到附近已有同类的容器";
                 }
             }

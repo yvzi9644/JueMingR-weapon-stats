@@ -5,17 +5,24 @@ namespace JueMingR.Platform.Runtime
 {
     public sealed class SingleFeatureRuntime
     {
+        // A feature can throw before setting its own disabled flag. Keep dispatch
+        // admission here, independent of the owner's user preference or Enabled.
+        private sealed class Registration
+        {
+            internal readonly IRuntimeFeature Feature;
+            internal bool Started, Failed, CleanupFailed;
+            internal Registration(IRuntimeFeature feature) { Feature = feature; }
+        }
+
         private readonly IGameSessionProbe sessionProbe;
-        private readonly List<IRuntimeFeature> features = new List<IRuntimeFeature>();
-        private readonly HashSet<IRuntimeFeature> failedCleanup = new HashSet<IRuntimeFeature>();
-        private bool sessionActive;
-        private bool observed;
+        private readonly List<Registration> features = new List<Registration>();
+        private bool sessionActive, observed, hasLocalFailure;
         private object sessionIdentity;
 
         public SingleFeatureRuntime(IGameSessionProbe sessionProbe, IRuntimeFeature feature)
         {
             this.sessionProbe = sessionProbe ?? throw new ArgumentNullException(nameof(sessionProbe));
-            features.Add(feature ?? throw new ArgumentNullException(nameof(feature)));
+            AddFeature(feature);
         }
 
         public long Generation { get; private set; }
@@ -24,17 +31,37 @@ namespace JueMingR.Platform.Runtime
         // action permit. The generation is retired only at a real session edge.
         public bool HasRetainedSession { get { return sessionActive; } }
         public Exception CleanupFailure { get; private set; }
+        // Null owner identifies the common session probe. Diagnostics observe
+        // failures only and cannot interrupt another owner's cleanup.
+        public Action<IRuntimeFeature, string, Exception, Exception> FailureReporter { private get; set; }
+
         public void AddFeature(IRuntimeFeature feature)
         {
             if (observed) throw new InvalidOperationException("Runtime composition is frozen before its first observation.");
             if (feature == null) throw new ArgumentNullException(nameof(feature));
-            if (features.Contains(feature)) throw new ArgumentException("Feature already attached.");
-            features.Add(feature);
+            if (Find(feature) != null) throw new ArgumentException("Feature already attached.");
+            features.Add(new Registration(feature));
         }
 
-        public bool IsSessionActive
+        private Registration Find(IRuntimeFeature feature)
         {
-            get { return sessionActive && !HasFailed; }
+            foreach (var entry in features)
+                if (ReferenceEquals(entry.Feature, feature)) return entry;
+            return null;
+        }
+
+        public bool IsSessionActive { get { return sessionActive && !HasFailed; } }
+
+        // Host callbacks (including preference pumps) share the same admission
+        // decision as Update. A stopped owner must not be called via a side door.
+        public bool IsFeatureFailed(IRuntimeFeature feature)
+        { return HasFailed || hasLocalFailure && Find(feature)?.Failed == true; }
+
+        public void FailFeature(IRuntimeFeature feature, string phase, Exception error)
+        {
+            var entry = Find(feature);
+            if (entry == null) throw new ArgumentException("Feature not attached.", nameof(feature));
+            Stop(entry, phase, error);
         }
 
         public void Update(ulong updateTick)
@@ -49,61 +76,55 @@ namespace JueMingR.Platform.Runtime
                 identity = !active ? null : identified == null ? sessionProbe : identified.SessionIdentity;
                 if (active && identity == null) throw new InvalidOperationException("Active session has no identity.");
             }
-            catch
+            catch (Exception error)
             {
-                FailClosed();
-                // Failure to observe is not evidence of a session edge. Do not
-                // pump cleanup or retire identity this tick. Feature.FailClosed
-                // still revokes intent and returns under its own exact contract.
+                if (!HasFailed)
+                {
+                    FailClosed();
+                    Report(null, "session-probe", error, CleanupFailure);
+                }
+                // Unknown identity proves neither an edge nor permission to
+                // pump a return. Keep the last trusted identity until observed.
                 return;
             }
 
-            if (HasFailed)
-            {
-                // A common failure is terminal for this composition, including
-                // before its first session and after a later world replacement.
-                // Observe only identity edges and explicitly owned finite returns.
-                if (!active || sessionActive && !ReferenceEquals(identity, sessionIdentity)) InvalidateSession();
-                if (sessionActive)
-                    foreach (IRuntimeFeature feature in features)
-                    {
-                        var cleanup = feature as IRuntimeFailureCleanup;
-                        if (cleanup == null || failedCleanup.Contains(feature)) continue;
-                        try { cleanup.UpdateFailureCleanup(updateTick); }
-                        catch (Exception exception)
-                        {
-                            failedCleanup.Add(feature);
-                            if (CleanupFailure == null) CleanupFailure = exception;
-                        }
-                    }
-                return;
-            }
-
-            // Session callbacks occur on edges, before any update in the new state.
-            if (!active)
-            {
-                InvalidateSession();
-                return;
-            }
-
-            if (sessionActive && !ReferenceEquals(identity, sessionIdentity)) InvalidateSession();
+            if (!active || sessionActive && !ReferenceEquals(identity, sessionIdentity)) InvalidateSession();
+            if (!active || HasFailed && !sessionActive) return;
 
             if (!sessionActive)
             {
                 sessionActive = true;
                 sessionIdentity = identity;
                 Generation = checked(Generation + 1);
-                foreach (IRuntimeFeature feature in features)
+                foreach (var entry in features)
                 {
-                    try { feature.OnSessionStarted(); }
-                    catch { FailFeatureClosed(feature); }
+                    if (entry.Failed) continue;
+                    entry.Started = true;
+                    try { entry.Feature.OnSessionStarted(); }
+                    catch (Exception error) { Stop(entry, "session-start", error); }
                 }
             }
 
-            foreach (IRuntimeFeature feature in features)
+            foreach (var entry in features)
             {
-                try { feature.Update(updateTick); }
-                catch { FailFeatureClosed(feature); }
+                if (!entry.Started) continue;
+                if (entry.Failed)
+                {
+                    // An existing native loan/receipt can outlive either a local
+                    // or common failure. Never admit a new generation to this owner.
+                    var cleanup = entry.Feature as IRuntimeFailureCleanup;
+                    if (cleanup == null || entry.CleanupFailed) continue;
+                    try { cleanup.UpdateFailureCleanup(updateTick); }
+                    catch (Exception error)
+                    {
+                        entry.CleanupFailed = true;
+                        if (CleanupFailure == null) CleanupFailure = error;
+                        Report(entry.Feature, "return", error, null);
+                    }
+                    continue;
+                }
+                try { entry.Feature.Update(updateTick); }
+                catch (Exception error) { Stop(entry, "update", error); }
             }
         }
 
@@ -111,10 +132,16 @@ namespace JueMingR.Platform.Runtime
         {
             if (!sessionActive) return;
             sessionActive = false; sessionIdentity = null;
-            foreach (IRuntimeFeature feature in features)
+            foreach (var entry in features)
             {
-                try { feature.OnSessionEnded(); }
-                catch { FailFeatureClosed(feature); }
+                if (!entry.Started) continue;
+                entry.Started = false;
+                try { entry.Feature.OnSessionEnded(); }
+                catch (Exception error)
+                {
+                    if (CleanupFailure == null) CleanupFailure = error;
+                    Stop(entry, "session-end", error);
+                }
             }
         }
 
@@ -125,21 +152,29 @@ namespace JueMingR.Platform.Runtime
             // start work while another owner is still returning its native loan.
             HasFailed = true;
             observed = true;
-            foreach (IRuntimeFeature feature in features) FailFeatureClosed(feature);
+            foreach (var entry in features) Stop(entry, "runtime-stop", null);
         }
 
-        private void FailFeatureClosed(IRuntimeFeature feature)
+        private void Stop(Registration entry, string phase, Exception error)
         {
-            try
+            Exception cleanup = null;
+            if (!entry.Failed)
             {
-                feature.FailClosed();
+                hasLocalFailure = entry.Failed = true;
+                try { entry.Feature.FailClosed(); }
+                catch (Exception exception)
+                {
+                    cleanup = exception;
+                    if (CleanupFailure == null) CleanupFailure = exception;
+                }
             }
-            catch (Exception exception)
-            {
-                // Other owners still receive cleanup. Preserve the first failure
-                // rather than describing an incomplete cleanup as successful.
-                if (CleanupFailure == null) CleanupFailure = exception;
-            }
+            if (error != null || cleanup != null) Report(entry.Feature, phase, error ?? cleanup, error == null ? null : cleanup);
+        }
+
+        private void Report(IRuntimeFeature feature, string phase, Exception error, Exception cleanup)
+        {
+            try { FailureReporter?.Invoke(feature, phase, error, cleanup); }
+            catch (Exception) { /* A failed observer has no authority over dispatch or cleanup. */ }
         }
     }
 }

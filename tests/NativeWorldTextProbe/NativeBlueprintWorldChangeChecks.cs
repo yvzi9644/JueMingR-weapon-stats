@@ -54,9 +54,35 @@ namespace NativeWorldTextProbe
                 " destroyObject=" + WorldGen.destroyObject + " " + __exception);
             return __exception;
         }
+        private static void CheckStartupTargets(Assembly assembly)
+        {
+            var hooks = assembly.GetType("JueMingR.TerrariaHost.Blueprint.BlueprintWorldChangeHooks", true);
+            var installed = (List<int>)hooks.GetField("DebugHookTokens", Flags).GetValue(null);
+            var reads = hooks.GetField("DebugDiscoveryReads", Flags);
+            // NativeQuickItemChecks has independently verified this game image.
+            // Inspect actual installation before invoking discovery a second time.
+            Require(installed.Count != 0 && (int)reads.GetValue(null) == 0,
+                "known version installed writers without decoding any discovery bodies through Harmony");
+            Console.WriteLine("BlueprintWorldChanges hooks=" + hooks.GetField("DebugHookCount", Flags).GetValue(null) + " discoveryMs=" + hooks.GetField("DebugDiscoveryMilliseconds", Flags).GetValue(null) + " selectionMs=" + hooks.GetField("DebugSelectionMilliseconds", Flags).GetValue(null) + " patchMs=" + hooks.GetField("DebugPatchMilliseconds", Flags).GetValue(null));
+
+            // A foreign module must bypass the table and discover the real
+            // Terraria writers from IL. No patches are applied by selection.
+            var select = hooks.GetMethod("SelectTargets", Flags);
+            var reference = (List<MethodInfo>)select.Invoke(null, new object[] { assembly.ManifestModule });
+            Require((int)reads.GetValue(null) > reference.Count && reference.Count != 0 &&
+                reference.All(method => method.Module == typeof(Main).Module) &&
+                installed.SequenceEqual(reference.Select(method => method.MetadataToken)),
+                "unknown module falls back to original discovery with identical ordered writers, including overloads");
+            Require(reference.All(method => HarmonyLib.Harmony.GetPatchInfo(method)?.Transpilers
+                .Count(patch => patch.owner == "JueMingR.Blueprint.WorldChanges") == 1),
+                "all dynamically identified native writers have exactly one Blueprint instrumentation");
+            Console.WriteLine("BlueprintWorldChanges ordered=" + installed.Count + " startupReads=0 fallbackReads=" + reads.GetValue(null));
+        }
+
         internal static void Run(object context)
         {
             var host = Get(context, "Blueprint"); Call(host, "ClearProjection");
+            CheckStartupTargets(host.GetType().Assembly);
             object observer = Get(host, "projectionChanges");
             // The CPU fixture initializes object metadata without Main's full
             // graphics startup. Native framing needs its own real lookup data.
@@ -236,7 +262,6 @@ namespace NativeWorldTextProbe
                 var hooks = assembly.GetType("JueMingR.TerrariaHost.Blueprint.BlueprintWorldChangeHooks", true);
                 var targets = (IEnumerable<string>)hooks.GetField("DebugHookTargets", Flags).GetValue(null);
                 Require(targets.Contains("Terraria.WorldGen.meteor") && targets.Contains("Terraria.WorldGen.GERunner") && targets.Contains("Terraria.WorldBuilding.Actions+PlaceWall.Apply"), "actual direct-time, background-hardmode and polymorphic wall-writer roots retained");
-                Console.WriteLine("BlueprintWorldChanges hooks=" + hooks.GetField("DebugHookCount", Flags).GetValue(null) + " discoveryMs=" + hooks.GetField("DebugDiscoveryMilliseconds", Flags).GetValue(null) + " selectionMs=" + hooks.GetField("DebugSelectionMilliseconds", Flags).GetValue(null) + " patchMs=" + hooks.GetField("DebugPatchMilliseconds", Flags).GetValue(null));
                 NativePaintBurst(20); AppDomain.MonitoringIsEnabled = true;
                 long mappedBefore = (long)hooks.GetField("DebugMappedReads", Flags).GetValue(null);
                 var timer = System.Diagnostics.Stopwatch.StartNew(); long allocated = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;

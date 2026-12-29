@@ -32,7 +32,7 @@ namespace NativeWorldTextProbe
             local.position=new Vector2(640,640);foreach(var npc in Main.npc)npc.active=false;
             Main.screenWidth=960;Main.screenHeight=640;Main.screenPosition=new Vector2(400,300);Main.UIScale=1;Main.GameViewMatrix.Zoom=Vector2.One;Main.hideUI=Main.mapFullscreen=false;
             Set(host,"LayerStatus",Enum.Parse(Get(host,"LayerStatus").GetType(),"Ready"));
-            if(!(bool)Get(host,"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);
+
             var audit=new Harmony("JueMingR.Tests.PathPlayerPremisesCpu20261021");
             try
             {
@@ -47,7 +47,7 @@ namespace NativeWorldTextProbe
         {
             Directory.CreateDirectory(output);if(!initialized)NativeCombatAimChecks.Initialize();
             var host=Get(context,"CombatObservation");var world=Get(host,"World");var input=Get(context,"Input");
-            if(!(bool)Get(host,"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);
+
             var work=(CombatPredictionWork)Get(host,"PredictionWork");
             var p=NativeToolExecutionChecks.Reset(context,Get(context,"Tools"),input,1229,0,0);
             p.position=new Vector2(640,640);p.velocity=Vector2.Zero;p.itemAnimation=p.itemTime=0;
@@ -118,6 +118,9 @@ namespace NativeWorldTextProbe
         {
             bool day=Main.dayTime;Main.dayTime=false;int mode=Main.netMode,connection=Netplay.Connection.State;var oldRemote=Main.player[1];
             var remote=new Player{whoAmI=1,active=true,position=new Vector2(760,640),width=20,height=42,gravDir=1,gravity=.4f,maxFallSpeed=10,statLife=100};
+            var oldSections=Main.sectionManager;
+            Main.sectionManager=new WorldSections(Netplay.GetSectionX(Main.maxTilesX-1)+1,Netplay.GetSectionY(Main.maxTilesY-1)+1);
+            Main.sectionManager.SetAllSectionsLoaded();
             Main.player[1]=remote;Main.netMode=1;Netplay.Connection.State=10;
             void Warm(bool independent=false)
             {
@@ -174,7 +177,7 @@ namespace NativeWorldTextProbe
                 Warm(true);Call(host,"OnSessionEnded");Render();Require(GetOptional(host,"DisplayPath")==null,"None retains Session retirement gate");
                 Console.WriteLine("PASS PATH PLAYER PREMISES: real two-player Source/publication/lease/renderer; B controls/slot/same-GUC motion negatives; normal across-GUC; None/death/session; window and old long-path guard. Isolated native fixture, not live networking.");
             }
-            finally{Main.dayTime=day;Main.player[1]=oldRemote;Main.netMode=mode;Netplay.Connection.State=connection;local.dead=local.controlUp=false;}
+            finally{Main.sectionManager=oldSections;Main.dayTime=day;Main.player[1]=oldRemote;Main.netMode=mode;Netplay.Connection.State=connection;local.dead=local.controlUp=false;}
         }
         private static void NegativeChanges(object context,object host,object world,NPC npc,Player p,CombatPredictionWork work,ProbeGraphics graphics)
         {

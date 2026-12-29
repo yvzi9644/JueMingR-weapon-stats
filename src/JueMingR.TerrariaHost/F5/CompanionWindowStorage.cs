@@ -40,10 +40,10 @@ namespace JueMingR.TerrariaHost.F5
             if (owner)
                 return ToolWidth(ChestCommands[0]) + ToolWidth(ChestCommands[1]) + ToolWidth(ChestCommands[2]) +
                     ToolWidth(ChestCommands[3]) + 3 * ToolbarGap;
-            float ordinary = ToolWidth("选择主要武器") + ToolWidth("排列物品") + ToolWidth("使用一次") + 3 * ToolbarGap;
+            float ordinary = ToolWidth("选择主要武器") + ToolWidth("使用一次") + 2 * ToolbarGap;
             float editing = ToolWidth("完成") + ToolWidth("取消") + WeaponCounterWidth() + 3 * ToolbarGap;
             float once = ToolWidth("取消") + ToolWidth("选择一件物品") + 2 * ToolbarGap;
-            return Math.Max(ordinary, Math.Max(editing, once)) + StorageButtonWidth();
+            return Math.Max(ordinary, Math.Max(editing, once)) + StorageButtonWidth() + 2 * (34 + ToolbarGap);
         }
         private float WeaponCounterWidth()
         {
@@ -53,7 +53,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         private bool ScrollToolbar(Vector2 point, int wheel)
         {
-            bool own = ownerToolbarView.Contains(point.X, point.Y);
+            bool own = !OwnerHidden && ownerToolbarView.Contains(point.X, point.Y);
             if (!own && !companionToolbarView.Contains(point.X, point.Y)) return false;
             var view = own ? ownerToolbarView : companionToolbarView;
             float maximum = Math.Max(0, ToolbarWidth(own) - view.Width);
@@ -71,11 +71,11 @@ namespace JueMingR.TerrariaHost.F5
             if (owner) { ownerToolbarView = toolbar; ownerToolbarOffset = Math.Min(ownerToolbarOffset, maximum); }
             else { companionToolbarView = toolbar; companionToolbarOffset = Math.Min(companionToolbarOffset, maximum); }
             float x = toolbar.X - (owner ? ownerToolbarOffset : companionToolbarOffset);
-            bool normal = weaponDraft == null && onceSelection == null;
+            bool normal = weaponDraft == null && onceSelection == null && !HandOccupied;
             bool bulk = normal && selectedTransfer && (storage == CompanionInventoryArea.Inventory || storageAvailable);
             int index = Array.IndexOf(StorageOrder, storage);
             string domain = index == 0 ? "队友背包" : "队友的" + StorageNames[index];
-            string blocked = storageReason ?? selectedUnavailable ?? (normal ? null : "请先完成当前选择");
+            string blocked = storageReason ?? selectedUnavailable ?? (normal ? null : HandOccupied ? "请先放下手中的物品" : "请先完成当前选择");
             if (owner)
             {
                 for (int i = 0; i < ChestCommands.Length; i++)
@@ -104,22 +104,38 @@ namespace JueMingR.TerrariaHost.F5
             }
             else
             {
-                bool canSelect = WeaponToolbarEligible(host.GetBody(selected));
+                bool canSelect = normal && WeaponToolbarEligible(host.GetBody(selected));
                 AddTool("weapon-select", "选择主要武器", ref x, toolbar, view, BeginWeaponSelection, canSelect,
                     canSelect ? "从队友主背包选择最多两把。金线标记当前使用的武器。" : selectedUnavailable, scrollable: maximum > 0);
-                AddTool("item-sort", "排列物品", ref x, toolbar, view, () => RunBulk(CompanionBulkOperation.Sort), bulk,
-                    blocked ?? "排列" + domain + "中的物品", scrollable: maximum > 0);
                 AddTool("item-once", "使用一次", ref x, toolbar, view, BeginOnceSelection, canSelect,
                     canSelect ? "从队友主背包选择一次使用的物品。" : selectedUnavailable, scrollable: maximum > 0);
             }
             // Keep this control at the same end of the same row in every mode.
             float storageWidth = StorageButtonWidth();
-            x = toolbar.X + ToolbarWidth(false) - storageWidth - companionToolbarOffset;
+            float iconWidth = 2 * (34 + ToolbarGap);
+            x = toolbar.X + ToolbarWidth(false) - storageWidth - iconWidth - companionToolbarOffset;
             int next = (index + 1) % StorageOrder.Length;
             string storageHint = "点击切换到" + StorageNames[next];
             if (!String.IsNullOrEmpty(storageReason)) storageHint = storageReason + "\n" + storageHint;
             AddTool("storage-" + storage, StorageLabels[index], ref x, toolbar, view,
                 () => SelectStorage(StorageOrder[next], true), CurrentProfile() != null, storageHint, storageWidth, maximum > 0);
+            x = toolbar.Right - iconWidth + ToolbarGap + maximum - companionToolbarOffset;
+            Guid profile = selected;
+            long activation = host.ActivationGeneration(profile);
+            var shownArea = storage;
+            bool Current() => profile == selected && activation == host.ActivationGeneration(profile) &&
+                shownArea == storage && weaponDraft == null && !onceSelection.HasValue && !HandOccupied && host.CanTransfer(profile);
+            AddTool("item-nearby", "", ref x, toolbar, view, () =>
+            {
+                if (!Current() || shownArea != CompanionInventoryArea.Inventory) return;
+                host.NearbyStack(profile);
+                ShowNotice(host.Feedback);
+                contentInvalidated = true;
+            }, bulk && index == 0, index != 0 ? "切回背包后可堆叠到附近容器" : blocked ?? "把队友背包里的物品堆叠到队友附近的容器", 34, maximum > 0);
+            AddTool("item-sort", "", ref x, toolbar, view, () =>
+            {
+                if (Current()) RunBulk(CompanionBulkOperation.Sort);
+            }, bulk, blocked ?? "排列" + domain + "中的物品", 34, maximum > 0);
         }
 
         private static string ChestToolHint(CompanionBulkOperation operation, string domain)
@@ -141,13 +157,17 @@ namespace JueMingR.TerrariaHost.F5
             x += width + ToolbarGap;
             if (!ActorVisible(rect, toolbar) || !ActorVisible(rect, view)) return;
             var control = Button(key, text, rect, execute, enabled);
+            if (key == "item-nearby" || key == "item-sort")
+            {
+                control.InventoryIcon = key == "item-nearby" ? 1 : 2;
+                control.Element = null;
+            }
             control.Hint = !scrollable ? hintText : String.IsNullOrEmpty(hintText) ?
                 "滚轮查看其余操作" : hintText + "\n滚轮查看其余操作";
         }
 
         private void SelectStorage(CompanionInventoryArea area, bool open)
         {
-            host.CancelItemGesture();
             rightSlot = null; rightRepeat = 0;
             CancelSelectionModes();
             notice = null;

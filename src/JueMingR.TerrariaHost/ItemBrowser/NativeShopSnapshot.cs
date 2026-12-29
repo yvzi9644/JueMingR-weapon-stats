@@ -21,6 +21,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal string Status { get; private set; } = "商店尚未读取；点击刷新获取本次条件下的商品";
         internal long Revision { get; private set; }
         internal bool Busy { get { return next > 0; } }
+        internal bool AllFailed => failures == 25;
         internal bool Partial => failures > 0;
         internal bool ChatCurrent => Index != null && player != null && ReferenceEquals(player, Main.LocalPlayer) &&
             ReferenceEquals(world, Main.ActiveWorldFileData) && hardMode == Main.hardMode && day == Main.dayTime &&
@@ -30,6 +31,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
 #endif
         internal void Request()
         {
+            if (Busy) return;
             player = Main.LocalPlayer; world = Main.ActiveWorldFileData; hardMode = Main.hardMode; day = Main.dayTime;
             moon = Main.moonPhase; progress = ShopProgress(); questCount = Main.LocalPlayer?.anglerQuestsFinished ?? 0;
             next = 1; failures = 0; captureTime = DateTime.Now.ToString("HH:mm:ss"); values.Clear(); Index = null; Revision++;
@@ -40,7 +42,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             (NPC.downedBoss3 ? 4 : 0) | (NPC.downedMechBossAny ? 8 : 0) | (NPC.downedPlantBoss ? 16 : 0) |
             (NPC.downedGolemBoss ? 32 : 0) | (NPC.downedPirates ? 64 : 0) | (NPC.downedMoonlord ? 128 : 0);
         internal void Clear()
-        { next = 0; values.Clear(); Index = null; Revision++; Status = "世界或角色已变化，请重新读取商店"; }
+        { next = failures = 0; values.Clear(); Index = null; Revision++; Status = "世界或角色已变化，请重新读取商店"; }
         internal void Step(bool requested)
         {
             if ((Busy || Index != null) && (!ReferenceEquals(player, Main.LocalPlayer) || !ReferenceEquals(world, Main.ActiveWorldFileData))) Clear();
@@ -59,7 +61,14 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 }
             }
             catch { failures++; }
-            if (++next > 25) { next = 0; Index = new RelationIndex(values); Revision++; Status = captureTime + " 起的 25 个商店页分批快照" + (failures == 0 ? "已读取" : "；其中 " + failures + " 页读取失败") + "；条件变化请刷新"; }
+            if (++next > 25)
+            {
+                // Publish even a failed round. Re-entering the filter must not
+                // restart a failing capture until the player chooses Refresh.
+                next = 0; Index = new RelationIndex(values); Revision++;
+                Status = captureTime + (AllFailed ? " · 25 个商店页全部读取失败" :
+                    failures == 0 ? " 起分批读取了 25 个商店页" : " 起分批读取，" + failures + " 页读取失败");
+            }
         }
         private static string ShopName(int shop)
         {

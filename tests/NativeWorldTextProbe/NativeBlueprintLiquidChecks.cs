@@ -18,6 +18,7 @@ namespace NativeWorldTextProbe
             Action step, ProbeGraphics graphics, string output)
         {
             bool auto = (bool)Get(host, "AutoBuildEnabled"); var camera = Main.screenPosition;
+            var connection = Netplay.Connection;
             using (EmptyWorld(host, 1024, 160)) try
             {
                 Call(host, "SetAutoBuild", false); Call(host, "SetMaterialViewDemand", true);
@@ -110,6 +111,9 @@ namespace NativeWorldTextProbe
                     "masking the final liquid display uses empty-instance retirement and retains the new pure-liquid instance");
                 Call(host, "ClearProjection");
 
+                // LocalWorldIdentity admits an established client only. Keep
+                // transport disabled and leave the target section unreceived.
+                Netplay.Connection = new RemoteServer { PendingTermination = true, State = 10 };
                 Main.netMode = 1; Main.sectionManager = new WorldSections(6, 2);
                 // A client mode is a real ItemSessionProbe identity change.
                 // Let the original runtime retire the old session before
@@ -138,7 +142,7 @@ namespace NativeWorldTextProbe
                     "unreceived non-liquid targets retain Checking and unresolved materials rather than borrowing the liquid-only zero");
                 Console.WriteLine("PASS Blueprint liquid: actual capture/save/static/world materials; seven non-liquid targets; partial wire and move lock; native target-liquid churn preserves Match and updates BuildSupport; initial/last-target retirement; pure-liquid Draw/move/remove; last-target mask and empty retirement; unreceived-section zero versus non-liquid Unknown.");
             }
-            finally { Main.screenPosition = camera; Call(host, "SetMaterialViewDemand", false); Call(host, "SetAutoBuild", auto); }
+            finally { Netplay.Connection = connection; Main.screenPosition = camera; Call(host, "SetMaterialViewDemand", false); Call(host, "SetAutoBuild", auto); }
             // EmptyWorld restores the original mode/array on disposal. Enter
             // that original session before a sibling submits its next Open.
             step();

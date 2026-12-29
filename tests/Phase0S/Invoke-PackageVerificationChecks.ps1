@@ -10,6 +10,8 @@ function Assert-PackageCheck([bool] $Condition, [string] $Message) {
 $root = Join-Path ([IO.Path]::GetTempPath()) ('JueMingR-package-check-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($root) | Out-Null
 try {
+    & (Join-Path $PSScriptRoot 'Invoke-PackageCleanupChecks.ps1') -TemporaryParent $root
+    & (Join-Path $repository 'tests/TwoFileDistribution/TransientBuildCleanupChecks.ps1') -TemporaryParent $root
     # Tiny inert files test archive identity, not a fake Terraria or product DLL.
     $zipPath = Join-Path $root 'fixture.zip'
     $archive = [IO.Compression.ZipFile]::Open($zipPath, 'Create')

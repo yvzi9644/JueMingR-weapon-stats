@@ -19,7 +19,6 @@ namespace NativeWorldTextProbe
             var shell=Get(context,"Shell");var state=Get(shell,"State");var ui=Get(shell,"ReforgeUi");var renderer=Get(shell,"renderer");
             var settings=((ProcessingSettings[])Get(Get(context,"Processing"),"Settings"))[2];
             NativeProcessingUiChecks.Save(settings,new ProcessingOptions(false,Lang.prefix.Skip(1).Select(p=>p.Value).Where(s=>!string.IsNullOrEmpty(s)).Distinct()));
-            ui.GetType().GetField("draft",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(ui,new JueMingR.Features.Text.TextEditBuffer("",true,128,512,"词缀名称最多 128 个字"));
             Call(state,"Navigate",1);Call(state,"RestoreVisible");Call(renderer,"RefreshResources");
             foreach(var size in new[]{new[]{960,760,100},new[]{1280,720,150},new[]{960,440,100}})
             {
@@ -33,22 +32,43 @@ namespace NativeWorldTextProbe
                 if(size[1]==440)
                 {Call(state,"ScrollTo",80f);Call(shell,"PrepareMisc",true,matrix,screen,true);graphics.Image(Path.Combine(output,"processing-misc-short-scrolled.png"),draw,matrix,size[0],size[1]);}
             }
-            // Same original font/renderer, with an addable draft and a long
-            // list. The old all-prefix fixture could never expose valid Add.
-            Main.reforgeItem.TurnToAir();string addable=Lang.prefix[1].Value;
-            NativeProcessingUiChecks.Save(settings,new ProcessingOptions(false,settings.Value.Names.Where(n=>n!=addable)));
-            ui.GetType().GetField("draft",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(ui,new JueMingR.Features.Text.TextEditBuffer(addable,true,128,512,"词缀名称最多 128 个字"));
-            foreach(var size in new[]{new[]{960,760,100},new[]{1280,720,150}})
-            {
-                float scale=size[2]/100f;var matrix=Matrix.CreateScale(scale);var screen=new Vector2(size[0],size[1]);Call(state,"ScrollTo",0f);
-                NativeProcessingUiChecks.Prepare(context,size[0],size[1],scale);
-                Require(NativeProcessingUiChecks.Parts(ui).Any(p=>(int)Get(p,"Command")==2),"original-font valid-draft image includes the actual left Add control");
-                graphics.Image(Path.Combine(output,"processing-valid-add-"+size[0]+"-"+size[2]+".png"),()=>{Call(renderer,"Draw",state,matrix,false,false);Call(ui,"Draw",Get(shell,"drawKeyboard"));Call(Get(shell,"MiningUi"),"Draw",Get(shell,"drawKeyboard"));Call(Get(shell,"MiscUi"),"Draw",Get(shell,"drawKeyboard"),true);Call(Get(shell,"RecoveryUi"),"Draw",Get(shell,"drawKeyboard"),true);},matrix,size[0],size[1]);
-            }
             Call(state,"Navigate",0);var items=Get(shell,"items");Call(renderer,"Prepare",state,960f,760f,1f);Call(items,"Prepare",true,Matrix.Identity,new Vector2(960,760));
             graphics.LoadItemTextures(((System.Collections.IEnumerable)Get(items,"controls")).Cast<object>().Select(p=>(int)Get(p,"Type")).Where(t=>t>0));
             graphics.Image(Path.Combine(output,"processing-items.png"),()=>{Call(renderer,"Draw",state,Matrix.Identity,false,false);Call(items,"Draw",Get(shell,"drawKeyboard"));},Matrix.Identity,960,760);
+            var row=((Array)Get(Get(items,"ProcessingPanel"),"rows")).GetValue(1);
+            var config=((System.Collections.IEnumerable)row).Cast<object>().Single(e=>Get(e,"Kind").ToString()=="Button" && (string)Get(e,"Text")=="配置");
+            Call(state,"ScrollTo",Math.Max(0,(float)Get(Get(config,"Rect"),"Y")-12));
+            var screenSize=new Vector2(960,760);
+            Call(items,"Prepare",true,Matrix.Identity,screenSize);
+            var entry=NativeToolsUiChecks.Controls(items).Single(c=>Get(c,"Command").ToString()=="ConfigureExtraction");
+            var point=NativeToolsUiChecks.Point(Get(entry,"Rect"));
+            foreach(bool down in new[]{false,true,false})
+            {
+                NativeToolsUiChecks.Mouse(point,down);
+                Call(items,"ProcessInput",true,new Microsoft.Xna.Framework.Input.KeyboardState(),point,true,true,false);
+            }
+            var popup=Get(shell,"CaptureUi");
+            Call(items,"Prepare",true,Matrix.Identity,screenSize);Call(shell,"PrepareExtractionWindow",Matrix.Identity,screenSize,true);
+            Require((bool)Get(popup,"Visible") && (bool)Get(popup,"Extraction"),"real extraction button opens its grid");
+            graphics.Image(Path.Combine(output,"processing-materials.png"),()=>{Call(renderer,"Draw",state,Matrix.Identity,false,false);Call(items,"Draw",Get(shell,"drawKeyboard"));Call(popup,"Draw");},Matrix.Identity,960,760);
+            var extraction=((ProcessingSettings[])Get(Get(context,"Processing"),"Settings"))[1];
+            int old=extraction.Value.Materials;
+            var cells=(Array)Get(popup,"cells");
+            for(int i=0;i<9;i++)
+            {
+                point=NativeToolsUiChecks.Point(cells.GetValue(i));
+                foreach(bool down in new[]{false,true,false})
+                {
+                    NativeToolsUiChecks.Mouse(point,down);
+                    Call(popup,"Process",true,new Microsoft.Xna.Framework.Input.KeyboardState(),point,Matrix.Identity,screenSize,true);
+                }
+                NativeQuickItemChecks.Until(()=>{extraction.Poll();return !extraction.Busy;});
+                Require(extraction.Value.Materials==(old^((1<<(i+1))-1)),"one material group per click "+i);
+                Call(shell,"PrepareExtractionWindow",Matrix.Identity,screenSize,true);
+            }
+            Call(popup,"Close");NativeProcessingUiChecks.Save(extraction,new ProcessingOptions(extraction.Value.Enabled,materials:old));
             Call(state,"Close");Call(ui,"Suspend");Call(items,"Suspend");
+            NativeSpelunkerChecks.Run(context,graphics);
             NativeReforgeOuterChecks.Run(context,graphics,output);
             Console.WriteLine("PASS G08 graphics: real F5 Chinese controls at normal/150/short viewports and complete original DrawInventory reforge seam.");
         }
@@ -78,6 +98,7 @@ namespace NativeWorldTextProbe
             Main.reforgeItem=new Item();Main.reforgeItem.SetDefaults(53);Main.mouseItem.TurnToAir();p.inventory[50]=NativeCoinChecks.Coin(74,10);
             typeof(Main).GetField("reforgeCooldown",Flags).SetValue(null,0); // Isolated initial state only; production never resets native cooldown.
             var host=Get(context,"Processing");var owner=Get(host,"Reforge");var input=Get(context,"Input");var settings=((ProcessingSettings[])Get(host,"Settings"))[2];
+            NativeGoblinChecks.Run(context,graphics,output,settings);
             NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,Main.reforgeItem.GetRollablePrefixes().Select(id=>Lang.prefix[id].Value).Distinct()));
             Main.screenWidth=960;Main.screenHeight=760;Main.UIScale=1;typeof(PlayerInput).GetField("_originalScreenWidth",Flags).SetValue(null,960);typeof(PlayerInput).GetField("_originalScreenHeight",Flags).SetValue(null,760);
             NativeReforgeChecks.Sample(input,false);Call(owner,"Update");

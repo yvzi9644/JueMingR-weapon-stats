@@ -11,8 +11,10 @@ namespace JueMingR.TerrariaHost.Companions
 {
     internal enum CompanionBulkOperation { LootAll, DepositAll, QuickStack, Restock, Sort }
 
-    internal static class CompanionBulkItems
+    internal sealed class CompanionBulkItems
     {
+        private readonly CompanionItemDraft draft;
+        internal CompanionBulkItems(CompanionItemDraft draft){this.draft=draft;}
         private static readonly int[] BasicInventory = Enumerable.Range(0, 50).ToArray();
         private static readonly int[] CoinInventory = Enumerable.Range(50, 4).ToArray();
         private static readonly int[] AmmoInventory = Enumerable.Range(54, 4).ToArray();
@@ -32,9 +34,13 @@ namespace JueMingR.TerrariaHost.Companions
 
         // This plan never touches live bodies. The caller subsequently
         // prepares and commits a single write set against both real arrays.
-        internal static void Plan(CompanionBulkOperation operation, CompanionInventoryArea area, Player owner,
+        internal void Plan(CompanionBulkOperation operation, CompanionInventoryArea area, Player owner,
             Item[] backpack, Item[] container, bool[] backpackBlocked, bool[] containerBlocked)
         {
+            // Only bulk operations freeze the companion's favorites, on both sides of
+            // every merge. A protected stack still identifies a matching container.
+            for (int slot = 0; slot < container.Length; slot++)
+                containerBlocked[slot] |= container[slot].favorited;
             bool main = area == CompanionInventoryArea.Inventory;
             int[] general = main ? BasicInventory : Enumerable.Range(0, container.Length).ToArray();
             switch (operation)
@@ -42,8 +48,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionBulkOperation.LootAll:
                     for (int i = 0; i < container.Length; i++)
                     {
-                        if (containerBlocked[i] || container[i].IsAir ||
-                            area == CompanionInventoryArea.VoidVault && container[i].favorited) continue;
+                        if (containerBlocked[i] || container[i].IsAir) continue;
                         Loot(owner, ref container[i], backpack, backpackBlocked);
                     }
                     break;
@@ -61,7 +66,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private static void Loot(Player owner, ref Item source, Item[] inventory, bool[] blocked)
+        private void Loot(Player owner, ref Item source, Item[] inventory, bool[] blocked)
         {
             if (source.uniqueStack)
             {
@@ -88,7 +93,7 @@ namespace JueMingR.TerrariaHost.Companions
                 (source.favorited ? BasicInventory : DepositInventory.Concat(Hotbar.Reverse())), true);
         }
 
-        private static void Deposit(bool quick, bool main, Item[] source, bool[] sourceBlocked,
+        private void Deposit(bool quick, bool main, Item[] source, bool[] sourceBlocked,
             Item[] target, bool[] targetBlocked, int[] general)
         {
             int[] coins = main ? CoinThenInventory : general;
@@ -115,7 +120,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private static void Restock(Item[] inventory, bool[] blocked, Item[] source, bool[] sourceBlocked)
+        private void Restock(Item[] inventory, bool[] blocked, Item[] source, bool[] sourceBlocked)
         {
             var matchingTypes = new HashSet<int>();
             foreach (int slot in RestockInventory)
@@ -144,7 +149,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private static void Move(ref Item source, Item[] target, bool[] blocked, IEnumerable<int> slots, bool empty, Player pickup = null)
+        private void Move(ref Item source, Item[] target, bool[] blocked, IEnumerable<int> slots, bool empty, Player pickup = null)
         {
             foreach (int slot in slots)
             {
@@ -154,7 +159,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private static void MoveSlot(ref Item source, Item[] target, int slot, bool empty)
+        private void MoveSlot(ref Item source, Item[] target, int slot, bool empty)
         {
             var current = target[slot];
             if (current.IsAir != empty || !empty && !Item.CanStack(source, current)) return;
@@ -166,11 +171,12 @@ namespace JueMingR.TerrariaHost.Companions
                 target[slot].stack = count;
             }
             else current.stack += count;
+            draft.Contribute(source,target[slot]);
             source.stack -= count;
             if (source.stack == 0) source = new Item();
         }
 
-        private static void MoveCoins(ref Item source, Item[] target, bool[] blocked, int[] slots)
+        private void MoveCoins(ref Item source, Item[] target, bool[] blocked, int[] slots)
         {
             int denomination = source.type - ItemID.CopperCoin;
             var available = new List<int>();
@@ -184,13 +190,13 @@ namespace JueMingR.TerrariaHost.Companions
             }
             // Try native denomination conversion first. If the new value
             // needs more slots, a same-coin partial move is still legitimate.
-            if (WriteCoinValue(target, available, total))
+            if (WriteCoinValue(target, available, total,source))
             { source = new Item(); return; }
             Move(ref source, target, blocked, available, false);
             if (!source.IsAir) Move(ref source, target, blocked, available, true);
         }
 
-        private static bool WriteCoinValue(Item[] target, List<int> slots, long value)
+        private bool WriteCoinValue(Item[] target, List<int> slots, long value, Item input=null)
         {
             var coins = new List<Item>();
             for (int denomination = 3; denomination >= 0; denomination--)
@@ -206,12 +212,21 @@ namespace JueMingR.TerrariaHost.Companions
                     coins.Add(coin);
                 }
             }
+            var transfer=new Items.ItemRetryTransfer.CoinChanges();
+            foreach(int slot in slots)
+            {
+                Item prior=target[slot];
+                if(prior.IsACoin)transfer.AddSource(prior,prior.type,prior.stack);
+            }
+            if(input!=null)transfer.AddSource(input,input.type,input.stack);
+            foreach(var coin in coins)transfer.AddTarget(coin);
+            transfer.Finish(draft.Contribute);
             for (int i = 0; i < slots.Count; i++)
                 target[slots[i]] = i < coins.Count ? coins[i] : new Item();
             return true;
         }
 
-        private static void Sort(Item[] items, bool[] blocked, bool main)
+        private void Sort(Item[] items, bool[] blocked, bool main)
         {
             if (main)
             {
@@ -230,10 +245,12 @@ namespace JueMingR.TerrariaHost.Companions
             var ignored = new List<int>();
             for (int i = 0; i < items.Length; i++)
                 if (blocked[i] || main && i >= 50) ignored.Add(i);
+            var merging = new Items.ItemRetryTransfer.SortProjection(items,ignored);
             NativeSort.Run(false, items, ignored.ToArray());
+            merging.Finish(draft.Contribute);
         }
 
-        private static void SortAmmo(Item[] items, bool[] blocked)
+        private void SortAmmo(Item[] items, bool[] blocked)
         {
             // ClearAmmoSlotSpaces consolidates and slides the dedicated
             // region before FillAmmoFromInventory chooses what shoots first.
@@ -241,7 +258,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var item = items[slot];
                 if (!blocked[slot] && !item.IsAir && item.ammo != AmmoID.None)
-                    RefillAmmo(items, blocked, slot, item.favorited ? 54 : slot + 1, 58);
+                    RefillAmmo(items, blocked, slot, slot + 1, 58);
             }
             foreach (int slot in AmmoInventory)
             {
@@ -280,7 +297,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
         }
 
-        private static void RefillAmmo(Item[] items, bool[] blocked, int target, int first, int end)
+        private void RefillAmmo(Item[] items, bool[] blocked, int target, int first, int end)
         {
             for (int source = first; source < end && items[target].stack < items[target].maxStack; source++)
             {

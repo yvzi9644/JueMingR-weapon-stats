@@ -18,7 +18,7 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     c.Selected = body != null && body.CurrentLoadoutIndex == c.SwitchLoadout;
                     c.Enabled = body != null && !body.dead && selectedTransfer &&
-                        Main.mouseItem?.IsAir != false && !host.HasItemGesture;
+                        !host.HeldSlotOccupied;
                 }
                 if(c.ActorState)
                 {
@@ -70,10 +70,26 @@ namespace JueMingR.TerrariaHost.F5
                     c.Enabled = enabled;
                     c.Hint = reason ?? (showRevive ? "点击复活" : "传送AI到玩家");
                 }
-                if(c.TeamIcon>=0)c.Selected=body!=null&&body.team==c.TeamIcon;
+                if (c.TeamIcon >= 0)
+                {
+                    // Team selection also writes an offline body. This page
+                    // need not rebuild when a rejected rename unlocks it.
+                    c.Enabled = !rename.AwaitingReceipt;
+                    c.Selected = body != null && body.team == c.TeamIcon;
+                }
+            }
+            if (page == 0 && fishingPowerLabel >= 0)
+            {
+                int power = host.FishingPower(selected);
+                if (power != displayedFishingPower)
+                {
+                    displayedFishingPower = power;
+                    UpdateLabel(fishingPowerLabel, power >= 0 ? "渔力 " + power : "");
+                }
             }
             UpdateLabel(selectedStatusLabel,host.Status(selected));
-            UpdateLabel(respawnLabel,CompanionHeaderStatus());
+            UpdateLabel(respawnLabel,rename.Editor == null ? CompanionHeaderStatus() :
+                rename.Input.Error ?? rename.Editor.Error ?? "改名可能影响当天的渔夫任务资格。");
         }
         private void DrawActorControl(Control c)
         {
@@ -81,8 +97,8 @@ namespace JueMingR.TerrariaHost.F5
             if(c.TeamIcon>=0) {
                 var texture=TextureAssets.Pvp[1]?.Value;var highlight=TextureAssets.Pvp[2]?.Value;if(texture==null)return;
                 var frame=new Rectangle(c.TeamIcon*(texture.Width/6),0,texture.Width/6-2,texture.Height);
-                if((hover||c.Selected)&&highlight!=null)Main.spriteBatch.Draw(highlight,new Vector2(c.Rect.X-2,c.Rect.Y-2),Color.White);
-                Main.spriteBatch.Draw(texture,new Vector2(c.Rect.X,c.Rect.Y),frame,Color.White,0,Vector2.Zero,1,SpriteEffects.None,0);
+                if((hover && c.Enabled || c.Selected)&&highlight!=null)Main.spriteBatch.Draw(highlight,new Vector2(c.Rect.X-2,c.Rect.Y-2),Color.White);
+                Main.spriteBatch.Draw(texture,new Vector2(c.Rect.X,c.Rect.Y),frame,c.Enabled ? Color.White : Color.Gray,0,Vector2.Zero,1,SpriteEffects.None,0);
             }
             else {
                 renderer.Button(c.Element,false,c.Enabled,false,hover,hover&&armedKey==c.Key);
@@ -119,6 +135,18 @@ namespace JueMingR.TerrariaHost.F5
             var font=FontAssets.MouseText.Value;var size=measure(text,scale);
             F5ControlRenderer.DrawScaledOutline(Main.spriteBatch,font,text,new Vector2(rect.X+(rect.Width-size.Width)/2-size.OffsetX,rect.Y+(rect.Height-size.Height)/2-size.OffsetY),color,scale);
         }
+        private static void DrawInventoryIcon(Control c, bool hover)
+        {
+            int frame = hover && c.Enabled ? 1 : 0;
+            var texture = c.InventoryIcon == 1 ? TextureAssets.ChestStack[frame]?.Value :
+                c.InventoryIcon == 2 ? TextureAssets.InventorySort[frame]?.Value : TextureAssets.Trash?.Value;
+            if (texture == null) return;
+            var rect = c.Rect;
+            float scale = Math.Min(1, Math.Min((rect.Width - 2) / texture.Width, (rect.Height - 2) / texture.Height));
+            Main.spriteBatch.Draw(texture, new Vector2(rect.X + rect.Width / 2, rect.Y + rect.Height / 2), null,
+                Color.White * (c.Enabled ? 1f : .42f), 0, new Vector2(texture.Width / 2f, texture.Height / 2f), scale, SpriteEffects.None, 0);
+        }
+
         private static void DrawEmptyIcon(int icon,F5Rect rect)
         {
             var texture=TextureAssets.Extra[54].Value;

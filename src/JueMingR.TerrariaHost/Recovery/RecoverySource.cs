@@ -38,7 +38,8 @@ namespace JueMingR.TerrariaHost.Recovery
         {
             if(Player==null || !ReferenceEquals(Player,host.Player) || Session!=host.Runtime.Generation ||
                 !ReferenceEquals(Items,AccountItems(Player,Account)) || Slot<0 || Slot>=Items.Length || !ReferenceEquals(Item,Items[Slot]) ||
-                Item.type!=Type || Item.stack!=Stack || Stack<=0 || Account==4 && !Player.useVoidBag())return false;
+                Item.type!=Type || Item.stack!=Stack || Stack<=0 || Account==0 && Player.inventoryChestStack[Slot] ||
+                Account==4 && (Player.disableVoidBag>=0 || !Player.useVoidBag()))return false;
             return owned || !host.Protected(Player,Items,Account,Slot);
         }
     }

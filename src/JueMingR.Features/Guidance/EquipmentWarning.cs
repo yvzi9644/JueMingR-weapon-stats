@@ -5,7 +5,9 @@ namespace JueMingR.Features.Guidance
     public sealed class EquipmentWarning
     {
         private int[] danger = new int[0], nextDanger = new int[0];
-        private readonly int[] risk = new int[15], nextRisk = new int[15];
+        // Ten functional slots, up to ten additional active items and five misc.
+        public const int MaximumEquipment = 25;
+        private readonly int[] risk = new int[MaximumEquipment], nextRisk = new int[MaximumEquipment];
         private int dangerCount, riskCount, events;
         private double started;
         private bool hasRisk;
@@ -24,7 +26,7 @@ namespace JueMingR.Features.Guidance
             if (nextDanger.Length < bossCount) { nextDanger = new int[bossCount]; Array.Resize(ref danger, bossCount); }
             int nd = 0, nr = 0;
             for (int i = 0; i < bossCount; i++) Insert(nextDanger, ref nd, bosses[i]);
-            for (int i = 0; i < Math.Min(15, equipmentCount); i++)
+            for (int i = 0; i < Math.Min(MaximumEquipment, equipmentCount); i++)
             {
 #if DEBUG
                 Classifications++;

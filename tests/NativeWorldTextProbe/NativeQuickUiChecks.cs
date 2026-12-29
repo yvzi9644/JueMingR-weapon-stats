@@ -36,6 +36,10 @@ namespace NativeWorldTextProbe
             object quick=Get(context,"QuickItems"),shell=Get(context,"Shell"),state=Get(shell,"State"),page=Get(shell,"items"),panel=Get(page,"QuickPanel"),renderer=Get(shell,"renderer");
             var settings=(QuickItemSettings)Get(quick,"Settings");string reason;
             var entries=Enumerable.Range(1,96).Select(i=>new QuickItemEntry(i.ToString("x32"),new[]{50,3199,5358,5360,5361,5359,5453,5329}[i%8],QuickItemMode.Use,true,true)).ToArray();
+            // ShellFeedback enters the real icon preparation path before
+            // the screenshot stage. Supply the fixture's native XNBs now,
+            // otherwise Main.LoadItem sees a missing asset and retires Items.
+            graphics?.LoadItemTextures(entries.Select(e=>e.Target).Distinct());
             Require(settings.TryChange(new QuickItemDocument(false,false,entries),null,out reason),"UI isolated long-list save");NativeQuickUseMatrix.Until(()=>{Call(quick,"Poll");return !settings.Busy;});
             Set(quick,"Message",null);Set(state,"Ready",true);Call(state,"Navigate",0);Call(state,"RestoreVisible");Call(renderer,"RefreshResources");
             Main.LocalPlayer.inventory[0].SetDefaults(50);Main.LocalPlayer.inventory[1].SetDefaults(5358);

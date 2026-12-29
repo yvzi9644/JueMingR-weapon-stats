@@ -31,12 +31,16 @@ namespace NativeWorldTextProbe
             var body = (Player)Get(actor, "Body");
             int actorSlot = body.whoAmI, humanSlot = human.whoAmI;
             var priorSocket = Netplay.Connection.Socket;
+            var oldArchivePrimary = GetOptional(host, "ownerArchivePrimary");
+            var oldArchiveSocket = GetOptional(host, "ownerArchiveSocket");
             int priorState = Netplay.Connection.State;
             var priorActorConnection = GetOptional(actor, "Connection");
             var priorBuffers = NetMessage.buffer;
             var primaryPlayers = Main.player;
             var primaryClients = Netplay.Clients;
             var primaryNpcs = Main.npc;
+            var fixtureWorld = Main.ActiveWorldFileData;
+            var originalWorldId = fixtureWorld.UniqueId;
             var originalTiles = Main.tile;
             var originalSections = Main.sectionManager;
             var originalBodyPosition = body.position;
@@ -96,6 +100,9 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < 257; i++) NetMessage.buffer[i] = new MessageBuffer { whoAmI = i };
                 Netplay.Connection.Socket = new TcpSocket(humanClient);
                 Netplay.Connection.State = 10;
+                // The wider loopback world cannot reuse the 120x120 world's
+                // persisted zones. Preserve the pre-admitted host and players.
+                fixtureWorld.UniqueId = Guid.NewGuid();
                 Main.maxTilesX = 600; Main.maxTilesY = 160;
                 Main.rightWorld = Main.maxTilesX * 16;
                 Main.maxSectionsX = 3; Main.maxSectionsY = 2;
@@ -104,6 +111,16 @@ namespace NativeWorldTextProbe
                     for (int y = 0; y < 160; y++) Main.tile[x, y] = new Tile();
                 Main.sectionManager = new WorldSections(3, 2);
                 Main.sectionManager.SetSectionLoaded(0, 0);
+                // Wait for this socket's actual interaction rules before any
+                // service. Pump only the document, leaving wire frames intact.
+                var zones = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionZones", true);
+                var pumpZones = AccessTools.Method(zones, "Pump");
+                var gameDirectory = new[] { Get(host, "zoneGameDirectory") };
+                NativeQuickItemChecks.Until(() =>
+                {
+                    pumpZones.Invoke(null, gameDirectory);
+                    return (bool)AccessTools.Property(zones, "CanEdit").GetValue(null);
+                });
                 body.position = new Vector2(185 * 16, 58 * 16);
                 nurse.position = body.position + new Vector2(24, 0);
                 nurse.homeTileX = 187; nurse.homeTileY = 60;
@@ -192,7 +209,7 @@ namespace NativeWorldTextProbe
                     });
                     var originalSettings = body.currentShoppingSettings;
                     var hooks = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks", true);
-                    using ((IDisposable)hooks.GetMethod("Enter", Flags).Invoke(null, new[] { actor, (object)body.Center, false }))
+                    using ((IDisposable)hooks.GetMethod("Enter", Flags).Invoke(null, new[] { actor, (object)body.Center, false, false }))
                     {
                         var observedTable = Main.npc;
                         var shop = new ShopHelper();
@@ -345,6 +362,7 @@ namespace NativeWorldTextProbe
             }
             finally
             {
+                fixtureWorld.UniqueId = originalWorldId;
                 restoreChat?.Invoke();
                 Main.player = primaryPlayers;
                 Array.Copy(originalNpcSlots, primaryNpcs, originalNpcSlots.Length);
@@ -364,6 +382,8 @@ namespace NativeWorldTextProbe
                 NetMessage.buffer = priorBuffers;
                 Netplay.Connection.Socket = priorSocket;
                 Netplay.Connection.State = priorState;
+                Set(host, "ownerArchivePrimary", oldArchivePrimary);
+                Set(host, "ownerArchiveSocket", oldArchiveSocket);
                 Set(actor, "Connection", priorActorConnection);
                 if (connection != null) ((IDisposable)connection).Dispose();
                 humanPeer?.Dispose();
@@ -697,7 +717,8 @@ namespace NativeWorldTextProbe
             serverHuman.inventory[sourceSlot] = human.inventory[sourceSlot].Clone();
             body.bank4.item[targetSlot] = new Item();
             serverBody.bank4.item[targetSlot] = new Item();
-            Require((bool)Call(host, "OpenStorage", id, area), "the loaded nearby native void vault provides the actual actor bank");
+            Require((bool)Call(host, "OpenStorage", id, area),
+                "the loaded nearby native void vault provides the actual actor bank: " + GetOptional(host, "Feedback"));
             var gestureType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionItemGesture", true);
             var left = Enum.Parse(gestureType, "Left");
             Require((bool)Call(host, "ItemGesture", id, true, CompanionInventoryArea.Inventory, sourceSlot, left) &&

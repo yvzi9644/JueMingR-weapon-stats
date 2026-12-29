@@ -45,8 +45,7 @@ namespace NativeWorldTextProbe
                     // its actual first task tick rather than consuming it here.
                     if (gap == 0) for (int tick = 0; tick < warmup; tick++) run.Step();
                     var navigation = Navigator(run.Actor);
-                    object route = GetOptional(navigation, "persistentRoute");
-                    int generation = (int)Get(navigation, "QueryGeneration");
+                    int revision = (int)Get(navigation, "revision");
                     float start = run.Body.Bottom.X, peak = start;
                     var samples = new List<long>(total);
                     int forward = -1, reverse = -1, forwardInput = -1, reverseInput = -1;
@@ -78,17 +77,17 @@ namespace NativeWorldTextProbe
                             if (forward < 0 && delta > .25f && run.Body.controlRight) forward = tick;
                             if (tick >= turn && reverse < 0 && delta < -.25f && run.Body.controlLeft) reverse = tick - turn;
                             if (Math.Abs(delta) > .25f) productiveFrames++;
-                            activePylonCandidates = Math.Max(activePylonCandidates, (int)Get(navigation, "PylonCandidates"));
-                            route = route ?? GetOptional(navigation, "persistentRoute");
-                            if (route != null && (bool)Get(route, "MayImproveDirect")) competingFrames++;
+                            int candidates = (int)Get(navigation, "PylonCandidates");
+                            activePylonCandidates = Math.Max(activePylonCandidates, candidates);
+                            if (candidates > 0) competingFrames++;
                         }
                         Console.WriteLine($"SCOPE196 FLAT seed=196048 gap={gap} frames={total} first={forward} turn={reverse} moving={productiveFrames} " +
                             $"outsideBand={leftBand}/{reverseBand} firstRightLeft={forwardInput}/{reverseInput} ownerCrossed={crossed} " +
                             $"afterForwardBandKeys={forwardInput - leftBand} movement={forward - leftBand} " +
                             $"afterOwnerCrossKeys={opposingKey - crossed} movement={opposingMovement - crossed} " +
-                            $"pylonCandidates={activePylonCandidates} facilityComparisonFrames={competingFrames} " +
+                            $"pylonCandidates={activePylonCandidates} pylonCandidateFrames={competingFrames} " +
                             $"forwardDistance={peak - start:F2} return={peak - run.Body.Bottom.X:F2} teleports={run.NativeRelocations} " +
-                            $"generations={(int)Get(navigation, "QueryGeneration") - generation} allocations={allocations} " +
+                            $"routeRevisions={(int)Get(navigation, "revision") - revision} allocations={allocations} " +
                             $"gc={GC.CollectionCount(0) - gen0}/{GC.CollectionCount(1) - gen1}/{GC.CollectionCount(2) - gen2} " + NativeStepTiming(samples));
                         Console.WriteLine("SCOPE196 FLAT side work (actual method calls and total ms): " + sideWork);
                     }

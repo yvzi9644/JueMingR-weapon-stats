@@ -86,6 +86,7 @@ namespace JueMingR.TerrariaHost.Recovery
             Array.Clear(lease,0,5);lease[candidate.Account]=1UL<<candidate.Slot;
             if(!host.Items.Ownership.TryBeginRecovery(candidate.Session,lease,++token))return;
             source=candidate;Executing=true;attempted=false;bool unknown=false;int buff=source.Item.buffType;
+            Exception failure=null;
             try
             {
 #if DEBUG
@@ -96,11 +97,16 @@ namespace JueMingR.TerrariaHost.Recovery
                 if(!exists)
                 {failures[(source.Account==0?0:58)+source.Slot]=new Failure{Item=source.Item,Type=source.Type,Stack=source.Item.stack,Mana=source.Player.statMana,Revision=source.Revision};unknown=source.Item.type!=source.Type || source.Item.stack!=source.Stack;}
             }
-            catch{unknown=true;}
+            catch(Exception error){failure=error;unknown=true;}
             finally
             {
-                if(unknown){host.UnknownSlots[source.Account]|=lease[source.Account];host.Report("增益使用结果未确认，已保护来源；其它独立增益仍可继续。");}
-                host.Items.Ownership.EndRecovery(source.Session,lease,token,unknown);Executing=false;source=default(RecoverySource);host.Items.World.InvalidateObservation();
+                host.Items.Ownership.EndRecovery(source.Session,lease,token);Executing=false;source=default(RecoverySource);host.Items.World.InvalidateObservation();
+                if(unknown)
+                {
+                    if(candidate.Item.type==candidate.Type)host.InterruptedUses.Hold(candidate.Item);
+                    if(failure!=null)host.Items.BusinessReport?.Report("recovery","buff",failure,"unconfirmed");
+                    host.Report("增益物品使用结果未确认，已跳过这堆物品。其他来源仍可使用。");
+                }
             }
         }
     }

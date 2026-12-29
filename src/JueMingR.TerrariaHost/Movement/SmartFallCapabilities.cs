@@ -14,7 +14,9 @@ namespace JueMingR.TerrariaHost.Movement
         private static Func<Mount.MountData[]> readMounts;
         internal static void Bind()
         {
-            if (readMounts != null || MountsField == null) return;
+            if (readMounts != null) return;
+            if (MountsField == null || MountsField.FieldType != typeof(Mount.MountData[]))
+                throw new MissingFieldException("Mount.mounts");
             var read = new DynamicMethod("SmartFallNativeMountData", typeof(Mount.MountData[]), Type.EmptyTypes, typeof(Mount), true);
             var il = read.GetILGenerator(); il.Emit(OpCodes.Ldsfld, MountsField); il.Emit(OpCodes.Ret);
             readMounts = (Func<Mount.MountData[]>)read.CreateDelegate(typeof(Func<Mount.MountData[]>));
@@ -108,14 +110,22 @@ namespace JueMingR.TerrariaHost.Movement
         { return p.grapCount == 0 && RiskAt(p, p.position.Y + p.gravDir * p.maxFallSpeed * SmartFallGeometry.Horizon, p.velocity.Y * p.gravDir); }
         internal static bool ContactRisk(Player p, SmartFallContact contact)
         { return contact.Found && !contact.SafeSurface && contact.Ticks <= SmartFallGeometry.Horizon && RiskAt(p, contact.Y, p.velocity.Y * p.gravDir); }
-        private static bool RiskAt(Player p, float y, float speed)
+        // A body still standing can ask whether leaving the ground from
+        // fromY would be fatal. Immunity and reset still read the live body;
+        // only the fall start and impact speed come from the caller.
+        internal static bool ProspectiveRisk(Player p, SmartFallContact contact, float fromY, float downwardSpeed)
+        { return contact.Found && !contact.SafeSurface && RiskAt(p, contact.Y, downwardSpeed, (int)(fromY / 16f)); }
+        private static bool RiskAt(Player p, float y, float speed, int? fallStart = null)
         {
             float size = Main.maxTilesX / 4200f; size *= size;
             double ratio = (p.position.Y / 16f - (60 + 10 * size)) / (Main.worldSurface / (Main.remixWorld ? 1 : 6));
             bool reset = p.jump > 0 || p.rocketDelay > 0 || p.wet || p.slowFall || ratio < .8 || p.tongued;
-            bool safe = p.noFallDmg || p.hasWings || p.mount.CanFly(p) || p.mount.Active && p.mount.Type == 1 || p.isPerformingJump_DownDash;
-            return SmartFallDecision.Risk(y, p.fallStart, p.gravDir, p.extraFall, p.mount.Active ? p.mount.ExtraFall : 0,
-                speed, p.stoned, safe, reset, p.mount.Active ? p.mount.FallDamage : 1);
+            return SmartFallDecision.Risk(y, fallStart ?? p.fallStart, p.gravDir, p.extraFall, p.mount.Active ? p.mount.ExtraFall : 0,
+                speed, p.stoned, FallImmune(p), reset, p.mount.Active ? p.mount.FallDamage : 1);
         }
+
+        // 原版结算坠落伤害时视为免疫的那几项；粗路线层的落差上限也用这一份，不另写一套清单。
+        internal static bool FallImmune(Player p) =>
+            p.noFallDmg || p.hasWings || p.mount.CanFly(p) || p.mount.Active && p.mount.Type == 1 || p.isPerformingJump_DownDash;
     }
 }

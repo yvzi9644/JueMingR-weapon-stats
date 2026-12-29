@@ -19,7 +19,7 @@ namespace NativeWorldTextProbe
 {
     // Isolated native components, actual host commit/archive and Item rules.
     // No game is launched; this cannot establish OS input, Steam or FPS results.
-    internal static class NativeCompanionItemGestureChecks
+    internal static partial class NativeCompanionItemGestureChecks
     {
         private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
         private static bool failCapture;
@@ -109,6 +109,15 @@ namespace NativeWorldTextProbe
             try
             {
                 NativeCompanionLootReservationChecks.Run(companion);
+                NativeCompanionInventoryChecks.Run(host, id, human, companion);
+                NativeCompanionServiceChecks.Run(context);
+                CrossWindow(host, id, actor, human, companion, false);
+                NativeCompanionWorldHandChecks.Run(context, id, companion);
+                // The relay-failure check drains and closes the actual actor.
+                NativeQuickItemChecks.Until(() => { Call(host,"Update",0UL); return Call(host,"Owned",companion)==null && (bool)Call(profiles,"IsSaved",id); });
+                Require((bool)Call(host,"Join",id),"a fresh activation after relay closure is possible: "+Get(host,"Feedback"));
+                companion = (Player)Call(host,"GetBody",id);
+                actor = Call(host,"Owned",companion);
                 BankAndBulk(host, id, human, companion);
                 Put(human.inventory, 10, ItemID.Wood, 20); Put(companion.inventory, 12, ItemID.Wood, 3);
                 Require(Gesture(host, id, true, CompanionInventoryArea.Inventory, 10, "Left"), "left takes full source into a projection");
@@ -221,7 +230,7 @@ namespace NativeWorldTextProbe
                 Require(!Gesture(host, id, true, CompanionInventoryArea.Inventory, 32, "Left"), "Use protection remains effective"); ownership.EndUse(ownership.Session, use);
                 var recovery = new ulong[5]; recovery[0] = 1UL << 32;
                 Require(ownership.TryBeginRecovery(ownership.Session, recovery, 321), "precise Recovery lease begins");
-                Require(!Gesture(host, id, true, CompanionInventoryArea.Inventory, 32, "Left"), "Recovery protection remains effective"); ownership.EndRecovery(ownership.Session, recovery, 321, false);
+                Require(!Gesture(host, id, true, CompanionInventoryArea.Inventory, 32, "Left"), "Recovery protection remains effective"); ownership.EndRecovery(ownership.Session, recovery, 321);
 
                 // One target stack has two places; every other main-bag slot is
                 // full. Dedicated coin/ammo slots are not Shift's destination.
@@ -247,7 +256,7 @@ namespace NativeWorldTextProbe
                     Require(human.inventory[35].IsAir && companion.inventory[41].stack == 7, "save retry does not transfer a second time");
                 }
                 finally { failCapture = false; fault.UnpatchAll(fault.Id); }
-                NetworkPublication(host, id, actor, human, companion);
+                NetworkPublication(host, id, actor, human, companion, Get(Get(context,"Shell"),"CompanionUi"));
                 LifecycleIsolation(host, profiles, id, human, companion);
                 ArchiveIdentity(host,profiles,id,human);
                 Require(ReferenceEquals(Main.mouseItem, nativeCursor) && ReferenceEquals(human.inventory[58], native58) && native58.stack == 3,
@@ -303,6 +312,9 @@ namespace NativeWorldTextProbe
                     human.inventory[19].IsAir && companion.bank2.item[0].stack == 5 &&
                     human.bank2.item[0].IsAir, "shift targets the physical actor's bank instead of his main bag or the owner's bank");
                 Require(Gesture(host, id, false, safe, 0, "Left"), "actual bank item may be picked into a draft");
+                Call(host, "SetItemStorage", id, CompanionInventoryArea.Inventory);
+                Require((bool)Call(host, "ValidateItemGesture") && ((Item)Get(host, "CursorItem")).stack == 5 &&
+                    companion.bank2.item[0].stack == 5, "leaving the bank page preserves its real source and provider");
                 Main.tile[x + 1, y + 1].active(false);
                 Require(!(bool)Call(host, "ValidateItemGesture") && companion.bank2.item[0].stack == 5 &&
                     !(bool)Get(host, "HasItemGesture"), "breaking one cell retires the bank proof and preserves the original stack");
@@ -516,7 +528,7 @@ namespace NativeWorldTextProbe
             var body=(Player)Call(host,"GetBody",id);var actor=Call(host,"Owned",body);
             var hooks=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionHooks",true);
             long session=(long)Get(host,"CreationSessionToken");
-            using((IDisposable)hooks.GetMethod("Enter",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{actor,body.Center,false}))
+            using((IDisposable)hooks.GetMethod("Enter",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{actor,body.Center,false,false}))
             {
                 Require(ReferenceEquals(Main.LocalPlayer,body),"fixture borrows the actual native myPlayer while the human file remains active");
                 Call(host,"Update",0UL);
@@ -586,10 +598,11 @@ namespace NativeWorldTextProbe
                 Put(companion.inventory,42,ItemID.DirtBlock,6);var original=companion.inventory[42];var oldTrash=human.trashItem;
                 original.favorited=true;Require(!Trash(host,id,false,42),"favorite AI source cannot be quick-trashed");original.favorited=false;
                 Require(ownership.TryBeginDiscard(ownership.Session,49),"native owner discard guard acquired");
-                Require(!Trash(host,id,false,42) && ReferenceEquals(human.trashItem,oldTrash) && ReferenceEquals(companion.inventory[42],original),"AI source respects occupied real owner trash");
+                Put(human.inventory,42,ItemID.DirtBlock,6);
+                Require(!Trash(host,id,true,42) && ReferenceEquals(human.trashItem,oldTrash) && human.inventory[42].stack==6,"human source respects occupied human trash");
                 ownership.FinishDiscard(ownership.Session,new ItemOperationResult(ItemOperationState.Completed));
                 blockTrashDuringPrepare=true;
-                Require(!Trash(host,id,false,42) && ownership.DiscardBlocked && ReferenceEquals(human.trashItem,oldTrash) && companion.inventory[42].stack==6,
+                Require(!Trash(host,id,true,42) && ownership.DiscardBlocked && ReferenceEquals(human.trashItem,oldTrash) && human.inventory[42].stack==6,
                     "final guard rejects occupancy acquired after preparation with both actual endpoints unchanged");
                 ownership.FinishDiscard(ownership.Session,new ItemOperationResult(ItemOperationState.Completed));
                 Require(trashResearch.Count==2,"failed preparations never research either endpoint");
@@ -598,12 +611,13 @@ namespace NativeWorldTextProbe
                 try
                 {
                     failCapture=true;Require(Trash(host,id,false,42),"post-commit capture fault retains accepted trash operation");
-                    Require(companion.inventory[42].IsAir && human.trashItem.type==ItemID.DirtBlock && human.trashItem.stack==6 && ReferenceEquals(companion.trashItem,aiTrash),
-                        "actual AI source is cleared into human scalar trash; AI trash remains its exact old object");
+                    Require(companion.inventory[42].IsAir && companion.trashItem.type==ItemID.DirtBlock && companion.trashItem.stack==6 &&
+                        !ReferenceEquals(companion.trashItem,aiTrash) && ReferenceEquals(human.trashItem,oldTrash),
+                        "actual AI source replaces only that companion's scalar trash");
                     int researchCount=trashResearch.Count;failCapture=false;Call(host,"RetrySave",id);Saved(host,id);
                     var saved=((IEnumerable)Get(host,"Profiles")).Cast<CompanionProfile>().Single(p=>p.Id==id);
                     var reloaded=(Player)Call(profiles,"LoadBody",saved);
-                    Require(reloaded.inventory[42].IsAir && trashResearch.Count==researchCount && human.trashItem.stack==6,
+                    Require(reloaded.inventory[42].IsAir && trashResearch.Count==researchCount && companion.trashItem.stack==6 && ReferenceEquals(human.trashItem,oldTrash),
                         "archive reload and capture retry preserve debit without replaying old-trash destruction or research");
                 }
                 finally { failCapture=false;fault.UnpatchAll(fault.Id); }
@@ -644,7 +658,8 @@ namespace NativeWorldTextProbe
             var moved = human.inventory[36]; var untouched = human.inventory[37];
             var request = new StoreItemsRequest(ownership.Session, new[] { new ItemSlotObservation(36, new ItemIdentity(ItemID.Wood, 0), 5, moved.maxStack, 1, false) });
             var pendingType = storage.GetType().GetNestedType("Pending", Flags); var fragmentType = storage.GetType().GetNestedType("Fragment", Flags);
-            var pending = Activator.CreateInstance(pendingType, Flags, null, new object[] { request, human, 5, 0, 0UL }, null);
+            var pending = Activator.CreateInstance(pendingType, Flags, null,
+                new object[] { request, human, 5, 0, 0UL, Get(storage, "consolidationRevision") }, null);
             var fragments = Array.CreateInstance(fragmentType, 58);
             fragments.SetValue(Activator.CreateInstance(fragmentType, true), 36); fragments.SetValue(Activator.CreateInstance(fragmentType, true), 37);
             Set(pending, "Fragments", fragments); Set(storage, "pending", pending);
@@ -666,7 +681,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void NetworkPublication(object host, Guid id, object actor, Player human, Player companion)
+        private static void NetworkPublication(object host, Guid id, object actor, Player human, Player companion, object window)
         {
             int mode = Main.netMode, connectionState = Netplay.Connection.State; var socket = Netplay.Connection.Socket; var buffer = NetMessage.buffer[256];
             var previousConnection = GetOptional(actor, "Connection"); var frames = new List<byte[]>();
@@ -680,6 +695,7 @@ namespace NativeWorldTextProbe
             try
             {
                 Main.netMode = 1; Netplay.Connection.State=10; primaryPackets.Clear(); frames.Clear();
+                CrossWindow(host, id, actor, human, companion, true, window);
                 human.armor[0] = new Item(); human.dye[0] = new Item(); human.miscEquips[4] = new Item(); human.miscDyes[4] = new Item();
                 EquipExact(host, id, human, companion, ItemID.IronHelmet, CompanionInventoryArea.Armor, 0);
                 // The helper places into AI. Move that exact equipment back to
@@ -699,6 +715,27 @@ namespace NativeWorldTextProbe
                     p[3]==companion.whoAmI && BitConverter.ToInt16(p,4)==PlayerItemSlotID.Inventory0+40 &&
                     BitConverter.ToInt16(p,9)==ItemID.ShellphoneOcean) && !primaryPackets.Any(p=>p[2]==5),
                     "mode changes publish the actual transformed item on the companion's own player-slot stream");
+                frames.Clear();
+                Require(Gesture(host,id,false,CompanionInventoryArea.Inventory,40,"Left"), "hold the actual transformed phone");
+                var oldMode = companion.inventory[40].Clone();
+                companion.inventory[40].ChangeItemType(ItemID.ShellphoneHell);
+                Call(host, "HeldSourceUsed", actor, companion.inventory, 40, oldMode, 0);
+                Call(host, "FlushItemSync", true);
+                Require(((Item)Get(host,"CursorItem")).type == ItemID.ShellphoneHell &&
+                    (bool)Call(host,"ValidateItemGesture") && frames.Any(p => p[2] == 5 && p[3] == companion.whoAmI &&
+                    BitConverter.ToInt16(p,4) == PlayerItemSlotID.Inventory0+40 && BitConverter.ToInt16(p,9) == ItemID.ShellphoneHell),
+                    "native in-place mode changes rebind the held icon and publish from the same actual slot");
+                Call(host, "CancelItemGesture");
+                Put(companion.inventory,40,ItemID.WaterBucket);
+                Require(Gesture(host,id,false,CompanionInventoryArea.Inventory,40,"Left"), "hold an entire single bucket");
+                var bucket = companion.inventory[40].Clone();
+                Put(companion.inventory,40,ItemID.EmptyBucket);
+                Call(host, "HeldSourceUsed", actor, companion.inventory, 40, bucket, 1);
+                Call(host, "FlushItemSync", true);
+                Require(!(bool)Get(host,"HasItemGesture") && companion.inventory[40].type == ItemID.EmptyBucket &&
+                    frames.Any(p => p[2] == 5 && p[3] == companion.whoAmI &&
+                    BitConverter.ToInt16(p,4) == PlayerItemSlotID.Inventory0+40 && BitConverter.ToInt16(p,9) == ItemID.EmptyBucket),
+                    "native use replacing the entire stack publishes its output and retires the consumed preview");
                 Put(companion.armor,0,ItemID.IronHelmet);Put(companion.Loadouts[1].Armor,0,ItemID.CopperHelmet);
                 companion.Loadouts[1].Armor[0].favorited=true;primaryPackets.Clear();frames.Clear();
                 Require(Gesture(host,id,false,CompanionInventoryArea.Armor,0,"Mark") && new[]{PlayerItemSlotID.Armor0, PlayerItemSlotID.Loadout2_Armor_0}.All(
@@ -706,8 +743,12 @@ namespace NativeWorldTextProbe
                     primaryPackets.All(p=>p[2]!=5) && companion.armor[0].favorited && !companion.Loadouts[1].Armor[0].favorited,
                     "active sharing and displaced stored share publish their distinct actual inventory slots through the AI connection");
                 Put(companion.inventory,42,ItemID.DirtBlock,5);primaryPackets.Clear();frames.Clear();failSend=true;
-                Require(Trash(host,id,false,42) && companion.inventory[42].IsAir && human.trashItem.stack==5,"AI trash debit commits despite owner publication failure");
+                Require(Trash(host,id,false,42) && companion.inventory[42].IsAir && companion.trashItem.stack==5,"AI trash debit commits despite owner publication failure");
                 Require(frames.Any(p=>p[2]==5 && p[3]==companion.whoAmI && BitConverter.ToInt16(p,4)==PlayerItemSlotID.Inventory0+42),"source inventory publication uses actual AI connection");
+                Require(frames.Any(p=>p[2]==5 && p[3]==companion.whoAmI && BitConverter.ToInt16(p,4)==PlayerItemSlotID.TrashItem) &&
+                    primaryPackets.Count==0,"AI trash is published over the companion's own connection");
+                Put(human.inventory,42,ItemID.Wood,5);
+                Require(Trash(host,id,true,42) && human.inventory[42].IsAir && human.trashItem.stack==5, "human trash debit survives a real primary send failure");
                 failSend=false;Call(host,"FlushItemSync",true);
                 Require(primaryPackets.Any(p=>p[2]==5 && p[3]==human.whoAmI && BitConverter.ToInt16(p,4)==PlayerItemSlotID.TrashItem) &&
                     companion.inventory[42].IsAir && human.trashItem.stack==5 && ((IList)Get(host,"pendingItemSync")).Count==0,

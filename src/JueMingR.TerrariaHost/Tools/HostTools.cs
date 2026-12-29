@@ -35,6 +35,7 @@ namespace JueMingR.TerrariaHost.Tools
         internal readonly FishingBorrow Fishing;
         private readonly Func<Item,bool> priorProtection;
         internal Func<bool> CanInterface;
+        internal Func<bool> CanCaptureInterface;
         internal Func<bool> CanInventoryPreparationInterface;
         internal Func<bool> CanMouseInterface;
         internal Func<bool> CanFishingInterface;
@@ -58,7 +59,10 @@ namespace JueMingR.TerrariaHost.Tools
         internal Feedback.LocalShortFeedback Feedback;
         private bool report;
         private int roundRobin;
-        private ulong unknown;
+        // Failed native calls retire their use token normally. Only the
+        // affected physical tool or preparation material must not be retried.
+        internal readonly ItemRetryGuard InterruptedTools = new ItemRetryGuard();
+        internal readonly ItemRetryGuard InterruptedPreparation = new ItemRetryGuard();
         private Player identityPlayer;
         private object identityWorld,identitySocket;
         private int identityMode;
@@ -82,22 +86,34 @@ namespace JueMingR.TerrariaHost.Tools
             }
         }
         internal bool Available {get;private set;}
+        // Only for dependent constructors during this synchronous composition.
+        // They must bind in declaration order and confirm Available at commit.
+        internal bool CanInstallDependentHooks => Items.Available &&
+            (Available || (StartupHooks.IsCollecting && SetupError == null));
         internal Exception SetupError {get;private set;}
         internal string Error {get;private set;}
         internal Player Player {get{return Runtime.IsSessionActive?Items.World.Player:null;}}
-        public bool Enabled {get{return Mode(0)!=0 || Mode(1)!=0 || Mode(2)!=0 || Use.Active || Fishing.Active || unknown!=0 || (FishingEnabled?.Invoke()??false) || (BuildEnabled?.Invoke()??false);}}
+        public bool Enabled {get{return Mode(0)!=0 || Mode(1)!=0 || Mode(2)!=0 || Use.Active || Fishing.Active || (FishingEnabled?.Invoke()??false) || (BuildEnabled?.Invoke()??false);}}
         internal HostTools(string directory,SingleFeatureRuntime runtime,HostItems items,HostInputState input,NativeNpcObservation npcs)
         {
             Runtime=runtime;Items=items;Input=input;Npcs=npcs;
             string[] files={"auto-capture.json","herb-harvest.json","auto-mining.json"};
-            for(int i=0;i<3;i++)Settings[i]=new ToolSettings(new AtomicFileDocument(Path.Combine(directory,"JueMingRData","config","features",files[i]),65536),i);
+            for (int i = 0; i < 3; i++)
+            {
+                string path = Path.Combine(directory,"JueMingRData","config","features",files[i]);
+                Settings[i] = new ToolSettings(new AtomicFileDocument(path, 65536), i,
+                    () => new AtomicFileDocument(path, 65536, false, true, true));
+            }
             Use=new ToolUse(this);Capture=new AutoCapture(this);Herbs=new HerbHarvest(this);Mining=new AutoMining(this);Fishing=new FishingBorrow(this);
+            items.World.Track(InterruptedTools);
+            items.World.Track(InterruptedPreparation);
             priorProtection=items.World.AdditionalProtection;
             items.World.AdditionalProtection=item=>(priorProtection?.Invoke(item)??false) || Use.ProtectOriginal(item) || Fishing.ProtectRod(item) || Herbs.ProtectSeed(item);
             items.AllowsOwnedTools=Use.Owns;
             items.OwnsBuildHeldMaterial=Use.OwnsBuildMaterial;
-            try{ToolHooks.Install(this);Available=items.Available;}
-            catch(Exception e){SetupError=e;ToolHooks.Uninstall();Report("自动采集暂不可用，原版操作不受影响。");}
+            StartupHooks.Install(() => ToolHooks.Install(this),
+                e => { SetupError=e; ToolHooks.Uninstall(); Report("自动采集暂不可用，原版操作不受影响。"); },
+                () => Available=items.Available);
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
         internal int Mode(int i){return Available && Settings[i].Ready?Settings[i].Value.Mode:0;}
@@ -116,7 +132,7 @@ namespace JueMingR.TerrariaHost.Tools
         private int ModeFor(ToolKind kind)
         {
             if(kind==ToolKind.Build)return (BuildEnabled?.Invoke()??false)?1:0;
-            if(kind==ToolKind.FishingPull || kind==ToolKind.FishingCast || kind==ToolKind.FishingCut)return (FishingEnabled?.Invoke()??false)?1:0;
+            if(kind==ToolKind.FishingPull || kind==ToolKind.FishingCast || kind==ToolKind.FishingCut || kind==ToolKind.FishingChum)return (FishingEnabled?.Invoke()??false)?1:0;
             return Mode(kind==ToolKind.Capture || kind==ToolKind.Recast?0:kind==ToolKind.Harvest || kind==ToolKind.Seed?1:2);
         }
         internal void Register(HotkeyRegistry registry,Hotkeys.HotkeyStateFeedback feedback)
@@ -170,7 +186,16 @@ namespace JueMingR.TerrariaHost.Tools
         internal bool CanRetainFishingUse(Player p,bool heldInventory)
         {return CanInterface?.Invoke()==true && CanRetainPlayer(p,heldInventory,false,true);}
         internal Func<bool> FishingBackgroundDemand;
-        private bool CanRetainPlayer(Player p,bool heldInventory,bool buildPreparationIntent=false,bool ownedFishing=false)
+        // Only capture and the return owed by its own rod loan share this
+        // permission. Ordinary fishing and held tools retain their old gates.
+        internal bool RetainCapture(Player p,bool loan)
+        {
+            return (CanCaptureInterface ?? CanInterface)?.Invoke()==true &&
+                !Input.ManualItemInput(false,Combat?.Handoff.AllowsTools==true) &&
+                !ManualLeft && !PlayerInput.Triggers.Current.Throw && CanRetainPlayer(p,false,false,loan,true);
+        }
+        internal bool AdmitCapture(Player p) => Input.CanRunAutomaticActions && RetainCapture(p,false);
+        private bool CanRetainPlayer(Player p,bool heldInventory,bool buildPreparationIntent=false,bool ownedFishing=false,bool capture=false)
         {
             // Draw-owned mouseInterface can be stale while the window is not
             // drawn. Actual menus, text, manual items and operation owners below
@@ -186,15 +211,15 @@ namespace JueMingR.TerrariaHost.Tools
                 !Main.ServerSideCharacter && (Main.ActivePlayerFileData==null || !Main.ActivePlayerFileData.ServerSideCharacter) && !WorldGen.isGeneratingOrLoadingWorld &&
                 !PlayerInput.UsingGamepadUI && p.chest==-1 && p.talkNPC<0 && p.sign<0 && Main.npcShop==0 &&
 #if JMR_BLUEPRINT_DIAGNOSTIC
-                BlueprintBuildTrace.Gate(CanMouseInterface?.Invoke()??(!Input.IsFocused || !p.mouseInterface),BuildTraceReason.MouseGate) &&
+                BlueprintBuildTrace.Gate(capture || (CanMouseInterface?.Invoke()??(!Input.IsFocused || !p.mouseInterface)),BuildTraceReason.MouseGate) &&
 #else
-                (CanMouseInterface?.Invoke()??(!Input.IsFocused || !p.mouseInterface)) &&
+                (capture || (CanMouseInterface?.Invoke()??(!Input.IsFocused || !p.mouseInterface))) &&
 #endif
                 Main.mouseItem!=null && (buildPreparationIntent || Main.mouseItem.IsAir) &&
-                (!Main.playerInventory || buildPreparationIntent || heldInventory && p.selectedItem>=0 && p.selectedItem<10) && !ManualRight && !PlayerInput.Triggers.Current.SmartSelect;
+                (!Main.playerInventory || capture || buildPreparationIntent || heldInventory && p.selectedItem>=0 && p.selectedItem<10) && !ManualRight && !PlayerInput.Triggers.Current.SmartSelect;
         }
         internal bool Candidate(Player p,int i,bool seed=false)
-        {return i>=0 && i<50 && p.inventory[i]!=null && !p.inventory[i].IsAir && !Items.Ownership.IsProtected(i) && !p.inventoryChestStack[i] && !Items.World.ManualMaterials.Contains(p.inventory[i]) && !(priorProtection?.Invoke(p.inventory[i])??false) && (seed || !Herbs.ProtectSeed(p.inventory[i]));}
+        {return i>=0 && i<50 && p.inventory[i]!=null && !p.inventory[i].IsAir && !InterruptedTools.Contains(p.inventory[i]) && !Items.Ownership.IsProtected(i) && !p.inventoryChestStack[i] && !Items.World.ManualMaterials.Contains(p.inventory[i]) && !(priorProtection?.Invoke(p.inventory[i])??false) && (seed || !Herbs.ProtectSeed(p.inventory[i]));}
         internal bool ProtectedAfterYield(Item item){return (priorProtection?.Invoke(item)??false) || Fishing.ProtectRod(item) || Herbs.ProtectSeed(item);}
         // Materials and construction consume this same qualification. A live
         // building lease may still observe its own exact source; another use
@@ -204,7 +229,7 @@ namespace JueMingR.TerrariaHost.Tools
             var p=Player;
             return p!=null && slot>=0 && slot<50 && item!=null && ReferenceEquals(p.inventory[slot],item) && !item.IsAir &&
                 (!Items.Ownership.IsProtected(slot) || Use.OwnsBuildSource(p.inventory,slot) || (BuildPreparationOwns?.Invoke(p.inventory,slot)??false)) &&
-                !(BuildCleanupMaterial?.Invoke(item)??false) && !(BuildPendingMaterial?.Invoke(item)??false) && !p.inventoryChestStack[slot] &&
+                !InterruptedPreparation.Contains(item) && !(BuildCleanupMaterial?.Invoke(item)??false) && !(BuildPendingMaterial?.Invoke(item)??false) && !p.inventoryChestStack[slot] &&
                 !Items.World.ManualMaterials.Contains(item) && !(priorProtection?.Invoke(item)??false) && !Herbs.ProtectSeed(item) && !Fishing.ProtectRod(item);
         }
         internal ToolIntent Choose(Player p)
@@ -247,14 +272,12 @@ namespace JueMingR.TerrariaHost.Tools
         }
         internal void ManualSelection(){SelectionIntent++;ManualSelectionFrame=Input.Frame;Combat?.WhipSwitch.ManualSelection();Combat?.Use.ManualSelection();Combat?.Handoff.Reset();Fishing.Cancel();Use.HandToManual();FishingManualSelection?.Invoke();}
         internal void Yield(){Use.Cancel();if(Player!=null && Player.selectedItemState.CanChangeSelectedItemImmediately)Use.Retire();NextUseFrame=Input.Frame+1;}
-        internal void HoldUnknown(int slot){unknown|=1UL<<slot;Items.Ownership.HoldInterruptedSource(Runtime.Generation,unknown);}
-        internal void HoldUnknown(ulong slots){unknown|=slots;Items.Ownership.HoldInterruptedSource(Runtime.Generation,unknown);}
         public void OnSessionStarted()
         {
             object socket=Main.netMode==1?Netplay.Connection.Socket:null;
             bool fresh=!ReferenceEquals(identityPlayer,Main.LocalPlayer) || !ReferenceEquals(identityWorld,Main.ActiveWorldFileData) || !ReferenceEquals(identitySocket,socket) || identityMode!=Main.netMode;
             identityPlayer=Main.LocalPlayer;identityWorld=Main.ActiveWorldFileData;identitySocket=socket;identityMode=Main.netMode;
-            Use.Retire();if(fresh){unknown=0;Capture.ClearUnknown();Herbs.ClearUnknown();Error=null;report=false;}Capture.Reset();Herbs.Reset();Mining.Clear();Fishing.Reset();SelectionIntent++;NextUseFrame=Input.Frame+1;
+            Use.Retire();if(fresh){InterruptedTools.Clear();InterruptedPreparation.Clear();Capture.ClearUnknown();Herbs.ClearUnknown();Error=null;report=false;}Capture.Reset();Herbs.Reset();Mining.Clear();Fishing.Reset();SelectionIntent++;NextUseFrame=Input.Frame+1;
             nativeTick=Main.GameUpdateCount;simulationTick=0;
         }
         public void OnSessionEnded(){Use.Retire();Capture.Reset();Herbs.Reset();Mining.Clear();Fishing.Reset();SelectionIntent++;}
@@ -272,7 +295,6 @@ namespace JueMingR.TerrariaHost.Tools
         }
         public void Update(ulong tick)
         {
-            if(unknown!=0)Items.Ownership.HoldInterruptedSource(Runtime.Generation,unknown);
             Use.Update();Fishing.Update();Herbs.Update();Mining.Update();
         }
         public void FailClosed(){Available=false;Use.Cancel();Fishing.Cancel();Herbs.Reset();Mining.Clear();Report("自动采集已停止，未确认的操作不会重试。");}
@@ -280,7 +302,6 @@ namespace JueMingR.TerrariaHost.Tools
         {
             // The shared Runtime retains this session identity only for the
             // existing selection/ItemCheck lease. No chooser or tool planner runs.
-            if(unknown!=0)Items.Ownership.HoldInterruptedSource(Runtime.Generation,unknown);
             Use.UpdateFailureCleanup();
         }
         internal void Report(string message){if(Error==message)return;Error=message;report=true;}

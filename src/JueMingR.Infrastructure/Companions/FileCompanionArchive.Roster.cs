@@ -121,7 +121,7 @@ namespace JueMingR.Infrastructure.Companions
                     var profile = Decode(document.Contents);
                     if (profile.OwnerId != source.Owner || profile.Id != id)
                         throw new InvalidDataException("队友档案身份与目录不符。");
-                    profiles.Add(profile);
+                    profiles.Add(LoadDisplay(document, profile, freshlyOpened != null));
                 }
                 catch (Exception error) when (ArchiveError(error))
                 {

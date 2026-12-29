@@ -120,16 +120,24 @@ namespace NativeWorldTextProbe
             // This is a real local-player replacement. Let the actual Runtime
             // publish that identity to every owner before this fixture asks a
             // disabled/CCed cleanup scope to return the new player's own loan.
-            Call(runtimeContext,"UpdateRuntime");Call(Get(items,"World"),"InvalidateObservation");return p;
+            Call(runtimeContext,"UpdateRuntime");Call(Get(items,"World"),"InvalidateObservation");
+            BindNativePlayer(p);
+            return p;
         }
         private static void Select(SmartFallFamily family)
         { for(int i=0;i<12;i++)Call(movement,"SetSmartFallPermission",i,i==(int)family);Call(host,"ClearSession"); }
         private static void Begin(Player p)
         {
             NativeQuickItemChecks.BeginWorldStep();NativeQuickItemChecks.Sample(input,new Keys[0]);
-            if(!ReferenceEquals(Get(Get(items,"World"),"SessionPlayer"),p))Call(Get(items,"World"),"BeginSession");
-            Require(ReferenceEquals(Get(Get(items,"World"),"SessionPlayer"),p),"Production Items session binds this exact native Player.");
+            BindNativePlayer(p);
             Require((bool)Call(movement,"BeginUpdate",p),"Exact isolated local scope begins.");Call(movement,"CaptureInput",p);frame++;
+        }
+        private static void BindNativePlayer(Player p)
+        {
+            // PlayerAt replaces Main.LocalPlayer. SessionPlayer is legitimately
+            // null until this exact new native body enters the item session.
+            if(!ReferenceEquals(GetOptional(Get(items,"World"),"SessionPlayer"),p))Call(Get(items,"World"),"BeginSession");
+            Require(ReferenceEquals(Get(Get(items,"World"),"SessionPlayer"),p),"Production Items session binds this exact native Player.");
         }
         private static void End(Player p){Call(movement,"EndUpdate",p);}
         private static void Damage(Player p){stage=1;p.Update(Main.myPlayer);}

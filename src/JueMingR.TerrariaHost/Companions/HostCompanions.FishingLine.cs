@@ -173,6 +173,12 @@ namespace JueMingR.TerrariaHost.Companions
             if (preempt || !ready || TaskFishingCapacityBlocked(a) || Main.GameUpdateCount < line.RetryAt) return false;
             if (line.Bobbers.Count != 0)
             {
+                // A surviving cast bypasses the search that normally publishes
+                // fishing status. Resume it only on a fresh, qualified wet
+                // observation for this activity after the body has returned.
+                if (line.Confirmed && line.LastWet == Main.GameUpdateCount &&
+                    !a.Fishing.WaterTerrainPending && !a.Fishing.SiteBiomeMismatch)
+                    a.Fishing.Status = "正在钓鱼";
                 if (line.PullReceived || line.Cutting || !FishingHandFree(p)) return false;
                 if (!RodCurrent(a)) return CutFishingLine(a);
                 // Stale read evidence is neither a dry float nor a failed
@@ -241,6 +247,13 @@ namespace JueMingR.TerrariaHost.Companions
                 !NativeActorCanFish(p, rod, liquid) || !RefreshActorEnvironment(a) || !FishingHandFree(p))
                 return false;
             line.Aim = aim;
+            // One check per native cast edge, including a recast after
+            // lending the hand to a net. A rejected throw never blocks it.
+            if (a.Preferences.Fishing.Chum && !activity.CheckedChum && !pause)
+            {
+                activity.CheckedChum = true;
+                if (TryChumBeforeCast(a)) return true;
+            }
             return StageFishingHand(a, FishingHand.Cast);
         }
 
@@ -297,6 +310,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (line.Issued == FishingHand.Cast)
                 {
                     line.CastActivity = a.Fishing;
+                    a.Fishing.CheckedChum = false;
                     line.IssuedCast = a.Fishing.Cast;
                     line.SawNativeBirth = false;
                     line.CastTerrainRevision = SharedWorldMemory?.SiteTerrainStamp ?? 0;

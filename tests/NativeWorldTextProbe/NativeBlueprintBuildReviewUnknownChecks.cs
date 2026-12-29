@@ -12,6 +12,23 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeBlueprintBuildChecks
     {
+        // TryPlanBuildCore may reject before PrepareBuildCandidate. Watch
+        // real footprint rejections, never induce a speculative planner call.
+        private static int unknownMemberMask;
+        private static void ObserveUnknown(bool __result, object target)
+        {
+            if (!__result) return;
+            var bounds=Get(target,"Bounds");
+            if ((int)Get(bounds,"Left")==44 && (int)Get(bounds,"Right")==45 && (int)Get(bounds,"Bottom")==(int)Get(bounds,"Top")+1)
+            {
+                if ((int)Get(bounds,"Top")==41) unknownMemberMask|=1;
+                if ((int)Get(bounds,"Top")==42) unknownMemberMask|=2;
+            }
+        }
+        private static void WatchUnknown(Harmony patch,object host)
+        {
+            patch.Patch(AccessTools.Method(host.GetType(),"IsUnconfirmedTarget"),postfix:new HarmonyMethod(typeof(NativeBlueprintBuildChecks),nameof(ObserveUnknown)));
+        }
         private static void ReviewUnknownReplays(object context, object host, object tools, object input)
         {
             var patch = new Harmony("JueMingR.Tests.BlueprintUnknownReplay");
@@ -29,6 +46,7 @@ namespace NativeWorldTextProbe
                 Require(!Main.tile[44, 42].active() && p.inventory[12].stack == 2 && p.inventory[13].stack == 1 && Scene(host).Contains(placed),
                     "actual spent-then-removed Stone is unknown while an independent real Dirt target still consumes once");
                 p.inventory[14].SetDefaults(ItemID.StoneBlock); p.inventory[14].stack = 2;
+                WatchUnknown(patch,host);
                 foreach (string exit in new[] { "remove", "all", "clear", "toggle", "menu" })
                 {
                     SetAutomatic(host, input, false);
@@ -48,8 +66,8 @@ namespace NativeWorldTextProbe
                             "real menu invalidation creates a runtime generation without replacing player/world/connection identity");
                     }
                     if (exit != "toggle") placed = Place(context, host, input, single, 44, 42);
-                    long uses = (long)Get(host, "BuildUsesStarted"), checks = (long)Get(host, "BuildCandidateChecks");
-                    SetAutomatic(host, input, true); Until(context, input, () => (long)Get(host, "BuildCandidateChecks") > checks);
+                    long uses = (long)Get(host, "BuildUsesStarted"); unknownMemberMask=0;
+                    SetAutomatic(host, input, true); Until(context, input, () => (unknownMemberMask&2)!=0);
                     for (int i = 0; i < 80; i++) Step(context, input);
                     Require(!Main.tile[44, 42].active() && p.inventory[12].stack == 2 && p.inventory[14].stack == 2 &&
                         (long)Get(host, "BuildUsesStarted") == uses && Scene(host).Contains(placed),
@@ -60,8 +78,18 @@ namespace NativeWorldTextProbe
                 // unknown coordinate, remain independently usable.
                 long independentUses = (long)Get(host, "BuildUsesStarted");
                 Place(context, host, input, single, 42, 42); Until(context, input, () => Main.tile[42, 42].active() && !(bool)Get(Get(tools, "Use"), "Active"));
-                Require(p.inventory[14].stack == 1 && !Main.tile[44, 42].active() && (long)Get(host, "BuildUsesStarted") == independentUses + 1,
-                    "a new same-type source can still build an independent coordinate exactly once");
+                // Once the actual debit is settled the world layer stays
+                // protected, while slot 12 returns to normal material order.
+                // Demand three independent singles to exercise BOTH stacks.
+                Require(p.inventory[12].stack==1 && p.inventory[14].stack==2 && !Main.tile[44,42].active() &&
+                    (long)Get(host,"BuildUsesStarted")==independentUses+1,"settled source recovers for an independent coordinate exactly once");
+                foreach (int x in new[]{43,45})
+                {
+                    Place(context,host,input,single,x,42);
+                    Until(context,input,()=>Main.tile[x,42].active() && !(bool)Get(Get(tools,"Use"),"Active"));
+                }
+                Require(p.inventory[12].IsAir && p.inventory[14].stack==1 && !Main.tile[44,42].active() &&
+                    (long)Get(host,"BuildUsesStarted")==independentUses+3,"the second stack also builds an independent coordinate without replay");
                 p.inventory[15].SetDefaults(ItemID.StoneWall); p.inventory[15].stack = 2; WorldGen.PlaceWall(43, 42, p.inventory[15].createWall, true);
                 var wall = Asset(host, new CaptureCell { Layers = CaptureLayer.Wall, WallType = (ushort)p.inventory[15].createWall });
                 var wallPlacement = Place(context, host, input, wall, 44, 42); Until(context, input, () => !Scene(host).Contains(wallPlacement));
@@ -73,7 +101,7 @@ namespace NativeWorldTextProbe
                 Until(context, input, () => !Scene(host).Contains(placed));
                 Require(Main.tile[44, 42].active() && p.inventory[12].stack + p.inventory[14].stack == before - 1 &&
                     (long)Get(host, "BuildUnknownResults") == unknown + 1,
-                    "an actual different-player session releases old target/source responsibility and permits one newly confirmed construction");
+                    "an actual different-player session releases old target responsibility and permits one newly confirmed construction");
                 Console.WriteLine("PASS Blueprint review unknown target remains across remove/all/clear/off-on/menu, independent coordinate/layer consumes, actual fresh identity releases");
             }
             finally { ReviewUnknownCleanup(context, host, patch); }
@@ -107,8 +135,8 @@ namespace NativeWorldTextProbe
                 var members = Asset(host, new CaptureCell { Layers = CaptureLayer.Tile, TileType = TileID.Stone },
                     new CaptureCell { Y = 1, Layers = CaptureLayer.Tile, TileType = TileID.Stone });
                 placed = Place(context, host, input, members, 44, 41);
-                long checks = (long)Get(host, "BuildCandidateChecks"); SetAutomatic(host, input, true);
-                Until(context, input, () => (long)Get(host, "BuildCandidateChecks") >= checks + 2);
+                WatchUnknown(patch,host); unknownMemberMask=0; SetAutomatic(host, input, true);
+                Until(context, input, () => unknownMemberMask==3);
                 for (int i = 0; i < 80; i++) Step(context, input);
                 Require(!Main.tile[44, 41].active() && !Main.tile[44, 42].active() && p.inventory[14].stack == 3 && (long)Get(host, "BuildUsesStarted") == uses,
                     "unknown protects both actual furniture members even when replay changes target type and click coordinate");
@@ -154,8 +182,19 @@ namespace NativeWorldTextProbe
         private static void ReviewFreshPlayerSession(object context)
         {
             var previous = Main.player[Main.myPlayer];
-            try { Main.player[Main.myPlayer] = new Player { whoAmI = Main.myPlayer, active = true }; Call(context, "UpdateRuntime"); }
-            finally { Main.player[Main.myPlayer] = previous; Call(context, "UpdateRuntime"); }
+            var file=Main.ActivePlayerFileData; var owner=file.Player;
+            var runtime=Get(Get(context,"Tools"),"Runtime"); long generation=(long)Get(runtime,"Generation");
+            try
+            {
+                // The active file publishes human ownership. A temporary
+                // borrowed Main.player slot is deliberately not a new session.
+                file.Player=Main.player[Main.myPlayer]=new Player { whoAmI=Main.myPlayer, active=true };
+                Call(context,"UpdateRuntime");
+                Require((long)Get(runtime,"Generation")>generation,"a different file owner starts another real session");
+                generation=(long)Get(runtime,"Generation");
+            }
+            finally { file.Player=owner; Main.player[Main.myPlayer]=previous; Call(context,"UpdateRuntime"); }
+            Require((long)Get(runtime,"Generation")>generation,"the original human owner resumes through the normal session boundary");
         }
         private static void ReviewUnknownCleanup(object context, object host, Harmony patch)
         {

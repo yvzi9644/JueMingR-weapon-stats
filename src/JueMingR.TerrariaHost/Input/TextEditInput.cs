@@ -37,6 +37,17 @@ namespace JueMingR.TerrariaHost.Input
         internal TextEditInput(ITextEditSession workspace, INotesClipboard clipboard, INotesIme ime = null)
         { this.workspace = workspace; this.clipboard = clipboard; this.ime = ime ?? new NativeIme(); }
         internal string Composition { get; private set; } = "";
+        // The first phonetic event can arrive after the focus click and
+        // before another sample. Only the map's live editor needs this
+        // between-sample view. Remember IME priority if the OS consumes
+        // Enter/Escape before our next sample, without draining any text.
+        internal string PreviewComposition()
+        {
+            string current = ime.Composition ?? "";
+            if (current.Length != 0 || ime.Candidates) previousComposition = true;
+            return current;
+        }
+
         internal string Error { get; private set; }
         // A field may retire feedback at its own edit/content boundary. Other
         // editors retain their existing error lifetime and input/IME ownership.
@@ -301,8 +312,21 @@ namespace JueMingR.TerrariaHost.Input
         internal void Release(bool cancel)
         {
             if (!leased) return;
+            int version = leaseVersion;
+            try
+            {
+                if (!OtherTextOwner && suspendedLease != version) FinishComposition(cancel);
+            }
+            finally
+            {
+                // Final composition may call out into another editor; never
+                // return that editor's lease or lose ours on a failing disable.
+                if (leased && leaseVersion == version) ReturnLease();
+            }
+        }
+        private void ReturnLease()
+        {
             bool other = OtherTextOwner;
-            if (!other && suspendedLease != leaseVersion) FinishComposition(cancel);
             if (ReferenceEquals(Main.CurrentInputTextTakerOverride, owner)) Main.CurrentInputTextTakerOverride = null;
             // Return our block lease even when chat/sign/chest takes over. Those
             // owners keep their own text/IME gates; leaving our bool set here

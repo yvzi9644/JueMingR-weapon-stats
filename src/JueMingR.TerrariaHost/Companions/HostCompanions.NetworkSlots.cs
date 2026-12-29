@@ -15,6 +15,7 @@ namespace JueMingR.TerrariaHost.Companions
             switch (area)
             {
                 case CompanionInventoryArea.Inventory: return PlayerItemSlotID.Inventory0 + slot;
+                case CompanionInventoryArea.Trash: return PlayerItemSlotID.TrashItem;
                 case CompanionInventoryArea.Armor: return PlayerItemSlotID.Armor0 + slot;
                 case CompanionInventoryArea.Dye: return PlayerItemSlotID.Dye0 + slot;
                 case CompanionInventoryArea.Misc: return PlayerItemSlotID.Misc0 + slot;

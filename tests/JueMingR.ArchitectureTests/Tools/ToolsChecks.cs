@@ -51,11 +51,11 @@ namespace JueMingR.ArchitectureTests
                 continuation.EndUse(7,sameToken+1);Require(continuation.HasUse,"foreign completion cannot release continued token");
                 continuation.EndUse(7,sameToken);Require(!continuation.AnyProtected,"single exact completion releases continued source and new material");
                 sameToken=continuation.NewUseToken();Require(continuation.TryBeginUse(7,14,sameToken,oldDependencies),"new separate protected-material control");
-                continuation.HoldInterruptedSource(7,newDependencies);
+                Require(continuation.TryBeginStore(7,newDependencies),"another pending storage batch owns the new endpoint");
                 Require(!continuation.TryContinueUse(7,14,sameToken,oldDependencies,newDependencies) &&
                     continuation.OwnsUse(7,sameToken) && continuation.IsProtected(20) && continuation.IsProtected(54),
-                    "an unknown new endpoint blocks continuation without releasing the existing exact lease");
-                continuation.EndUse(7,sameToken);Require(continuation.IsProtected(12),"ending use never clears unrelated unknown protection");
+                    "a pending storage endpoint blocks continuation without releasing the existing exact lease");
+                continuation.EndUse(7,sameToken);Require(continuation.IsProtected(12),"ending use never clears an unrelated pending transfer");
                 Require(typeof(JueMingR.Features.Processing.ProcessingOptions).Assembly.GetType("JueMingR.Features.Tools.MiningRegion")!=null,"bounded mining region is missing");
                 Policies();Storage();
             }

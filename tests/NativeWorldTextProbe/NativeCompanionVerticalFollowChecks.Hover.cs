@@ -39,7 +39,7 @@ namespace NativeWorldTextProbe
                     {
                         var observed = Get(mobility, "Observed");
                         Console.WriteLine($"SYSTEM REPAIR Pixie t={t} owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} " +
-                            $"supported={Get(nav, "Supported")} airborneGoal={Get(nav, "targetAirborne")} goal={Get(nav, "Target")} " +
+                            $"supported={Get(nav, "Supported")} airFrames={Get(nav, "ownerAirFrames")} goal={Get(nav, "lastGoal")} " +
                             $"nativeDismount={body.mount.Active && body.mount.CanDismount(body)} admitted={Get(observed, "CanDismount")} " +
                             $"hands={Get(observed, "HandBusy")} native={Get(mobility, "Action")}/{Get(mobility, "Result")} {RouteStep(run.Actor)}");
                     }

@@ -176,13 +176,13 @@ namespace NativeWorldTextProbe
                     Require(created==0 && notices>0,"missing actual "+missing+" producer cannot be interpreted as a clear Q by a normal outer UI return");
                 }
                 ui.Configure("none");
-                var actorUi=Get(f.Targets,"actorUi");Call(f.Announcements,"SetEnabled",false);HotkeyChord query;string reason;Require(HotkeyChord.TryParse("LeftControl+Mouse1",out query,out reason),"query-only chord");f.Bind("item-browser.query",query);
+                var actorUi=Get(f.Targets,"actorUi");Call(f.Announcements,"SetEnabled",false);Call(f.Targets,"BeginPick");
                 Require((bool)((Delegate)Get(f.Targets,"CanPick")).DynamicInvoke(),"query remains genuinely available during actor-only shutdown workload");
                 long passes=(long)Get(actorUi,"Passes"),regions=(long)Get(actorUi,"Regions");for(int i=0;i<120;i++)f.Proof();
                 Require((long)Get(actorUi,"Passes")==passes && (long)Get(actorUi,"Regions")==regions,"query remains available without actor-only source passes/regions while announcement is disabled");
-                f.Bind("item-browser.query",null);f.Bind("announcement.send",null);for(int i=0;i<120;i++)f.Proof();
+                Call(f.Targets,"Cancel",(object)null);f.Bind("announcement.send",null);for(int i=0;i<120;i++)f.Proof();
                 Require((long)Get(actorUi,"Passes")==passes && !(bool)Get(actorUi,"Recording"),"fully disabled target demand performs no actor geometry collection");
-                Console.WriteLine("PASS actor-only shutdown workload: 120 query-enabled/announcement-disabled +120 no-demand passes; added actor pass/region deltas0, shared query slot responsibility retained.");
+                Console.WriteLine("PASS actor-only shutdown workload: 120 picking/announcement-disabled +120 no-demand passes; added actor pass/region deltas0, shared query slot responsibility retained.");
             }
         }
         private static void Creating(){created++;}
@@ -279,7 +279,7 @@ namespace NativeWorldTextProbe
         {
             internal readonly object Browser,Targets,Input,Shell,State,Announcements;
             private readonly object context;
-            private readonly HotkeyBindings bindings;private readonly HotkeyChord oldSend,oldQuery;
+            private readonly HotkeyBindings bindings;private readonly HotkeyChord oldSend;
             private readonly object oldWindow,oldForeground,oldKeyboard;
             private readonly bool oldEnabled,oldLayers,oldReady,oldVisible,oldInventory,oldHide;
             private readonly int oldPage,oldMode,oldWidth,oldHeight,oldTilesX,oldTilesY;
@@ -296,7 +296,7 @@ namespace NativeWorldTextProbe
             {
                 this.context=context;
                 Browser=Get(context,"Browser");Targets=Get(Browser,"Targets");Input=Get(context,"Input");Shell=Get(context,"Shell");State=Get(Shell,"State");Announcements=Get(Browser,"Announcements");
-                bindings=(HotkeyBindings)Get(Get(Shell,"hotkeys"),"Bindings");oldSend=bindings.Get("announcement.send");oldQuery=bindings.Get("item-browser.query");
+                bindings=(HotkeyBindings)Get(Get(Shell,"hotkeys"),"Bindings");oldSend=bindings.Get("announcement.send");
                 oldWindow=Get(Input,"gameWindow");oldForeground=Get(Input,"foregroundWindow");oldKeyboard=Get(Input,"ReadOnlyKeyboardSource");
                 oldEnabled=(bool)Get(Announcements,"Enabled");oldLayers=(bool)Get(Shell,"LayersReady");oldReady=(bool)Get(State,"Ready");oldVisible=(bool)Get(State,"Visible");oldPage=(int)Get(State,"Page");
                 oldInventory=Main.playerInventory;oldHide=Main.hideUI;oldMode=Main.netMode;oldWidth=Main.screenWidth;oldHeight=Main.screenHeight;oldTilesX=Main.maxTilesX;oldTilesY=Main.maxTilesY;
@@ -319,7 +319,7 @@ namespace NativeWorldTextProbe
                 PlayerInput.Triggers.Initialize();
                 typeof(Main).GetField("_uiScaleMatrix",F).SetValue(null,Matrix.Identity);typeof(PlayerInput).GetField("_originalScreenWidth",F).SetValue(null,960);typeof(PlayerInput).GetField("_originalScreenHeight",F).SetValue(null,640);typeof(PlayerInput).GetField("RawMouseScale",F).SetValue(null,Vector2.One);
                 Set(Shell,"LayersReady",true);Set(State,"Ready",true);Call(Shell,"CloseAndSubmitPosition");
-                Bind("announcement.send",null);Bind("item-browser.query",null);HotkeyChord chord;string reason;Require(HotkeyChord.TryParse("LeftShift+LeftAlt+Mouse1",out chord,out reason),"actor declaration chord parses");Bind("announcement.send",chord);Require((bool)Call(Announcements,"SetEnabled",true),"actual announcement owner enabled");
+                Bind("announcement.send",null);HotkeyChord chord;string reason;Require(HotkeyChord.TryParse("LeftShift+LeftAlt+Mouse1",out chord,out reason),"actor declaration chord parses");Bind("announcement.send",chord);Require((bool)Call(Announcements,"SetEnabled",true),"actual announcement owner enabled");
                 isolation.Patch(typeof(ChatCommandProcessor).GetMethod("CreateOutgoingMessage",F),prefix:new HarmonyMethod(typeof(NativeActorGestureChecks).GetMethod(nameof(Creating),F)));
                 foreach(var endpoint in new[]{typeof(ChatHelper).GetMethod("SendChatMessageFromClient",F),typeof(ChatCommandProcessor).GetMethod("ProcessIncomingMessage",F)})
                 {var info=Harmony.GetPatchInfo(endpoint);Console.WriteLine("ACTOR-OUTLET-SCOPE endpoint="+endpoint.Name+" prior="+(info==null?"none":string.Join(",",info.Prefixes.Select(p=>p.owner+":"+p.priority))));}
@@ -352,7 +352,7 @@ namespace NativeWorldTextProbe
             internal void Update(){Call(Browser,"Update",(long)Get(Targets,"tick")+1);}
             public void Dispose()
             {
-                Call(Targets,"Cancel",(object)null);Neutral(328,328);Bind("announcement.send",null);Bind("item-browser.query",oldQuery);Bind("announcement.send",oldSend);Call(Announcements,"SetEnabled",oldEnabled);isolation.UnpatchAll(isolation.Id);
+                Call(Targets,"Cancel",(object)null);Neutral(328,328);Bind("announcement.send",null);Bind("announcement.send",oldSend);Call(Announcements,"SetEnabled",oldEnabled);isolation.UnpatchAll(isolation.Id);
                 Set(Input,"ReadOnlyKeyboardSource",oldKeyboard);Set(Input,"gameWindow",oldWindow);Set(Input,"foregroundWindow",oldForeground);Set(Shell,"LayersReady",oldLayers);Set(State,"Ready",oldReady);Set(State,"Visible",oldVisible);Set(State,"Page",oldPage);
                 Main.tile=oldTiles;Main.npc=oldNpcs;Main.item=oldItems;Main.maxTilesX=oldTilesX;Main.maxTilesY=oldTilesY;Main.LocalPlayer.position=oldPosition;Main.LocalPlayer.chest=oldChest;Main.LocalPlayer.gravDir=oldGravity;Main.netMode=oldMode;Main.screenWidth=oldWidth;Main.screenHeight=oldHeight;Main.screenPosition=oldCamera;Main.playerInventory=oldInventory;Main.hideUI=oldHide;Main.GameViewMatrix=oldView;
                 Main.sectionManager=oldSections;

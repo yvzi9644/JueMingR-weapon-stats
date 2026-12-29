@@ -23,15 +23,25 @@ namespace JueMingR.TerrariaHost.QuickItems
         internal int Slot { get { return Active ? choice.Slot : -1; } }
         internal long Operation { get { return token; } }
         internal QuickItemUse(HostQuickItems host) { this.host=host; }
-        internal void TryStart(QuickItemEntry requested)
+        private bool keyboard;
+        private bool Admitted(Player p)
+        {
+            if (!host.Input.CanStartActions || host.Input.ManualSelectionFrame==host.Input.Frame ||
+                Main.gamePaused || host.CanGameplay?.Invoke(keyboard)!=true ||
+                p.dead || p.CCed || p.noItems || p.isOperatingAnotherEntity || p.HasLockedInventory() ||
+                host.Items.World.Busy || host.Items.World.HasManualOperation || !Main.mouseItem.IsAir ||
+                PlayerInput.Triggers.Current.SmartSelect) return false;
+            bool combat = host.HeldUsePermit?.Invoke() == true;
+            return !host.Input.ManualItemInput(true,combat) &&
+                (combat || !PlayerInput.Triggers.Current.MouseRight && !PlayerInput.Triggers.Current.MouseLeft && !Main.mouseLeft);
+        }
+        internal void TryStart(QuickItemEntry requested,bool fromKeyboard)
         {
             Player current=host.Player;
             // Dispatch precedes Player.ResetControls/CopyInto. Read this frame's
             // residual actions, not last frame's controlTorch/controlUseTile.
-            if (Active || current==null || !host.Input.CanStartActions || host.CanGameplay==null || !host.CanGameplay() ||
-                !current.selectedItemState.CanChangeSelectedItemImmediately || current.CCed || current.noItems || current.isOperatingAnotherEntity ||
-                current.HasLockedInventory() || Main.LocalPlayerHasPendingInventoryActions() || host.Items.World.Busy ||
-                PlayerInput.Triggers.Current.SmartSelect || !(host.HeldUsePermit?.Invoke()??false) && (PlayerInput.Triggers.Current.MouseRight || PlayerInput.Triggers.Current.MouseLeft || Main.mouseLeft) || !Main.mouseItem.IsAir)
+            if (!Active) keyboard=fromKeyboard;
+            if (Active || current==null || !Admitted(current) || !current.selectedItemState.CanChangeSelectedItemImmediately)
             { host.Feedback(HostQuickItems.FeedbackKind.NotExecuted,notify:false); return; }
             for(int i=0;i<50;i++) { Item item=current.inventory[i]; candidates[i]=item==null ? default(QuickItemCandidate) :
                 new QuickItemCandidate(i,item.type,item.stack,item.useStyle!=0,host.Items.Ownership.IsProtected(i)); }
@@ -53,8 +63,8 @@ namespace JueMingR.TerrariaHost.QuickItems
             }
             if(provider.type!=choice.TargetType)throw new InvalidOperationException("Native state edge did not reach target.");
         }
-        private bool StillAdmitted {get{return admittedFrame==host.Input.Frame && !Main.gamePaused && host.Input.CanStartActions &&
-            host.CanGameplay!=null && host.CanGameplay() && host.Settings.CanExecute(entry.Id);}}
+        private bool StillAdmitted {get{return admittedFrame==host.Input.Frame && ReferenceEquals(host.Player,player) &&
+            session==host.Runtime.Generation && Admitted(player) && host.Settings.CanExecute(entry.Id);}}
         internal void Pick(Player current,ref int slot,ref bool result)
         {
             if(!ReferenceEquals(current,player))return;
@@ -117,7 +127,8 @@ namespace JueMingR.TerrariaHost.QuickItems
         }
         private void ReturnSelection()
         {
-            if(player!=null && player.selectedItemState.HasActiveOverride && !player.selectedItemState.HasBufferedChange)
+            if(selected && player!=null && player.selectedItem==choice.Slot &&
+                player.selectedItemState.HasActiveOverride && !player.selectedItemState.HasBufferedChange)
                 host.Items.ReturnSelection(()=>player.selectedItemState.Select(original));
         }
         internal void CancelEntry(string id) {if(entry!=null && entry.Id==id)Cancel();}

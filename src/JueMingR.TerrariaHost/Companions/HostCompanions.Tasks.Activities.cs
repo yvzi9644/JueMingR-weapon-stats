@@ -179,10 +179,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (body.gravDir != anchor.Gravity) return false;
             if (anchor.Seat is Point seat && SameFishingSeat(body, seat)) return true;
             var feet = CompanionNativeContact.Feet(body);
-            return CompanionMotionAction.Near(feet, anchor.Feet, 14f, 16f) &&
+            return Math.Abs(feet.X - anchor.Feet.X) <= 14f && Math.Abs(feet.Y - anchor.Feet.Y) <= 16f &&
                 Math.Abs(body.velocity.X) <= 1.5f && Math.Abs(body.velocity.Y) <= 1f &&
-                !body.pulley && body.grappling[0] < 0 && CompanionNativeContact.ObservedSupport(body) &&
-                CompanionGroundRun.ConnectGroundTarget(body, anchor.Feet);
+                !body.pulley && body.grappling[0] < 0 && CompanionNativeContact.ObservedSupport(body);
         }
 
         private static bool FinishFishingOn(TaskExecution execution, string kind)

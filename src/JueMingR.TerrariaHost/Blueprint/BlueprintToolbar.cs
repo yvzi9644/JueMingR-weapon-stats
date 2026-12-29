@@ -192,8 +192,16 @@ namespace JueMingR.TerrariaHost.Blueprint
             // focus changes are not evidence that a physical key was released.
         }
 
+        private bool omitted;
+        internal void OmitFromFrame() { omitted = true; }
+        internal void CompleteFrame()
+        {
+            if (!omitted) return;
+            omitted = false; visibleReceipt = false; visibleKnown = true;
+        }
         internal void Draw()
         {
+            omitted = false;
             // Process may cancel interaction before another frame is painted.
             // Only this real presentation entry can publish a known hidden
             // surface; a successful full Draw publishes visible geometry after

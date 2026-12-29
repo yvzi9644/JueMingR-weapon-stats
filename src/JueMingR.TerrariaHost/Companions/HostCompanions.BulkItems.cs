@@ -26,6 +26,7 @@ namespace JueMingR.TerrariaHost.Companions
                 backpack = draft.Project(true, CompanionInventoryArea.Inventory, 58);
                 backpackBlocked = BulkBlocked(draft, true, CompanionInventoryArea.Inventory, backpack.Length);
             }
+            var plan=new CompanionBulkItems(draft);
             if (operation == CompanionBulkOperation.Sort)
             {
                 try
@@ -34,11 +35,11 @@ namespace JueMingR.TerrariaHost.Companions
                     // for priorities. Feed it detached items and disable glow;
                     // avoid the world/chest wrapper and its packet/UI effects.
                     using (CompanionHooks.Enter(actor, actor.Aim))
-                        CompanionBulkItems.Plan(operation, area, owner, backpack, storage, backpackBlocked, storageBlocked);
+                        plan.Plan(operation, area, owner, backpack, storage, backpackBlocked, storageBlocked);
                 }
                 catch (Exception) { return Result(false, "原版排列失败，物品未改变。"); }
             }
-            else CompanionBulkItems.Plan(operation, area, owner, backpack, storage, backpackBlocked, storageBlocked);
+            else plan.Plan(operation, area, owner, backpack, storage, backpackBlocked, storageBlocked);
             draft.Stage(false, area, storage);
             if (backpack != null) draft.Stage(true, CompanionInventoryArea.Inventory, backpack);
             if (!ItemOwnerCurrent() || !ItemActorCurrent(id, actor) || draft.Generation != actor.Generation ||

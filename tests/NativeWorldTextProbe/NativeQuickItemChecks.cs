@@ -92,7 +92,13 @@ namespace NativeWorldTextProbe
                 Set(shell,"LayersReady",true);Set(Get(shell,"State"),"Ready",true);
                 Sample(input,new Keys[0]);Sample(input,new Keys[0]);
                 if(shortFeedback){visual?.Invoke(context);return;}
-                if(processing){NativeProcessingChecks.Run(context);visual?.Invoke(context);return;}
+                if(processing)
+                {
+                    NativeProcessingChecks.Run(context);
+                    if(visual!=null)visual(context);
+                    else NativeProcessingGestureChecks.LocalFailure(context);
+                    return;
+                }
                 if(recovery){NativeRecoveryChecks.Run(context);visual?.Invoke(context);return;}
                 var entry=new QuickItemEntry("0123456789abcdef0123456789abcdef",50,QuickItemMode.Use,true,true);string reason;
                 Require(settings.TryChange(new QuickItemDocument(false,true,new[]{entry}),entry.Id,out reason),"isolated entry commit admitted: "+reason);

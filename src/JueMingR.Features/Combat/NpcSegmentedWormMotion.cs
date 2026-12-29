@@ -108,6 +108,27 @@ namespace JueMingR.Features.Combat
             }
             if(!n.HasPlayer || !n.PlayerPreciseAreaCaptured || n.PlayerActive && !n.PlayerNativeDead && (n.PlayerGhost || e.PlayerTimelineActive && n.PlayerIndex!=e.PlayerIndex))
             {stop=PredictionStop.MissingDependency;return false;}
+            return SteerHead(ref n,e,terrain,group,count,player,earth,oldTarget,confused,out stop);
+        }
+
+        // Display has a different proof from combat. Only the current head
+        // moves. The live chain owner rechecks membership on publication.
+        // Never invent a closed body graph to get through Step's attack gates.
+        internal static bool DisplayHead(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,NpcMotionState[] context,int count,out PredictionStop stop)
+        {
+            int type=n.EffectiveType;
+            var player=PlayerArea(n,e);
+            if(SurfaceFlag(n) && player.Y<e.GravityWorldSurface*16d)n.Vy+=type==513?.1f:.2f;
+            if(type==621 && e.Day)n.Vy+=1;
+            bool earth=Flight(type) || type==412;
+            if(!earth && !Sense(n,e,terrain,out earth,out stop))return false;
+            if(!earth)earth=!NpcWormMotion.NearPlayer(ref n,ref e,true);
+            return SteerHead(ref n,e,terrain,context,count,player,earth,n.Target,false,out stop);
+        }
+
+        private static bool SteerHead(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,NpcMotionState[] group,int count,MotionRect player,bool earth,int oldTarget,bool confused,out PredictionStop stop)
+        {
+            int type=n.EffectiveType;
             float speed,acceleration;if(!Speed(n,group,count,out speed,out acceleration,out stop))return false;
             float pcx=player.CenterX,pcy=player.CenterY;
             if(type==412 && !SolarGoal(ref n,e,terrain,player,group,count,ref pcx,ref pcy,out speed,out acceleration,out stop))return false;
@@ -282,9 +303,9 @@ namespace JueMingR.Features.Combat
             if(length>0 && (length>upper || length<lower))
             {NativeNormalize(ref n.Vx,ref n.Vy,length);float scale=length>upper?upper:lower;n.Vx*=scale;n.Vy*=scale;}
             int radius=ground>0?400:60;float push=ground>0?1000:200;
-            // Complete means Source captured every active412 motor and its
-            // required chain, in native slot order. Other types never enter
-            // this census. Later slots still expose their pre-action center.
+            // Combat captures every active412 motor and chain in native
+            // order. Display supplies only the peer heads with contemporary
+            // velocities, on an explicitly approximate, shorter horizon.
             if(group==null){stop=PredictionStop.MissingDependency;return false;}
             // Raw ai1 permits dummy200, while native crowd stops before200.
             // A captured raw value must not become an extra crowd actor.

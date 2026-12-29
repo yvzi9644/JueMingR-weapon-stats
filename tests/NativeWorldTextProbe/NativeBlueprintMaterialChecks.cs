@@ -83,13 +83,18 @@ namespace NativeWorldTextProbe
                 Call(host, "ClearProjection");
                 host.GetType().GetField("materialKnowledge", Flags).SetValue(host, null);
                 var complete = Small(library, new CaptureCell { Layers = CaptureLayer.Tile, TileType = TileID.Stone });
-                Place(host, input, complete, 40, 70, step);
-                NativeQuickItemChecks.Until(() => { step(); return Scene(host).Length == 0; });
-                Require(Scene(host).Length == 0, "unavailable material provider never delays existing complete-match natural retirement");
+                var pending = Place(host, input, complete, 40, 70, step);
+                Require(Get(host, "ProjectionMode").ToString() == "Fixed", "placement is fixed before testing eligibility loss");
+                for (int i = 0; i < 24; i++) step();
+                Require(Scene(host).Single() == pending && GetOptional(host, "MaterialCatalog") == null,
+                    "missing construction eligibility cannot certify a completed projection");
                 host.GetType().GetField("materialKnowledge", Flags).SetValue(host, knowledge);
+                NativeQuickItemChecks.Until(() => { step(); return Scene(host).Length == 0; });
+                Require(Scene(host).Length == 0 && !(bool)Get(host, "AutoBuildEnabled"),
+                    "recovered eligibility retires a complete projection even with material view and building disabled");
                 MaterialFurnitureWallSeams(context, host, input, library, step);
                 MaterialProjectionRetirement(context, host, input, library, step);
-                Console.WriteLine("PASS: native Blueprint materials declaration identity; real worker static summary; two fixed instances 100/80/20 and single 50/80/0; slots 0/49 versus 50/57; world/inventory refresh, retirement fallback, stable numbering; 120 closed updates; matching retires without a material provider.");
+                Console.WriteLine("PASS: native Blueprint materials declaration identity; real worker static summary; two fixed instances 100/80/20 and single 50/80/0; slots 0/49 versus 50/57; world/inventory refresh, retirement fallback, stable numbering; 120 closed updates; retirement resumes with recovered eligibility while viewing and building remain off.");
             }
             finally
             {

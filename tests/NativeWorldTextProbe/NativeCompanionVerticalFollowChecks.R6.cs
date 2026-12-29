@@ -22,10 +22,8 @@ namespace NativeWorldTextProbe
             }))
             {
                 var body = run.Body;
-                var nav = Navigator(run.Actor);
                 int observed = -1, edit = -1, crossed = -1, stable = 0;
                 bool graphRetired = false, directRetired = false, reopened = false;
-                object route = null, sweep = null, shape = null;
                 for (int frame = 0; frame < 360 && stable < 12; frame++)
                 {
                     if (observed >= 0 && frame == observed + 4)
@@ -36,20 +34,24 @@ namespace NativeWorldTextProbe
                         edit = frame;
                     }
                     run.Step();
-                    if (observed < 0 && GetOptional(nav, "persistentRoute") is object current &&
-                        GetOptional(current, "blockedInlets") is IList inlets && inlets.Count > 0)
+                    // The route worker no longer owns a persistent inlet list.
+                    // Prove the blocked opening on the actual body and a fresh
+                    // full-size route query before editing the three front tiles.
+                    if (observed < 0 && body.Right.X <= wall * 16 && body.Right.X >= (wall - 1) * 16 &&
+                        OnFloor(body, floor))
                     {
-                        var fact = inlets[0];
-                        route = current;
-                        sweep = Get(fact, "Sweep");
-                        shape = Get(fact, "Shape");
-                        graphRetired = (bool)Call(route, "IsRejected", sweep);
-                        directRetired = (bool)Call(route, "BlockedPhysicalInlet", sweep, shape);
-                        observed = frame;
-                        Console.WriteLine($"R6 blocked inlet frame={frame} body={body.Bottom}/{body.velocity} " +
-                            $"limit={Get(fact, "Limit")} graph={graphRetired} local={directRetired} {RouteStep(run.Actor)}");
+                        var query = SearchNative(run.Actor, body, body.Bottom, goal);
+                        graphRetired = Get(query, "Status").ToString() != "Reached";
+                        directRetired = Collision.TileCollision(body.position, new Vector2(16, 0), body.width, body.height).X < 16;
+                        if (graphRetired && directRetired) observed = frame;
+                        Console.WriteLine($"R6 blocked inlet frame={frame} feet={body.Bottom} graph={Get(query, "Status")} local={directRetired}");
                     }
-                    if (edit >= 0 && !reopened && !(bool)Call(route, "BlockedPhysicalInlet", sweep, shape)) reopened = true;
+                    if (edit == frame)
+                    {
+                        var query = SearchNative(run.Actor, body, body.Bottom, goal);
+                        reopened = Get(query, "Status").ToString() == "Reached" &&
+                            Collision.TileCollision(body.position, new Vector2(16, 0), body.width, body.height).X == 16;
+                    }
                     if (crossed < 0 && body.Left.X >= (wall + 1) * 16f) crossed = frame;
                     bool received = OnFloor(body, floor) && body.Left.X >= (wall + 1) * 16f &&
                         Math.Abs(body.Bottom.X - goal.X) <= OrdinaryFollowSpacing;
@@ -65,13 +67,20 @@ namespace NativeWorldTextProbe
 
         private static void R6NarrowMoveTo(object context, object host, object profiles, Player human, bool sealedRoom, bool mirror)
         {
+            NarrowMoveTo(context, host, profiles, human, sealedRoom, mirror, interrupt: false);
+            if (sealedRoom && !mirror) NarrowMoveTo(context, host, profiles, human, true, false, interrupt: true);
+        }
+
+        private static void NarrowMoveTo(object context, object host, object profiles, Player human,
+            bool sealedRoom, bool mirror, bool interrupt)
+        {
             const int floor = 95;
             float MapX(float x) => mirror ? 2720f - x : x;
             int Column(int x) => mirror ? 169 - x : x;
             float left = Math.Min(MapX(1280f), MapX(1312f));
             float right = Math.Max(MapX(1280f), MapX(1312f));
             Vector2 anchor = new Vector2(MapX(1296f), floor * 16f);
-            Vector2 outside = new Vector2(MapX(1352f), floor * 16f);
+            Vector2 outside = new Vector2(MapX(interrupt ? 1368f : 1352f), floor * 16f);
             void Terrain()
             {
                 Fill(54, 111, floor, TileID.Stone);
@@ -79,6 +88,7 @@ namespace NativeWorldTextProbe
                 {
                     Fill(Column(79), Column(79), y, TileID.Stone);
                     Fill(Column(82), Column(82), y, TileID.Stone);
+                    if (interrupt) Fill(83, 83, y, TileID.Stone);
                 }
                 if (sealedRoom) Fill(Math.Min(Column(79), Column(82)), Math.Max(Column(79), Column(82)), 87, TileID.Stone);
             }
@@ -106,7 +116,7 @@ namespace NativeWorldTextProbe
                 }
             }
             using (var run = new NativeFollowWorld(context, host, profiles, human,
-                $"r6-stand-{sealedRoom}-{mirror}", outside, anchor, Terrain))
+                interrupt ? "r6-interrupt" : $"r6-stand-{sealedRoom}-{mirror}", outside, anchor, Terrain))
             {
                 var body = run.Body;
                 Require(body.width == 20 && body.height == 42 && human.Left.X >= left && human.Right.X <= right,
@@ -118,6 +128,7 @@ namespace NativeWorldTextProbe
                 var ownerItem = human.inventory[ownerSlot];
                 int stable = 0, falseSuccess = -1, firstAccepted = -1, crossed = -1, ownerRod = -1;
                 Vector2? chosen = null;
+                int firstLimit = -1, noGoal = -1, resumedLimit = -1;
                 string state = null, previousState = null;
                 try
                 {
@@ -132,6 +143,41 @@ namespace NativeWorldTextProbe
                         bool onAnchor = OnOriginalStand(body);
                         stable = onAnchor ? Math.Min(12, stable + 1) : 0;
                         var travel = GetOptional(run.Actor, "TaskTravel");
+                        if (interrupt)
+                        {
+                            // Change only terrain. Exercise actual captures, worker,
+                            // polling and task consumption, including the gap between
+                            // two limited replies. Never write navigator state.
+                            int revision = (int)Get(navigator, "revision");
+                            var query = Get(navigator, "QueryStatus").ToString();
+                            if (firstLimit < 0 && travel != null && GetOptional(travel, "LimitedRevision") is int observed)
+                            {
+                                firstLimit = observed;
+                                for (int row = floor - 4; row < floor; ++row) Fill(80, 81, row, TileID.Stone);
+                                Require(Get(SearchNative(run.Actor, body, body.Bottom, anchor), "Status").ToString() == "NoGoal",
+                                    "the obstructed snapshot has no admissible stand");
+                            }
+                            else if (firstLimit >= 0 && noGoal < 0 && revision > firstLimit && query != "PendingBudget")
+                            {
+                                Require(revision == firstLimit + 1 && query == "Idle" && travel != null && state != "failed",
+                                    "the intermediate NoGoal cannot inherit the old region limit");
+                                noGoal = revision;
+                                for (int row = floor - 4; row < floor; ++row)
+                                    for (int col = 80; col <= 81; ++col) Main.tile[col, row].active(false);
+                            }
+                            else if (noGoal >= 0 && resumedLimit < 0 && revision > noGoal && query == "NeedsMoreRegion")
+                            {
+                                Require(revision == noGoal + 1 && state != "failed" && travel != null,
+                                    "the first new limit starts a new sequence after NoGoal");
+                                resumedLimit = revision;
+                            }
+                            if (state == "failed")
+                            {
+                                Console.WriteLine($"R6 region interruption first={firstLimit} noGoal={noGoal} resumed={resumedLimit} failed={revision}");
+                                Require(resumedLimit > noGoal && noGoal > firstLimit && firstLimit >= 0 && revision > resumedLimit,
+                                    "two fresh consecutive limits are required after NoGoal");
+                            }
+                        }
                         if (travel != null && !chosen.HasValue) chosen = (Vector2)Get(travel, "Feet");
                         if (crossed < 0 && body.Left.X >= left - .02f && body.Right.X <= right + .02f) crossed = frame;
                         if (state == "succeeded" && firstAccepted < 0)

@@ -76,6 +76,10 @@ namespace JueMingR.TerrariaHost.F5
         {
             Close(); Opened = true; session = host.UiSession; shell.ScrollTo(0);
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = ConsumeWheel = false;
+        }
         internal void Close()
         {
             CancelPreviewRead(); previews.Dispose(); failedPreviews.Clear();
@@ -183,7 +187,7 @@ namespace JueMingR.TerrariaHost.F5
             if (pendingPreviewImage != null)
             {
                 try { previews.Upload(pendingPreviewKey, pendingPreviewImage, pendingPreviewSummary, previewDevice); }
-                catch { RememberPreviewFailure(pendingPreviewKey); }
+                catch(Exception error) { host.Shell?.FailureReport?.Report("blueprint","preview-upload",error,"preview-hidden"); RememberPreviewFailure(pendingPreviewKey); }
                 pendingPreviewKey = null; pendingPreviewImage = null; pendingPreviewSummary = null;
             }
             var next = shell.Layout.Viewport.Offset(shell.X, shell.Y);

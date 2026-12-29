@@ -152,22 +152,32 @@ namespace NativeWorldTextProbe
             int steps=NativeCombatUsageChecks.ObservedNpcSteps,solves=weaponSolveCalls,texts=worldTextCalls;Call(layer,"Prepare");
             var pixels=graphics.Pixels(()=>Call(layer,"Draw"),Main.GameViewMatrix.ZoomMatrix);
             Require((int)Get(layer,"eventEnd")>0 && (int)Get(layer,"StrokeCount")>(int)Get(layer,"eventEnd"),"actual Draw submits both collision and selected future path strokes");
-            var prepared=(NpcTrajectory)Get(layer,"preparedPath");bool approximate=(prepared.Assumptions&(PredictionAssumption.ApproximateMechanism|PredictionAssumption.RandomRepresentative))!=0;var pathColor=approximate?new Color(255,210,110):new Color(235,235,255);
-            Require(pixels.Any(p=>p.A>0 && p.B>p.R+30) && pixels.Any(p=>p.A>0 && Math.Abs(p.R-pathColor.R)<2 && Math.Abs(p.G-pathColor.G)<2 && Math.Abs(p.B-pathColor.B)<2),"actual collision blue and the path's published-condition color pixels survive the text removal");
+            // Ordinary display now has a mint rim and a bright core. Collision
+            // still has its independent blue and must not satisfy this oracle.
+            Require(pixels.Any(p=>p.A>0 && p.B>p.R+30 && p.B>p.G+15) &&
+                pixels.Any(p=>p.A>0 && p.G>p.B+12 && p.B>p.R+32) &&
+                pixels.Any(p=>p.A>0 && p.R>165 && p.G>p.R+10 && p.B>p.R+10),
+                "actual collision blue and the mint route with light core reach the same frame");
             for(int i=0;i<100;i++)graphics.Pixels(()=>Call(layer,"Draw"),Main.GameViewMatrix.ZoomMatrix);
             Require(NativeCombatUsageChecks.ObservedNpcSteps==steps && weaponSolveCalls==solves,"repeated actual draw cannot run NPC prediction or weapon preparation/solving");
             Require(worldTextCalls==texts,"normal Path+Collision Draw issues no former corner text calls");
             graphics.Image(Path.Combine(output,"observation-world.png"),()=>Call(layer,"Draw"),Main.GameViewMatrix.ZoomMatrix);
             Main.LocalPlayer.gravDir=-1;Main.screenPosition+=new Vector2(70,30);Call(layer,"Prepare");graphics.Image(Path.Combine(output,"observation-world-inverted.png"),()=>Call(layer,"Draw"),Main.GameViewMatrix.ZoomMatrix);Main.LocalPlayer.gravDir=1;
             npc.SetDefaults(371);npc.whoAmI=0;npc.active=true;npc.position=new Vector2(700,650);npc.target=0;npc.ai[3]=1;
-            int priorMode=Main.netMode;try{Main.netMode=1;NativeCombatObservationChecks.Fresh(context,host);AwaitPath();Call(layer,"Prepare");var path=(NpcTrajectory)Get(host,"DisplayPath");
+            // The simulated client has received every tile of this controlled
+            // world. Unknown sections must never be interpreted as air.
+            int priorMode=Main.netMode;var priorSections=Main.sectionManager;
+            try{Main.netMode=1;
+                Main.sectionManager=new WorldSections(Netplay.GetSectionX(Main.maxTilesX-1)+1,Netplay.GetSectionY(Main.maxTilesY-1)+1);
+                Main.sectionManager.SetAllSectionsLoaded();
+                NativeCombatObservationChecks.Fresh(context,host);AwaitPath();Call(layer,"Prepare");var path=(NpcTrajectory)Get(host,"DisplayPath");
                 var assumptions=PredictionAssumption.HeldPlayerControls|PredictionAssumption.RandomRepresentative|PredictionAssumption.NetworkObservation;
                 Require(path!=null && path.Count>1 && (path.Assumptions&assumptions)==assumptions,"published real path retains random, network and player-continuation assumptions without an HUD string");
                 // A two-point stopped prefix isolates the display boundary;
                 // it does not claim a new NPC prediction or mutate the cache.
                 var stopped=new NpcTrajectory(path.Identity,path.SampleTick,path.Version,path.Assumptions,PredictionStop.RandomDecision,new[]{path[0],path[1]},2,path.Strategy,path.RelationVersion,path.Quality);
                 Set(host,"displayPath",stopped);try{Call(layer,"Prepare");texts=worldTextCalls;pixels=graphics.Pixels(()=>Call(layer,"Draw"),Main.GameViewMatrix.ZoomMatrix);Require(stopped.Stop==PredictionStop.RandomDecision && (int)Get(layer,"StrokeCount")>(int)Get(layer,"eventEnd") && pixels.Any(p=>p.A>0) && worldTextCalls==texts,"truncated prefix keeps its true geometry/stop and issues no replacement text");}finally{Set(host,"displayPath",path);}
-            }finally{Main.netMode=priorMode;}
+            }finally{Main.sectionManager=priorSections;Main.netMode=priorMode;}
             npc.active=false;NativeCombatObservationChecks.Fresh(context,host);Require(GetOptional(host,"DisplayPath")==null,"empty-route fixture has no display path");
             var geometry=Get(host,"Geometry");Call(geometry,"Clear");var pending=Call(geometry,"Event");Call(pending,"Rectangle",new Rectangle(500,500,30,30),0,false);Call(layer,"Prepare");texts=worldTextCalls;pixels=graphics.Pixels(()=>Call(layer,"Draw"),Main.GameViewMatrix.ZoomMatrix);
             Require((bool)Get(pending,"Presented") && pixels.Any(p=>p.A>0) && worldTextCalls==texts,"no-route Draw retains real collision pixels/event receipt and issues no replacement text");
@@ -180,6 +190,7 @@ namespace NativeWorldTextProbe
                 // this bounds recovery, without a larger budget or fake path.
                 for(int updates=0;GetOptional(host,"DisplayPath")==null && updates<15;updates++)
                 {npc.UpdateNPC(npc.whoAmI);NativeCombatObservationChecks.Fresh(context,host);}
+                Console.WriteLine("VISUAL route type="+npc.type+" active="+npc.active+" selected="+Get(Get(host,"Selection"),"HasTarget")+" visible="+(GetOptional(host,"DisplayPath")!=null)+" stop="+Get(Get(host,"Prediction"),"outcomeStop"));
             }
             }
             finally{audit.UnpatchAll(audit.Id);}
@@ -206,11 +217,22 @@ namespace NativeWorldTextProbe
             Apply("ObservationAimOff");Require(!((IEnumerable)Get(Get(state,"Layout"),"Elements")).Cast<object>().Any(e=>Get(e,"Command").ToString()=="ObservationRadius"),"OFF removes settings geometry");
             Apply("ObservationAimOn");elements=((IEnumerable)Get(Get(state,"Layout"),"Elements")).Cast<object>().ToArray();
             Require(elements.Count(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置")==1,"one real shared card");
-            var title=elements.Single(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置");var policy=Get(Find("ObservationPolicy"),"Rect");var dummy=Get(Find("ObservationDummy"),"Rect");
-            Require(Math.Abs(CenterY(title)-CenterY(Find("ObservationPolicy")))<1 && (float)Get(dummy,"Y")== (float)Get(policy,"Y"),"title and all three cycling controls share one compact row");
-            Require(510-(float)Get(dummy,"X")-(float)Get(dummy,"Width")>=(float)Get(dummy,"Width")+8,"first row reserves room for a future fourth real control");
-            Require(CenterY(Find("ObservationCollisionOn"))<CenterY(Find("CombatAutoClickOn")) && !elements.Any(e=>Get(e,"Command").ToString()=="ObservationPathOn"),"public combat page keeps collision row and no hidden Path row");
-            Apply("ObservationPolicy");Apply("ObservationCenter");Apply("ObservationDummy");Require(settings.Value.ClearLine && settings.Value.MouseCenter && settings.Value.Dummy,"shared choices actually persisted");
+            var title=elements.Single(e=>(string)GetOptional(e,"Text")=="辅助瞄准设置");
+            var row=new[]{"ObservationPolicy","ObservationCenter","ObservationDummy","ObservationCritters","ObservationMarker","ObservationAimLock"}.Select(Find).ToArray();
+            float right=(float)Get(Get(title,"Rect"),"Right");
+            foreach(var button in row)
+            {
+                var rect=Get(button,"Rect");
+                Require(Math.Abs(CenterY(title)-CenterY(button))<1 && (float)Get(rect,"X")>=right+4,"title and six settings share one compact row without overlap");
+                right=(float)Get(rect,"Right");
+            }
+            var lockKey=elements.Single(e=>(string)GetOptional(e,"HotkeyTarget")=="combat.aim-lock");
+            Require((float)Get(Get(lockKey,"Rect"),"X")==right && Math.Abs((float)Get(Get(lockKey,"Rect"),"Right")-514)<.001f && Math.Abs(CenterY(lockKey)-CenterY(title))<1,"actual binding entrance fits the last button");
+            NativeCombatAimUiChecks.RequireKeyColumn(elements);
+            var controls=Get(Get(shell,"renderer"),"CombatObservationControls");
+            Color DummyColor()=>(Color)Call(controls,"Selected",Get(Find("ObservationDummy"),"Command"));
+            Require(CenterY(Find("ObservationCollisionOn"))<CenterY(Find("CombatAutoClickOn")) && elements.Count(e=>Get(e,"Command").ToString()=="ObservationPathOn")==1,"public combat page has one ordinary Path row beside Collision");
+            Apply("ObservationPolicy");Apply("ObservationCenter");Apply("ObservationDummy");Require(settings.Value.ClearLine && settings.Value.MouseCenter && settings.Value.Dummy && DummyColor()==Color.LightGreen,"shared choices actually persisted and dummy underline turned green");
             var field=Find("ObservationRadius");
             foreach(int value in new[]{0,25,50})
             {
@@ -239,7 +261,7 @@ namespace NativeWorldTextProbe
                 }
             }
             NativeCombatObservationChecks.Save(host,new ObservationOptions(false,false,false,false,false,25,false,true));UiFrame(context,Vector2.Zero,false);Position(Find("ObservationPolicy"));
-            Require((string)Get(Find("ObservationPolicy"),"Text")=="最近优先" && (string)Get(Find("ObservationCenter"),"Text")=="玩家中心" && (string)Get(Find("ObservationDummy"),"Text")=="追踪人偶：关","actual cycle labels reflect committed values after reset");
+            Require((string)Get(Find("ObservationPolicy"),"Text")=="最近优先" && (string)Get(Find("ObservationCenter"),"Text")=="玩家中心" && (string)Get(Find("ObservationDummy"),"Text")=="追踪人偶" && DummyColor()==Color.IndianRed,"actual cycle labels and dummy underline reflect committed values after reset");
             graphics.Image(Path.Combine(output,"observation-card-"+size[0]+"-"+size[1]+"-"+size[2]+".png"),()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,size[0],size[1]);
         }
     }

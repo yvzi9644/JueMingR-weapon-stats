@@ -13,6 +13,8 @@ namespace JueMingR.TerrariaHost.F5
         [ThreadStatic] private static Player owner;
         [ThreadStatic] private static float drawingScale;
         [ThreadStatic] private static Measurement measuring;
+        [ThreadStatic] internal static CompanionPreview Rendering;
+        internal static bool IsMeasuring => measuring!=null;
         internal static void Install(Harmony harmony)
         {
             harmony.Patch(AccessTools.Method(typeof(Main),"PrepareDrawnProjectileDrawing"),prefix:new HarmonyMethod(typeof(CompanionPetPreviewHooks),nameof(Prepare)));
@@ -39,17 +41,28 @@ namespace JueMingR.TerrariaHost.F5
             internal readonly Player Body;
             private readonly Measurement previous=measuring;
             internal Vector4 Bounds=CompanionHeadLayout.EmptyBounds;
-            internal bool Complete=true;
+            internal CompanionPreview Preview;
+            internal int Layer;
             internal Measurement(Player display) {Body=display;measuring=this;}
             public void Dispose() {measuring=previous;}
         }
         private static bool BodyBounds(ref PlayerDrawSet drawinfo)
         {
-            if(measuring==null||!ReferenceEquals(measuring.Body,drawinfo.drawPlayer))return true;
+            if(measuring==null)
+            {
+                if(Rendering!=null && ReferenceEquals(Rendering.Display,drawinfo.drawPlayer))
+                    Rendering.CheckResolvedLayers(drawinfo.DrawDataCache);
+                return true;
+            }
+            if(!ReferenceEquals(measuring.Body,drawinfo.drawPlayer))return true;
             // The public DrawPlayer has already built/transformed its original
             // layers. Layout reads those exact private-copy layers once and
             // skips only their final GPU submission, never any world player.
-            foreach(var layer in drawinfo.DrawDataCache){if(layer.texture==null)measuring.Complete=false;CompanionHeadLayout.AddBounds(ref measuring.Bounds,layer);}
+            foreach(var layer in drawinfo.DrawDataCache)
+            {
+                if(layer.texture==null || layer.texture.IsDisposed)measuring.Preview?.WaitForLayer(measuring.Layer);
+                CompanionHeadLayout.AddBounds(ref measuring.Bounds,layer,measuring.Preview,measuring.Layer++,"body-alpha");
+            }
             return false;
         }
         private static bool PetBounds(Texture2D texture,Vector2 position,Rectangle? sourceRectangle,Color color,float rotation,Vector2 origin,Vector2 scale,SpriteEffects effects)
@@ -58,9 +71,8 @@ namespace JueMingR.TerrariaHost.F5
         private static bool CollectPet(DrawData data)
         {
             if(measuring==null||drawing==null||!ReferenceEquals(measuring.Body,owner))return true;
-            if(data.texture==null)measuring.Complete=false;
             data.position*=drawingScale;data.scale*=drawingScale;
-            CompanionHeadLayout.AddBounds(ref measuring.Bounds,data);return false;
+            CompanionHeadLayout.AddBounds(ref measuring.Bounds,data,measuring.Preview,measuring.Layer++,"pet-alpha");return false;
         }
         private static bool Prepare(Projectile proj)
         {

@@ -52,7 +52,14 @@ namespace JueMingR.Features.Blueprint
                     try
                     {
                         ReleaseRetiredProjection();
-                        if (!opened && rootFailure == null) { try { files.Open(); opened = true; } catch (Exception e) { rootFailure = Reason(e); } }
+                        // A new user opening is one read intent. Page changes,
+                        // background consumers and writes cannot retry the lease.
+                        if (!opened && (rootFailure == null || command.Kind == LibraryCommandKind.List && command.ExplicitOpen))
+                        {
+                            CheckRead(command);
+                            try { files.Open(); opened = true; rootFailure = null; }
+                            catch (Exception e) { rootFailure = Reason(e); }
+                        }
                         if (rootFailure != null) completed = Receipt(command, LibraryStatus.Protected, rootFailure, true);
                         else if (command.Kind == LibraryCommandKind.Preview && !command.Stage)
                         {

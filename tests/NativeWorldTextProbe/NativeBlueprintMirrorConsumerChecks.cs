@@ -198,6 +198,7 @@ namespace NativeWorldTextProbe
             Pointer(host, false, 45, 42); Pointer(host, true, 45, 42); Pointer(host, false, 45, 42);
             NativeQuickItemChecks.Until(() => { observe(); return (bool)Get(host, "CanInvokeConfirmTrim"); });
             Require(((BlueprintProjectionMask)Get(target, "Mask")).RemovedLayerCount == 0, "released real trim is still only a preview");
+            NativeBlueprintInputRecoveryChecks.PresentWorld(host);
             NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); Call(host, "ConfirmTrimProjection");
             // A control release belongs to this mapping. Observe samples the
             // next mapping, so first finish the real Host input arbitration.

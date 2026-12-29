@@ -26,12 +26,12 @@ namespace Terraria
         {
             var layout = new F5Layout(); object font = new object();
             layout.Ensure(1280, 720, 1.5f, 8, font, Measure);
-            Require(Find(layout, "combat.npc-path") == null, "locked combat page has no path row or binding");
+            Require(Find(layout, "combat.npc-path") != null && Has(layout, "敌怪路径预测"), "public combat page has its path row and binding");
             int lockedGeneration = layout.Generation;
             layout.SetHiddenFeaturesVisible(true);
             layout.Ensure(1280, 720, 1.5f, 8, font, Measure);
-            Require(layout.Generation == lockedGeneration + 1 && Has(layout, "寻路预测") && Find(layout, "combat.npc-path") != null,
-                "unlock on the combat page invalidates its layout once and exposes path prediction");
+            Require(layout.Generation == lockedGeneration + 1 && Has(layout, "敌怪路径预测") && Find(layout, "combat.npc-path") != null,
+                "unlock on the combat page invalidates its layout once and retains path prediction");
             Require(!Has(layout, "旅行菜单") && !Has(layout, "游商测试"), "non-combat hidden entries stay in Misc");
             int generation = layout.Generation, measures = layout.MeasurementCount;
             for (int i = 0; i < 100; i++) layout.Ensure(1280, 720, 1.5f, 8, font, Measure);
@@ -40,10 +40,10 @@ namespace Terraria
             {
                 layout.Ensure(1280, 720, 1.5f, 1, font, Measure);
                 if (footer) layout.SetMiscFooterStart(180);
-                Require(!Has(layout, "寻路预测") && Find(layout, "combat.npc-path") == null && Has(layout, "旅行菜单") && Has(layout, "游商测试"),
+                Require(!Has(layout, "敌怪路径预测") && Find(layout, "combat.npc-path") == null && Has(layout, "旅行菜单") && Has(layout, "游商测试"),
                     "both Misc layout paths retain only their own hidden entries");
                 layout.Ensure(1280, 720, 1.5f, 8, font, Measure);
-                Require(Has(layout, "寻路预测") && Find(layout, "combat.npc-path") != null, "returning to combat restores its single path row");
+                Require(Has(layout, "敌怪路径预测") && Find(layout, "combat.npc-path") != null, "returning to combat restores its single path row");
             }
         }
         private static void CheckLayout(bool footer)

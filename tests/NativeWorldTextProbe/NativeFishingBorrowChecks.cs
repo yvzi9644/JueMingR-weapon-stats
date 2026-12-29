@@ -123,8 +123,14 @@ namespace NativeWorldTextProbe
             Require(p.selectedItem==17,"native selection returns to exact main-bag rod above hotbar");
             var audit=new Harmony("JueMingR.Tests.G09Fishing");var method=typeof(Player).GetMethod("ItemCheck_StartActualUse",Flags);
             audit.Patch(method,postfix:new HarmonyMethod(typeof(NativeFishingBorrowChecks),nameof(Observe)));casts=0;
-            try{for(int i=0;i<140;i++){participant.Observe(fish,Main.projectile.Any(q=>q.active && q.bobber));NativeToolsChecks.Frame(context,input);}}
-            finally{audit.Unpatch(method,HarmonyPatchType.All,audit.Id);}
+            bool wasOpen=Main.playerInventory,wasHover=p.mouseInterface;
+            try
+            {
+                Main.playerInventory=p.mouseInterface=true;
+                for(int i=0;i<140;i++){participant.Observe(fish,Main.projectile.Any(q=>q.active && q.bobber));NativeToolsChecks.Frame(context,input);}
+                Require(Main.playerInventory && p.mouseInterface,"capture loan finishes over inventory without changing hover or closing");
+            }
+            finally{Main.playerInventory=wasOpen;p.mouseInterface=wasHover;audit.Unpatch(method,HarmonyPatchType.All,audit.Id);}
             Require(casts==1,"one actual native rod use after borrowed-net loss, actual="+casts+" phase="+Get(fish,"Phase"));
             Require(Main.projectile.Any(x=>x.active && x.bobber && x.owner==0),"native ItemCheck generated a real new bobber");
             Require(Vector2.DistanceSquared(original,castTarget)<2,"recast uses original world target instead of current mouse");

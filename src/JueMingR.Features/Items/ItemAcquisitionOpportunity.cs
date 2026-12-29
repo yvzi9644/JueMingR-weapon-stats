@@ -12,12 +12,16 @@ namespace JueMingR.Features.Items
         internal ulong Started { get; }
         private readonly List<ItemSlotObservation> members = new List<ItemSlotObservation>();
         internal int Count { get { return members.Count; } }
-        internal ItemAcquisitionOpportunity(ulong tick) { Started = tick; }
+        private readonly bool fishing;
+        internal ItemAcquisitionOpportunity(ulong tick, bool fishing = false) { Started = tick; this.fishing = fishing; }
+        // Losing the right to store this catch also retires any earlier
+        // invitation. Ordinary pickup opportunities keep their own members.
+        private bool Eligible(ItemSlotObservation slot) => slot.IsCandidate && (!fishing || !slot.FishingStorageBlocked);
         internal void Capture(ItemIdentity identity, ItemInventoryObservation inventory)
         {
             members.Clear();
             foreach (ItemSlotObservation slot in inventory.Slots)
-                if (slot.IsCandidate && slot.Identity.Equals(identity)) members.Add(slot);
+                if (Eligible(slot) && slot.Identity.Equals(identity)) members.Add(slot);
         }
         internal void Reconcile(ItemInventoryObservation inventory)
         {
@@ -43,13 +47,13 @@ namespace JueMingR.Features.Items
         {
             if (!Contains(source)) return false;
             Retire(source); Retire(target);
-            if (combined.IsCandidate) members.Add(combined);
-            if (remaining.IsCandidate) members.Add(remaining);
+            if (Eligible(combined)) members.Add(combined);
+            if (Eligible(remaining)) members.Add(remaining);
             return true;
         }
-        private static bool Matches(ItemSlotObservation member, ItemSlotObservation current)
+        private bool Matches(ItemSlotObservation member, ItemSlotObservation current)
         {
-            return current.IsCandidate && member.Slot == current.Slot && member.Instance == current.Instance &&
+            return Eligible(current) && member.Slot == current.Slot && member.Instance == current.Instance &&
                 member.Identity.Equals(current.Identity) && member.Stack == current.Stack && member.MaximumStack == current.MaximumStack;
         }
     }

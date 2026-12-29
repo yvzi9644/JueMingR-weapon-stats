@@ -434,7 +434,7 @@ namespace NativeWorldTextProbe
             // An intentionally empty catalog proves lane progress, not material
             // support. The existing asset is already fully validated above.
             var catalog = new BlueprintPlacementCatalog(798, Array.Empty<BlueprintPlacementRule>(), new Dictionary<int, BlueprintPlacementDescriptor>(), new Dictionary<int, int>(), new Dictionary<int, int>(), 530, 849);
-            var key = new BlueprintMaterialKey(entry.AssetId, false, Guid.Parse(entry.ContentRevision), entry.ContentHash, false, null, catalog.Revision);
+            var key = new BlueprintMaterialKey(entry.AssetId, false, Guid.Parse(entry.ContentRevision), entry.ContentHash, false, null, catalog.Revision, catalog.TargetVersion);
             Need(state.RequestMaterials(key, catalog) && state.RequestProjectionWindow(identity, 2, new BlueprintProjectionBounds(0, 0, 20, 20)), "existing material and projection lanes admit concurrent demand");
             bool projected = false, materials = false; BlueprintExchangeReceipt imported = null; var watch = Stopwatch.StartNew();
             while (watch.ElapsedMilliseconds < 30000)

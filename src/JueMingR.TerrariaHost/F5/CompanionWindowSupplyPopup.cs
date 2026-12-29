@@ -228,6 +228,7 @@ namespace JueMingR.TerrariaHost.F5
                 bool stockRechecked = false;
                 if (left && !previousLeft)
                 {
+                    rename.ResetClick();
                     supplyLeftGesture = true; supplyPress = hit; supplyPressedRect = hit?.Rect ?? default(F5Rect);
                     supplyClosePress = supplyClose.Contains(point.X, point.Y);
                 }

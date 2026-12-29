@@ -5,6 +5,9 @@ using System.Reflection;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
+using HarmonyLib;
+using System.Runtime.Serialization;
+using Terraria.GameContent;
 using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
@@ -14,7 +17,7 @@ namespace NativeWorldTextProbe
         private const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
         internal static void Run(Assembly assembly, object native)
         {
-            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), true);
+            object host = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge"), Flags, null, new object[] { null }, null);
             ((IDisposable)Get(host, "Native")).Dispose(); Set(host, "Native", native);
             object world = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.World.WorldTileObservation"), Flags, null, new object[] { (Func<bool>)(() => true) }, null);
             object locator = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ChestLocator.HostChestLocator"), Flags, null, new[] { world, host }, null);
@@ -63,6 +66,7 @@ namespace NativeWorldTextProbe
                 Place(0, 110, 20, 21, 5); Place(1, 115, 20, 21, 5); Call(locator, "Submit", "#9"); RunScan(locator, update);
                 Require(results.Count == 1 && (int)Get(Get(results[0], "Chest"), "index") == 0, "1696 pixel player radius intersects the visible search rectangle");
                 Main.screenWidth = 960; Main.GameViewMatrix.SetViewportOverride(new Viewport(0, 0, 960, 640)); Main.LocalPlayer.position = new Vector2(300, 300);
+                MarkerCpu(locator, update);
                 // Real receive coverage already has a separate GetData check;
                 // this checks that its absence gates the real scanner as unknown.
                 Reset(); Main.netMode = 1; Main.sectionManager = new WorldSections(2, 2); Main.sectionManager.SetAllSectionsLoaded(); Netplay.Connection = new RemoteServer(); update();
@@ -81,6 +85,75 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS: actual spatial scanner families/order/64 candidates/24 hits/TTL/open-chest/client unknown, with zero stable slot rescans.");
             }
             finally { ((IDisposable)locator).Dispose(); Main.netMode = 0; }
+        }
+        private static bool NoDevice() => false;
+        private static void MarkerCpu(object locator, Action update)
+        {
+            var patch = new Harmony("JueMingR.Tests.ChestMarker");
+            var batch=Main.spriteBatch; var font=FontAssets.MouseText; var pixel=TextureAssets.MagicPixel;
+            int closes=0;
+            try
+            {
+                // Initialize the vanilla capture interface without constructing
+                // its camera, just as in NativeQuickItemChecks.
+                bool server=Main.dedServ;
+                Main.dedServ=true;
+                try { System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(Terraria.Graphics.Capture.CaptureManager).TypeHandle); }
+                finally { Main.dedServ=server; }
+                // Preserve the real projection and per-match submit/consume path.
+                foreach (var method in typeof(SpriteBatch).GetMethods().Where(m=>m.Name=="Draw"))
+                    patch.Patch(method,prefix:new HarmonyMethod(typeof(NativeChestScanChecks),nameof(NoDevice)));
+                patch.Patch(typeof(Utils).GetMethod("DrawBorderString",Flags),prefix:new HarmonyMethod(typeof(NativeChestScanChecks),nameof(NoDevice)));
+                Main.spriteBatch=(SpriteBatch)FormatterServices.GetUninitializedObject(typeof(SpriteBatch)); GC.SuppressFinalize(Main.spriteBatch);
+                FiniteCostChecks.SetCpuFont(10); TextureAssets.MagicPixel=NativeTargetMotionInputChecks.CpuTexture(1,1);
+                Set(locator,"PositiveResult",(Action)(()=>closes++));
+                MarkerEdges(locator,update,()=>Call(locator,"Draw"),()=>closes);
+            }
+            finally
+            {
+                patch.UnpatchAll(patch.Id); Main.spriteBatch=batch; FontAssets.MouseText=font; TextureAssets.MagicPixel=pixel;
+                Set(locator,"PositiveResult",null);
+            }
+        }
+        internal static void MarkerEdges(object locator,Action update,Action draw,Func<int> closes)
+        {
+            var results=(IList)Get(locator,"Results"); var zoom=Main.GameViewMatrix.Zoom;
+            int expected=closes();
+            void Query(int offset,bool pair=false)
+            {
+                Reset(); Main.screenPosition=new Vector2(0,320+offset); update();
+                Place(0,20,20,21,5); if(pair) Place(1,64,20,21,5);
+                Call(locator,"Submit","#9"); RunScan(locator,update);
+                Require(results.Count==(pair?2:1),"edge markers originate in the real extended scan");
+            }
+            void Check(int offset,bool visible)
+            {
+                Query(offset); long slots=(long)Get(locator,"SlotReads");
+                draw(); update(); update();
+                if(visible) expected++;
+                Require(closes()==expected && slots==(long)Get(locator,"SlotReads") &&
+                    (visible || ((string)Get(locator,"Status")).Contains("坐标")),"projected marker at "+offset+" gravity="+Main.LocalPlayer.gravDir+" zoom="+Main.GameViewMatrix.Zoom);
+            }
+            try
+            {
+                Main.LocalPlayer.gravDir=1;
+                Main.GameViewMatrix.Zoom=Vector2.One;
+                Check(33,false); Check(32,false); Check(31,true);
+                Main.LocalPlayer.gravDir=-1;
+                Check(32,false); Check(31,true);
+                Main.LocalPlayer.gravDir=1; Main.GameViewMatrix.Zoom=new Vector2(2,2);
+                Check(-128,false); Check(-129,true);
+                Main.GameViewMatrix.Zoom=Vector2.One;
+                Query(0,true); draw(); Main.chest[0]=null; update();
+                Require(closes()==expected && results.Count==1,"the removed visible result cannot certify its off-screen neighbor");
+                var original=TextureAssets.MagicPixel;
+                try { TextureAssets.MagicPixel=null; Check(0,false); }
+                finally { TextureAssets.MagicPixel=original; }
+                Call(locator,"SuspendDisplay"); Check(0,false);
+                Call(locator,"ResetDisplay"); Check(0,true);
+                Console.WriteLine("PASS chest marker strict area, zoom, inverted gravity, survivor, display suspension and subsequent explicit query");
+            }
+            finally { Main.GameViewMatrix.Zoom=zoom; Main.LocalPlayer.gravDir=1; Main.screenPosition=Vector2.Zero; }
         }
         private static void ReceiveRecovery(object locator, Action update, MessageBuffer buffer, IList results)
         {

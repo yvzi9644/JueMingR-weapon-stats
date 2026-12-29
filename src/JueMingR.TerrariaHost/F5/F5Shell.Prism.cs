@@ -61,7 +61,7 @@ namespace JueMingR.TerrariaHost.F5
             bool other=notes.OtherTextOwner;
             int facts=(other?1:0)|(Main.CurrentInputTextTakerOverride!=null?8:0)|(PlayerInput.WritingText?16:0);
             if(!other){Trace.PrismTextFacts(facts);return true;}
-            bool known=BlueprintUi!=null && BlueprintUi.OwnsTextToken || FishingUi!=null && FishingUi.OwnsTextToken || ReforgeUi!=null && ReforgeUi.OwnsTextToken || Browser!=null && Browser.OwnsTextToken || StylePopup!=null && StylePopup.TextInput.OwnsTextToken || MapPopup!=null && MapPopup.TextInput.OwnsTextToken;
+            bool known=BlueprintUi!=null && BlueprintUi.OwnsTextToken || FishingUi!=null && FishingUi.OwnsTextToken || Browser!=null && Browser.OwnsTextToken || StylePopup!=null && StylePopup.TextInput.OwnsTextToken || MapPopup!=null && MapPopup.TextInput.OwnsTextToken;
             Trace.PrismTextFacts(facts|2|(known?4:0));
             return Trace.Gate(Gate.KnownTextOwner,known) && Trace.Gate(Gate.NotChat,!Main.drawingPlayerChat) && Trace.Gate(Gate.NotSign,!Main.editSign) && Trace.Gate(Gate.NotChest,!Main.editChest);
         }

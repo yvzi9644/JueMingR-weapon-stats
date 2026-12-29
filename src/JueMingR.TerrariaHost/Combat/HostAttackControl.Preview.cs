@@ -19,7 +19,7 @@ namespace JueMingR.TerrariaHost.Combat
         private Item previewWeapon;
         private int previewSlot,previewType,previewPrefix;
         private uint previewTick;
-        private long previewSession,previewSelection;
+        private long previewSession;
         private Vector2 previewCenter,previewVelocity;
         private float previewAi0,previewAi1,previewAi2;
         private HostProjectileEnvironment.State previewEnvironment;
@@ -65,7 +65,7 @@ namespace JueMingR.TerrariaHost.Combat
             if(timeline==null || player==null || !combat.Attack.AttackObservationDemand)return null;
             previewTerrain.Reset();previewEnvironment=new HostProjectileEnvironment.State(true);
             previewWeapon=player.HeldItem;previewSlot=player.selectedItem;previewType=previewWeapon.type;previewPrefix=previewWeapon.prefix;
-            previewTick=Main.GameUpdateCount;previewSession=observation.Session;previewSelection=combat.Tools.SelectionIntent;
+            previewTick=Main.GameUpdateCount;previewSession=observation.Session;
             bool guidedSeen=false;bool live=false,prismSeen=false,prismClosed=true,prismOnly=true;retired.Clear();
             foreach(var pair in shots)
             {
@@ -198,7 +198,7 @@ namespace JueMingR.TerrariaHost.Combat
         {
             var p=combat.Player;var prior=idlePreview;
             if(prior==null || p==null || timeline==null || !combat.Attack.AttackObservationDemand || !CacheableOpening(p,prior.Projectile,delay) ||
-                previewSession!=observation.Session || previewSelection!=combat.Tools.SelectionIntent || p.selectedItem!=previewSlot || !ReferenceEquals(p.HeldItem,previewWeapon) || previewWeapon.type!=previewType || previewWeapon.prefix!=previewPrefix ||
+                previewSession!=observation.Session || p.selectedItem!=previewSlot || !ReferenceEquals(p.HeldItem,previewWeapon) || previewWeapon.type!=previewType || previewWeapon.prefix!=previewPrefix ||
                 prior.Phase!=phase || prior.Age!=new HostAttackClock(timeline,phase,delay).Age || !prior.Current(p,timeline) || !HostAttackResources.Initial(p,p.HeldItem))return false;
             foreach(var entry in shots.Values)if(Observed(entry))return false;
             var captured=AttackAmmoSnapshot.Capture(p,p.HeldItem);
@@ -259,7 +259,7 @@ namespace JueMingR.TerrariaHost.Combat
         {
             var player=combat.Player;
             if(previewType==3541 && !previewView.Current)return false;
-            if(contact==null || !ReferenceEquals(contact,previewContact) || player==null || previewTick!=Main.GameUpdateCount || previewSession!=observation.Session || previewSelection!=combat.Tools.SelectionIntent || !previewEnvironment.Current || player.selectedItem!=previewSlot || !ReferenceEquals(player.HeldItem,previewWeapon) || previewWeapon.type!=previewType || previewWeapon.prefix!=previewPrefix || previewAmmo!=null && !previewAmmo.MembersMatch(player,previewWeapon) || previewObstacles!=null && !previewObstacles.BirthInputsCurrent)return false;
+            if(contact==null || !ReferenceEquals(contact,previewContact) || player==null || previewTick!=Main.GameUpdateCount || previewSession!=observation.Session || !previewEnvironment.Current || player.selectedItem!=previewSlot || !ReferenceEquals(player.HeldItem,previewWeapon) || previewWeapon.type!=previewType || previewWeapon.prefix!=previewPrefix || previewAmmo!=null && !previewAmmo.MembersMatch(player,previewWeapon) || previewObstacles!=null && !previewObstacles.BirthInputsCurrent)return false;
             if(previewSource==null)return true;
             var shot=previewSource.Shot;
             return Observed(previewSource) && shot.Center==previewCenter && shot.velocity==previewVelocity && shot.ai[0]==previewAi0 && shot.ai[1]==previewAi1 && shot.ai[2]==previewAi2 && (previewChild==null || previewChild.Valid(shot));

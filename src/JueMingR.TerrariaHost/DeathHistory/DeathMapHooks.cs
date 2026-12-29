@@ -137,12 +137,13 @@ namespace JueMingR.TerrariaHost.DeathHistory
             }
             catch (Exception e) { Failure = "death-map-tooltip: " + e.GetType().Name; Ready = false; hint.Hide(); }
         }
+        internal Exception CleanupError { get; private set; }
         public void Dispose()
         {
             Ready = false;
-            if (drawing != null) { drawing.Begin -= BeginShared; drawing.Icons -= DrawShared; drawing.Overlay -= TooltipShared; drawing.Completed -= EndShared; drawing.Dispose(); drawing = null; }
+            if (drawing != null) { drawing.Begin -= BeginShared; drawing.Icons -= DrawShared; drawing.Overlay -= TooltipShared; drawing.Completed -= EndShared; drawing.Dispose(); CleanupError = drawing.CleanupError; drawing = null; }
             if (ReferenceEquals(current, this)) current = null;
-            foreach (var method in patched) try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); } catch (Exception e) { Failure = "death-map-unpatch: " + e.GetType().Name; }
+            foreach (var method in patched) try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); } catch (Exception e) { CleanupError = CleanupError ?? e; Failure = "death-map-unpatch: " + e.GetType().Name; }
             patched.Clear(); hint.Clear();
         }
     }

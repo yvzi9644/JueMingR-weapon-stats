@@ -21,7 +21,8 @@ namespace JueMingR.TerrariaHost.F5
         internal bool Captured { get; private set; }
         internal bool ConsumeLeft { get; private set; }
         internal bool ConsumeWheel { get; private set; }
-        internal bool OwnsPointer { get { return Captured || tail || ConsumeLeft; } }
+        internal bool ClaimsMappedPointer => Captured || tail;
+        internal bool OwnsPointer => ClaimsMappedPointer || ConsumeLeft;
         internal bool Available { get { return host.ControlsEnabled; } }
         internal float Value { get { return host.ZoomTarget; } }
         internal float Minimum { get { return host.MinimumZoomTarget; } }

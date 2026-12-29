@@ -17,7 +17,7 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    internal static class NativeCompanionFacilityFollowChecks
+    internal static partial class NativeCompanionFacilityFollowChecks
     {
         private static object delayedPylonActor;
 
@@ -29,7 +29,8 @@ namespace NativeWorldTextProbe
             __state = Main.netMode;
             if (!ReferenceEquals(actor, delayedPylonActor)) return;
             var mobility = Get(actor, "Mobility");
-            if ((bool)Get(mobility, "Prepared") && Get(mobility, "Action").ToString() == "Pylon") Main.netMode = 1;
+            var action = Get(mobility, "Action").ToString();
+            if ((bool)Get(mobility, "Prepared") && (action == "Pylon" || action == "Teleporter")) Main.netMode = 1;
         }
 
         private static void EndPylonRelay(int __state) => Main.netMode = __state;
@@ -39,6 +40,8 @@ namespace NativeWorldTextProbe
             const int source = 46, destination = 65, goal = 75, floor = 73, row = floor - 4;
             var originalPylons = Main.PylonSystem;
             var originalSections = Main.sectionManager;
+            var originalBuffer = NetMessage.buffer[256];
+            var originalServer = Netplay.Connection;
             var originalNpcs = new[] { Main.npc[0], Main.npc[1], Main.npc[2] };
             double originalSurface = Main.worldSurface;
             var relay = new Harmony("JueMingR.Tests.DelayedPylonReceipt");
@@ -49,16 +52,19 @@ namespace NativeWorldTextProbe
                 if (net.GetModule<NetTeleportPylonModule>() == null) net.Register<NetTeleportPylonModule>();
                 var module = net.GetModule<NetTeleportPylonModule>();
                 Main.worldSurface = row - 12;
+                NetMessage.buffer[256] = new MessageBuffer { whoAmI = 256 };
+                Netplay.Connection = new RemoteServer { Socket = new CombatSocket(), State = 10 };
                 Main.sectionManager = new WorldSections(1, 2);
                 Main.sectionManager.SetSectionLoaded(0, 0);
                 relay.Patch(patch,
                     prefix: new HarmonyMethod(typeof(NativeCompanionFacilityFollowChecks), nameof(BeginPylonRelay)),
                     postfix: new HarmonyMethod(typeof(NativeCompanionFacilityFollowChecks), nameof(EndPylonRelay)));
-                foreach (bool wrongSequence in new[] { true, false })
+                foreach (string scenario in new[] { "retired", "mismatch", "received" })
                 {
+                    bool wrongSequence = scenario == "mismatch";
                     Main.PylonSystem = new TeleportPylonsSystem();
                     using (var run = new NativeCompanionVerticalFollowChecks.Scenario(host, profiles, human,
-                        "r5-pylon-" + wrongSequence, source * 16 + 8, floor, () => Floor(40, 106, floor)))
+                        "r5-pylon-" + scenario, source * 16 + 8, floor, () => Floor(40, 106, floor)))
                     {
                         PlacePylon(source, row, TeleportPylonType.Victory);
                         var exit = PlacePylon(destination, row, TeleportPylonType.Underground);
@@ -81,13 +87,22 @@ namespace NativeWorldTextProbe
                         Set(job, "DestinationPylon", exitTile);
                         Call(host, "ApplyTaskTravelMethod", run.Actor, job);
                         var wire = new List<byte[]>();
+                        bool published = false, ordered = true;
                         var packet = NetTeleportPylonModule.SerializeUseRequest(exit);
                         packet.ShrinkToFit();
                         var expected = packet.Buffer.Data.Take(packet.Length).ToArray();
                         packet.Recycle();
                         var connectionType = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionConnection", true);
                         var connection = (IDisposable)Activator.CreateInstance(connectionType, BindingFlags.Instance | BindingFlags.NonPublic,
-                            null, new object[] { (Action<byte[]>)(bytes => { if (bytes.SequenceEqual(expected)) wire.Add(bytes); }), (Action)(() => { }) }, null);
+                            null, new object[] { (Action<byte[]>)(bytes =>
+                            {
+                                if (bytes.SequenceEqual(expected))
+                                {
+                                    ordered &= published;
+                                    wire.Add(bytes);
+                                }
+                                published = bytes.Length > 3 && bytes[2] == MessageID.PlayerControls && bytes[3] == body.whoAmI;
+                            }), (Action)(() => { }) }, null);
                         var mobility = Get(run.Actor, "Mobility");
                         var navigator = Get(Get(run.Actor, "Behavior"), "Navigator");
                         try
@@ -96,9 +111,56 @@ namespace NativeWorldTextProbe
                             Set(run.Actor, "Connection", connection);
                             for (int frame = 0; frame < 350 && wire.Count == 0; frame++) run.StepOwner(Vector2.Zero);
                             int sequence = (int)Get(mobility, "Sequence");
-                            long action = (long)Get(navigator, "ActionId");
-                            Require(wire.Count == 1 && action != 0 && Get(mobility, "Result").ToString() == "Started",
-                                "the real companion submit sends the same original pylon module and retains its started action");
+                            long action = (long)Get(mobility, "Generation");
+                            Require(ordered && wire.Count == 1 && action != 0 && Get(mobility, "Result").ToString() == "Started",
+                                "the original actor position immediately precedes its pylon module and keeps the action pending");
+                            if (scenario == "retired")
+                            {
+                                CompanionTaskSnapshot Order(Point from, Point to)
+                                {
+                                    var next = (CompanionTaskSnapshot)Call(host, "SubmitTask", identity, "前往发送位置", new[] { move },
+                                        Call(host, "CaptureTaskSendAnchor", human), Guid.NewGuid());
+                                    Require(next.State == "accepted", "an expired trip releases task control to another owner command");
+                                    var nextJob = Get(run.Actor, "TaskWork");
+                                    Set(nextJob, "TravelMethod", Enum.Parse(Get(nextJob, "TravelMethod").GetType(), "RequirePylon"));
+                                    Set(nextJob, "SourcePylon", from);
+                                    Set(nextJob, "DestinationPylon", to);
+                                    Call(host, "ApplyTaskTravelMethod", run.Actor, nextJob);
+                                    return next;
+                                }
+
+                                string Finish(CompanionTaskSnapshot current)
+                                {
+                                    for (int tick = 0; tick < 240 && current.IsActive; tick++)
+                                    {
+                                        run.StepOwner(Vector2.Zero);
+                                        current = (CompanionTaskSnapshot)Call(host, "GetTask", profile.OwnerId, profile.Id, current.TaskId);
+                                    }
+                                    return current.State;
+                                }
+
+                                Require(Finish(task) == "failed" && wire.Count == 1, "a missing native confirmation cannot replay its operation");
+                                int mirror = MirrorUse(host, run);
+                                navigator = Get(Get(run.Actor, "Behavior"), "Navigator");
+                                var retry = Order(sourceTile, exitTile);
+                                string sameExit = Finish(retry);
+                                Console.WriteLine($"R5 pylon mirror={mirror} sameExit={sameExit} sends={wire.Count}");
+                                Require(sameExit == "failed" && wire.Count == 1, "a new job cannot issue a confusable request for the retired exit after mirror use");
+                                using (var stream = new MemoryStream(wire[0], 5, wire[0].Length - 5))
+                                using (var reader = new BinaryReader(stream))
+                                    Require(module.Deserialize(reader, body.whoAmI), "the retired packet still goes through the original decoder");
+                                Require(Math.Abs(body.Bottom.X - (destination * 16 + 18)) < 3f, "a late packet may physically move the original actor");
+                                delayedPylonActor = null;
+                                human.Bottom = new Vector2((source + 5) * 16 + 8, floor * 16);
+                                var back = Order(exitTile, sourceTile);
+                                var result = Finish(back);
+                                Require(result == "succeeded" && wire.Count == 1 &&
+                                    !(bool)Call(navigator, "HasTaskPylonReceipt", retry.TaskId, (Point?)sourceTile, (Point?)exitTile) &&
+                                    (bool)Call(navigator, "HasTaskPylonReceipt", back.TaskId, (Point?)exitTile, (Point?)sourceTile),
+                                    "a different destination retains its own live pylon receipt after a late arrival");
+                                Console.WriteLine($"R5 pylon timeout=failed sameExit=failed sends={wire.Count} lateArrival=true reverse={result}");
+                                continue;
+                            }
                             var danger = new NPC { whoAmI = 2, active = true };
                             danger.SetDefaults(NPCID.Zombie);
                             danger.whoAmI = 2;
@@ -107,7 +169,8 @@ namespace NativeWorldTextProbe
                             danger.Bottom = body.Bottom - new Vector2(8f, 0f);
                             Main.npc[2] = danger;
                             run.StepOwner(Vector2.Zero);
-                            Require((bool)Get(navigator, "TemporaryControl") && (long)Get(navigator, "ActionId") == action && wire.Count == 1,
+                            Require((bool)Get(navigator, "TemporaryControl") && (long)Get(mobility, "Generation") == action &&
+                                (int)Get(mobility, "Sequence") == sequence && Get(mobility, "Action").ToString() == "Pylon" && wire.Count == 1,
                                 "real native threat requests temporary movement while the issued transport retains its action");
                             // Test the invalid-identity contrast at the same
                             // original destination. The network decoder still
@@ -125,6 +188,8 @@ namespace NativeWorldTextProbe
                             var observed = (bool)Call(navigator, "HasTaskPylonReceipt", task.TaskId, (Point?)sourceTile, (Point?)exitTile);
                             Require(observed == !wrongSequence && wire.Count == 1,
                                 "only the original action sequence settles the original task, once, after a temporary movement request");
+                            Require((bool)Call(mobility, "AmbiguousPylonExit", exitTile) == wrongSequence,
+                                "only exact confirmation releases this exit for future commands");
                             if (!wrongSequence)
                             {
                                 for (int tick = 0; tick < 300 && task.IsActive; tick++)
@@ -150,6 +215,8 @@ namespace NativeWorldTextProbe
             finally
             {
                 relay.UnpatchAll(relay.Id);
+                NetMessage.buffer[256] = originalBuffer;
+                Netplay.Connection = originalServer;
                 Main.PylonSystem = originalPylons;
                 Main.sectionManager = originalSections;
                 Main.worldSurface = originalSurface;
@@ -193,13 +260,13 @@ namespace NativeWorldTextProbe
                     {
                         run.StepOwner(Vector2.Zero);
                         rejected = Get(state, "Action").ToString() == "Pylon" && Get(state, "Result").ToString() == "Rejected";
-                        long actionId = (long)Get(navigation, "ActionId");
+                        long actionId = (int)Get(state, "Sequence");
                         if (tick % 48 == 0 || actionId != lastAction || rejected)
                             TraceFollow(run.Actor, run.Body, "pylon-admission", tick);
                         lastAction = actionId;
                         Require(run.Body.Right.X < 70 * 16,
                             $"without its required residents a registered pylon does not move the follower " +
-                            $"(frame={tick}, feet={run.Body.Bottom}, action={Get(navigation, "ActionTransition")}, " +
+                            $"(frame={tick}, feet={run.Body.Bottom}, action={Get(state, "Action")}, " +
                             $"status={Get(navigation, "QueryStatus")}, native={Get(state, "Action")}/{Get(state, "Result")})");
                     }
                     Require(rejected, "the pylon request receives an original qualification refusal");
@@ -209,13 +276,12 @@ namespace NativeWorldTextProbe
                     int arrived = -1;
                     long previousAction = -1;
                     Vector2 actualEntry = default, actualExit = default;
-                    var route = Get(navigation, "persistentRoute");
-                    long initialStages = (long)Get(route, "ProvenStages");
+                    bool footTravel = false;
                     for (int tick = 0; tick < 300; tick++)
                     {
                         Vector2 before = run.Body.position;
                         run.StepOwner(Vector2.Zero);
-                        long currentActionId = (long)Get(navigation, "ActionId");
+                        long currentActionId = (int)Get(state, "Sequence");
                         if (tick % 55 == 0 || currentActionId != previousAction || tick >= 50 && tick <= 120 && tick % 8 == 0)
                             TraceFollow(run.Actor, run.Body, "pylon", tick);
                         previousAction = currentActionId;
@@ -235,11 +301,13 @@ namespace NativeWorldTextProbe
                     for (int tick = 0; tick < 180; tick++)
                     {
                         run.StepOwner(Vector2.Zero);
+                        footTravel |= (run.Body.controlRight || run.Body.controlLeft) && !run.Body.mount.Active &&
+                            Math.Abs(run.Body.Bottom.X - (actualExit.X + run.Body.width * .5f)) > 1;
                         if (Math.Abs(run.Body.Bottom.X - owner.X) < 35f && run.Body.Bottom.Y == floor * 16)
                         { walked = tick; break; }
                     }
                     Console.WriteLine($"FOLLOW pylon source={entry.PositionInTiles} target={exit.PositionInTiles} arrived={arrived} before={actualEntry} after={actualExit} resumed={walked}");
-                    Require(walked >= 0 && human.Bottom == owner && (long)Get(route, "ProvenStages") > initialStages,
+                    Require(walked >= 0 && human.Bottom == owner && footTravel,
                         "the same actor completes the original endpoint on foot after the actual native pylon exit");
                 }
             }
@@ -305,7 +373,6 @@ namespace NativeWorldTextProbe
                             !Collision.SolidCollision(new Vector2(destination * 16, row * 16), 20, 42),
                             "the original pylon exit fits the ordinary native body and clips the mounted body");
                     }
-                    else VerifyPylonExitDependency(host, run.Body, run.Actor, new Point(source, row), new Point(destination, row));
                     Set(job, "TravelMethod", Enum.Parse(method, "RequirePylon"));
                     Set(job, "SourcePylon", new Point(source, row));
                     Set(job, "DestinationPylon", new Point(destination, row));
@@ -314,6 +381,7 @@ namespace NativeWorldTextProbe
                         "the method update keeps the original task and its selected stand");
 
                     var navigation = Get(Get(run.Actor, "Behavior"), "Navigator");
+                    if (!mounted) VerifyPylonExitDependency(run, navigation, new Point(destination, row));
                     bool compared = false;
                     int receipt = -1, arrivals = 0, exitMount = -1;
                     Vector2 actualExit = default;
@@ -347,25 +415,17 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void VerifyPylonExitDependency(object host, Player body, object actor, Point source, Point destination)
+        private static void VerifyPylonExitDependency(NativeCompanionVerticalFollowChecks.Scenario run, object navigation, Point destination)
         {
-            Type HostType(string name) => host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions." + name, true);
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
-            object Make(Type type, params object[] args) => Activator.CreateInstance(type, flags, null, args, null);
-            object Budget() => Make(HostType("NavigationBudget"), 480, 64, 64);
-            var geometry = HostType("CompanionMobilityGeometry");
-            var links = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(HostType("NavigationTransition")));
             var missing = new Point(destination.X + 1, destination.Y + 1);
             Tile previous = Main.tile[missing.X, missing.Y];
             Main.tile[missing.X, missing.Y] = null;
             try
             {
-                geometry.GetMethod("ReadPylonLinks", flags | BindingFlags.Static).Invoke(null, new[] { body, Budget(), links, (object)source, destination });
-                Require(links.Count == 1, "the registered exit remains a viable candidate while an adjacent footprint tile is unknown");
-                var refinement = Make(HostType("CompanionActionRefinement"));
-                Call(refinement, "Begin", body, links[0], true);
-                var result = Call(refinement, "Advance", body, Get(Get(actor, "Mobility"), "Observed"), Budget());
-                Require(result.ToString() == "Unknown" && (Point)Get(refinement, "UnknownCell") == missing,
+                run.StepOwner(Vector2.Zero);
+                Require((int)Get(navigation, "PylonCandidates") == 1 && !(bool)Get(navigation, "PylonConfirmed") &&
+                    (GetOptional(navigation, "AwaitingCell") is Point local && local == missing ||
+                     GetOptional(navigation, "AwaitingRouteCell") is Point route && route == missing),
                     "the pylon reports the actual unknown tile swept by the emerging native body");
             }
             finally { Main.tile[missing.X, missing.Y] = previous; }
@@ -418,33 +478,18 @@ namespace NativeWorldTextProbe
                     Main.npc[1] = PylonResident(NPCID.Merchant, 1, exit + 5, lower);
                     var mobility = Get(run.Actor, "Mobility");
                     var navigator = Get(Get(run.Actor, "Behavior"), "Navigator");
-                    var route = Get(navigator, "persistentRoute");
                     bool knownPostExitFrontier = false;
                     int received = -1, reached = -1, receipts = 0;
-                    int peakExpanded = 0, peakLabels = 0;
+                    int peakCaptured = 0;
                     Vector2 actualExit = default;
                     for (int tick = 0; tick < 25000; tick++)
                     {
                         Vector2 before = run.Body.Bottom;
                         run.StepOwner(Vector2.Zero);
-                        if (received < 0 && GetOptional(route, "query") is object activeQuery)
-                        {
-                            peakExpanded = Math.Max(peakExpanded, (int)Get(activeQuery, "expanded"));
-                            peakLabels = Math.Max(peakLabels, (int)Get(activeQuery, "sequence"));
-                        }
-                        if (received < 0 && !knownPostExitFrontier && GetOptional(route, "corridorFrontier") != null)
-                        {
-                            bool transfer = false;
-                            foreach (var edge in (IList)Get(route, "corridor"))
-                            {
-                                if (Get(edge, "Kind").ToString() == "Facility") transfer = true;
-                                else if (transfer && ((Vector2)Get(edge, "To")).X > (exit + 4) * 16f)
-                                {
-                                    knownPostExitFrontier = true;
-                                    break;
-                                }
-                            }
-                        }
+                        peakCaptured = Math.Max(peakCaptured, NativeCompanionVerticalFollowChecks.CapturedCells(run.Actor));
+                        if (received >= 0 && GetOptional(navigator, "route") is object path &&
+                            (bool)Get(path, "Partial") && Array.Exists((Vector2[])Get(path, "Points"), point => point.X > (exit + 4) * 16f))
+                            knownPostExitFrontier = true;
                         if (Vector2.DistanceSquared(before, run.Body.Bottom) > 120f * 120f &&
                             Get(mobility, "Action").ToString() == "Pylon" && Get(mobility, "Result").ToString() == "Completed")
                         {
@@ -459,14 +504,14 @@ namespace NativeWorldTextProbe
                             break;
                         }
                     }
-                    Require(knownPostExitFrontier && receipts == 1 && received >= 0 && reached > received &&
+                    Require(knownPostExitFrontier && peakCaptured > 0 && peakCaptured <= 96 * 64 && receipts == 1 && received >= 0 && reached > received &&
                         Math.Abs(actualExit.X - (exit * 16 + 18f)) <= 3f && human.Bottom == terminal &&
                         run.Body.Bottom.X - actualExit.X > 3000 * 16f,
                         $"the original pylon takes a proven exit-side checkpoint when the query reaches capacity and the same body walks the remaining ground: " +
                         $"frontier={knownPostExitFrontier} received={received} receipts={receipts} reached={reached} feet={run.Body.Bottom} " +
-                        $"observed peak query expansions/labels={peakExpanded}/{peakLabels}");
+                        $"peak captured cells={peakCaptured}");
                     Console.WriteLine($"FOLLOW pylon capacity frontier={knownPostExitFrontier} receipt={received} final={reached} " +
-                        $"feet={run.Body.Bottom} observed peak query expansions/labels={peakExpanded}/{peakLabels}.");
+                        $"feet={run.Body.Bottom} peak captured cells={peakCaptured}.");
                 }
             }
             finally
@@ -577,7 +622,7 @@ namespace NativeWorldTextProbe
             return npc;
         }
 
-        internal static void Run(object host, object actor, Player body, Player human)
+        internal static void Run(object host, object actor, Player body, Player human, string focus = null)
         {
             var profile = (CompanionProfile)Get(actor, "Profile");
             var preferences = profile.Behavior.Clone();
@@ -589,12 +634,16 @@ namespace NativeWorldTextProbe
             try
             {
                 Call(host, "SetBehavior", profile.Id, new CompanionBehavior { Follow = true, AttackEnabled = false, HealthRecoveryEnabled = false });
-                foreach (Action<object, object, Player, Player> test in new Action<object, object, Player, Player>[]
+                var trials = new List<Action<object, object, Player, Player>>();
+                if (focus != "hooks" && focus != "wired") trials.AddRange(new Action<object, object, Player, Player>[]
+                    { Rope, Track, TrackNearOwner });
+                if (focus != "hooks") trials.Add(WiredPads);
+                if (focus != "wired")
                 {
-                    Rope, Track, TrackNearOwner, WiredPads,
-                    (h, a, p, o) => Grapple(h, a, p, o, attacking: false),
-                    (h, a, p, o) => Grapple(h, a, p, o, attacking: true)
-                })
+                    trials.Add((h, a, p, o) => Grapple(h, a, p, o, attacking: false));
+                    trials.Add((h, a, p, o) => Grapple(h, a, p, o, attacking: true));
+                }
+                foreach (var test in trials)
                 {
                     // These cases replace the map premise between trials.
                     // Give each its own tile-array identity so cached facts from
@@ -702,13 +751,13 @@ namespace NativeWorldTextProbe
                     }
                     bool settling = body.mount.Cart && !body.onTrack && Get(mobility, "Action").ToString() == "QuickCart" &&
                         Get(mobility, "Result").ToString() == "Started";
-                    long actionBefore = (long)Get(navigation, "ActionId");
+                    int actionBefore = (int)Get(mobility, "Sequence");
                     float speedBefore = body.velocity.X;
                     Step(host, body, railHook?.active == true && (int)railHook.key == railHookKey ? railHook : null);
                     if (settling && !body.onTrack)
                     {
-                        Require(Get(navigation, "LastDeferral").ToString() == "NativeTransition" &&
-                            (long)Get(navigation, "ActionId") == actionBefore &&
+                        Require(Get(mobility, "Action").ToString() == "QuickCart" &&
+                            (int)Get(mobility, "Sequence") == actionBefore &&
                             !body.controlLeft && !body.controlRight && !body.controlUp && !body.controlDown && !body.controlJump,
                             "an actual unsettled cart receives neutral controls with its same action identity while it attaches");
                         waitingForNativeTrack++;
@@ -731,12 +780,9 @@ namespace NativeWorldTextProbe
                     else stable = 0;
                     if (retargeted >= 0 && tick <= retargeted + 54 && (tick <= retargeted + 12 || (tick - retargeted) % 6 == 0))
                     {
-                        var edge = Get(navigation, "ActionTransition");
-                        var delivery = GetOptional(navigation, "LastMovementDelivery");
                         Console.WriteLine($"NAV FACILITY cart retarget tick={tick} age={tick - retargeted} feet={body.Bottom} speed={speedBefore:F2}→{body.velocity.X:F2} " +
                             $"accel={body.runAcceleration:F2} friction={body.runSlowdown:F2} track={body.onTrack} control={body.controlLeft}/{body.controlRight} " +
-                            $"action={Get(edge, "Kind")}/{Get(edge, "Detail")}:{Get(edge, "From")}→{Get(edge, "To")} " +
-                            $"delivery={(delivery == null ? "debug measurement unavailable" : $"{Get(delivery, "Move")}/{Get(delivery, "Activation")}")} deferral={Get(navigation, "LastDeferral")}");
+                            $"{NativeCompanionVerticalFollowChecks.PlanStatus(navigation)} {NativeCompanionVerticalFollowChecks.RouteTrace(navigation)}");
                     }
                     if (tick % 75 == 0) TraceFollow(actor, body, nearbyOwner ? "track-near" : "track", tick);
                 }
@@ -756,9 +802,8 @@ namespace NativeWorldTextProbe
             Console.WriteLine("PASS native companion Follow minecart: track attachment, sustained travel, native braking, dismount and continued ground Follow.");
         }
 
-        private static void WiredPads(object host, object actor, Player body, Player human)
+        private static void PadCircuit(int start, int end, int floor)
         {
-            const int start = 83, end = 106, floor = 73;
             Floor(77, 87, floor);
             Floor(102, 122, floor);
             Wiring.Initialize();
@@ -773,17 +818,26 @@ namespace NativeWorldTextProbe
             for (int x = start; x <= end; x++) Main.tile[x, 69].wire(true);
             for (int y = 69; y < floor; y++)
             { Main.tile[start, y].wire(true); Main.tile[end, y].wire(true); }
+        }
+
+        private static void WiredPads(object host, object actor, Player body, Player human)
+        {
+            const int start = 83, end = 106, floor = 73;
+            PadCircuit(start, end, floor);
             Place(host, actor, body, human, (start - 5) * 16, floor);
             human.Bottom = new Vector2((end + 12) * 16, floor * 16);
             var owner = human.position;
             float exit = -1;
+            var work = new NativeCompanionVerticalFollowChecks.FacilityWork(actor);
             for (int tick = 0; tick < 400 && (exit < 0 || Math.Abs(body.Bottom.X - human.Bottom.X) > 34f); tick++)
             {
                 float previous = body.Center.X;
                 Step(host, body);
+                work.Sample(tick);
                 if (body.Center.X - previous > 250) exit = body.Center.X;
                 if (tick % 60 == 0) TraceFollow(actor, body, "wire", tick);
             }
+            work.Verify("wired", wired: true);
             Require(exit > end * 16 && Math.Abs(body.Bottom.X - human.Bottom.X) <= 34f &&
                 human.position == owner && Main.tile[start, 70].frameY == 18,
                 $"Follow walks to an existing safe circuit, resumes from its real arrival, and reaches the same distant owner: exit={exit} body={body.position} signal={Main.tile[start, 70].frameY} status={Get(actor, "Status")}");
@@ -803,6 +857,7 @@ namespace NativeWorldTextProbe
             var profile = (CompanionProfile)Get(actor, "Profile");
             var preference = profile.Behavior.Clone();
             var weapon = body.inventory[weaponSlot];
+            var starter = body.inventory[0];
             var enemy = Main.npc[enemySlot];
             int mana = body.statMana, maxMana = body.statManaMax, effectiveMana = body.statManaMax2, selected = body.selectedItem;
             try
@@ -814,6 +869,11 @@ namespace NativeWorldTextProbe
                 int held = 0, releasedHand = -1, shotAt = -1;
                 if (attacking)
                 {
+                    // This case needs an active channel at the hook request.
+                    // Even a prefix-free starter can appear as an alternate.
+                    // Isolate the handoff and restore the sword below.
+                    Require(starter.type == ItemID.CopperShortsword, "expected native starter before isolating the channelled weapon");
+                    body.inventory[0] = new Item();
                     var target = new NPC();
                     target.SetDefaults(NPCID.Zombie);
                     target.whoAmI = enemySlot;
@@ -834,7 +894,8 @@ namespace NativeWorldTextProbe
                     {
                         Step(host, body);
                         bool busy = (bool)Get(Get(mobility, "Observed"), "HandBusy");
-                        held = body.controlUseItem && body.channel && busy && body.statMana < 200 ? held + 1 : 0;
+                        held = body.selectedItem == weaponSlot && body.controlUseItem && body.channel &&
+                            busy && body.statMana < 200 ? held + 1 : 0;
                         if (tick % 8 == 0)
                         {
                             var combat = Get(actor, "Combat");
@@ -860,10 +921,14 @@ namespace NativeWorldTextProbe
                     var current = (Projectile)GetOptional(mobility, "Hook");
                     if (current != null && (int)Get(mobility, "HookKey") != initialKey && current.owner == body.whoAmI && current.type == hookItem.shoot)
                     { hook = current; if (!shot) shotAt = i; shot = true; }
+                    bool channelled = attacking && body.selectedItem == weaponSlot && body.channel && body.controlUseItem;
                     Step(host, body, hook);
-                    if (attacking && releasedHand < 0 && Get(navigation, "LastDeferral").ToString() == "ReleaseInput" &&
+                    if (attacking && releasedHand < 0 && GetOptional(navigation, "retryHookAt") != null &&
                         Get(mobility, "Action").ToString() == "Hook" && !body.controlUseItem)
+                    {
+                        Require(channelled && !body.channel, "the hook releases the active slot 41 channel on this update");
                         releasedHand = i;
+                    }
                     if (!attached && hook?.active == true && hook.ai[0] == 2 && body.position.Y < (floor - 4) * 16)
                     {
                         attached = true;
@@ -901,6 +966,7 @@ namespace NativeWorldTextProbe
                     for (int tick = 0; tick < 4; tick++) Step(host, body);
                     foreach (var projectile in Main.projectile)
                         if (projectile.active && projectile.owner == body.whoAmI && projectile.type == ProjectileID.LastPrism) projectile.Kill();
+                    body.inventory[0] = starter;
                     body.inventory[weaponSlot] = weapon;
                     body.selectedItemState.Select(selected);
                     body.statMana = mana;
@@ -924,31 +990,9 @@ namespace NativeWorldTextProbe
         {
             var navigation = Get(Get(actor, "Behavior"), "Navigator");
             var mobility = Get(Get(actor, "Mobility"), "Observed");
-            var route = GetOptional(navigation, "route");
-            var localLinks = GetOptional(navigation, "facilities") as System.Collections.IList;
-            var routeLinks = route == null ? null : GetOptional(route, "facilities") as System.Collections.IList;
-            var corridor = route == null ? null : GetOptional(route, "corridor") as System.Collections.IList;
-            int head = route == null ? 0 : (int)(GetOptional(route, "corridorIndex") ?? 0);
-            var refinement = Get(navigation, "refine");
-            var action = Get(navigation, "action");
-            var corridorGoal = route == null ? null : GetOptional(route, "corridorGoal");
-            var links = new List<string>();
-            if (localLinks != null)
-                foreach (object link in localLinks)
-                    links.Add($"{Get(link, "Detail")}:{Get(link, "From")}→{Get(link, "To")}");
-            var steps = new List<string>();
-            for (int index = head; corridor != null && index < corridor.Count && index < head + 4; index++)
-            {
-                object step = corridor[index];
-                steps.Add($"{Get(step, "Kind")}:{Get(step, "From")}→{Get(step, "To")}");
-            }
             Console.WriteLine($"NAV FACILITY {caseName} tick={tick} body={body.Bottom}/{body.velocity} pulley={body.pulley} track={body.onTrack} " +
-                $"up={body.controlUp} down={body.controlDown} action={Get(navigation, "ActionId")}/{Get(navigation,"ActionKind")}/{Get(navigation,"ActionOutcome")} direct={Get(action, "Direct")} " +
-                $"query={Get(navigation,"QueryStatus")}/{Get(navigation,"QueryGeneration")} goal={(corridorGoal == null ? null : GetOptional(corridorGoal, "Cell"))} " +
-                $"corridor={head}/{corridor?.Count}[{string.Join(",", steps)}] verification={(route == null ? null : GetOptional(route, "verificationIndex"))} " +
-                $"refinement={Get(refinement, "Active")}/{Get(Get(refinement, "Witness"), "Valid")} " +
-                $"cart={Get(mobility, "CanUseCart")}/{body.mount.Type} hook={Get(mobility, "HookRange")} facilities={localLinks?.Count}/{routeLinks?.Count}[{string.Join(",", links)}] " +
-                $"reason={Get(navigation,"LastDeferral")} status={Get(actor,"Status")}");
+                $"up={body.controlUp} down={body.controlDown} cart={Get(mobility, "CanUseCart")}/{body.mount.Type} hook={Get(mobility, "HookRange")} " +
+                $"{NativeCompanionVerticalFollowChecks.PlanStatus(navigation)} {NativeCompanionVerticalFollowChecks.RouteTrace(navigation)} status={Get(actor,"Status")}");
         }
 
         private static void Floor(int left, int right, int y)

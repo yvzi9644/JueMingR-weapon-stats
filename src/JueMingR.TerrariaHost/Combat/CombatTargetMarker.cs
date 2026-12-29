@@ -30,7 +30,7 @@ namespace JueMingR.TerrariaHost.Combat
             Prediction.AimLightTrace.Fault("target-marker",error,(long)Main.GameUpdateCount);
         }
         private bool Current()
-        {return host.Marker && host.Selection.HasTarget && host.Selection.Target.Equals(identity) && CombatSelection.Valid(identity,host.Session) && CombatSelection.Receives(Main.npc[identity.Slot],host.Options.Dummy);}
+        {return host.Marker && host.Selection.HasTarget && host.Selection.Target.Equals(identity) && CombatSelection.Valid(identity,host.Session) && CombatSelection.Selectable(Main.npc[identity.Slot],Main.LocalPlayer,host.Options);}
         internal void Capture()
         {Clear();if(!host.Marker || Failed || !host.Selection.HasTarget)return;identity=host.Selection.Target;if(Current())receiveBox=CombatSelection.ReceiveBounds(Main.npc[identity.Slot]);}
         internal void Prepare(Matrix zoom,Matrix inverse){Capture();Project(zoom,inverse);}

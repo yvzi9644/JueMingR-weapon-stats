@@ -19,7 +19,7 @@ namespace JueMingR.TerrariaHost.Fishing
     // fishing, inventory and rename operations remain in their domain owners.
     internal sealed partial class FishingPresentation : ITextEditSession,IDisposable
     {
-        internal enum Command { None,Feature,Hotkey,Match,Filter,Special,Current,Plus,Clear,Save,PresetList,Remove,Select,Add,Close,Confirm,Field,ApplyPreset,DeletePreset,RenameField,Rename }
+        internal enum Command { None,Feature,Hotkey,Match,Filter,Special,Current,Plus,Clear,Save,PresetList,Remove,Select,Add,Close,Confirm,Field,ApplyPreset,DeletePreset,RenameField,Rename,Reload }
         private enum Overlay { None,Current,Search,Presets,Keyword }
         private enum Edit { None,Search,Keyword,Rename }
         internal sealed class Part
@@ -51,7 +51,7 @@ namespace JueMingR.TerrariaHost.Fishing
         private Matrix matrix;
         private Vector2 pointer,screen;
         private object culture;
-        private string notice,pendingMessage,validation,seenSettingsMessage,seenHostError,seenRenameMessage,seenRenameInput;
+        private string notice,pendingMessage,validation,seenHostError,seenRenameMessage,seenRenameInput;
         private long seenRenameRevision=-1;
         private double noticeExpires;
         // The presentation owns the deadline, never the retained business
@@ -63,13 +63,12 @@ namespace JueMingR.TerrariaHost.Fishing
         }
         private void UpdateNotice()
         {
-            string settings=host?.Settings.Message,error=host?.Error,rename=RenameMessage?.Invoke();
+            string error=host?.Error,rename=RenameMessage?.Invoke();
             string renameInput=editing==Edit.Rename?TextInput.Error??draft?.Error:null;
-            if(seenSettingsMessage!=settings && settings!=null)message=settings;
             if(seenHostError!=error && error!=null)message=error;
             if((seenRenameRevision!=RenameRevision || seenRenameMessage!=rename) && rename!=null)message=rename;
             if(seenRenameInput!=renameInput && renameInput!=null)message=renameInput;
-            seenSettingsMessage=settings;seenHostError=error;seenRenameMessage=rename;seenRenameRevision=RenameRevision;seenRenameInput=renameInput;
+            seenHostError=error;seenRenameMessage=rename;seenRenameRevision=RenameRevision;seenRenameInput=renameInput;
             if(notice!=null && Feedback.LocalShortFeedback.Now>=noticeExpires)message=null;
         }
         internal Action<string,F5Rect> HotkeyClicked;
@@ -210,7 +209,7 @@ namespace JueMingR.TerrariaHost.Fishing
             }
             pending=0;
             if(pendingEpoch!=epoch)return;
-            if(!succeeded){message=host != null ? host.Settings.Message : companion.Status(companionProfile);dirty=true;return;}
+            if(!succeeded){message=host != null ? null : companion.Status(companionProfile);dirty=true;return;}
             bool sameEditor=pendingEditor==null || ReferenceEquals(Editor,pendingEditor) && Editor.Revision==pendingRevision && !TextInput.HasComposition;
             if(pendingClose && sameEditor)CloseOverlay();message=pendingMessage;dirty=true;
         }
@@ -296,7 +295,11 @@ namespace JueMingR.TerrariaHost.Fishing
         private void Execute(Part p)
         {
             if(p.Mode!=Value.EditingMode || p.Match!=Value.Match)return;
-            if(p.Command!=Command.Close && (!Controls || ListCommand(p.Command) && Value.FilterMode==0))return;
+            // Settings protection must leave its own recovery action and the
+            // separately authorized rename editor reachable.
+            if(p.Command==Command.Reload){if(host?.Settings.Reload()==true){message=null;armed=null;}return;}
+            if(p.Command!=Command.Close && p.Command!=Command.Rename && p.Command!=Command.RenameField &&
+                (!Controls || ListCommand(p.Command) && Value.FilterMode==0))return;
             var value=Value;
             switch(p.Command)
             {
@@ -327,6 +330,11 @@ namespace JueMingR.TerrariaHost.Fishing
                     if(editing==Edit.Rename)RequestFinish();else if(CanRename?.Invoke()??false)RenameRequested?.Invoke(null);break;
             }
             dirty=true;armed=null;
+        }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = ConsumeWheel = BlocksPageWheel = leftTail = rightTail = entryTail = framePopup = false;
+            entryArmed = armed = null;
         }
         internal void Suspend()
         {if(!ready && !Visible && Editor==null)return;CloseOverlay();ready=false;OwnsPointer=false;Parts.Clear();pageParts.Clear();listParts.Clear();popupParts.Clear();renderer.Dispose();}

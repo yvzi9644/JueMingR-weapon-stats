@@ -78,8 +78,8 @@ namespace NativeWorldTextProbe
                 int worldEpochAtInterruption = -1;
                 var primaryWork = new RoomWork(sameNavigator);
                 var peerWork = new RoomWork(run.PeerActor == null ? null : Navigator(run.PeerActor));
-                bool realReleaseTimer = !primaryWork.Available && sameNavigator != null;
-                using (var measurement = realReleaseTimer ? new RoomPhaseTiming(sameNavigator,
+                bool needsTiming = !primaryWork.Available && sameNavigator != null;
+                using (var measurement = needsTiming ? new RoomPhaseTiming(sameNavigator,
                     run.PeerActor == null ? null : Navigator(run.PeerActor)) : null)
                 {
                     int maxTeamTiles = 0, maxTeamExpansions = 0, maxTeamPredictions = 0, maxTeamShapes = 0;
@@ -176,8 +176,9 @@ namespace NativeWorldTextProbe
                         $"active={RoomDeadline - 45} {NativeStepTiming(samples.GetRange(45, RoomDeadline - 45))} " +
                         $"nativeStepAllocatedBytes={(allocationCounter == null ? "unavailable" : allocated.ToString())} " +
                         $"processGcAllSteps={GC.CollectionCount(0) - gen0}/{GC.CollectionCount(1) - gen1}/{GC.CollectionCount(2) - gen2}");
-                    Console.WriteLine($"MOVING ROOM work primary[{primaryWork}] peer[{peerWork}] " +
-                        $"maxTeamTiles/expansions/prediction/shapes={maxTeamTiles}/{maxTeamExpansions}/{maxTeamPredictions}/{maxTeamShapes}");
+                    if (primaryWork.Available)
+                        Console.WriteLine($"MOVING ROOM work primary[{primaryWork}] peer[{peerWork}] " +
+                            $"maxTeamTiles/expansions/prediction/shapes={maxTeamTiles}/{maxTeamExpansions}/{maxTeamPredictions}/{maxTeamShapes}");
                     measurement?.Report(variant);
                     // The solo loop owns repeated through-door proof. The team
                     // requires both actual paths and checks rotation and recovery
@@ -244,18 +245,28 @@ namespace NativeWorldTextProbe
         private static string RoomTrace(NativeFollowWorld run, Player owner, object nav, int step, int phase)
         {
             Player body = run.Body;
-            string action = GetOptional(nav, "ActionId") is long number && number != 0 ? RouteStep(run.Actor) : "local";
-            string suffix = RouteTrace(nav);
+            string plan = GetOptional(nav, "program") == null
+                ? $"target={GetOptional(nav, "Target")} deferral={GetOptional(nav, "LastDeferral")}"
+                : $"target={Get(nav, "lastGoal")} revision={Get(nav, "revision")}";
             return $"MOVING ROOM sample={step} phase={phase} owner={owner.Bottom}/{owner.velocity} ai={body.Bottom}/{body.velocity} " +
                 $"controls={body.controlLeft}/{body.controlRight}/{body.controlJump}/{body.controlDown} " +
-                $"query={GetOptional(nav, "QueryStatus")}/{GetOptional(nav, "QueryGeneration")}/{GetOptional(nav, "QueryPendingAge")} " +
-                $"target={GetOptional(nav, "Target")} action={action} deferral={GetOptional(nav, "LastDeferral")} {suffix} status={Get(run.Actor, "Status")}";
+                $"{PlanStatus(nav)} {plan} {RouteTrace(nav)} status={Get(run.Actor, "Status")}";
         }
 
         internal static string RouteTrace(object nav)
         {
             object route = GetOptional(nav, "route");
-            if (route == null || !(GetOptional(route, "corridor") is IList corridor)) return "";
+            if (route == null) return "";
+            if (!(GetOptional(route, "corridor") is IList corridor))
+            {
+                int cursor = (int)Get(route, "Cursor");
+                var moves = (Array)Get(route, "Moves");
+                var points = (Vector2[])Get(route, "Points");
+                var directed = new List<string>();
+                for (int i = cursor; i < moves.Length && i < cursor + 4; i++)
+                    directed.Add($"{moves.GetValue(i)}:{points[i]}->{points[i + 1]}");
+                return $"path={cursor}/{moves.Length}[{string.Join(",", directed)}] goal={Get(route, "RequestGoal")}";
+            }
             int start = (int)Get(route, "corridorIndex");
             var next = new List<string>();
             for (int i = start; i < corridor.Count && i < start + 4; i++)
@@ -270,9 +281,8 @@ namespace NativeWorldTextProbe
 
         internal static string RefinementTrace(object nav)
         {
-            object refine = Get(nav, "refine"), edge = Get(refine, "Edge");
-            return $"refinement={Get(refine, "Active")}/{Get(Get(refine, "Witness"), "Valid")} " +
-                $"ticks={Get(refine, "ticks")} edge={Get(edge, "Kind")}/{Get(edge, "Detail")}:{Get(edge, "From")}→{Get(edge, "To")}";
+            var program = Get(nav, "program");
+            return $"program={Get(program, "Kind")} frame={Get(nav, "programFrame")}/{Get(program, "Length")} target={Get(program, "Goal")}";
         }
 
         private static void BuildMovingRoom()
@@ -309,14 +319,12 @@ namespace NativeWorldTextProbe
                 int awaySegment = (int)Get(trail, "Segment");
                 WarpOwnerTo(human, right);
                 run.Step(1);
-                var published = (Vector2)Get(first, "Target");
-                var peerPublished = (Vector2)Get(peer, "Target");
-                bool air = (bool)Get(first, "targetAirborne"), peerAir = (bool)Get(peer, "targetAirborne");
-                object firstQuery = GetOptional(Get(first, "route"), "query");
-                string returnMedium = firstQuery == null ? null : Get(Get(firstQuery, "Goal"), "Medium").ToString();
+                var published = (Vector2)Get(first, "lastGoal");
+                var peerPublished = (Vector2)Get(peer, "lastGoal");
+                bool air = (int)Get(first, "ownerAirFrames") != 0, peerAir = (int)Get(peer, "ownerAirFrames") != 0;
                 Console.WriteLine($"FOLLOW WARP return frame={Main.GameUpdateCount} segments={initialSegment}/{awaySegment}/{Get(trail, "Segment")} " +
                     $"owner={human.Bottom}/{human.velocity} support={OnFloor(human, RoomLower)} first={published}/{air} peer={peerPublished}/{peerAir} " +
-                    $"{PlanStatus(first)} {RouteTrace(first)} medium={returnMedium} peer={PlanStatus(peer)} {RouteTrace(peer)}");
+                    $"{PlanStatus(first)} {RouteTrace(first)} peer={PlanStatus(peer)} {RouteTrace(peer)}");
 
                 int direction = 1, moved = 0, crossed = -1, peerCrossed = -1, firstInputs = 0, peerInputs = 0;
                 int firstShotInMotion = -1, peerShotInMotion = -1;
@@ -370,7 +378,7 @@ namespace NativeWorldTextProbe
                     $"body={run.Body.Bottom} peerBody={run.Peer.Bottom}");
                 Require(awaySegment > initialSegment && (int)Get(trail, "Segment") > awaySegment &&
                     !air && !peerAir && Math.Abs(published.Y - floor) < 1 && Math.Abs(peerPublished.Y - floor) < 1 &&
-                    (returnMedium == null || returnMedium == "Ground"),
+                    published.X > innerWall && peerPublished.X > innerWall,
                     "the first two native bodies after the actual warp return publish the new owner's solid contact in that update");
                 Require(crossed >= 0 && peerCrossed >= 0 && moved > 30 && firstInputs > 10 && peerInputs > 10 &&
                     run.NativeRelocations == 0 && !run.Body.dead && !run.Peer.dead,
@@ -386,11 +394,11 @@ namespace NativeWorldTextProbe
                     {
                         warpedAt = Main.GameUpdateCount;
                         firstReadAt = (uint)Get(Get(trail, "previous"), "Tick");
-                        publishedBefore = (Vector2)Get(first, "Target");
+                        publishedBefore = (Vector2)Get(first, "lastGoal");
                         WarpOwnerTo(human, left);
                     });
-                    var sameUpdatePose = (Vector2)Get(peer, "Target");
-                    bool valid = !(bool)Get(peer, "targetAirborne") && sameUpdatePose == human.Bottom;
+                    var sameUpdatePose = (Vector2)Get(peer, "lastGoal");
+                    bool valid = (int)Get(peer, "ownerAirFrames") == 0 && sameUpdatePose == human.Bottom;
                     Console.WriteLine($"FOLLOW WARP same-update firstObserved={firstReadAt} warped={warpedAt} after={Main.GameUpdateCount} " +
                         $"segment={segmentBefore}/{Get(trail, "Segment")} firstTarget={publishedBefore} peerTarget={sameUpdatePose} valid={valid}");
                     Require(firstReadAt == warpedAt && warpedAt == Main.GameUpdateCount &&
@@ -424,47 +432,41 @@ namespace NativeWorldTextProbe
                 new Vector2(RoomX(69), floor - 20), BuildMovingRoom))
             {
                 var navigation = Navigator(run.Actor);
-                object oldAir = null;
-                int firstAir = -1, landed = -1, firstGround = -1, oldSearchOnGround = -1, sharedAirFrames = 0;
-                int initialSegment = -1, contactSegment = -1, oldExpanded = 0;
+                int firstAir = -1, landed = -1, firstGround = -1, sharedAirFrames = 0;
+                int initialSegment = -1, contactSegment = -1;
+                bool staleGoal = false;
                 float priorX = human.Bottom.X;
                 for (int tick = 0; tick < 75; tick++)
                 {
                     run.Step(1);
-                    object trail = Get(host, "ownerTrail"), route = Get(navigation, "route");
+                    object trail = Get(host, "ownerTrail");
                     int segment = (int)Get(trail, "Segment");
                     if (initialSegment < 0) initialSegment = segment;
-                    object query = GetOptional(route, "query");
-                    string medium = query == null ? null : Get(Get(query, "Goal"), "Medium").ToString();
-                    bool pending = query != null && Get(query, "Status").ToString() == "PendingBudget";
-                    if (firstAir < 0 && pending && medium == "Air")
-                    {
-                        firstAir = tick;
-                        oldAir = query;
-                    }
-                    else if (pending && ReferenceEquals(query, oldAir) && human.Bottom.X > priorX + .01f)
-                        sharedAirFrames++;
-                    if (pending && ReferenceEquals(query, oldAir)) oldExpanded = (int)Get(oldAir, "expanded");
+                    // A short rise is filtered before submission now. An in-flight
+                    // query for the floor can stay valid across the landing, but
+                    // no pending or attached route may retain a false air goal.
+                    bool ownerAir = (int)Get(navigation, "ownerAirFrames") > 0;
+                    bool pending = (int)Get(navigation, "routeJobId") >= 0;
+                    var effective = (Vector2)Get(navigation, "lastGoal");
+                    if (firstAir < 0 && ownerAir) firstAir = tick;
+                    if (ownerAir && human.Bottom.X > priorX + .01f) sharedAirFrames++;
+                    staleGoal |= (pending && Math.Abs(((Vector2)Get(navigation, "requestGoal")).Y - floor) >= 1f) ||
+                        (GetOptional(navigation, "route") is object route && Math.Abs(((Vector2)Get(route, "RequestGoal")).Y - floor) >= 1f);
                     if (landed < 0 && OnFloor(human, RoomLower))
                     {
                         landed = tick;
                         contactSegment = segment;
                     }
-                    if (landed >= 0 && firstGround < 0 && pending && ReferenceEquals(query, oldAir) && oldSearchOnGround < 0)
-                        oldSearchOnGround = tick;
-                    if (firstGround < 0 && medium == "Ground") firstGround = tick;
+                    if (firstGround < 0 && !ownerAir && Math.Abs(effective.Y - floor) < 1f) firstGround = tick;
                     if (tick < 14)
                         Console.WriteLine($"FOLLOW WARP landing frame={Main.GameUpdateCount} tick={tick} segment={segment} " +
-                            $"owner={human.Bottom}/{human.velocity} targetAir={Get(navigation, "targetAirborne")} query={medium}/{PlanStatus(navigation)}");
+                            $"owner={human.Bottom}/{human.velocity} targetAir={ownerAir} effective={effective} {PlanStatus(navigation)}");
                     priorX = human.Bottom.X;
                 }
-                int finalOldExpanded = oldAir == null ? -1 : (int)Get(oldAir, "expanded");
-                Console.WriteLine($"FOLLOW WARP landing oldAir={firstAir} sameQueryWhileMoving={sharedAirFrames} " +
-                    $"nativeGround={landed} firstGround={firstGround} oldAfterContact={oldSearchOnGround} " +
-                    $"oldExpansions={oldExpanded}/{finalOldExpanded} segment={initialSegment}/{contactSegment}");
+                Console.WriteLine($"FOLLOW WARP landing air={firstAir} movingAir={sharedAirFrames} landed={landed} grounded={firstGround} stale={staleGoal}");
                 Require(firstAir >= 0 && sharedAirFrames > 0 && landed > firstAir && initialSegment == contactSegment &&
-                    oldSearchOnGround < 0 && firstGround >= firstAir && firstGround <= landed && finalOldExpanded == oldExpanded,
-                    "an in-progress Air search survives ordinary coordinates and releases its budget when the native landing invalidates its target");
+                    firstGround >= firstAir && firstGround <= landed && !staleGoal,
+                    "a moving owner's brief airborne displacement leaves no obsolete elevated request on native floor contact");
             }
         }
 
@@ -474,9 +476,6 @@ namespace NativeWorldTextProbe
             NativeOwnerWarpDuringHook(context, host, profiles, human, removeAnchor: true);
             RetiringActionReplacement(context, host, profiles, human);
         }
-
-        private static bool RetiringIntent(object navigation) =>
-            (bool)(GetOptional(navigation, "RetiringIntent") ?? Get(navigation, "retireIntent"));
 
         private static void NativeOwnerWarpDuringHook(object context, object host, object profiles, Player human, bool removeAnchor)
         {
@@ -506,7 +505,7 @@ namespace NativeWorldTextProbe
                 int sequence = 0;
                 long oldAction = 0;
                 bool lostReceipt = false, committedAtBirth = false, retiringInFlight = false, resumedOldAction = false;
-                bool rejectedDuringRetraction = false;
+                bool rejectedDuringRetraction = false, deliveredFollow = false;
                 float followFrom = run.Body.Bottom.X, followTravel = 0;
                 try
                 {
@@ -548,8 +547,8 @@ namespace NativeWorldTextProbe
                         {
                             birth = tick;
                             sequence = (int)Get(mobility, "Sequence");
-                            oldAction = (long)Get(navigation, "ActionId");
-                            committedAtBirth = (bool)Get(navigation, "ActionCommitted");
+                            oldAction = (long)Get(navigation, "actionId");
+                            committedAtBirth = sequence != 0 && Get(mobility, "Action").ToString() == "Hook";
                             projectile = currentHook;
                             birthKey = (int)currentHook.key;
                         }
@@ -573,7 +572,7 @@ namespace NativeWorldTextProbe
                         if (removeAnchor && returned >= 0)
                         {
                             if (hookGone < 0 && projectile?.active == false) hookGone = tick;
-                            bool retiring = RetiringIntent(navigation);
+                            bool retiring = toolSequence == sequence && toolState == "Started";
                             retiringInFlight |= retiring && projectile?.active == true && projectile.ai[0] == 0f &&
                                 toolState == "Started" && toolSequence == sequence;
                             if (rejected < 0 && toolSequence == sequence && toolState == "Rejected")
@@ -585,15 +584,20 @@ namespace NativeWorldTextProbe
                             if (rejected >= 0 && firstSafe < 0 && (bool)Get(navigation, "Supported") &&
                                 !(bool)Get(observed, "GrappleAttached") && !(bool)Get(observed, "GrappleInFlight"))
                                 firstSafe = tick;
-                            long activeAction = (long)Get(navigation, "ActionId");
-                            if (firstSafe >= 0 && retired < 0 && !retiring &&
-                                (activeAction != oldAction || Get(navigation, "ActionOutcome").ToString() == "Superseded"))
+                            long activeAction = (long)Get(navigation, "actionId");
+                            if (firstSafe >= 0 && retired < 0 && !retiring && GetOptional(navigation, "retryHookAt") == null)
                                 retired = tick;
                             bool movingLeft = body.controlLeft && bodyBefore.X - body.Bottom.X > .04f;
                             if (retired >= 0 && resumed < 0 && activeAction != 0 && activeAction != oldAction && movingLeft)
                             {
                                 resumed = tick;
                                 followFrom = bodyBefore.X;
+                                // A rejected, retracting hook can relinquish control before
+                                // this same Update delivers a fresh supported walking step.
+                                deliveredFollow = (bool)Get(navigation, "Supported") && !(bool)Get(navigation, "hookControl") &&
+                                    !(bool)Get(navigation, "TemporaryControl") && !(bool)Get(observed, "GrappleAttached") &&
+                                    !(bool)Get(observed, "GrappleInFlight") &&
+                                    Equals(GetOptional(navigation, "movementDeliveredAt"), Main.GameUpdateCount);
                             }
                             if (resumed >= 0)
                             {
@@ -610,7 +614,7 @@ namespace NativeWorldTextProbe
                             Console.WriteLine($"FOLLOW WARP hook removeAnchor={removeAnchor} frame={Main.GameUpdateCount} step={tick} " +
                                 $"owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} supported={Get(navigation, "Supported")} " +
                                 $"hook={projectile?.active}/{projectile?.ai[0]} command={Get(mobility, "Action")}/{Get(mobility, "Result")}/" +
-                                $"{toolSequence} committed={Get(navigation, "ActionCommitted")} retire={RetiringIntent(navigation)} " +
+                                $"{toolSequence} committed={Get(navigation, "ActionCommitted")} retry={GetOptional(navigation, "retryHookAt")} " +
                                 $"left={body.controlLeft} jump={body.controlJump} {PlanStatus(navigation)}");
                     }
                 }
@@ -624,10 +628,10 @@ namespace NativeWorldTextProbe
                     Console.WriteLine($"FOLLOW WARP rejected hook old={oldAction}/{sequence} birth={birth} away={away} return={returned} " +
                         $"rejected={rejected} supported={firstSafe} gone={hookGone} retired={retired} resumed={resumed} " +
                         $"ownerMoving={movingOwner} followerMoving={movingFollow}/{followTravel:F2}px sameSequenceBirths={repeatBirths} " +
-                        $"oldActionReturned={resumedOldAction} lostReceipt={lostReceipt}");
+                        $"delivered={deliveredFollow} oldActionReturned={resumedOldAction} lostReceipt={lostReceipt}");
                     Require(oldAction > 0 && committedAtBirth && retiringInFlight && away > birth && returned > away &&
                         attached < 0 && received < 0 && rejected > returned && rejectedDuringRetraction &&
-                        firstSafe >= rejected && retired == firstSafe && resumed > retired && resumed - retired <= 3 &&
+                        firstSafe >= rejected && retired == firstSafe && resumed >= retired && resumed - retired <= 3 && deliveredFollow &&
                         hookGone > rejected && movingOwner >= 30 && movingFollow >= 8 && followTravel >= 8 &&
                         !resumedOldAction && repeatBirths == 0 && !lostReceipt && run.NativeRelocations == 0,
                         "the matching rejected native hook retires on real support and the same body follows a moving owner without re-firing that sequence");
@@ -651,47 +655,27 @@ namespace NativeWorldTextProbe
                 run.Step();
                 var navigation = Navigator(run.Actor);
                 var mobility = Get(run.Actor, "Mobility");
-                var action = Get(navigation, "action");
-                var assembly = navigation.GetType().Assembly;
-                var kind = NavigationType(assembly, "NavigationAction");
-                var edge = Make(NavigationType(assembly, "NavigationTransition"), Enum.Parse(kind, "Hook"), left,
-                    left - new Vector2(0, 80), default(Point), default(Point), 0, false,
-                    Enum.Parse(NavigationType(assembly, "NavigationTraversalDetail"), "None"), Vector2.Zero);
-
-                // The native scenes above exercise the actual hook and warp.
-                // Isolate ownership after that receipt lost its commitment:
-                // emergency steering can cancel it while no move is ready.
-                Call(action, "Begin", 900L, edge, false, left);
-                Set(action, "Committed", true);
+                // Use the production commit and intent boundary. On a changed
+                // intent, a jump in progress keeps its hold until contact. The
+                // retired route job may never be attached to a new owner.
+                for (int i = 0; i < 160 && !(bool)Get(navigation, "ActionCommitted"); i++) run.Step();
+                Require((bool)Get(navigation, "ActionCommitted"), "the original body commits before the intent is replaced");
+                int owner = (int)Get(navigation, "routeOwner");
                 Call(navigation, "IntentChanged", mobility);
-                Require(RetiringIntent(navigation), "the prior committed action owns the handoff");
-                Set(action, "Committed", false);
-                Set(navigation, "supported", false);
-                var hostAssembly = navigation.GetType().Assembly;
-                var goalKind = Enum.Parse(NavigationType(hostAssembly, "NavigationGoalKind"), "Follow");
-                var acceptance = Make(NavigationType(hostAssembly, "NavigationAcceptance"), goalKind, 34f, 10f);
-                var method = Enum.Parse(NavigationType(hostAssembly, "CompanionTravelMethod"), "Automatic");
-                Call(navigation, "Decide", run.Body, mobility, right, Vector2.Zero, acceptance, true, 0, false, true,
-                    method, null, null, Guid.Empty, false, null);
-                long cancelledId = (long)Get(navigation, "ActionId");
-                bool inheritedAfterCancel = RetiringIntent(navigation);
-                Require(OnFloor(run.Body, RoomLower), "the fixture retains the original floor for the next planner opportunity");
-                Set(navigation, "supported", true);
-                Call(navigation, "Advance", run.Body, mobility, Get(host, "ownerTrail"),
-                    Make(NavigationType(assembly, "NavigationBudget"), 2600, 96, 48));
-                string newPlan = Get(navigation, "QueryStatus").ToString();
-
-                // A verified rescue uses the same Begin entry to install a
-                // fresh ID before normal control. It owns its own lifetime.
-                Call(action, "Begin", 901L, edge, false, left);
-                Set(action, "Committed", true);
-                Call(navigation, "IntentChanged", mobility);
-                Call(action, "Begin", 902L, edge, false, left);
-                bool inheritedAfterBegin = RetiringIntent(navigation);
-                Console.WriteLine($"FOLLOW WARP retirement ownership emergencyAction={cancelledId} oldAfterCancel={inheritedAfterCancel} " +
-                    $"nextPlan={newPlan} replacementAction={Get(navigation, "ActionId")} oldAfterBegin={inheritedAfterBegin}");
-                Require(cancelledId == 0 && !inheritedAfterCancel && newPlan != "Idle" && (long)Get(navigation, "ActionId") == 902L &&
-                    !inheritedAfterBegin, "an abandoned or replaced action cannot keep the planner waiting on its old intent");
+                Require((bool)Get(navigation, "ActionCommitted") && (int)Get(navigation, "routeOwner") != owner &&
+                    GetOptional(navigation, "route") == null && (int)Get(navigation, "routeJobId") < 0,
+                    "a committed airborne action outlives its old route, without inheriting a stale reply");
+                Call(navigation, "ResetPosition");
+                Require(!(bool)Get(navigation, "ActionCommitted") && (long)Get(navigation, "pendingAction") == 0 &&
+                    (int)Get(navigation, "programFrame") == 0, "reset cancels all old input commitments");
+                long previousId = (long)Get(navigation, "actionId");
+                bool replaced = false;
+                for (int i = 0; i < 160 && !replaced; i++)
+                {
+                    run.Step();
+                    replaced = (long)Get(navigation, "actionId") > previousId && HasMovementInput(run.Body);
+                }
+                Require(replaced, "an abandoned action cannot keep the new owner waiting on its old intent");
             }
         }
 
@@ -710,9 +694,9 @@ namespace NativeWorldTextProbe
                 {
                     run.Step(1);
                     if (human.Center.X >= RoomX(74)) break;
-                    if (Get(navigation, "ActionKind").ToString() != "Jump" || !body.controlJump || body.velocity.Y >= -2 ||
+                    if (ObservedActionKind(navigation) != "Jump" || !body.controlJump || body.velocity.Y >= -2 ||
                         !(bool)Get(navigation, "ActionCommitted")) continue;
-                    oldAction = (long)Get(navigation, "ActionId");
+                    oldAction = (long)Get(navigation, "actionId");
                     roof = (int)Math.Floor((body.Top.Y - 2) / 16) - 1;
                     PlaceFixtureStrip(RoomPartition - 2, RoomPartition - 1, roof, TileID.Stone);
                 }
@@ -727,28 +711,25 @@ namespace NativeWorldTextProbe
                     Vector2 before = body.Bottom;
                     float previousVy = body.velocity.Y;
                     run.Step(human.Center.X > RoomX(48) ? -1 : 1);
-                    var delivery = GetOptional(navigation, "LastMovementDelivery");
-                    long currentAction = (long)Get(navigation, "ActionId");
-                    if (ceiling < 0 && previousVy < -.5f && body.velocity.Y >= -.02f &&
+                    long currentAction = (long)Get(navigation, "actionId");
+                    if (ceiling < 0 && previousVy < -.5f && body.velocity.Y > previousVy + body.gravity + .1f &&
                         Math.Abs(body.Top.Y - (roof + 1) * 16) < 1f) ceiling = tick;
-                    if (contact >= 0 && currentAction == oldAction && body.controlJump && oldJumpAfterContact < 0)
+                    if (contact >= 0 && body.controlJump && (body.controlRight || currentAction == oldAction) && oldJumpAfterContact < 0)
                         oldJumpAfterContact = tick;
                     if (contact < 0 && (bool)Get(navigation, "Supported") && Math.Abs(body.Bottom.Y - floor) < 1f)
                     {
                         contact = tick;
-                        contactOutcome = Get(navigation, "ActionOutcome").ToString();
+                        contactOutcome = (bool)Get(navigation, "ActionCommitted") ? "committed" : "released";
                     }
                     if (contact >= 0 && currentAction != oldAction && body.controlLeft && before.X - body.Bottom.X > .1f && resumed < 0)
                         resumed = tick;
                     if (tick < 18 || tick == contact || tick == resumed)
                         Console.WriteLine($"FOLLOW WARP jump frame={Main.GameUpdateCount} tick={tick} owner={human.Bottom}/{human.velocity} " +
-                            $"body={body.Bottom}/{body.velocity} support={Get(navigation, "Supported")} action={currentAction}/{Get(navigation, "ActionOutcome")}/" +
-                            $"{Get(navigation, "ActionCommitted")} retire={RetiringIntent(navigation)} left={body.controlLeft} jump={body.controlJump} " +
-                            $"deliver={(delivery == null ? body.controlJump.ToString() : GetOptional(delivery, "ActionId"))}/" +
-                            $"{(delivery == null ? Get(navigation, "LastDeferral") : GetOptional(delivery, "Deferral"))} {RouteTrace(navigation)}");
+                            $"body={body.Bottom}/{body.velocity} support={Get(navigation, "Supported")} action={currentAction}/" +
+                            $"{Get(navigation, "ActionCommitted")} left={body.controlLeft} jump={body.controlJump} {RouteTrace(navigation)}");
                 }
                 Console.WriteLine($"FOLLOW WARP jump outcome old={oldAction} ceiling={ceiling} contact={contact}/{contactOutcome} reissued={oldJumpAfterContact} resumed={resumed}");
-                Require(ceiling >= 0 && contact > ceiling && contactOutcome == "Superseded" && oldJumpAfterContact < 0 &&
+                Require(ceiling >= 0 && contact > ceiling && contactOutcome == "released" && oldJumpAfterContact < 0 &&
                     resumed > contact && resumed - contact <= 3 && Main.tile[RoomPartition - 1, roof].nactive(),
                     "the real blocked jump keeps its airborne control and gives the new direction the next safe grounded input");
             }
@@ -801,8 +782,8 @@ namespace NativeWorldTextProbe
                     close = arrived >= 0 && moved && SameOpenRoomBand(body, human) &&
                         Vector2.DistanceSquared(body.Bottom, human.Bottom) <= 72 * 72 ? close + 1 : 0;
                     longestClose = Math.Max(close, longestClose);
-                    long action = (long)Get(navigation, "ActionId");
-                    string kind = Get(navigation, "ActionKind").ToString();
+                    long action = (long)Get(navigation, "actionId");
+                    string kind = ObservedActionKind(navigation);
                     if (interruptJump && blockedAt < 0 && action > 0 && kind == "Jump" && body.controlJump && body.velocity.Y < -2 &&
                         (bool)Get(navigation, "ActionCommitted"))
                     {
@@ -811,30 +792,31 @@ namespace NativeWorldTextProbe
                         roofRow = (int)Math.Floor((body.Top.Y - 2) / 16) - 1;
                         blockedAt = tick;
                         blockedAction = action;
-                        blockedDirect = (bool)Get(Get(navigation, "action"), "Direct");
-                        blockedEntry = ((Vector2)Get(Get(navigation, "ActionTransition"), "From")).X;
+                        blockedDirect = GetOptional(navigation, "route") == null;
+                        blockedEntry = beforeBody.X;
                         PlaceFixtureStrip(RoomPartition - 2, RoomPartition - 1, roofRow, TileID.Stone);
                         Console.WriteLine($"MOVING PARTITION edited roof row={roofRow} tick={tick} action={blockedAction} before={body.Top}");
                     }
-                    if (blockedAt >= 0 && action == blockedAction)
+                    if (blockedAt >= 0 && failed < 0)
                     {
-                        if (actualContact < 0 && tick > blockedAt && priorVy < -.5f && body.velocity.Y >= -.02f &&
+                        if (actualContact < 0 && tick > blockedAt && priorVy < -.5f && body.velocity.Y > priorVy + body.gravity + .1f &&
                             Math.Abs(body.Top.Y - (roofRow + 1) * 16) < 1) actualContact = tick;
-                        string outcome = Get(navigation, "ActionOutcome").ToString();
-                        if (failed < 0 && (outcome == "Blocked" || outcome == "Rejected"))
+                        // The native collision and loss of ascent show rejection.
+                        // A new per-frame delivery ID alone says nothing about it.
+                        if (actualContact >= 0 && body.velocity.Y >= 0 && !body.controlJump)
                         {
                             failed = tick;
-                            Console.WriteLine($"MOVING PARTITION actual {outcome} tick={tick} action={action} body={body.Bottom}");
+                            Console.WriteLine($"MOVING PARTITION released tick={tick} action={action} body={body.Bottom}");
                         }
                     }
                     if (failed >= 0 && differentJump < 0 && walkedAfterFailure < 0 && action != blockedAction && kind == "Walk" &&
                         OnFloor(body, RoomLower) && body.controlLeft && beforeBody.X - body.Bottom.X > .05f)
                         walkedAfterFailure = tick;
-                    if (failed >= 0 && kind == "Jump" && body.controlJump && body.velocity.Y < -2 && action != blockedAction &&
+                    if (failed >= 0 && kind == "Jump" && body.controlJump && priorVy >= 0 && body.velocity.Y < -2 && action != blockedAction &&
                         action != lastCheckedLaunch && differentJump < 0)
                     {
                         lastCheckedLaunch = action;
-                        if (Math.Abs(((Vector2)Get(Get(navigation, "ActionTransition"), "From")).X - blockedEntry) >= 14)
+                        if (Math.Abs(beforeBody.X - blockedEntry) >= 14)
                         { differentJump = tick; recoveredAction = action; }
                         else repeatedLaunches++;
                     }
@@ -968,8 +950,9 @@ namespace NativeWorldTextProbe
 
         private static float RoomX(int tile) => tile * 16 + 8;
 
-        // Timing is injected only by the isolated ordinary-Release probe. A
-        // sample is one world's step and includes only actual method invocations.
+        // Only the isolated probe installs these observers. On the worker
+        // implementation RequestRoute is part of Decide, so its time is
+        // inclusive and does not measure asynchronous search or frame rate.
         private sealed class RoomPhaseTiming : IDisposable
         {
             private static RoomPhaseTiming current;
@@ -978,6 +961,8 @@ namespace NativeWorldTextProbe
             private readonly List<long> firstSamples = new List<long>(RoomDeadline), secondSamples = new List<long>(RoomDeadline),
                 teamSearchSamples = new List<long>(RoomDeadline);
             private long firstTime, secondTime, teamSearchTime;
+            private readonly bool asynchronous;
+            private int firstDeliveries, firstObservations, secondDeliveries, secondObservations;
 
             internal RoomPhaseTiming(object first, object second)
             {
@@ -989,7 +974,11 @@ namespace NativeWorldTextProbe
                 {
                     harmony.Patch(AccessTools.Method(type, "Decide"), enter, new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Control)));
                     harmony.Patch(AccessTools.Method(type, "Observe"), enter, new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Control)));
-                    harmony.Patch(AccessTools.Method(type, "Advance"), enter, new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Search)));
+                    asynchronous = type.GetMethod("RequestRoute", ReflectionMembers) != null;
+                    harmony.Patch(AccessTools.Method(type, asynchronous ? "RequestRoute" : "Advance"),
+                        enter, new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Search)));
+                    if (asynchronous)
+                        harmony.Patch(AccessTools.Method(type, "RecordDelivery"), postfix: new HarmonyMethod(typeof(RoomPhaseTiming), nameof(Delivered)));
                     current = this;
                 }
                 catch { harmony.UnpatchAll(harmony.Id); throw; }
@@ -997,11 +986,24 @@ namespace NativeWorldTextProbe
 
             private static void Enter(out long __state) => __state = Stopwatch.GetTimestamp();
 
-            private static void Control(object __instance, long __state)
+            private static void Delivered(object __instance)
+            {
+                var sample = current;
+                if (sample == null) return;
+                if (ReferenceEquals(__instance, sample.first)) sample.firstDeliveries++;
+                else if (ReferenceEquals(__instance, sample.second)) sample.secondDeliveries++;
+            }
+
+            private static void Control(object __instance, MethodBase __originalMethod, long __state)
             {
                 var sample = current;
                 if (sample == null) return;
                 long elapsed = Stopwatch.GetTimestamp() - __state;
+                if (__originalMethod.Name == "Observe")
+                {
+                    if (ReferenceEquals(__instance, sample.first)) sample.firstObservations++;
+                    else if (ReferenceEquals(__instance, sample.second)) sample.secondObservations++;
+                }
                 if (ReferenceEquals(__instance, sample.first)) sample.firstTime += elapsed;
                 else if (ReferenceEquals(__instance, sample.second)) sample.secondTime += elapsed;
             }
@@ -1026,12 +1028,19 @@ namespace NativeWorldTextProbe
 
             internal void Report(string variant)
             {
+                if (asynchronous)
+                {
+                    Console.WriteLine($"MOVING ROOM deliveries/observations={firstDeliveries}/{firstObservations} peer={secondDeliveries}/{secondObservations}");
+                    Require(firstDeliveries == RoomDeadline && firstObservations == RoomDeadline &&
+                        (second == null || secondDeliveries == RoomDeadline && secondObservations == RoomDeadline),
+                        "each native update delivers and observes one movement on each actual follower");
+                }
                 Require(firstSamples.Exists(x => x > 0) && teamSearchSamples.Exists(x => x > 0) &&
                     (second == null || secondSamples.Exists(x => x > 0)), "the isolated timing hooks observe both actual control and budgeted navigation");
                 Console.WriteLine($"MOVING ROOM phase timings variant={variant} samples={firstSamples.Count} " +
                     $"firstObservedControl[{NativeStepTiming(firstSamples)}] " +
                     $"secondObservedControl[{(second == null ? "—" : NativeStepTiming(secondSamples))}] " +
-                    $"teamAdvance[{NativeStepTiming(teamSearchSamples)}]");
+                    $"{(asynchronous ? "teamRequestInclusive" : "teamAdvance")}[{NativeStepTiming(teamSearchSamples)}]");
             }
 
             public void Dispose()

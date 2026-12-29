@@ -128,7 +128,9 @@ namespace NativeWorldTextProbe
             var navigator = Get(behavior, "Navigator");
             Require((int)Get(mobility, "PositionRevision") == (int)previous + 1 && (string)Get(mobility, "Result").ToString() == "Idle" &&
                 !(bool)Get(mobility, "DoorNeedsClose") && anchor == body.Center &&
-                (long)Get(navigator, "ActionId") == 0 && Get(navigator, "QueryStatus").ToString() == "Idle" &&
+                (long)Get(navigator, "pendingAction") == 0 && !(bool)Get(navigator, "ActionCommitted") &&
+                (int)Get(Get(navigator, "program"), "Length") == 0 && !(bool)Get(navigator, "delivered") &&
+                !(bool)Get(navigator, "TemporaryControl") && Get(navigator, "QueryStatus").ToString() == "Idle" &&
                 !((CompanionProfile)Get(actor, "Profile")).Behavior.Follow,
                 "real landing retires position action and reanchors the still-disabled Follow");
             Require(!Recall(host, first) && ReferenceEquals(body.inventory[PotionSlot], aiPotion) && aiPotion.stack == 2,

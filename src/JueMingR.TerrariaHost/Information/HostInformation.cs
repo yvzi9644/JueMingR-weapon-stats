@@ -17,10 +17,12 @@ namespace JueMingR.TerrariaHost.Information
         private readonly PreferenceDocument<WindowPosition> position;
         private readonly HostPreferences biomePreferences;
         private readonly Phase0TBiomeRuntime biome;
-        private readonly Action<Exception> biomeFailure;
         private readonly Stopwatch startup = Stopwatch.StartNew();
         private bool stopping;
         private bool hudFailed;
+        private object displayFont, displayFontValue;
+        private int enabledBeforeFailure;
+        internal bool DisplaySuspended => hudFailed;
         private string reportedSettings, reportedPosition;
         private int displayFailures, reportedDisplayFailures;
         private Microsoft.Xna.Framework.Matrix hudMatrix;
@@ -35,9 +37,9 @@ namespace JueMingR.TerrariaHost.Information
         internal long Tick { get; private set; }
         internal long Session { get { return biome.SharedRuntime.Generation; } }
         internal long NativeEpoch { get { return source.NativeEpoch; } }
-        internal HostInformation(string gameDirectory, Phase0TBiomeRuntime biome, HostPreferences biomePreferences, InformationReadiness readiness, Action<Exception> biomeFailure = null, Npcs.NativeNpcObservation nativeNpcs = null)
+        internal HostInformation(string gameDirectory, Phase0TBiomeRuntime biome, HostPreferences biomePreferences, InformationReadiness readiness, Npcs.NativeNpcObservation nativeNpcs = null)
         {
-            this.biome = biome; this.biomePreferences = biomePreferences; this.biomeFailure = biomeFailure;
+            this.biome = biome; this.biomePreferences = biomePreferences;
             source = new InformationObservationReader(readiness, nativeNpcs);
             string config = Path.Combine(gameDirectory, "JueMingRData", "config");
             var file=new AtomicFileDocument(Path.Combine(config,"features","information-display.json"),65536,true,".schema1-original");
@@ -137,12 +139,29 @@ namespace JueMingR.TerrariaHost.Information
             var screen = Terraria.GameInput.PlayerInput.OriginalScreenSize;
             return screen.X <= 0 || screen.Y <= 0 ? new Microsoft.Xna.Framework.Vector2(Terraria.Main.screenWidth, Terraria.Main.screenHeight) : screen;
         }
+        internal F5.F5FailureReport Report { get; set; }
         internal void PrepareHud()
         {
-            if (hudFailed) return;
             // Presentation is optional. An unexpected resource/geometry error
             // must never escape UpdateShell into the shared Runtime failure gate.
-            try { PrepareHudCore(); }
+            try
+            {
+                if (displayFailures != 0)
+                {
+                    // A stable failed font and changing content are not retry
+                    // signals. Reopen only the affected block, or a whole HUD
+                    // that failed before the block boundary.
+                    int enabled = EnabledMask();
+                    int reopened = enabled & ~enabledBeforeFailure;
+                    enabledBeforeFailure = enabled;
+                    var current = Terraria.GameContent.FontAssets.MouseText;
+                    if (current != null && (!ReferenceEquals(displayFont, current) ||
+                        !ReferenceEquals(displayFontValue, current.Value))) ResetDisplay(63);
+                    else if (reopened != 0) ResetDisplay(hudFailed ? 63 : reopened);
+                    if (hudFailed) return;
+                }
+                PrepareHudCore();
+            }
             catch (Exception error) { DisplayFailed(error); }
         }
         private void PrepareHudCore()
@@ -151,12 +170,27 @@ namespace JueMingR.TerrariaHost.Information
             { if (Hud.Visible) Hud.Clear(); return; }
             var matrix = Terraria.Main.UIScaleMatrix; var screen = ScreenSize();
             if (matrix.M11 <= 0 || matrix.M22 <= 0) { Hud.Clear(); return; }
-            Hud.Prepare(Terraria.GameContent.FontAssets.MouseText?.Value, screen.X / matrix.M11, screen.Y / matrix.M22, Adjustment.Active, Adjustment.Draft);
+            displayFont = Terraria.GameContent.FontAssets.MouseText;
+            var font = Terraria.GameContent.FontAssets.MouseText?.Value;
+            displayFontValue = font;
+            Hud.Prepare(font, screen.X / matrix.M11, screen.Y / matrix.M22, Adjustment.Active, Adjustment.Draft);
             hudMatrix = matrix;
             Adjustment.BindGeometry(Hud.GeometryVersion);
         }
         bool Platform.Runtime.IRuntimeFeature.Enabled { get { return Preferences.Value.AnySummaryEnabled; } }
-        public void OnSessionStarted() { hudFailed = false; Adjustment.Cancel(); Pointer.Invalidate(); source.Clear(); ClearContent(); }
+        private int EnabledMask()
+        {
+            int mask = 0;
+            for (int i = 0; i < 6; i++) if (Enabled((InformationKind)i)) mask |= 1 << i;
+            return mask;
+        }
+        private void ResetDisplay(int mask)
+        {
+            Hud.ResetFailures(mask);
+            hudFailed = false;
+            displayFailures &= ~mask; reportedDisplayFailures &= ~mask;
+        }
+        public void OnSessionStarted() { ResetDisplay(63); Adjustment.Cancel(); Pointer.Invalidate(); source.Clear(); ClearContent(); }
         public void OnSessionEnded()
         {
             // No native input is read during shutdown. Only a still-trusted
@@ -167,13 +201,16 @@ namespace JueMingR.TerrariaHost.Information
         public void Update(ulong tick) { Tick++; source.Update(this); }
         public void FailClosed() { Adjustment.Cancel(); Pointer.Invalidate(); source.Clear(); ClearContent(); }
         internal void DisplayFailed(Exception error)
-        { hudFailed = true; Adjustment.Cancel(); Pointer.Invalidate(); Hud.Clear(); displayFailures |= 63; }
+        {
+            hudFailed = true; Adjustment.Cancel(); Pointer.Invalidate(); Hud.Clear(); displayFailures |= 63;
+            enabledBeforeFailure = EnabledMask();
+            Report?.Report("information", "hud", error, "display-suspended");
+        }
         internal void DisplayFailed(InformationKind kind, Exception error)
         {
             displayFailures |= 1 << (int)kind;
-            // Retain the existing biome fault latch and diagnostic identity;
-            // its shared layer remains available to the independent summaries.
-            if (kind == InformationKind.Biome) { biome.FailClosed(); biomeFailure?.Invoke(error); }
+            enabledBeforeFailure = EnabledMask();
+            Report?.Report("information", kind.ToString(), error, "summary-suspended");
         }
         internal void FinishNormalAdjustment()
         { WindowPosition intent = Adjustment.FinishNormal(); if (intent != null) SetPosition(intent); Pointer.Invalidate(); }

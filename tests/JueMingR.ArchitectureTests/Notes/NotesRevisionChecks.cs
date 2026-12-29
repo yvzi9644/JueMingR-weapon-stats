@@ -91,7 +91,7 @@ namespace JueMingR.ArchitectureTests
                     using (var storage = (AtomicFileDocument)ctor.Invoke(new object[] { path, Notebook.MaximumBytes, true, ".schema1-original" }))
                     {
                         var read = storage.Read();
-                        typeof(AtomicFileDocument).GetMethod("RetainLoadedSource").Invoke(storage, null);
+                        typeof(AtomicFileDocument).GetMethod("RetainLoadedSource", Type.EmptyTypes).Invoke(storage, null);
                         byte[] upgraded = new NotebookCodec().Encode(new NotebookCodec().Decode(original));
                         var written = storage.Write(read.Identity, upgraded);
                         NotesDomainChecks.Require(written.Status == JueMingR.Platform.Settings.PreferenceWriteStatus.Saved, "upgrade saved");

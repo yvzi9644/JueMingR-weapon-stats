@@ -14,7 +14,7 @@ namespace JueMingR.TerrariaHost.Combat
             internal Item Item;
             internal Projectile Body;
             internal int Slot,Type,Prefix,Key;
-            internal long Session,Selection;
+            internal long Session;
         }
         private FoxsparksHand foxsparksHand;
 
@@ -29,21 +29,21 @@ namespace JueMingR.TerrariaHost.Combat
             foxsparksHand=default(FoxsparksHand);
             // Left is the player's mapped primary-use input after UI filtering,
             // sampled before automation; the native success proves this hand began.
-            if(!combat.Left || !player.active || !combat.Admitted(player) || player.altFunctionUse==2 || !body.active || body.owner!=player.whoAmI)return;
+            if(!combat.Left || !player.active || !combat.ManualAimAdmitted(player) || player.altFunctionUse==2 || !body.active || body.owner!=player.whoAmI)return;
             // ItemCheck took inventory[selectedItem] before the ability call.
             // Read that hand now, not the item/slot that first summoned the fox.
             var item=player.HeldItem;
             if(item.IsAir || !FoxsparksPair(item,body))return;
             foxsparksHand=new FoxsparksHand{Player=player,Item=item,Body=body,Slot=player.selectedItem,Type=item.type,Prefix=item.prefix,
-                Key=(int)body.key,Session=observation.Session,Selection=combat.Tools.SelectionIntent};
+                Key=(int)body.key,Session=observation.Session};
         }
         private bool FoxsparksHandCurrent()
         {
             var player=foxsparksHand.Player;var body=foxsparksHand.Body;var item=foxsparksHand.Item;
             return combat.Left && player.controlUseItem && player.channel && player.active && !player.dead && !player.ghost &&
                 ReferenceEquals(player,combat.Player) && foxsparksHand.Session==observation.Session &&
-                foxsparksHand.Selection==combat.Tools.SelectionIntent && player.selectedItem==foxsparksHand.Slot &&
-                !player.selectedItemState.HasBufferedChange && ReferenceEquals(item,player.HeldItem) && !item.IsAir &&
+                player.selectedItem==foxsparksHand.Slot &&
+                ReferenceEquals(item,player.HeldItem) && !item.IsAir &&
                 item.type==foxsparksHand.Type && item.prefix==foxsparksHand.Prefix && FoxsparksPair(item,body) &&
                 body.active && body.owner==Main.myPlayer && body.owner==player.whoAmI && (int)body.key==foxsparksHand.Key && body.ai[0]>=1000f;
         }
@@ -55,9 +55,9 @@ namespace JueMingR.TerrariaHost.Combat
             if(!ReferenceEquals(body,foxsparksHand.Body) || body.aiStyle!=26 || body.ai[0]!=1000f || body.lavaWet || !observation.Options.Aim)return null;
             if(!FoxsparksHandCurrent()){foxsparksHand=default(FoxsparksHand);return null;}
             var player=foxsparksHand.Player;
-            // Admitted (not just the automatic-owner exception in AimAdmitted)
-            // keeps the lease tied to the currently admitted manual primary use.
-            if(player.altFunctionUse==2 || !combat.Admitted(player))return null;
+            // A pending switch pauses this manual hand until cancelled or applied.
+            // Automatic aim cannot grant this ability.
+            if(player.selectedItemState.HasBufferedChange || player.altFunctionUse==2 || !combat.ManualAimAdmitted(player))return null;
             HostAttackInput input;
             return combat.Attack.TryBasicInput(player,foxsparksHand.Item,body,HostAttackPhase.Projectiles,out input)?input.Begin():null;
         }

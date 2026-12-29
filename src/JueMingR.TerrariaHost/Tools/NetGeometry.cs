@@ -32,8 +32,9 @@ namespace JueMingR.TerrariaHost.Tools
             return Math.Max(1, (int)(item.useAnimation * (item.melee ? p.meleeSpeed : 1f)));
         }
         internal bool Hits(Player p,Item item,Rectangle target,long update)
+            => InReach(p,item,target,p.direction,update);
+        internal bool InReach(Player p,Item item,Rectangle target,int dir,long update)
         {
-            int dir=p.direction;
             if(!Prepare(p,item,dir,update))return false;
             for(int i=0;i<3;i++)if(enabled[i] && Intersects(i,target))return true;return false;
         }
@@ -48,8 +49,10 @@ namespace JueMingR.TerrariaHost.Tools
         // Query the actual future consumer phases, not the already elapsed
         // envelope. The first catch runs before this update's NPC movement.
         internal bool Opportunity(Player p,Item item,NPC target,int remaining)
+            => OpportunityFacing(p,item,target,remaining,p.direction);
+        internal bool OpportunityFacing(Player p,Item item,NPC target,int remaining,int dir)
         {
-            if(!Prepare(p,item,p.direction,0))return false;
+            if(!Prepare(p,item,dir,0))return false;
             int first=remaining>0?remaining:animation-1;
             Vector2 relative=target.velocity-p.velocity;
             for(int index=0;index<3;index++)

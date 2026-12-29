@@ -8,6 +8,8 @@ namespace JueMingR.ArchitectureTests
     {
         internal static void Check(List<string> failures)
         {
+            MapSearchChecks.Run();
+            MapSelectionChecks.Run();
             bool[,] cells = new bool[130, 65]; cells[0, 0] = true; cells[129, 64] = true;
             int reads = 0;
             var count = new ExplorationCounter(130, 65, (x, y) => { reads++; return cells[x, y]; });

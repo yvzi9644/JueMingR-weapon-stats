@@ -41,6 +41,7 @@ namespace JueMingR.Features.Footprints
         private FootprintOverviewSnapshot overviewResult;
         private long overviewSerial, overviewDelivered;
         private bool stopping, finished, clearRequested, clearPending, retry, retrySave;
+        private bool readFailed, recheck, retirementRecheck;
         private FootprintSample[] pending;
         private string clearGeneration, clearOperation;
         private long querySerial, deliveredSerial, cursor;
@@ -61,6 +62,27 @@ namespace JueMingR.Features.Footprints
         public bool HasUnsavedFacts { get { lock (gate) return pending != null || queue.Count != 0; } }
         public bool RetrySave()
         { lock (gate) { if (!finished && !stopping && state.RetryableSave && !state.Protected && !state.Clearing) { retrySave = true; wake.Set(); return true; } return false; } }
+        public bool RecheckHistory()
+        {
+            lock (gate)
+            {
+                if (!readFailed || stopping || finished || clearPending || state.Clearing) return false;
+                recheck = true; wake.Set(); return true;
+            }
+        }
+        // The recorder keeps ownership until Offer accepts the exact tail.
+        // A read fault may arrive after retirement, so spend the one reload
+        // opportunity only when that fault and unsaved work actually coexist.
+        public bool FlushRetired(FootprintRecorder recorder)
+        {
+            bool transferred = recorder == null || !recorder.Dirty || recorder.Flush();
+            lock (gate)
+            {
+                if (transferred && pending == null && queue.Count == 0) return !state.Clearing;
+                if (!retirementRecheck && readFailed && RecheckHistory()) retirementRecheck = true;
+                return false;
+            }
+        }
         public bool Offer(FootprintSample[] values, int count)
         {
             if (values == null || count < 1 || count > 256 || count > values.Length) throw new ArgumentException("footprint-offer-size");
@@ -93,7 +115,8 @@ namespace JueMingR.Features.Footprints
             FootprintArchive archive = null;
             try
             {
-                using (var files = open())
+                var files = open();
+                try
                 {
                     archive = new FootprintArchive(files, pair, width, height);
                     while (!archive.LoadStep()) { lock (gate) if (stopping) return; }
@@ -103,14 +126,32 @@ namespace JueMingR.Features.Footprints
                     string failure = null; int attempts = 0; bool clearFailed = false;
                     while (true)
                     {
-                        bool clear, stop, retryNow; long serial, target; string generation, operation;
+                        bool clear, stop, retryNow, verify; long serial, target; string generation, operation;
                         lock (gate)
                         {
                             clear = clearRequested; clearRequested = false; generation = clearGeneration; operation = clearOperation;
                             stop = stopping; retryNow = retry; retry = false; serial = querySerial; target = cursor;
+                            verify = recheck && readFailed && !clear && !clearPending && !stop; recheck = false;
                             if (retrySave && !archive.Protected && !archive.Clearing) { failure = null; attempts = 0; }
                             retrySave = false;
                             if (!clear && !archive.Clearing && failure == null && pending == null && queue.Count > 0) pending = queue.Dequeue();
+                        }
+                        if (verify)
+                        {
+                            // Leave the FIFO and front-end tail under their
+                            // original owners. Reopen on the worker only; the
+                            // old file adapter caches its first read.
+                            try
+                            {
+                                files?.Dispose(); files = null;
+                                files = open();
+                                archive = archive.Revalidate(files, () => { lock (gate) return stopping || clearPending; });
+                                overview = new FootprintOverviewIndex(archive); overviewActive = overviewCount = -1;
+                                lock (gate) { readFailed = false; query = null; overviewResult = null; }
+                                failure = null; Publish(archive, null);
+                                continue;
+                            }
+                            catch (Exception e) when (Expected(e)) { failure = e.Message; Publish(archive, failure, false, true); }
                         }
                         if (clear)
                         {
@@ -167,7 +208,7 @@ namespace JueMingR.Features.Footprints
                                 // next bounded index build, preserving its request.
                                 if (!overview.QueryPending && prepared != null && !prepared.Complete) overviewActive = -1;
                             }
-                            catch (Exception e) when (Expected(e)) { failure = e.Message; Publish(archive, failure, false, true); }
+                            catch (Exception e) when (Expected(e)) { failure = e.Message; HoldHistory(archive, failure); }
                         }
                         bool wantQuery; lock (gate) wantQuery = serial != deliveredSerial && !stopping && !clearRequested;
                         if (wantQuery && !archive.Clearing && failure == null)
@@ -180,7 +221,7 @@ namespace JueMingR.Features.Footprints
                             // A failed historical read is not an uncommitted save.
                             // Preserve its files and stop writing until a verified
                             // reload; the save retry button must not bypass it.
-                            catch (Exception e) when (Expected(e)) { failure = e.Message; Publish(archive, failure, false, true); }
+                            catch (Exception e) when (Expected(e)) { failure = e.Message; HoldHistory(archive, failure); }
                         }
                         lock (gate)
                         {
@@ -196,11 +237,21 @@ namespace JueMingR.Features.Footprints
                         wake.WaitOne();
                     }
                 }
+                finally { files?.Dispose(); }
             }
             catch (Exception e) when (Expected(e)) { Publish(archive, e.Message); }
             finally
             {
                 lock (gate) { finished = true; state = new FootprintStoreState(state.Loaded, state.Generation, state.Count, state.End, state.Segment, state.Clearing, true, state.Error, state.Protected); wake.Dispose(); }
+            }
+        }
+        private void HoldHistory(FootprintArchive archive, string failure)
+        {
+            lock (gate)
+            {
+                readFailed = !archive.Protected && !archive.Clearing && !clearPending;
+                query = null; overviewResult = null;
+                Publish(archive, failure, false, true);
             }
         }
         // Under gate, publish a bounded immutable snapshot at handoff.

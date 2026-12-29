@@ -77,14 +77,22 @@ namespace NativeWorldTextProbe
                         Main.sectionManager.SetSectionLoaded(0, 0);
                         Call(context, "UpdateRuntime");
                         Main.netMode = formerMode;
-                        foreach (string kind in new[] { "blocked", "distance", "ack" })
+                        foreach (string kind in new[] { "blocked", "distance", "ack", "blocked-jump", "distance-jump" })
                         {
-                            using (var run = new NativeFollowWorld(context, host, profiles, human, "r5-worm-" + kind,
-                                new Vector2(192 * 16 - 10, 95 * 16), new Vector2(200 * 16 - 2, 95 * 16), () =>
+                            using (var run = new NativeFollowWorld(context, host, profiles, human, "r5-" + kind,
+                                new Vector2(192 * 16 - (kind == "blocked" ? 16 : 10), 95 * 16), new Vector2(200 * 16 - 2, 95 * 16), () =>
                                 {
                                     Fill(181, 218, 95, TileID.Stone);
-                                    Fill(192, 192, 93, TileID.Stone);
-                                    Fill(192, 192, 94, TileID.Stone);
+                                    // Two tiles are jumpable. Keep that original
+                                    // control and use a real wall for exact timer
+                                    // measurements, so a shortcut cannot end the
+                                    // distance condition or reset blocked time.
+                                    int top = kind == "blocked" || kind == "distance" ? 80 : 93;
+                                    for (int row = top; row <= 94; row++) Fill(192, 192, row, TileID.Stone);
+                                    // A backward probe can otherwise earn eight
+                                    // pixels of progress and reset the clock.
+                                    if (kind == "blocked")
+                                        for (int row = top; row <= 94; row++) Fill(189, 189, row, TileID.Stone);
                                 }, worldWidth: 420))
                                 Guest(run, 3, packets => R5ContactWormhole(host, human, run, packets, kind));
                         }
@@ -133,6 +141,7 @@ namespace NativeWorldTextProbe
                         Main.sectionManager = new WorldSections(sectionWidth, 2);
                         Main.sectionManager.SetSectionLoaded(0, 0);
                         Set(run.Actor, "Connection", connection);
+                        EnsureNavigationWorld(host);
                         if (peer != null) Set(run.PeerActor, "Connection", peer);
                         scenario(packets);
                     }
@@ -274,8 +283,19 @@ namespace NativeWorldTextProbe
             var navigator = Navigator(run.Actor);
             var profile = (CompanionProfile)Get(run.Actor, "Profile");
             Vector2 start = body.Bottom;
-            bool receives = kind == "ack", distance = kind == "distance";
+            bool receives = kind == "ack", distance = kind.StartsWith("distance", StringComparison.Ordinal);
+            bool canJump = kind.EndsWith("jump", StringComparison.Ordinal);
+            bool withinDistance = false;
             var potion = body.inventory[slot] = new Item(ItemID.WormholePotion);
+            // A newly supplied slot is broadcast even without a recall. Send
+            // the real inventory baseline before enabling the observer, then
+            // reject every additional slot write in its measurement window.
+            var enter = NavigationType(host.GetType().Assembly, "CompanionHooks").GetMethod("Enter", ReflectionMembers);
+            using ((IDisposable)enter.Invoke(null, new object[] { run.Actor, body.Center, false, false }))
+                Call(host, "PublishSlots", run.Actor, true);
+            bool PotionSync(byte[] bytes) => bytes[2] == MessageID.SyncEquipment && BitConverter.ToInt16(bytes, 4) == slot;
+            Require(packets.FindAll(PotionSync).Count == 1, "the connected guest has delivered the supplied potion slot exactly once");
+            int baseline = packets.Count;
             Require((bool)Call(host, "SetBehavior", profile.Id, NativeCompanionAutoTeleportChecks.Preferences(blocked: !distance, distance: distance)),
                 "the genuine guest actor enables only the configured automatic recall branch");
             var query = AccessTools.Method(host.GetType(), "QueryManualRecall");
@@ -287,11 +307,12 @@ namespace NativeWorldTextProbe
             {
                 if (receives && frame == 85) R5ReceiveTerrain(1);
                 run.Step();
+                withinDistance |= Vector2.DistanceSquared(body.Center, human.Center) <= 80 * 80;
                 if (frame < 3 || frame == 85 || frame % 60 == 59)
                     Console.WriteLine($"R5 terrain {kind} t={frame} mode={Main.netMode} known={Main.sectionManager.TileLoaded(200, 95)} " +
                         $"owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} contact={GetOptional(navigator, "AwaitingCell")} " +
                         $"waiting={Get(navigator, "HasBoundedFollowWait")} band={Call(navigator, "WithinOwnerFollowBand", body)} " +
-                        $"controlled={Get(navigator, "controlWithheld")} ownerCell={GetOptional(navigator, "ownerContactUnknown")} " +
+                        $"temporary={Get(navigator, "TemporaryControl")} ownerCell={GetOptional(navigator, "missingContact")} " +
                         $"route={Get(navigator, "QueryStatus")} status={Get(run.Actor, "Status")} action={RouteStep(run.Actor)}");
                 if (GetOptional(navigator, "AwaitingCell") is Point cell && cell.X == 200) waits++;
                 for (; nextPacket < packets.Count; nextPacket++)
@@ -309,11 +330,15 @@ namespace NativeWorldTextProbe
                 R5ReceiveTerrain(1);
                 Call(host, "RequestSharedTerrain");
             }
-            Require((distance || requested) && waits >= 60 && (receives ? sentAt < 0 && submissions.Count == 0 && settled == 12 :
-                sentAt == (distance ? 119 : 179) && submissions.Count == 1),
-                "blocked-only grants the contact receipt a bounded wait, distance uses its own timer, and a due attempt emits exactly one native command");
+            Require((distance || requested) && waits >= 60 &&
+                (canJump ? withinDistance && body.Left.X > 193 * 16 && submissions.Count == 0 :
+                 receives ? sentAt < 0 && submissions.Count == 0 && settled == 12 :
+                 sentAt == (distance ? 119 : 179) && submissions.Count == 1),
+                "a jumpable wall permits real progress while a blocked body observes the bounded wait or distance timer exactly once");
+            Console.WriteLine($"R5 recall potion kind={kind} stack={potion.stack} same={ReferenceEquals(body.inventory[slot], potion)} " +
+                $"sync={packets.FindAll(PotionSync).Count}");
             Require(ReferenceEquals(body.inventory[slot], potion) && potion.stack == 1 &&
-                !packets.Exists(bytes => bytes[2] == MessageID.SyncEquipment && BitConverter.ToInt16(bytes, 4) == slot),
+                packets.FindIndex(baseline, PotionSync) == -1,
                 "automatic recall neither changes nor synchronizes the potion slot");
             if (submissions.Count == 1)
                 Require(Math.Abs(BitConverter.ToSingle(submissions[0], 6) + body.width * .5f - (human.Bottom.X - 16f)) <= 1f,
@@ -359,8 +384,8 @@ namespace NativeWorldTextProbe
                     run.Step(betweenFollowers: () =>
                     {
                         if (!(bool)Get(navigation, "TemporaryControl") ||
-                            !(GetOptional(navigation, "AwaitingCell") is Point contact) || Netplay.GetSectionX(contact.X) != 1 ||
-                            !(GetOptional(Get(navigation, "route"), "AwaitingCell") is Point routeCell) || Netplay.GetSectionX(routeCell.X) != 3) return;
+                            !(GetOptional(navigation, "missingContact") is Point contact) || Netplay.GetSectionX(contact.X) != 1 ||
+                            !(GetOptional(navigation, "awaitingCell") is Point routeCell) || Netplay.GetSectionX(routeCell.X) != 3) return;
                         if (simultaneous < 0) simultaneous = frame;
                         // Read after Control submits dependencies and before
                         // the update's separate environment observer runs.
@@ -369,15 +394,23 @@ namespace NativeWorldTextProbe
                     });
                     if (requestedOwner < 0 && r5TerrainRequests.Exists(p => Netplay.GetSectionX(p.X) == 1)) requestedOwner = frame;
                     if (requestedEscape < 0 && r5TerrainRequests.Exists(p => Netplay.GetSectionX(p.X) == 3)) requestedEscape = frame;
-                    if (frame < 4 || frame == 34 || frame == 36 || frame == 96)
+                    if (frame < 4 || frame == 34 || frame >= 35 && frame < 50 && frame % 3 == 0 || frame == 96)
                         Console.WriteLine($"R5 terrain dual t={frame} known={Main.sectionManager.TileLoaded(200, 95)}/{Main.sectionManager.TileLoaded(600, 95)} " +
-                            $"temp={Get(navigation, "TemporaryControl")} contact={GetOptional(navigation, "AwaitingCell")} " +
-                            $"route={GetOptional(Get(navigation, "route"), "AwaitingCell")} body={body.Bottom}/{body.velocity} act={RouteStep(run.Actor)}");
-                    if (afterEscape < 0 && frame >= 35 && frame < 95 && GetOptional(navigation, "AwaitingCell") is Point awaiting &&
-                        Netplay.GetSectionX(awaiting.X) == 1 && GetOptional(Get(navigation, "route"), "AwaitingCell") == null && body.Bottom.X > start.X + 16f)
+                            $"temp={Get(navigation, "TemporaryControl")} contact={GetOptional(navigation, "missingContact")} " +
+                            $"route={GetOptional(navigation, "awaitingCell")} body={body.Bottom}/{body.velocity} hit={threat.Hitbox.Intersects(body.Hitbox)} keys={body.controlLeft}/{body.controlRight}/{body.controlJump} act={RouteStep(run.Actor)}");
+                    // A real evasive jump can clear the NPC vertically and turn
+                    // back toward the owner before its horizontal travel is a tile.
+                    // Require the escape controls and actual loss of contact while
+                    // the other request is still pending.
+                    if (frame == 34) Require(threat.Hitbox.Intersects(body.Hitbox) && body.Bottom == start,
+                        "without a terrain receipt the trapped companion remains in contact");
+                    if (afterEscape < 0 && frame >= 35 && frame < 95 && GetOptional(navigation, "missingContact") is Point awaiting &&
+                        Netplay.GetSectionX(awaiting.X) == 1 && GetOptional(navigation, "awaitingCell") == null &&
+                        (bool)Get(navigation, "TemporaryControl") && body.controlRight && body.Bottom.X > start.X &&
+                        Vector2.Distance(body.Bottom, start) > 16f && !threat.Hitbox.Intersects(body.Hitbox))
                         afterEscape = frame;
                     if (afterOwner < 0 && frame >= 95 && !(bool)Get(navigation, "TemporaryControl") &&
-                        GetOptional(navigation, "AwaitingCell") == null && body.controlLeft && body.velocity.X < -.5f) afterOwner = frame;
+                        GetOptional(navigation, "missingContact") == null && body.controlLeft && body.velocity.X < -.5f) afterOwner = frame;
                 }
                 Console.WriteLine($"R5 dual terrain simultaneous={simultaneous} primaryRequests={requestedOwner}/{requestedEscape} " +
                     $"controlClaims={ownerClaims}/{escapeClaims} escapeContinues={afterEscape} followContinues={afterOwner} owner={human.Bottom} body={body.Bottom}");

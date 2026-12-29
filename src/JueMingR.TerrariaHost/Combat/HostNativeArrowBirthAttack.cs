@@ -145,7 +145,7 @@ namespace JueMingR.TerrariaHost.Combat
                 // as an unknown trajectory or reading live targets in Replay.
                 if(pass==0 && HostAmmoSteeringAttack.Handles(p.type))targets=HostProjectileTargets.Capture(p,path.Identity.Session);
                 AttackMotion motion;if(!HostRepresentativeAttack.TryMotion(ammo,out motion))return best;
-                int receive;float nearest;var reach=HostRepresentativeAttack.Replay(player,p,path,clock.FirstTick,terrain,motion,out receive,out nearest,targets);
+                int receive;float nearest;var reach=HostRepresentativeAttack.Replay(player,p,path,clock.FirstTick,terrain,motion,out receive,out nearest,out _,targets);
                 if(reach==HostAttackReachability.Reachable)return new HostAttackSolution(path,aim,true,reach,receive,pointSemantics:AttackPointSemantics.WorldPoint);
                 // Closest future centre is supplied by a free flight of this
                 // same legal sky birth. That gives a bounded fixed point for

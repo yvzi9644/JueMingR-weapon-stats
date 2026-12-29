@@ -46,6 +46,9 @@ namespace NativeWorldTextProbe
                 Require((string)GetOptional(host, "projectionFeedback") == "红色范围仅为预览；请点“确定修剪”，或使用已设置的确认键。", "ready feedback is the owner's exact second sentence");
                 Require(ReferenceEquals(Get(target, "Mask"), baseline) && (long)Get(host, "projectionSceneRevision") == revision && (long)Get(worker, "projectionTrimMaskCopies") == 0, "all accumulation leaves permanent facts untouched and copies no historical mask");
                 NativeQuickItemChecks.Sample(scene.Input, Array.Empty<Keys>()); Call(host, "ConfirmTrimProjection"); Call(host, "ProcessInput");
+                Require(!(bool)Get(host,"trimFinalizing"), "an unseen trim preview cannot be confirmed");
+                NativeBlueprintInputRecoveryChecks.PresentWorld(host);
+                NativeQuickItemChecks.Sample(scene.Input, Array.Empty<Keys>()); Call(host, "ConfirmTrimProjection"); Call(host, "ProcessInput");
                 Require((bool)Get(host, "trimFinalizing") && (string)Get(host, "ConfirmTrimDisabledReason") == "正在应用修剪…", "one confirmation has a separate finalizing responsibility and accurate disabled reason");
                 scene.WaitFrozen(); Require(ReferenceEquals(Get(target, "Mask"), baseline) && (long)Get(host, "projectionSceneRevision") == revision, "Poll receives final immutable data without publishing ahead of the next input arbitration");
                 Call(host, "CancelProjection"); scene.Step();
@@ -53,6 +56,7 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(() => GetOptional(worker, "projectionTrimOperation") == null && (long)Get(worker, "projectionTrimWorkingBytes") == 0);
                 scene.Begin(); scene.Seal(0, 0); scene.Seal(8, 0); scene.Seal(3, 1); scene.Ready();
                 long copies = (long)Get(worker, "projectionTrimMaskCopies");
+                NativeBlueprintInputRecoveryChecks.PresentWorld(host);
                 NativeQuickItemChecks.Sample(scene.Input, Array.Empty<Keys>()); Call(host, "ConfirmTrimProjection"); Call(host, "ProcessInput"); scene.WaitFrozen();
                 Require((long)Get(worker, "projectionTrimMaskCopies") == copies + 1, "many completed selections compose baseline plus overlay exactly once at final Freeze");
                 NativeQuickItemChecks.Sample(scene.Input, Array.Empty<Keys>()); Call(host, "ProcessInput");

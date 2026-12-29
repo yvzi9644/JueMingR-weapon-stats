@@ -74,6 +74,8 @@ namespace JueMingR.TerrariaHost.Companions
             internal uint StableArrivalAt;
             internal CompanionTravelMethod Method;
             internal Point? SourcePylon, DestinationPylon;
+            internal int? LimitedRevision;
+            internal long LimitedProgress;
         }
 
         internal sealed class TaskCombat
@@ -89,6 +91,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal int X, Y, Next;
             internal long OwnerWarpRevision;
+            internal uint? OwnerProjectionAt;
             internal NavigationStandAnchor? StandAnchor;
             internal Queue<(int Sample, Point Missing)> DeferredStands;
             internal int HorizontalRadius, VerticalRadius, Side;
@@ -102,6 +105,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal HashSet<Point> RejectedBiomeStands;
             internal int BiomeRevision;
             internal bool RejectedRoute, UnprovenRoute, TerrainStalled;
+            internal Vector2? LimitedStand;
             internal string Name, Reference;
             internal NPC Npc;
             internal int NpcGeneration;
@@ -320,6 +324,8 @@ namespace JueMingR.TerrariaHost.Companions
                 // Work owns its real approach and target checks. Only a move
                 // order requires standing at the player's explicit destination.
                 if (!explicitDestination) search.StandAnchor = null;
+                else if (search.OwnerTarget && search.StandAnchor?.Grounded == false)
+                    search.OwnerProjectionAt = Main.GameUpdateCount;
                 if (actor.Fishing != null) EndFishingActivity(actor);
                 SetTaskTravel(actor,null);
                 actor.TaskControlId = execution.Job.Id;
@@ -333,13 +339,16 @@ namespace JueMingR.TerrariaHost.Companions
                 if (owner?.active != true || owner.dead) return TaskOutcome("waiting","正在等主人重新出现。");
                 var ownerFeet = CompanionNativeContact.Feet(owner);
                 var latest = ownerFeet.ToTileCoordinates();
-                bool contactChanged = explicitDestination && site.StandAnchor is NavigationStandAnchor previous &&
-                    OwnerDestinationContactChanged(owner, ownerFeet, previous, site, actor.TaskTravel);
-                // A native owner warp retires the saved stand even across an
-                // adjacent wall. Ordinary movement on one support retains
-                // the existing route until the usual positional threshold.
-                if (ownerWarpRevision != site.OwnerWarpRevision || contactChanged ||
-                    Math.Abs(latest.X - site.X) > 2 || Math.Abs(latest.Y - site.Y) > 2)
+                if (site.OwnerProjectionAt.HasValue && (ownerWarpRevision != site.OwnerWarpRevision ||
+                    Math.Abs(owner.velocity.X) <= .5f && CompanionNativeContact.TryOwnerSupport(owner, out bool resting, out _) && resting))
+                    site.OwnerProjectionAt = null;
+                // A jump can land first on the top of a lip and then on
+                // the opposite floor, all within the normal two-cell gate.
+                if (ownerWarpRevision != site.OwnerWarpRevision ||
+                    Math.Abs(latest.X - site.X) > 2 || Math.Abs(latest.Y - site.Y) > 2 ||
+                    explicitDestination && site.StandAnchor is NavigationStandAnchor held &&
+                    (held.Grounded != true || Math.Abs(held.Feet.Y - ownerFeet.Y) > 16f) &&
+                    CompanionNativeContact.TryOwnerSupport(owner, out bool landed, out _) && landed)
                 {
                     UpdateOwnerDestination(site, owner, ownerWarpRevision);
                     if (!explicitDestination) site.StandAnchor = null;
@@ -429,20 +438,6 @@ namespace JueMingR.TerrariaHost.Companions
                 travel.StableArrivalAt = now;
             }
             return travel.StableArrivalFrames >= requiredFrames;
-        }
-
-        private static bool OwnerDestinationContactChanged(Player owner, Vector2 feet, NavigationStandAnchor previous,
-            ArrivalSearch site, TaskTravel travel)
-        {
-            if (previous.Gravity != owner.gravDir) return true;
-            if (previous.Grounded == true && Vector2.DistanceSquared(feet, previous.Feet) < 8f * 8f) return false;
-            if (!CompanionNativeContact.TryOwnerSupport(owner, out bool supported, out _) || !supported) return false;
-            if (previous.Grounded == true) return !CompanionGroundRun.ConnectGroundTarget(owner, previous.Feet);
-            // The previous airborne or unloaded pose was not a contact. A
-            // natural landing may prove another side within the same two tiles.
-            // Compare its native connection to the old projected stand.
-            return travel == null || !ReferenceEquals(travel.Destination, site) ||
-                !CompanionGroundRun.ConnectGroundTarget(owner, travel.Feet);
         }
 
         private bool TryTaskArrival(TaskExecution execution, out ArrivalSearch site, out string error)
@@ -598,6 +593,7 @@ namespace JueMingR.TerrariaHost.Companions
             area.RejectedBiomeStands?.Clear();
             area.RejectedRoute = false;
             area.UnprovenRoute = false;
+            area.LimitedStand = null;
         }
 
         private void RotateTaskFooting(Actor actor, ArrivalSearch area, bool arrivedOutsideReach = false)
@@ -605,7 +601,23 @@ namespace JueMingR.TerrariaHost.Companions
             var travel = actor.TaskTravel;
             if (travel == null || travel.Temporary) return;
             var route = actor.Behavior.Navigator.ReadTaskProgress(travel.Feet);
-            if (!arrivedOutsideReach && route.Scope != CompanionNavigationFailureScope.Standpoint) return;
+            if (!arrivedOutsideReach && route.Scope != CompanionNavigationFailureScope.Standpoint)
+            {
+                if (!area.StandAnchor.HasValue || travel.Arrived || route.Waiting != CompanionNavigationWait.None ||
+                    !actor.Behavior.Navigator.FixedStandSearchLimited(travel.Feet)) return;
+                // A result belongs only to the request that produced it.
+                // NoGoal, cancelled and superseded requests all break a pair,
+                // even if the task never polled during that intervening job.
+                if (travel.LimitedRevision == route.Revision) return;
+                if (!travel.LimitedRevision.HasValue || unchecked(travel.LimitedRevision.Value + 1) != route.Revision ||
+                    travel.LimitedProgress != route.ProgressSequence)
+                {
+                    travel.LimitedRevision = route.Revision;
+                    travel.LimitedProgress = route.ProgressSequence;
+                    return;
+                }
+                area.LimitedStand = travel.Feet;
+            }
             // Capacity without a connecting prefix may justify testing a
             // different surveyed stand. It cannot rule out this route.
             if (route.QueryStatus == NavigationQueryStatus.NeedsMoreRegion) area.UnprovenRoute = true;
@@ -623,6 +635,23 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var travel = actor.TaskTravel;
             if (travel.Temporary) return TaskOutcome("waiting", "正在避险或处理近处威胁，原目标保留。", completed, reason: "temporary_control");
+            if (travel.Method == CompanionTravelMethod.RequirePylon)
+            {
+                var navigator = actor.Behavior.Navigator;
+                if (navigator.HasTaskPylonPending(travel.Control, actor.Mobility))
+                    return TaskOutcome("waiting", "正在等待晶塔传送结果。", completed, reason: "native_action");
+                switch (navigator.RequiredTripFailure(travel.Control))
+                {
+                    case CompanionNavigator.PylonFailure.Unconfirmed:
+                        return TaskOutcome("failed", "未能确认晶塔传送结果，已停止重试。", completed, reason: "pylon_unconfirmed");
+                    case CompanionNavigator.PylonFailure.Rejected:
+                        return TaskOutcome("failed", "晶塔多次未能传送，请检查两端的使用条件。", completed, reason: "pylon_rejected");
+                    case CompanionNavigator.PylonFailure.Unavailable:
+                        return TaskOutcome("failed", "没有符合要求且可安全使用的晶塔。", completed, reason: "pylon_unavailable");
+                    case CompanionNavigator.PylonFailure.Approach:
+                        return TaskOutcome("failed", "未能接近指定的出发晶塔。", completed, reason: "pylon_approach");
+                }
+            }
             var progress = actor.Behavior.Navigator.ReadTaskProgress(travel.Feet);
             if (progress.Scope == CompanionNavigationFailureScope.Action || progress.Scope == CompanionNavigationFailureScope.Route)
                 return TaskOutcome("blocked", "当前路段受阻，正在核对其它通路。", completed, reason: "route_recovery");
@@ -780,7 +809,12 @@ namespace JueMingR.TerrariaHost.Companions
                 var shapes = new NavigationFootingShapes(body, actor.Mobility.Observed);
                 while (shapes.TryNext(out var shape))
                 {
-                    if (anchor.TryFooting(body, x, out point, out var missingCell, shape)) return area.Offered.Add(point);
+                    if (anchor.TryFooting(body, x, out point, out var missingCell, shape))
+                    {
+                        if (shape == body.Size && area.LimitedStand is Vector2 prior &&
+                            SameLimitedStand(body, anchor, prior, point)) return false;
+                        return area.Offered.Add(point);
+                    }
                     unknown = unknown ?? missingCell;
                 }
                 point = default;
@@ -795,6 +829,20 @@ namespace JueMingR.TerrariaHost.Companions
                 area.Awaiting = area.Awaiting ?? missing;
                 RegisterSharedTerrainDependency(actor, missing);
             }
+        }
+
+        // Width sampling can produce many pixels on the very same stand.
+        // Skip only a pose inside the last acceptance band that the current
+        // body can still reach from there in one level native sweep.
+        private static bool SameLimitedStand(Player body, NavigationStandAnchor anchor, Vector2 prior, Vector2 point)
+        {
+            if (body.gravDir != 1f || prior.Y != point.Y ||
+                Math.Abs(prior.X - point.X) > Math.Min(CompanionNavigator.TaskArrivedHorizontal, anchor.TravelSpacing(body, prior)) ||
+                !anchor.TryFooting(body, prior.X, out var original, out _) || original != prior) return false;
+            Vector2 at = prior - new Vector2(body.width * .5f, body.height);
+            return CompanionNativeContact.TryMove(body, at, point - prior,
+                CompanionNativeContact.PlatformContact.Geometry(true), false, out var step) &&
+                step.Position == at + (point - prior) && !CompanionZoneMotion.Enters(body, at, step.Position);
         }
 
         private static Point TaskFootingSection(Point point) => new Point(Netplay.GetSectionX(point.X), Netplay.GetSectionY(point.Y));

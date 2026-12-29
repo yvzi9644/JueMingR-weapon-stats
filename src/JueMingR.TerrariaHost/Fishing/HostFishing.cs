@@ -39,7 +39,10 @@ namespace JueMingR.TerrariaHost.Fishing
         public bool Enabled {get{return Angler.Pending || NeedsSession || Session.Active || Equipment.Active || (Display?.Enabled??false);}}
         internal HostFishing(string directory,HostTools tools,KeepFavorited.HostKeepFavorited favorites)
         {
-            Tools=tools;Settings=new FishingSettings(new AtomicFileDocument(Path.Combine(directory,"JueMingRData","config","features","fishing.json"),FishingCodec.MaximumBytes));
+            Tools=tools;
+            string path=Path.Combine(directory,"JueMingRData","config","features","fishing.json");
+            Settings=new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,classifyDocumentIo:true,requireClearTemporary:false),
+                () => new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,classifyDocumentIo:true,requireClearTemporary:true));
             Session=new FishingSession(this);
             tools.FishingBackgroundDemand=()=>Session.WantsBackground;
             Rename=new PlayerRename(this);
@@ -48,7 +51,11 @@ namespace JueMingR.TerrariaHost.Fishing
             tools.FishingEnabled=()=>NeedsSession || Session.Active;tools.FishingChoice=Session.Choose;tools.FishingStarted=Session.ObserveUse;tools.FishingProjectile=ObserveCreated;tools.FishingManualSelection=Session.ManualSelection;
             var prior=tools.Items.World.AdditionalProtection;Equipment=new FishingEquipment(this,favorites,prior);
             tools.Items.World.AdditionalProtection=item=>(prior?.Invoke(item)??false) || Session.Protect(item) || Equipment.Protect(item);
-            try{FishingHooks.Install(this);FishingEquipmentHooks.Install(Equipment);Available=tools.Available;}
+            try
+            {
+                FishingHooks.Install(this); FishingEquipmentHooks.Install(Equipment);
+                StartupHooks.AfterCommit(() => Available=tools.Available);
+            }
             catch(Exception error){SetupError=error;FishingHooks.Uninstall();FishingEquipmentHooks.Uninstall();Report("钓鱼辅助暂不可用，原版操作不受影响。");}
             Angler=new AnglerContinuous(this);
             AppDomain.CurrentDomain.ProcessExit+=Exit;
@@ -56,11 +63,29 @@ namespace JueMingR.TerrariaHost.Fishing
         internal void Poll(){Settings.Poll();}
         internal void SyncStorage()
         {
-            bool retained=Session.StorageSession;
-            int mode=retained?Settings.Value.StoreMode:0;
-            if(Settings.Busy && Settings.Requested.StoreMode!=mode)mode=0;
-            int quest=mode==2 && !Main.anglerQuestFinished && Main.anglerQuest>=0 && Main.anglerQuest<Main.anglerQuestItemNetIDs.Length?Main.anglerQuestItemNetIDs[Main.anglerQuest]:0;
-            Tools.Items.Feature.SetFishingStorage(Tools.Runtime.Generation,retained?Session.Token:0,mode,quest,Ready && CanStore());
+            // Update, pre-grant and confirmed reception share this read.
+            // No item mutation has started here. Do not let an optional
+            // read retire the shared player observation or abort vanilla Give.
+            long token;
+            int mode, quest;
+            bool admitted;
+            try
+            {
+                bool retained=Session.StorageSession;
+                token=retained?Session.Token:0;
+                mode=retained?Settings.Value.StoreMode:0;
+                if(Settings.Busy && Settings.Requested.StoreMode!=mode)mode=0;
+                quest=mode==2 && !Main.anglerQuestFinished && Main.anglerQuest>=0 && Main.anglerQuest<Main.anglerQuestItemNetIDs.Length?Main.anglerQuestItemNetIDs[Main.anglerQuest]:0;
+                admitted=Ready && CanStore();
+            }
+            catch(Exception error)
+            {
+                Tools.Items.Feature.InvalidateFishingStorage();
+                Tools.Items.BusinessReport?.Report("fishing","storage-read",error,"intent-cancelled");
+                return;
+            }
+            // A failure during publication is not a read-only fault.
+            Tools.Items.Feature.SetFishingStorage(Tools.Runtime.Generation,token,mode,quest,admitted);
         }
         private bool CanStore()
         {
@@ -75,20 +100,28 @@ namespace JueMingR.TerrariaHost.Fishing
         internal void Set(int feature,int value){if(CanSet(feature) && Settings.Value.State(feature)!=value){if(feature==10 && value==0)Angler.Clear();Settings.Set(Settings.Value.Change(feature,value));}}
         internal static string ModeName(int feature,int value)
         {return value==0?(feature==5?"关闭过滤":"关闭"):feature==3?(value==1?"所有":"任务鱼"):feature==5?(value==1?"白名单":"黑名单"):"开启";}
+        internal const string ChumAction="fishing.chum.toggle";
+        internal const string ChumName="自动撒诱饵桶";
+        internal const string ChumHelp="在合适的情况下自动使用背包里的诱饵桶。";
         internal const string AnglerAction="fishing.angler-continuous.toggle";
         internal const string AnglerName="渔夫任务连续提交";
         internal const string AnglerHelp="可以不关渔夫窗口连续提交多次任务，玩家名会自动变更";
-        internal static string ActionFor(int feature){return feature==10?AnglerAction:Actions[feature];}
+        internal static string ActionFor(int feature){return feature==10?AnglerAction:feature==11?ChumAction:Actions[feature];}
         internal void Register(HotkeyRegistry registry,Hotkeys.HotkeyStateFeedback feedback)
         {
             // Filter remains an on-page cycle. Stable public action identities
             // do not depend on the private numeric feature ids or array order.
-            foreach(int feature in new[]{0,1,2,3,4,10})
+            foreach(int feature in new[]{0,1,2,3,4,10,11})
             {
-                int id=feature;string action=ActionFor(id),name=id==10?AnglerName:Names[id];
+                int id=feature;string action=ActionFor(id),name=id==10?AnglerName:id==11?ChumName:Names[id];
                 Action command=()=>{if(CanSet(id)){if(id==10 && Settings.Value.AnglerContinuous)Angler.Clear();Settings.Set(Settings.Value.Toggle(id));}};
                 if(feedback!=null)command=feedback.Committed(action,name,command,()=>Settings.Value.State(id),()=>CanSet(id),()=>Settings.AcceptedCommandId,()=>Settings.CompletedCommandId,()=>Settings.CompletionSucceeded,value=>ModeName(id,value));
-                registry.Register(new HotkeyAction(action,name,HotkeyContext.Gameplay,()=>CanSet(id),command));
+                var binding=new HotkeyAction(action,name,HotkeyContext.Gameplay,()=>CanSet(id),command);
+                // A new public switch must not consume a previously available
+                // quick-item registration slot in an existing full loadout.
+                if(id!=11)registry.Register(binding);
+                else if(!registry.CreateDynamicOwner("fishing.chum.",1).TryReplace(new[]{binding},out string error))
+                    throw new InvalidOperationException(error);
             }
         }
         internal void Report(string message){if(Error==message)return;Error=message;feedback=true;}
@@ -107,6 +140,7 @@ namespace JueMingR.TerrariaHost.Fishing
             // retain item objects or an old character's restoration journal.
             bool pending=Equipment.Active;Equipment.EndSession();
             if(pending){endedNotice="上一会话的部分钓鱼装备未归还，已保留在角色实际物品格中；请手动检查。";Error=endedNotice;}
+            if(Main.gameMenu)FishingChum.Clear();
             Angler.Clear();Session.Reset();Observation.Clear();Catalog.Clear();Display?.Clear();Rename.Clear();
         }
         public void Update(ulong tick)

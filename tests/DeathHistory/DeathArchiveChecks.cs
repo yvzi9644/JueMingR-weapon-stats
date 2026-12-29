@@ -141,12 +141,21 @@ namespace JueMingR.ArchitectureTests
             internal readonly Dictionary<string, byte[]> Pages = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             private byte[] root; private int revision;
             internal Action<byte[]> PageCreated;
-            internal int RootWrites;
+            internal int RootWrites, RootReads;
+            internal bool ThrowAfterCommit, RejectBeforeCommit;
             internal int PageReads;
             internal volatile bool FailReads;
-            public PreferenceReadResult ReadRoot() { return new PreferenceReadResult(root == null ? PreferenceReadStatus.Missing : PreferenceReadStatus.Loaded, root, revision.ToString(), null); }
+            internal volatile bool Busy;
+            public PreferenceReadResult ReadRoot() { System.Threading.Interlocked.Increment(ref RootReads); return Busy ? new PreferenceReadResult(PreferenceReadStatus.Busy, null, null, "busy") : new PreferenceReadResult(root == null ? PreferenceReadStatus.Missing : PreferenceReadStatus.Loaded, root, revision.ToString(), null); }
             public PreferenceWriteResult WriteRoot(string expected, byte[] bytes)
-            { RootWrites++; if (expected != revision.ToString()) return new PreferenceWriteResult(PreferenceWriteStatus.Conflict, null, "changed", false, true); root = (byte[])bytes.Clone(); revision++; return new PreferenceWriteResult(PreferenceWriteStatus.Saved, revision.ToString(), null); }
+            {
+                RootWrites++;
+                if (RejectBeforeCommit) return new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, null, "precommit");
+                if (expected != revision.ToString()) return new PreferenceWriteResult(PreferenceWriteStatus.Conflict, null, "changed", false, true);
+                root = (byte[])bytes.Clone(); revision++;
+                if (ThrowAfterCommit) throw new IOException("after root replacement");
+                return new PreferenceWriteResult(PreferenceWriteStatus.Saved, revision.ToString(), null);
+            }
             public byte[] ReadPage(string id) { PageReads++; if (FailReads || !Pages.ContainsKey(id)) throw new IOException("missing page"); return (byte[])Pages[id].Clone(); }
             public string CreatePage(byte[] bytes) { string id; using (var sha = System.Security.Cryptography.SHA256.Create()) id = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant(); Pages[id] = (byte[])bytes.Clone(); PageCreated?.Invoke(bytes); return id; }
             public void Dispose() { }

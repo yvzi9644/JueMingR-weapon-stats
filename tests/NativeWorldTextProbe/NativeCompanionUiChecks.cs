@@ -46,7 +46,11 @@ namespace NativeWorldTextProbe
                 NativeToolsUiChecks.Mouse(origin, false);
                 Call(window, "Toggle", Get(layout, "Viewport")); prepare();
                 Require((bool)Get(window, "Visible"), "real manager opens");
-                string[] tabs = Controls(window).Select(c => (string)Get(c, "Text")).Where(t => t == "背包" || t == "配置" || t == "聊天").ToArray();
+                // The header is built from its right edge. Inspect visible order,
+                // excluding the separate configuration actions inside the page.
+                string[] tabs = Controls(window).Where(c => new[] { "inventory", "configuration", "chat", "model" }
+                    .Contains(((string)Get(c, "Key")).Split('/')[0])).OrderBy(c => (float)Get(Get(c, "Rect"), "X"))
+                    .Select(c => (string)Get(c, "Text")).ToArray();
                 Require(tabs.SequenceEqual(new[] { "背包", "配置" }), "first batch exposes exactly the two actual tabs");
                 var list = Get(window, "listView"); var plus = Get(Controls(window).Single(c => (string)Get(c, "Text") == "＋"), "Rect");
                 Require((float)Get(plus, "Y") >= (float)Get(list, "Bottom"), "create plus remains below the persistent left list");
@@ -213,6 +217,10 @@ namespace NativeWorldTextProbe
                 Set(window, "selected", first); Set(window, "page", 1);
                 frame(Vector2.Zero, false, neutral);
 
+                // Follow/recall live in Action now. Drive the tab itself
+                // before looking up its actual keyboard icon.
+                click("configuration-action");
+                frame(Vector2.Zero,false,neutral);
                 click("binding-" + firstAction);
                 Require(!(bool)Get(popup, "Visible") && (string)Get(popup, "TrackingTarget") == firstAction,
                     "the real first click survives while both the main F5 and popup are hidden");
@@ -227,6 +235,8 @@ namespace NativeWorldTextProbe
                 bind(firstAction, Keys.F14);
                 frame(Vector2.Zero, false, neutral);
                 click("profile:" + second);
+                click("configuration-general");
+                frame(Vector2.Zero,false,neutral);
                 // This real first click publishes the unbound selected entry.
                 click("binding-" + secondAction);
                 bind(secondAction, Keys.F15);
@@ -259,6 +269,7 @@ namespace NativeWorldTextProbe
             new HarmonyLib.Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(HarmonyLib.AccessTools.Method(typeof(Player),"Spawn"),HarmonyLib.HarmonyPatchType.Prefix,"JueMingR.Tests.QuickItemOutlets");
             NativeCompanionCoreLifecycleChecks.PrepareHuman();
             graphics.LoadCompanionAssets();
+            NativeCompanionConfigurationChecks.LoadBackpackIcons();
             graphics.LoadItemTextures(Main.LocalPlayer.inventory.Where(i=>i!=null&&!i.IsAir).Select(i=>i.type).Distinct());
             const string actionId = "companions.manage";
             var shell = Get(context, "Shell"); var state = Get(shell, "State"); var window = Get(shell, "CompanionUi"); var input = Get(context, "Input");

@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using JueMingR.TerrariaHost.Items;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
@@ -16,7 +17,7 @@ namespace JueMingR.TerrariaHost.Processing
         private Item material;
         private int slot,original,type,expected,dropReturns;
         private long token,session,frame,nextProbe;
-        private bool cancelled,unknown,inCheck,borrowed,attempted,yieldingTools;
+        private bool cancelled,inCheck,borrowed,attempted,yieldingTools;
         private ExtractionMachine machine;
         private bool machineCached;
         private Vector2 machinePosition;
@@ -24,25 +25,25 @@ namespace JueMingR.TerrariaHost.Processing
         private object machineTiles;
         private int mouseX,mouseY,targetX,targetY,ownMouseX,ownMouseY,ownTargetX,ownTargetY;
         private bool mouseLeft;
-        private readonly ulong[] unknownSlots=new ulong[5];
+        private readonly ItemRetryGuard interrupted=new ItemRetryGuard();
         internal Exception Failure {get;private set;}
         internal bool Active {get{return player!=null;}}
         internal long Operation {get{return token;}}
-        internal AutomaticExtraction(HostProcessing host){this.host=host;}
+        internal AutomaticExtraction(HostProcessing host){this.host=host;host.Items.World.Track(interrupted);}
         private bool Admitted(Player p,bool retain=false)
         {
-            return host.Value(1) && (retain?host.RetainAutomatic(p):host.AdmitAutomatic(p)) && p.chest==-1 && p.talkNPC<0 && p.sign<0 && Main.npcShop==0 &&
+            return host.Value(1) && host.Settings[1].Value.Materials!=0 && (retain?host.RetainAutomatic(p):host.AdmitAutomatic(p)) && p.chest==-1 && p.talkNPC<0 && p.sign<0 && Main.npcShop==0 &&
                 Main.mouseItem!=null && Main.mouseItem.IsAir && !p.selectedItemState.HasBufferedChange &&
                 !PlayerInput.Triggers.Current.SmartSelect && ((host.HeldUsePermit?.Invoke()??false) ||
                 !PlayerInput.Triggers.Current.MouseLeft && !PlayerInput.Triggers.Current.MouseRight &&
                 (!host.Input.IsFocused || PlayerInput.MouseInfo.LeftButton==ButtonState.Released && PlayerInput.MouseInfo.RightButton==ButtonState.Released)) && !host.Items.World.HasManualOperation;
         }
-        private static bool Eligible(Item item){return item!=null && item.stack>0 && item.type>0 && item.type<ItemID.Sets.ExtractinatorMode.Length && ItemID.Sets.ExtractinatorMode[item.type]>=0;}
-        private bool Candidate(Player p,int i,bool afterYield=false){return i>=0 && i<50 && Eligible(p.inventory[i]) && !host.Items.Ownership.IsProtected(i) &&
+        private bool Eligible(Item item){return item!=null && item.stack>0 && item.type>0 && item.type<ItemID.Sets.ExtractinatorMode.Length && ItemID.Sets.ExtractinatorMode[item.type]>=0 && host.Settings[1].Value.AllowsExtraction(item.type);}
+        private bool Candidate(Player p,int i,bool afterYield=false){return i>=0 && i<50 && Eligible(p.inventory[i]) && !interrupted.Contains(p.inventory[i]) && !host.Items.Ownership.IsProtected(i) &&
             !p.inventoryChestStack[i] && !host.Items.World.ManualMaterials.Contains(p.inventory[i]) && !((afterYield?host.ToolsYieldProtection??host.Items.World.AdditionalProtection:host.Items.World.AdditionalProtection)?.Invoke(p.inventory[i])??false);}
         internal bool Ready()
         {
-            var p=host.Player;if(unknown || Active || p==null || !Admitted(p) || host.Input.Frame<nextProbe)return false;
+            var p=host.Player;if(Active || p==null || !Admitted(p) || host.Input.Frame<nextProbe)return false;
             // Readiness asks whether returning the tool lease would allow
             // progress. Pick still rechecks every current protection before use.
             int slot=Candidate(p,p.selectedItem,true)?p.selectedItem:-1;
@@ -61,7 +62,7 @@ namespace JueMingR.TerrariaHost.Processing
             // A real competing candidate gets this next legal selection turn.
             // A fixed delay may expire while the old animation is still busy.
             if(yieldingTools){yieldingTools=false;return;}
-            if(unknown || result || !Admitted(p) || host.Input.Frame<nextProbe)return;
+            if(result || !Admitted(p) || host.Input.Frame<nextProbe)return;
             host.Items.World.RefreshManualRelease();
             int candidate=Candidate(p,p.selectedItem)?p.selectedItem:-1;
             for(int i=0;i<50 && candidate<0;i++)if(Candidate(p,i))candidate=i;
@@ -81,7 +82,9 @@ namespace JueMingR.TerrariaHost.Processing
             machineCached=ExtractionMachine.Find(p,source,out machine);
             machinePosition=p.position;machineReach=reach;machineTiles=Main.tile;return machineCached;
         }
-        private bool SameSource(){return player!=null && session==host.Runtime.Generation && ReferenceEquals(player.inventory[slot],material) && material.type==type && material.stack==expected && expected>0;}
+        // A config edit can commit between selection and a later native use.
+        // Recheck the material before each use even if no busy frame was seen.
+        private bool SameSource(){return player!=null && session==host.Runtime.Generation && ReferenceEquals(player.inventory[slot],material) && material.type==type && material.stack==expected && Eligible(material);}
         internal void BeforeSync(Player p)
         {
             if(!ReferenceEquals(p,player))return;
@@ -130,7 +133,13 @@ namespace JueMingR.TerrariaHost.Processing
         {
             if(!entered || operation!=token || !ReferenceEquals(p,player))return;
             RestoreMouse();inCheck=false;
-            if(error!=null){Failure=error;Fail();return;}
+            if(error!=null)
+            {
+                Failure=error;Fail();
+                host.BusinessReport?.Report("processing","extract",error,
+                    dropReturns==0?"product-unconfirmed":material.stack==expected-1?"drop-and-debit":"drop-debit-unconfirmed");
+                return;
+            }
             int after=material.stack;
             if(dropReturns>0)
             {
@@ -142,7 +151,13 @@ namespace JueMingR.TerrariaHost.Processing
             // later animation frame. That frame did not start another extract.
             else if(attempted && (material.type!=type || after!=expected)){Fail();return;}
         }
-        private void Fail(){unknown=true;unknownSlots[0]|=1UL<<slot;host.Items.Ownership.HoldProcessing(session,unknownSlots);host.Report("提炼结果未确认，已停止自动提炼；材料不会重试。");Cancel();}
+        private void Fail()
+        {
+            // Keep the native animation lease only until selection returns.
+            // No subsequent automatic selection may replay this material.
+            interrupted.Hold(material);Cancel();
+            host.Report("提炼结果未确认，已跳过这堆材料。其他材料仍可自动提炼。");
+        }
         internal void Cancel()
         {
             cancelled=true;
@@ -151,14 +166,13 @@ namespace JueMingR.TerrariaHost.Processing
         }
         internal void Update()
         {
-            if(unknown)host.Items.Ownership.HoldProcessing(host.Runtime.Generation,unknownSlots);
             if(!Active)return;
             // An outer update without input/world entry keeps the existing
             // selected-item lease, but real context/source changes still end it.
             if(!Admitted(player,true) || !SameSource() || !ExtractionMachine.Valid(player,material,machine.X,machine.Y))Cancel();
             if(player.selectedItem!=slot || !player.selectedItemState.HasActiveOverride && player.selectedItemState.CanChangeSelectedItemImmediately)Retire(false);
         }
-        internal void Reset(bool fresh){Retire(true);nextProbe=0;yieldingTools=false;machineCached=false;machineTiles=null;if(fresh){unknown=false;Failure=null;Array.Clear(unknownSlots,0,5);}}
+        internal void Reset(bool fresh){Retire(true);nextProbe=0;yieldingTools=false;machineCached=false;machineTiles=null;if(fresh){Failure=null;interrupted.Clear();}}
         private void Retire(bool returnSelection)
         {
             if(player==null)return;if(returnSelection)Cancel();RestoreMouse();

@@ -23,9 +23,10 @@ namespace JueMingR.ArchitectureTests
             if(owner.TryBeginRecovery(3,new ulong[5],1))failures.Add("Empty recovery write set must not acquire ownership.");
             owner.SetSession(4);var slots=new ulong[5];slots[4]=4;
             if(!owner.TryBeginRecovery(4,slots,2) || !owner.IsProtected(4,2) || owner.IsProtected(0,2))failures.Add("Recovery void ownership confused account/slot.");
-            owner.EndRecovery(4,slots,2,true);if(!owner.IsProtected(4,2))failures.Add("Unknown recovery lost ownership.");
-            slots=new ulong[5];slots[0]=8;if(!owner.TryBeginRecovery(4,slots,3))failures.Add("Independent main source should proceed despite void unknown.");
-            owner.EndRecovery(4,slots,3,false);if(owner.IsProtected(0,3) || !owner.IsProtected(4,2))failures.Add("Successful recovery incorrectly cleared another unknown source.");
+            owner.EndRecovery(4,slots,99);if(!owner.IsProtected(4,2))failures.Add("Wrong token ended active recovery.");
+            owner.EndRecovery(4,slots,2);if(owner.IsProtected(4,2))failures.Add("Ended recovery blocked void bag.");
+            slots=new ulong[5];slots[0]=8;if(!owner.TryBeginRecovery(4,slots,3))failures.Add("Independent main source should proceed after void use.");
+            owner.EndRecovery(4,slots,3);if(owner.AnyProtected || !owner.TryBeginSale(4))failures.Add("Ended recovery blocked inventory sale.");
         }
     }
 }

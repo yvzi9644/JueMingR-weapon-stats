@@ -33,7 +33,7 @@ namespace NativeWorldTextProbe
             }
             finally { ((IDisposable)deathHooks).Dispose(); ((IDisposable)timeHooks).Dispose(); }
             NativeDeathExecutionChecks.Run(assembly);
-            string root = Path.Combine(Terraria.Program.SavePath, "death-composition"); Directory.CreateDirectory(root);
+            string root = Path.Combine(Terraria.Program.SavePath, "d"); Directory.CreateDirectory(root);
             Terraria.Main.gameMenu = Terraria.Main.dedServ = false; Terraria.Main.netMode = Terraria.Main.myPlayer = 0;
             Terraria.Main.player[0] = new Terraria.Player { active = true, name = "fixture" };
             Terraria.Main.ActivePlayerFileData = new Terraria.IO.PlayerFileData(Path.Combine(root, "fixture.plr"), false) { Player = Terraria.Main.player[0] };

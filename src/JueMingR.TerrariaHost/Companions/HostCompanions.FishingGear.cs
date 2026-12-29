@@ -21,7 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal sealed class FishingGearLoan
         {
             internal Item[] Source;
-            internal Item Borrowed, Displaced;
+            internal Item Borrowed, Displaced, Pickup;
             internal int SourceSlot, WearSlot, Loadout;
             internal int BorrowedType, BorrowedPrefix, DisplacedType, DisplacedPrefix, DisplacedStack;
             internal bool BorrowedFavorite, DisplacedFavorite;
@@ -67,6 +67,9 @@ namespace JueMingR.TerrariaHost.Companions
             try { p.TrySwitchingLoadout(target); }
             finally { Main.myPlayer = previous; }
             if (p.CurrentLoadoutIndex != target) return false;
+            // The request can wait for fishing gear to return. Only the
+            // observed native swap may relocate a held armor/dye source.
+            if (itemDraft?.Companion == p) itemDraft.Validate();
             a.Dirty = true;
             a.TileReachPending = true;
             a.FishingLine.NextRodScan = 0;
@@ -169,6 +172,39 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
+        // The return location stays reserved for planning and for bank
+        // destinations. A real GetItem pickup in formerly empty space is
+        // nevertheless movable stock, unlike displaced armor.
+        private static bool FishingLoanAllowsDeposit(Actor actor, int slot)
+        {
+            var p = actor.Body;
+            foreach (var loan in actor.FishingLine.Gear.Loans)
+            {
+                if (loan.SourceSlot != slot || !ReferenceEquals(loan.Source,p.inventory)) continue;
+                return loan.DisplacedType == 0 && ReferenceEquals(loan.Pickup,p.inventory[slot]) &&
+                    loan.Loadout == p.CurrentLoadoutIndex && StillWearing(loan,p.armor[loan.WearSlot]);
+            }
+            return true;
+        }
+
+        private static bool StillWearing(FishingGearLoan loan, Item item) =>
+            ReferenceEquals(item,loan.Borrowed) && item.type == loan.BorrowedType && item.prefix == loan.BorrowedPrefix &&
+            item.stack == 1 && item.favorited == loan.BorrowedFavorite;
+
+        // Native free-slot storage swaps in an empty object. An authenticated
+        // 5 replaces even a partial remainder. Only those committed writes
+        // can replace the pickup proof before the next gear recheck.
+        private static void FollowStoredPickup(Actor actor, FishSource source, Item actual)
+        {
+            if (ReferenceEquals(source.Item,actual) || actual == null ||
+                !actual.IsAir && (actual.type != source.Type || actual.prefix != source.Prefix ||
+                actual.stack > source.Stack || actual.favorited)) return;
+            foreach (var loan in actor.FishingLine.Gear.Loans)
+                if (loan.DisplacedType == 0 && loan.SourceSlot == source.Slot &&
+                    ReferenceEquals(loan.Source,actor.Body.inventory) && ReferenceEquals(loan.Pickup,source.Item) &&
+                    ReferenceEquals(loan.Source[source.Slot],actual)) loan.Pickup = actual;
+        }
+
         private bool FishingGearSource(Actor a, Item[] array, int slot)
         {
             var p = a.Body;
@@ -253,14 +289,30 @@ namespace JueMingR.TerrariaHost.Companions
                 var displaced = source[loan.SourceSlot];
                 // A later concrete manual edit owns the affected item/slot.
                 // A matching item type alone cannot revive this obligation.
-                if (ReferenceEquals(item, loan.Borrowed) && item.type == loan.BorrowedType && item.prefix == loan.BorrowedPrefix &&
-                    item.stack == 1 && item.favorited == loan.BorrowedFavorite &&
+                if (StillWearing(loan,item) &&
+                    (loan.Pickup!=null && ReferenceEquals(displaced,loan.Pickup) ||
                     ReferenceEquals(displaced, loan.Displaced) && displaced.type == loan.DisplacedType &&
                     displaced.prefix == loan.DisplacedPrefix && displaced.stack == loan.DisplacedStack &&
-                    displaced.favorited == loan.DisplacedFavorite) continue;
+                    displaced.favorited == loan.DisplacedFavorite)) continue;
                 if (loan.Loadout == p.CurrentLoadoutIndex) gear.ProtectedSlots |= 1 << loan.WearSlot;
                 gear.Loans.RemoveAt(i);
             }
+        }
+
+        // A known GetItem replacement occupies only the old empty space,
+        // not the hat. Find another legal empty in the same physical account.
+        // Unknown or manual replacements already retired in Recheck.
+        private int EmptyFishingReturn(Actor actor,FishingGearLoan loan)
+        {
+            var p=actor.Body;
+            if(loan.Loadout!=p.CurrentLoadoutIndex || p.dead && p.difficulty!=0 && p.difficulty!=3 ||
+                !SupplyAdmitted(actor,p.armor,-1,loan.WearSlot))return -1;
+            bool main=ReferenceEquals(loan.Source,p.inventory);
+            for(int slot=(main?50:loan.Source.Length)-1;slot>=0;slot--)
+                if(loan.Source[slot].IsAir && (!main || slot!=p.selectedItem) &&
+                    FishingGearSource(actor,loan.Source,slot) &&
+                    FishingEquipmentPlan.CanSwap(p,loan.Source,slot,loan.WearSlot))return slot;
+            return -1;
         }
 
         private bool RestoreFishingGear(Actor a, bool switchBack = true, bool retiring = false)
@@ -276,9 +328,31 @@ namespace JueMingR.TerrariaHost.Companions
                 Item[] wear = current ? p.armor : p.Loadouts[loan.Loadout].Armor;
                 Item[] source = ReferenceEquals(loan.Source, p.armor) ? wear : loan.Source;
                 int account = ReferenceEquals(source, p.inventory) ? 0 : ReferenceEquals(source, p.bank4.item) ? 4 : -1;
-                if (!retiring && (!SupplyAdmitted(a, source, account, loan.SourceSlot, ownsSelected: true) ||
+                int destination=loan.SourceSlot;
+                // A manual swap takes ownership of the specific borrowed
+                // item. Restoring the same loan here would either move the
+                // source out from under the cursor or wait for it forever.
+                if (!switchBack && !retiring && itemDraft?.Companion == p &&
+                    (itemDraft.DependsOn(wear, loan.WearSlot) || itemDraft.DependsOn(source, destination)))
+                {
+                    gear.Loans.RemoveAt(i);
+                    continue;
+                }
+                if(loan.Pickup!=null && (!loan.Pickup.IsAir ||
+                    account==0 && (p.inventoryChestStack[destination] || TaskChestSourceHeld(a,destination))))
+                {
+                    destination=EmptyFishingReturn(a,loan);
+                    if(destination<0)
+                    {
+                        gear.ProtectedSlots|=1<<loan.WearSlot;
+                        gear.Loans.RemoveAt(i);
+                        Feedback=a.Profile.Name+"的钓鱼装备仍在身上，请手动整理。";
+                        continue;
+                    }
+                }
+                if (!retiring && (!SupplyAdmitted(a, source, account, destination, ownsSelected: true) ||
                     !SupplyAdmitted(a, wear, -1, loan.WearSlot))) return false;
-                if (!FishingEquipmentPlan.CanSwap(p, source, loan.SourceSlot, loan.WearSlot))
+                if (!FishingEquipmentPlan.CanSwap(p, source, destination, loan.WearSlot))
                 {
                     // Keep both real items in their current legal locations
                     // when a later accessory choice makes the return invalid.
@@ -287,9 +361,9 @@ namespace JueMingR.TerrariaHost.Companions
                     gear.Loans.RemoveAt(i);
                     continue;
                 }
-                Utils.Swap(ref source[loan.SourceSlot], ref wear[loan.WearSlot]);
+                Utils.Swap(ref source[destination], ref wear[loan.WearSlot]);
                 gear.Loans.RemoveAt(i);
-                if (current) FishingGearChanged(a, source, loan.SourceSlot, loan.WearSlot);
+                if (current) FishingGearChanged(a, source, destination, loan.WearSlot);
                 else
                 {
                     a.Dirty = true;

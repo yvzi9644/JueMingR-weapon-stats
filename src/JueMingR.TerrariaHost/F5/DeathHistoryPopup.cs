@@ -50,6 +50,10 @@ namespace JueMingR.TerrariaHost.F5
             Close(); Mode = quantity ? 1 : 2; page = currentPage; session = host.Session; Offset = 0; dirty = true;
             if (!quantity) host.RequestDetails(0);
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = BlockPointer = ConsumeWheel = false;
+        }
         internal void Close()
         {
             if (Visible) { host.RequestDetails(-1); host.RequestSelection(null); }
@@ -69,7 +73,7 @@ namespace JueMingR.TerrariaHost.F5
             bool inside = ContainsPointer(x, y);
             // Keep the accepted release owned for this sample even if Execute
             // closes the popup and returns its visible pointer ownership.
-            bool ownsSample = OwnsPointer = inside || Pressed >= 0 || input.HotkeyPointerOwned;
+            OwnsPointer = inside || Pressed >= 0 || input.HotkeyPointerOwned;
             // The modal blocks main-page actions everywhere; only its actual
             // panel claims native pointer input (no full-screen transparent hit).
             BlockPointer = true;
@@ -85,7 +89,6 @@ namespace JueMingR.TerrariaHost.F5
             { int command = Pressed; Pressed = -1; if (command == Hovered && pressedGeneration == Generation) Execute(command); }
             if (geometryCurrent && inside && wheel != 0)
             { ConsumeWheel = true; if (Body.Contains(x, y)) { int step = Math.Max(1, Math.Min(3, (int)(Body.Height / lineHeight))); scroll = Math.Max(0, Math.Min((int)bodyMax, scroll + (wheel > 0 ? -step : step))); dirty = true; Pressed = -1; } }
-            if (ownsSample) input.ConsumeHotkeyActions();
             previousLeft = left;
         }
         private int Hit(float x, float y)

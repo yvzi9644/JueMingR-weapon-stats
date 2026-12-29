@@ -107,6 +107,9 @@ namespace NativeWorldTextProbe
         private static void RefillBeforeMissingTail(object context, object host, object tools, object input)
         {
             var p = Reset(context, host, tools, input);
+            // Broaden the actual search domain. Most of the old 300-cell
+            // tail was outside reach, leaving only 36 facts in a single step.
+            p.inventory[12].SetDefaults(ItemID.Rope); p.inventory[12].stack=2;
             // Missing supply is now rejected before a native candidate. A real
             // finite tail longer than the unchanged 64-step slice exposes that
             // earlier wait without depending on the removed preflight counter.
@@ -124,7 +127,7 @@ namespace NativeWorldTextProbe
                 var range=EligibilityRanges(instance).Single();material=NearRangeState(host,range);if(material==null)return false;
                 recoveryCursor=(int)Get(material,"Cursor");
                 return NearRangeFacts(host,range).Any(f=>Get(f,"Wait").ToString().Contains("Material")) &&
-                    !(bool)Get(material,"Complete") && recoveryCursor>2 && recoveryCursor<cells.Length*2;
+                    !(bool)Get(material,"Complete") && recoveryCursor>2 && recoveryCursor<(int)Call(host,"BuildMemberOrdinal",cells.Length);
             });
             Require(!Main.tile[42, 42].active() && !Main.tile[44, 42].active() && (long)Get(host,"BuildUsesStarted")==uses,
                 "the real walk has observed early missing supply and still owns an unvisited tail, with no native use or world write");
@@ -133,7 +136,7 @@ namespace NativeWorldTextProbe
             Require(!Main.tile[44, 42].active() && Main.tile[42, 42].type == TileID.Dirt && p.inventory[13].IsAir && Scene(host).Length == 1 &&
                 (long)Get(host, "BuildUsesStarted") == uses + 1 && (long)Get(host, "BuildCandidateChecks") > checks,
                 "an early relevant recovery survives the missing tail without any intervening world change; the next walk consumes the restored dirt exactly once");
-            Console.WriteLine("PASS BlueprintBuild refill before all-missing tail: actualWorld="+Main.maxTilesX+"x"+Main.maxTilesY+" actualRecoveryCursor="+recoveryCursor+" tailOrdinals="+cells.Length*2+" no pre-recovery world/native write, original dirt consumption=1, stone remains missing");
+            Console.WriteLine("PASS BlueprintBuild refill before all-missing tail: actualWorld="+Main.maxTilesX+"x"+Main.maxTilesY+" actualRecoveryCursor="+recoveryCursor+" tailOrdinals="+Call(host,"BuildMemberOrdinal",cells.Length)+" no pre-recovery world/native write, original dirt consumption=1, stone remains missing");
         }
         private static void StableRangesIgnoreSupplyNoise(object context, object host, object tools, object input)
         {
@@ -190,12 +193,12 @@ namespace NativeWorldTextProbe
                 SetAutomatic(host, input, true); Until(context, input, () => ProgressDormant(host,item));
                 Require(!Main.tile[44, 42].active() && p.inventory[12].stack == 2, "an exhausted protected source neither spends nor manufactures availability");
                 Vector2 position = p.position; var source = p.inventory[12];
-                ownership.EndCoins(session, token, false);
+                ownership.EndCoins(session, token);
                 Until(context, input, () => Scene(host).Length == 0);
                 Require(p.position == position && ReferenceEquals(source, p.inventory[12]) && source.stack == 1 && Main.tile[44, 42].active(),
                     "the exact owner's release alone restores qualified supply and real construction without any stack, object or position change");
             }
-            finally { ownership.EndCoins(session, token, false); }
+            finally { ownership.EndCoins(session, token); }
         }
         private static void ProgressWhileSourceWaiting(object context, object host, object tools, object input)
         {
@@ -321,7 +324,14 @@ namespace NativeWorldTextProbe
         }
         private static void SubpixelReachRecovery(object context, object host, object tools, object input)
         {
+            var entry = SubpixelReachCase(context, host, tools, input, null);
+            SubpixelReachCase(context, host, tools, input, entry);
+        }
+        private static LibraryEntry SubpixelReachCase(object context, object host, object tools, object input, LibraryEntry entry)
+        {
             var p = Reset(context, host, tools, input); p.inventory[12].SetDefaults(ItemID.StoneBlock); p.inventory[12].stack = 2;
+            bool extended = entry != null;
+            if (extended) { p.inventory[13].SetDefaults(ItemID.Rope); p.inventory[13].stack = 2; }
             p.position = new Vector2(42 * 16 - p.width, 646); p.velocity = Vector2.Zero;
             Step(context, input);
             int left, top, right, bottom;
@@ -329,9 +339,27 @@ namespace NativeWorldTextProbe
             int targetX = right + 1;
             Require(!p.IsInTileInteractionRange(targetX, 42, TileReachCheckSettings.Simple, p.inventory[12].tileBoost + p.blockRange),
                 "the independent original reach consumer excludes the supported cell just beyond its exact integer body edge");
-            var item = Place(context, host, input, Asset(host, new CaptureCell { Layers = CaptureLayer.Tile, TileType = TileID.Stone }), targetX, 42);
-            SetAutomatic(host, input, true); Until(context, input, () => ProgressDormant(host,item));
-            Require(!Main.tile[targetX, 42].active() && p.inventory[12].stack == 2,
+            if (entry == null) entry = Asset(host, new CaptureCell { Layers = CaptureLayer.Tile, TileType = TileID.Stone });
+            var item = Place(context, host, input, entry, targetX, 42);
+            long uses = (long)Get(host, "BuildUsesStarted");
+            SetAutomatic(host, input, true);
+            // The source includes a neighbour on each side. The only actual
+            // target is outside the ordinary reach, so a missing near planner
+            // is expected here. With Rope it must instead hold a real Player wait.
+            Until(context, input, () =>
+            {
+                if (GetOptional(item, "Match") == null) return false;
+                var range = EligibilityRanges(item).Single();
+                if (extended) return ProgressDormant(host, item) &&
+                    NearRangeFacts(host, range).Any(f => Get(f, "Wait").ToString().Contains("Player"));
+                var materials = GetOptional(range, "Materials");
+                return (bool)Get(range, "Current") && !(bool)Get(range, "Demand") && !(bool)Get(range, "Reading") &&
+                    materials != null && (bool)Get(materials, "Current") && NearRangeState(host, range) == null;
+            });
+            long reads = (long)Get(host, "ProjectionMatchCellReads"), requests = (long)Get(host, "ProjectionMatchSourceRequests");
+            for (int i = 0; i < 80; i++) ProgressStep(context, host, input, p, i, false, false);
+            Require(reads == (long)Get(host, "ProjectionMatchCellReads") && requests == (long)Get(host, "ProjectionMatchSourceRequests") &&
+                (long)Get(host, "BuildUsesStarted") == uses && !Main.tile[targetX, 42].active() && p.inventory[12].stack == 2,
                 "the original out-of-range cell exhausts its walk without any consumption");
             float before = p.position.X; int integerPixel = (int)before;
             p.position.X += 0.25f; p.velocity = Vector2.Zero;
@@ -340,10 +368,12 @@ namespace NativeWorldTextProbe
             float recovered = p.position.X;
             Until(context, input, () => Scene(host).Length == 0);
             Require(p.position.X == recovered && (int)p.position.X == integerPixel && Main.tile[targetX, 42].active() &&
-                Main.tile[targetX, 42].type == TileID.Stone && p.inventory[12].stack == 1,
+                Main.tile[targetX, 42].type == TileID.Stone && p.inventory[12].stack == 1 && (long)Get(host, "BuildUsesStarted") == uses + 1 &&
+                (!extended || p.inventory[13].type == ItemID.Rope && p.inventory[13].stack == 2),
                 "the same integer pixel now wakes the exhausted player wait, spends one original stone and naturally retires from full Match");
             Console.WriteLine("PASS BlueprintBuild native subpixel reach: X=" + before + "->" + recovered + " intX=" + integerPixel +
-                " originalRight=" + right + " targetX=" + targetX + " actualStoneConsumed=1");
+                " originalRight=" + right + " targetX=" + targetX + " extended=" + extended + " actualStoneConsumed=1");
+            return entry;
         }
     }
 }

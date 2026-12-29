@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Linq;
 using System.Reflection;
+using HarmonyLib;
 using JueMingR.Features.HiddenFeatures;
 using JueMingR.Platform.Hotkeys;
 using Microsoft.Xna.Framework.Input;
@@ -79,9 +80,32 @@ namespace NativeWorldTextProbe
             Require(!(bool)Get(journey, "IsActive"), "fresh close works after all text owners release");
             Frame(context); Frame(context);
             CaptureAndButton(context);
+            OpeningAndRestorationFailures(context, journey);
             Console.WriteLine("PASS Journey real Shell/Bindings keyboard/mouse close, modes 0/1, native hover/non-hover, personal return, text/sign/chest/focus/held-tail, actual Record capture and F5 button; renderer-only CPU substitute, physical IME/Draw/network remain unverified.");
         }
 
+        private static void FailEnable() { throw new InvalidOperationException("private-activation"); }
+        private static void FailRestore() { throw new InvalidOperationException("private-restoration"); }
+        private static void OpeningAndRestorationFailures(object context, object journey)
+        {
+            var patch = new Harmony("JueMingR.Tests.Journey.Faults");
+            Type Member(string name) => journey.GetType().Assembly.GetType("JueMingR.TerrariaHost.Journey." + name, true);
+            try
+            {
+                // Throw after activation owns a baseline, then fail the return
+                // independently. Do not replace the real Session or Stop.
+                patch.Patch(Member("JourneyResearch").GetMethod("InvalidateMenu", Flags),
+                    prefix:new HarmonyMethod(typeof(NativeJourneyCloseAdmissionChecks), nameof(FailEnable)));
+                patch.Patch(Member("JourneyPowers").GetMethod("Restore", Flags),
+                    prefix:new HarmonyMethod(typeof(NativeJourneyCloseAdmissionChecks), nameof(FailRestore)));
+                Require(!(bool)Call(journey, "SetEnabled", true) && !(bool)Get(journey, "IsActive") &&
+                    !(bool)Get(journey,"CanEnable") && GetOptional(journey,"Persistence") != null,
+                    "failed restoration keeps the original save view and blocks further activation");
+                NativeFaultReportChecks.RequireReport(context, "journey", "restore", "baseline-retained");
+                NativeFaultReportChecks.RequireReport(context, "journey", "enable", "restore-unconfirmed");
+            }
+            finally { patch.UnpatchAll(patch.Id); }
+        }
         private static void CaptureAndButton(object context)
         {
             var originalPixel = Terraria.GameContent.TextureAssets.MagicPixel;

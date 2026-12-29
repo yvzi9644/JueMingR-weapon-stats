@@ -18,9 +18,17 @@ namespace JueMingR.TerrariaHost.Combat
         internal sealed class Source
         {
             internal readonly Player Player;internal readonly Item Weapon;
-            internal readonly long Session,Selection;internal readonly int Slot,Type,Prefix;
+            internal readonly long Session;internal readonly int Slot,Type,Prefix;
+#if JMR_AIM_LIGHT
+            internal readonly long Selection;
+#endif
             internal Source(HostCombat combat,HostCombatObservation observation,Item item)
-            {Player=combat.Player;Weapon=item;Session=observation.Session;Selection=combat.Tools.SelectionIntent;Slot=Player.selectedItem;Type=item.type;Prefix=item.prefix;}
+            {
+                Player=combat.Player;Weapon=item;Session=observation.Session;Slot=Player.selectedItem;Type=item.type;Prefix=item.prefix;
+#if JMR_AIM_LIGHT
+                Selection=combat.Tools.SelectionIntent;
+#endif
+            }
         }
         internal sealed class ShotReceipt
         {
@@ -42,6 +50,8 @@ namespace JueMingR.TerrariaHost.Combat
         private uint finiteHeldWorldStep;private bool hasFiniteHeldWorldStep,finiteHeldDemandRaised;
         private uint maintenanceStep;private bool hasMaintenanceStep;
         internal HostAttackControl(HostCombat combat,HostCombatObservation observation){this.combat=combat;this.observation=observation;}
+        // A held hotkey can request the same slot every tick. SelectionIntent
+        // tells automation to yield, but only the actual hand identifies a shot.
         // Birth identity outlives demand and configuration saves. Keeping it
         // cannot grant input: observation/preparation and execution each have
         // their own current demand/permission checks below.
@@ -50,7 +60,7 @@ namespace JueMingR.TerrariaHost.Combat
 #if JMR_AIM_LIGHT
             if(Prediction.AimLightTrace.PrismConsuming && Prediction.AimLightTrace.PrismSourceMatches(source))return PrismCurrent(source);
 #endif
-            var player=combat.Player;return source!=null && player!=null && player.active && !player.dead && !player.ghost && combat.Runtime.IsSessionActive && ReferenceEquals(source.Player,player) && source.Session==observation.Session && source.Selection==combat.Tools.SelectionIntent && source.Slot==player.selectedItem && ReferenceEquals(player.HeldItem,source.Weapon) && source.Weapon.type==source.Type && source.Weapon.prefix==source.Prefix;}
+            var player=combat.Player;return source!=null && player!=null && player.active && !player.dead && !player.ghost && combat.Runtime.IsSessionActive && ReferenceEquals(source.Player,player) && source.Session==observation.Session && source.Slot==player.selectedItem && ReferenceEquals(player.HeldItem,source.Weapon) && source.Weapon.type==source.Type && source.Weapon.prefix==source.Prefix;}
         private bool Observed(Source source)
         {
 #if JMR_AIM_LIGHT

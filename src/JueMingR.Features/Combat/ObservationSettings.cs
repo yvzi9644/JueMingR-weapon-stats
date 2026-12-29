@@ -8,7 +8,16 @@ namespace JueMingR.Features.Combat
 {
     public sealed class ObservationSettings : IDisposable
     {
-        private readonly DocumentWorker<ObservationOptions> worker;
+        private DocumentWorker<ObservationOptions> worker;
+        private readonly SettingsReadLease<ObservationOptions> lease;
+        public bool CanReload => lease.Available && Loaded && !Busy;
+        public bool Reload()
+        {
+            if (!CanReload || !lease.Request(worker)) return false;
+            Loaded = feedback = false;
+            Revision++;
+            return true;
+        }
         private long command;
         private bool feedback;
         public ObservationOptions Value {get;private set;}=new ObservationOptions();
@@ -25,8 +34,12 @@ namespace JueMingR.Features.Combat
         public long CompletedCommandId {get;private set;}
         public bool CompletionSucceeded {get;private set;}
         public string Message {get;private set;}
-        public ObservationSettings(IPreferenceStorage storage)
-        {worker=new DocumentWorker<ObservationOptions>(storage,Decode,Encode,Value);}
+        public ObservationSettings(IPreferenceStorage storage, Func<IPreferenceStorage> reopen = null)
+        {
+            worker = new DocumentWorker<ObservationOptions>(storage, Decode,Encode,Value);
+            lease = new SettingsReadLease<ObservationOptions>(reopen, file =>
+                new DocumentWorker<ObservationOptions>(file, Decode,Encode,new ObservationOptions()), verifyWrites: true);
+        }
         public bool Set(ObservationOptions value)
         {
             if(!Ready || value==null || !worker.TrySubmit(++command,value))return false;
@@ -34,17 +47,24 @@ namespace JueMingR.Features.Combat
         }
         public void Poll()
         {
-            DocumentResult<ObservationOptions> result;if(!worker.TryTake(out result))return;
+            DocumentResult<ObservationOptions> result;if(!lease.TryTake(ref worker, out result))return;
+            if (lease.IdentityChanged)
+            {
+                Loaded = Protected = feedback = true;
+                Message = "重新读取时发现设置已在外部更改，已暂停使用，请先核对文件。";
+                Revision++;
+                return;
+            }
             if(result.CommandId==0)Loaded=true;
             else{CompletedCommandId=result.CommandId;CompletionSucceeded=result.Success;}
             Busy=false;Protected=result.IsProtected || result.CommitUnconfirmed || result.CommandId==0 && !result.Success;
             if(result.Success){Value=result.Value;Message=null;feedback=false;}
-            else{Message=FailureMessage(result);feedback=true;}
+            else{Message=FailureMessage(result) + (CanReload ? "处理后请重新进入战斗页。" : "");feedback=true;}
             Revision++;
         }
         public void TakeFeedback(Action<string> display){if(feedback){feedback=false;display(Message);}}
-        public bool Stop(int milliseconds){return worker.Stop(milliseconds);}
-        public void Dispose(){worker.Dispose();}
+        public bool Stop(int milliseconds){return lease.Stop(ref worker, milliseconds);}
+        public void Dispose(){if (!Stop(3000)) throw new TimeoutException("Settings worker still owns storage.");}
         private static string FailureMessage(DocumentResult<ObservationOptions> result)
         {
             if(result.CommitUnconfirmed)return "战斗显示设置保存结果未确认，已暂停并保护文件。";
@@ -56,15 +76,22 @@ namespace JueMingR.Features.Combat
         }
         private static ObservationOptions Decode(byte[] bytes)
         {
-            var root=PreferenceJson.ReadOptionals(bytes,"JueMingR.CombatObservation",new[]{"marker","aim"},new[]{"format","version","collision","path","clearLine","mouseCenter","dummy","radius"});
+            var root=PreferenceJson.ReadOptionals(bytes,"JueMingR.CombatObservation",new[]{"marker","aim","aimLock","critters"},new[]{"format","version","collision","path","clearLine","mouseCenter","dummy","radius"});
             Func<string,bool> flag=name=>{var node=PreferenceJson.Required(root,name,"boolean");bool value;if(node.HasElements || !bool.TryParse(node.Value,out value))throw PreferenceJson.Invalid();return value;};
             var radius=PreferenceJson.Required(root,"radius","number");int amount;
             if(radius.HasElements || !int.TryParse(radius.Value,NumberStyles.None,CultureInfo.InvariantCulture,out amount))throw PreferenceJson.Invalid();
-            try{return new ObservationOptions(flag("collision"),flag("path"),flag("clearLine"),flag("mouseCenter"),flag("dummy"),amount,root.Element("marker")!=null && flag("marker"),root.Element("aim")!=null && flag("aim"));}catch(ArgumentException){throw PreferenceJson.Invalid();}
+            try{return new ObservationOptions(flag("collision"),flag("path"),flag("clearLine"),flag("mouseCenter"),flag("dummy"),amount,
+                root.Element("marker")!=null && flag("marker"),root.Element("aim")!=null && flag("aim"),root.Element("aimLock")!=null && flag("aimLock"),
+                root.Element("critters")!=null && flag("critters"));}
+            catch(ArgumentException){throw PreferenceJson.Invalid();}
         }
         private static byte[] Encode(ObservationOptions value)
         {
-            return new UTF8Encoding(false,true).GetBytes("{\"format\":\"JueMingR.CombatObservation\",\"version\":1,\"collision\":"+B(value.Collision)+",\"path\":"+B(value.Path)+",\"clearLine\":"+B(value.ClearLine)+",\"mouseCenter\":"+B(value.MouseCenter)+",\"dummy\":"+B(value.Dummy)+",\"radius\":"+value.Radius.ToString(CultureInfo.InvariantCulture)+",\"marker\":"+B(value.Marker)+",\"aim\":"+B(value.Aim)+"}\n");
+            // Missing means OFF. Omit that default so earlier v1 readers still
+            // accept unrelated edits and a saved switch back to OFF.
+            string critters=value.Critters?",\"critters\":true":string.Empty;
+            string aimLock=value.AimLock?",\"aimLock\":true":string.Empty;
+            return new UTF8Encoding(false,true).GetBytes("{\"format\":\"JueMingR.CombatObservation\",\"version\":1,\"collision\":"+B(value.Collision)+",\"path\":"+B(value.Path)+",\"clearLine\":"+B(value.ClearLine)+",\"mouseCenter\":"+B(value.MouseCenter)+",\"dummy\":"+B(value.Dummy)+",\"radius\":"+value.Radius.ToString(CultureInfo.InvariantCulture)+",\"marker\":"+B(value.Marker)+",\"aim\":"+B(value.Aim)+aimLock+critters+"}\n");
         }
         private static string B(bool value){return value?"true":"false";}
     }

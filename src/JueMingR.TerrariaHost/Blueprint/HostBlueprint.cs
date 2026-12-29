@@ -36,12 +36,14 @@ namespace JueMingR.TerrariaHost.Blueprint
             Library = library;
             InitializeExchange(directory);
             preference = new PreferenceDocument<BlueprintPreferences>(new AtomicFileDocument(Path.Combine(directory, "JueMingRData", "config", "features", "blueprint.json"), 65536, true), new BlueprintPreferenceCodec(), new BlueprintPreferences(false, false));
-            projectionHistory = new BlueprintSceneHistory(scope => new AtomicFileDocument(Path.Combine(directory, "JueMingRData", "blueprints", "instances", scope, "scene.bin"), Int32.MaxValue, true, ".schema1-original", new[] { ".schema2-original" }),
+            projectionHistory = new BlueprintSceneHistory(scope => AtomicFileDocument.ForArchiveRead(Path.Combine(directory, "JueMingRData", "blueprints", "instances", scope, "scene.bin"), Int32.MaxValue, ".schema1-original", new[] { ".schema2-original" }),
                 (storage, value) => { if (value.SourceVersion == 1 || value.SourceVersion == 2) ((AtomicFileDocument)storage).RetainLoadedSource(".schema" + value.SourceVersion + "-original"); });
             World = new BlueprintWorldLayer(this, geometry); Toolbar = new BlueprintToolbar(this);
             Pointer = new BlueprintPointerProof(this);
-            try { BlueprintHooks.Install(this); Pointer.Install(); projectionChanges.Install(); ready = true; }
-            catch (Exception error) { SetupError = error; BlueprintHooks.Uninstall(); Pointer.Dispose(); projectionChanges.Dispose(); }
+            StartupHooks.Install(
+                () => { BlueprintHooks.Install(this); Pointer.Install(); projectionChanges.Install(); },
+                error => { SetupError = error; BlueprintHooks.Uninstall(); Pointer.Dispose(); projectionChanges.Dispose(); },
+                () => ready = true);
             Input.BlueprintMapping = ObserveMapping;
             AppDomain.CurrentDomain.ProcessExit += ExitProcess;
         }
@@ -54,7 +56,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         // This is the world editor's gate. Pure material viewing owns its
         // pointer and physical tails in F5Shell; treating visibility as an
         // editor barrier also erases unrelated automatic held-item presses.
-        internal int BlockedActions { get { State.SetInteractionBlocked(ProjectionEditing || Shell?.BlueprintUi?.WorldInteractionBlocked == true); return State.BlockedActions; } }
+        internal int BlockedActions { get { State.SetInteractionBlocked(Shell?.EditingZones == true || ProjectionEditing || Shell?.BlueprintUi?.WorldInteractionBlocked == true); return State.BlockedActions; } }
         internal bool WorldActionsBlocked { get { return BlockedActions != 0; } }
         internal bool NativeUiBusy { get { return Main.playerInventory || Main.mapFullscreen || Main.blockInput || Main.drawingPlayerChat ||
             Main.editSign || Main.editChest || !string.IsNullOrEmpty(Main.npcChatText) || Main.inFancyUI || Main.onlyDrawFancyUI || Main.ingameOptionsWindow ||
@@ -62,11 +64,11 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool CanEdit { get { return Input.CanStartActions && CanRetainEdit; } }
         // An outer Update can contain no native input stage. It revokes new
         // execution, but does not invalidate a previously frozen focused sample.
-        private bool CanRetainWorldInput { get { return HasSession && Input.CanRetainIntent && !NativeUiBusy && !Main.gamePaused && !player.dead && !player.ghost &&
+        private bool CanRetainWorldInput { get { return HasSession && Shell?.EditingZones != true && Input.CanRetainIntent && !NativeUiBusy && !Main.gamePaused && !player.dead && !player.ghost &&
             !(Shell?.BlueprintMaterialsUi?.Visible ?? false) && !(Shell?.TargetGestureBusy?.Invoke() ?? false) && !PlayerInput.Triggers.Current.MapFull && !PlayerInput.Triggers.Current.ToggleCameraMode; } }
         internal bool CanRetainEdit { get { return CanRetainWorldInput && !(Shell?.State.Visible ?? false) && !(Shell?.OwnsPointer ?? false); } }
         internal bool ToolbarMaterialsOnly { get { return Shell?.BlueprintMaterialsUi?.Visible==true && Shell.BlueprintMaterialsUi.Source==F5.BlueprintMaterialsSource.Toolbar; } }
-        internal bool ShowToolbar { get { return ControlsEnabled && ToolbarEnabled && Input.CanPrepareText && !NativeUiBusy && !Main.hideUI &&
+        internal bool ShowToolbar { get { return Shell?.EditingZones != true && ControlsEnabled && ToolbarEnabled && Input.CanPrepareText && !NativeUiBusy && !Main.hideUI &&
             !PlayerInput.Triggers.Current.MapFull && !PlayerInput.Triggers.Current.ToggleCameraMode &&
             !(Shell?.State.Visible ?? false) && (!(Shell?.BlueprintMaterialsUi?.Visible ?? false) || ToolbarMaterialsOnly) && (!(Shell?.OwnsPointer ?? false) || ToolbarMaterialsOnly) && !(Shell?.TargetGestureBusy?.Invoke() ?? false) && !player.dead && !player.ghost && player.HeldItem != null && player.HeldItem.type == Terraria.ID.ItemID.Gel && player.HeldItem.stack > 0; } }
         internal void SetToolbar(bool value) { if (ControlsEnabled && preference.Set(preference.Snapshot.Value.WithGelToolbar(value))) RefreshSubstitutionPolicy(); }
@@ -128,7 +130,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private void ObserveMapping()
         {
-            State.SetInteractionBlocked(ProjectionEditing || Shell?.BlueprintUi?.WorldInteractionBlocked == true);
+            State.SetInteractionBlocked(Shell?.EditingZones == true || ProjectionEditing || Shell?.BlueprintUi?.WorldInteractionBlocked == true);
             State.Observe(Input.SampleFocused, Input.RawMouseLeft, Input.RawMouseRight, Input.NativeUseItemRequest, Input.NativeUseTileRequest);
             if (!Input.SampleFocused) { Pointer.Cancel(); Toolbar.Cancel(); }
         }
@@ -164,6 +166,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             State.Exit(); Pointer.Cancel(); Toolbar.Cancel(); generation = runtime.Generation; projectionChanges.SetSession(generation); player = Main.LocalPlayer; world = Main.ActiveWorldFileData; connection = Netplay.Connection; BeginProjectionSession(); }
         public void OnSessionEnded()
         {
+            Shell?.RetireZones();
             CancelSessionExchange();
             CancelOldCapture();
             EndProjectionSession();
@@ -194,6 +197,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         internal void Poll() { PumpExchange(); RefreshSubstitutionPolicy(); PumpLibrary(); PumpProjectionPersistence(); PumpProjection(); AcceptProjectionSceneSnapshot(); if (!preference.Snapshot.IsLoaded && loading.ElapsedMilliseconds >= 2000) preference.AbandonSlowLoad(); }
         public void FailClosed() {
+            Shell?.RetireZones();
             CancelSessionExchange();
 #if JMR_BLUEPRINT_DIAGNOSTIC
             BlueprintBuildTrace.Hit(BuildTraceStage.FailClosed);

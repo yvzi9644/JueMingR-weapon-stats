@@ -75,7 +75,7 @@ namespace NativeWorldTextProbe
                 var body = run.Body;
                 var navigation = Navigator(run.Actor);
                 human.Bottom = new Vector2(x, ownerFloor * 16);
-                int obstructed = -1, turned = -1, crossedOpening = -1, stable = 0;
+                int obstructed = -1, turned = -1, crossedOpening = -1, stable = 0, closeTicks = 0;
                 Vector2 failedProbePose = default;
                 float movedBeforeWake = -1;
                 bool originalBlocked = false, openingClear = false;
@@ -99,9 +99,17 @@ namespace NativeWorldTextProbe
                     if (obstructed >= 0 && tick > obstructed && turned < 0 && body.controlLeft && body.velocity.X < -.25f)
                     { turned = tick; movedBeforeWake = Vector2.Distance(failedProbePose, before); }
                     if (turned >= 0 && crossedOpening < 0 && blockedTile.Intersects(body.Hitbox)) crossedOpening = tick;
-                    stable = OnFloor(body, ownerFloor) && Math.Abs(body.Center.X - human.Center.X) < 28 ? stable + 1 : 0;
+                    if (tick % 16 == 0 || tick == 219)
+                        Console.WriteLine($"TERRAIN B' wake t={tick} body={body.Bottom}/{body.velocity} human={human.Bottom} keys={body.controlRight}/{body.controlLeft}/{body.controlJump} {PlanStatus(navigation)}");
+                    // Ordinary Follow may stop anywhere in its 34-pixel band.
+                    // Count only an actual stop on the owner's accessible shelf,
+                    // excluding fast passes across the former distance threshold.
+                    float gap = Math.Abs(body.Center.X - human.Center.X);
+                    if (OnFloor(body, ownerFloor) && gap < 28) closeTicks++;
+                    stable = OnFloor(body, ownerFloor) && gap <= 34 && Math.Abs(body.velocity.X) < .12f &&
+                        (bool)Call(navigation, "WithinOwnerFollowBand", body) ? stable + 1 : 0;
                 }
-                Console.WriteLine(FormattableString.Invariant($"TERRAIN B' roof edit readAndClosed={obstructed} resumedLeft={turned} crossedOpening={crossedOpening} movedBeforeWake={movedBeforeWake:F1} closedCollision={originalBlocked} openCollision={!openingClear} stable={stable} blocker={Main.tile[blockerX,blockerY].active()} opposite={Main.tile[wall,blockerY].active()} body={body.Bottom}"));
+                Console.WriteLine(FormattableString.Invariant($"TERRAIN B' roof edit readAndClosed={obstructed} resumedLeft={turned} crossedOpening={crossedOpening} movedBeforeWake={movedBeforeWake:F1} closedCollision={originalBlocked} openCollision={!openingClear} stable={stable} within28={closeTicks} blocker={Main.tile[blockerX,blockerY].active()} opposite={Main.tile[wall,blockerY].active()} body={body.Bottom}"));
                 Require(obstructed >= 0 && originalBlocked && openingClear && turned > obstructed && turned - obstructed <= 22 &&
                     crossedOpening >= turned && movedBeforeWake < 16 && stable >= 12 &&
                     !Main.tile[blockerX, blockerY].active() && Main.tile[wall, blockerY].active(),
@@ -123,6 +131,32 @@ namespace NativeWorldTextProbe
                 Require(lowest < 30 && airborneRefills == 0,
                     "the actual same-body wing route uses its finite reserve without replenishing it in open air");
             }
+        }
+
+        // A ledge descent can be selected locally without a worker edge.
+        // Read the chosen trajectory while it can still stop on the upper
+        // shelf. Predicted positions are top-left, not foot coordinates.
+        private static bool PredictsLedgeLanding(object actor, Player body, int row, int column)
+        {
+            var program = Get(Navigator(actor), "program");
+            if (!(bool)Get(program, "Landed") || !(GetOptional(program, "Predicted") is Vector2[] points)) return false;
+            var end = points[(int)Get(program, "Length")];
+            return Math.Abs(end.Y + body.height - row * 16) < 2f && end.X + body.width > column * 16;
+        }
+
+        private static bool PlannedPlatformDrop(object nav, int row)
+        {
+            var path = GetOptional(nav, "route");
+            if (path == null) return false;
+            var moves = (Array)Get(path, "Moves");
+            var points = (Vector2[])Get(path, "Points");
+            for (int i = (int)Get(path, "Cursor"); i < moves.Length; i++)
+            {
+                if (Math.Abs(points[i].Y - row * 16) > 1f) break;
+                if (moves.GetValue(i).ToString() == "PlatformDrop") return points[i + 1].Y > points[i].Y;
+                if (moves.GetValue(i).ToString() != "Walk") break;
+            }
+            return false;
         }
 
         private static void DescendingDetour(object host, object profiles, Player human)
@@ -160,7 +194,7 @@ namespace NativeWorldTextProbe
                     Measure(run.StepToward(new Vector2(x, ownerShelf * 16), new Vector2(1.5f, 0), measure: true), ref elapsed, ref peak);
                     if (Math.Abs(human.velocity.X) > .5f) ownerWalking++;
                     string route = RouteStep(run.Actor);
-                    if (planned < 0 && route.StartsWith("PlatformDrop:", StringComparison.Ordinal)) planned = tick;
+                    if (planned < 0 && PlannedPlatformDrop(navigator, platform)) planned = tick;
                     if (down < 0 && planned >= 0 && body.controlDown && Math.Abs(before.Y - platform * 16) < 2)
                     { down = tick; departure = before; }
                     if (stair < 0 && down >= 0 && body.stairFall && body.Bottom.Y < platform * 16 + 18) stair = tick;
@@ -217,7 +251,8 @@ namespace NativeWorldTextProbe
         private static void Measure(long ticks, ref long elapsed, ref long peak)
         { elapsed += ticks; peak = Math.Max(peak, ticks); }
 
-        private static string PlanStatus(object navigation) =>
+        internal static string PlanStatus(object navigation) => GetOptional(navigation, "QueryGeneration") == null ?
+            $"routeJob={Get(navigation, "routeJobId")} action={Get(Get(navigation, "program"), "Kind")} committed={Get(navigation, "ActionCommitted")}" :
             $"query={Get(navigation, "QueryStatus")}/{Get(navigation, "QueryGeneration")} age={Get(navigation, "QueryPendingAge")} " +
             $"action={Get(navigation, "ActionId")}/{Get(navigation, "ActionKind")}/{Get(navigation, "ActionOutcome")} reason={Get(navigation, "LastDeferral")}";
 
@@ -234,20 +269,25 @@ namespace NativeWorldTextProbe
                 Player body = run.Body;
                 object navigation = Navigator(run.Actor);
                 human.Bottom = new Vector2(68 * 16, floor * 16);
-                long action = 0;
+                int previousFrame = 0, uninterrupted = 0;
                 int sameActionMoves = 0, stable = 0;
                 float start = body.Bottom.X;
                 for (int tick = 0; tick < 140; tick++)
                 {
                     float priorX = body.Bottom.X;
                     run.StepToward(new Vector2(71 * 16, floor * 16), new Vector2(1.1f, 0));
-                    long id = (long)Get(navigation, "ActionId");
-                    if (action == 0 && body.controlRight) action = id;
-                    if (action != 0 && id == action && body.Bottom.X > priorX + .5f) sameActionMoves++;
+                    // The old action ID spanned repeated local decisions. Current
+                    // inputs have a fresh ID every update. Require continuous
+                    // forward delivery and observed travel on the same support.
+                    previousFrame = (int)Get(navigation, "programFrame");
+                    bool advancing = body.controlRight && !body.controlLeft && !body.controlJump &&
+                        OnFloor(body, floor) && body.Bottom.X > priorX + .5f;
+                    uninterrupted = advancing ? uninterrupted + 1 : 0;
+                    sameActionMoves = Math.Max(sameActionMoves, uninterrupted);
                     stable = OnFloor(body, floor) && Math.Abs(body.Bottom.X - human.Bottom.X) < 38 ? stable + 1 : 0;
                 }
-                Console.WriteLine($"TERRAIN E action={action} nativeStepsWithSameAction={sameActionMoves} advance={body.Bottom.X - start:F1} stable={stable} {PlanStatus(navigation)}");
-                Require(action > 0 && sameActionMoves >= 10 && body.Bottom.X - start > 90 && stable >= 12,
+                Console.WriteLine($"TERRAIN E cursor={previousFrame} consecutiveForwardSteps={sameActionMoves} advance={body.Bottom.X - start:F1} stable={stable} {PlanStatus(navigation)}");
+                Require(sameActionMoves >= 10 && body.Bottom.X - start > 90 && stable >= 12,
                     "the actual ground action survives nearby changing goals and carries the same body to the later owner position");
             }
         }
@@ -260,13 +300,13 @@ namespace NativeWorldTextProbe
             internal TerrainSearchWork(object navigation)
             {
                 this.navigation = navigation;
-                initialGeneration = (int)Get(navigation, "QueryGeneration");
+                initialGeneration = (int)Get(navigation, "revision");
                 initialExpansions = (int)(GetOptional(navigation, "ExpansionWork") ?? 0);
             }
 
             internal void Report(string sample, int updates, long elapsed, long peak)
             {
-                int generations = (int)Get(navigation, "QueryGeneration") - initialGeneration;
+                int generations = (int)Get(navigation, "revision") - initialGeneration;
                 object total = GetOptional(navigation, "ExpansionWork");
                 string expansions = total is int work ? (work - initialExpansions).ToString() : "unavailable";
                 Console.WriteLine(FormattableString.Invariant($"TERRAIN {sample} work updates={updates} queryGenerations={generations} expansions={expansions} nativeTotalMs={elapsed*1000d/Stopwatch.Frequency:F3} nativeMaxMs={peak*1000d/Stopwatch.Frequency:F3}"));

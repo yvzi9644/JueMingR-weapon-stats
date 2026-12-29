@@ -55,7 +55,7 @@ namespace JueMingR.TerrariaHost.EntityLabels
             if (!Preferences.IsLoaded && startup.ElapsedMilliseconds >= 2000) preferences.AbandonSlowLoad();
             var snapshot = Preferences;
             if (snapshot.IsLoaded && snapshot.Revision != appliedRevision)
-            { appliedRevision = snapshot.Revision; Feature.Configure(snapshot.Value); if (!snapshot.Value.AnyEnabled) World.Clear(); }
+            { appliedRevision = snapshot.Revision; Feature.Configure(snapshot.Value); World.Recover(); if (!snapshot.Value.AnyEnabled) World.Clear(); }
         }
         private bool Change(EntityLabelSettings value) { return !stopping && preferences.Set(value); }
         internal bool SetEnabled(EntityLabelKind kind, bool enabled) { return Change(Preferences.Value.WithEnabled(kind, enabled)); }
@@ -64,9 +64,9 @@ namespace JueMingR.TerrariaHost.EntityLabels
         internal bool SetColor(EntityLabelKind kind, int rgb) { return Change(Preferences.Value.WithStyle(kind, Preferences.Value.Style(kind).WithColor(rgb))); }
         internal bool StepSize(EntityLabelKind kind, int direction) { return Change(Preferences.Value.WithStyle(kind, Preferences.Value.Style(kind).StepSize(direction))); }
         internal bool ResetStyle(EntityLabelKind kind) { return Change(Preferences.Value.ResetStyle(kind)); }
-        public void OnSessionStarted() { source.EndSession(); World.Clear(); Feature.OnSessionStarted(); }
+        public void OnSessionStarted() { World.Recover(); source.EndSession(); World.Clear(); Feature.OnSessionStarted(); }
         public void OnSessionEnded() { Feature.OnSessionEnded(); source.EndSession(); World.Clear(); }
-        public void Update(ulong tick) { if (World.Failure != null) Feature.FailClosed(); Feature.Update(tick); }
+        public void Update(ulong tick) { if (World.Failure == null) Feature.Update(tick); }
         public void FailClosed() { Feature.FailClosed(); source.EndSession(); World.Clear(); }
         internal string PreferenceMessage
         {

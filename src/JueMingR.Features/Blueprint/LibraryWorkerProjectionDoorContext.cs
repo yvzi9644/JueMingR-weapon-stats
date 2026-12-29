@@ -9,7 +9,7 @@ namespace JueMingR.Features.Blueprint
         {
             internal BlueprintProjectionWindow Source;
             internal CaptureCell[] Cells;
-            internal bool RowMajor;
+            internal bool RowMajor, ShareSource;
             internal Action<BlueprintProjectionWindow> Publish;
             internal readonly Dictionary<int, CaptureObject> Metadata = new Dictionary<int, CaptureObject>();
         }
@@ -108,6 +108,12 @@ namespace JueMingR.Features.Blueprint
             foreach (var transform in transforms)
             {
                 check();
+                if (transform.ShareSource)
+                {
+                    transform.Publish(new BlueprintProjectionWindow(transform.Source, view));
+                    check(); yield return true;
+                    continue;
+                }
                 if (transform.RowMajor) foreach (bool ignored in SortProjectionObjectMembersSteps(transform.Cells, check)) yield return true;
                 var objects = new List<CaptureObject>();
                 foreach (var obj in transform.Source.Objects) { CaptureObject value; if (transform.Metadata.TryGetValue(obj.Id, out value)) objects.Add(value); }
@@ -133,6 +139,24 @@ namespace JueMingR.Features.Blueprint
             bool completeObject, List<int> ids, HashSet<int> distinct, Dictionary<int, List<ProjectionSourceTransformCell>> routes,
             Dictionary<int, List<ProjectionSourceTransform>> metadataRoutes, Action check)
         {
+            // Normal, unmasked, non-object worksets require no coordinate
+            // or semantic rewrite. Validate their bounds at the same cadence;
+            // any object ID still requires the canonical routing path below.
+            if (!target.RowMajor && !view.MirroredHorizontally && ReferenceEquals(view.Mask, BlueprintProjectionMask.Empty) &&
+                target.Source.Objects.Count == 0)
+            {
+                bool ordinary = true;
+                for (int i = 0; i < target.Source.Cells.Count; i++)
+                {
+                    var cell = target.Source.Cells[i];
+                    if (cell.ObjectId > 0) { ordinary = false; break; }
+                    string reason;
+                    if (!view.TryTransformCell(cell, target.Source.ProvenDoorContext, out cell, out reason))
+                        throw new ProjectionInterpretationException("blueprint-view-cell", reason);
+                    if ((i & 31) == 31) { check(); yield return true; }
+                }
+                if (ordinary) { target.ShareSource = true; yield break; }
+            }
             target.Cells = new CaptureCell[target.Source.Cells.Count]; var liveTiles = new Dictionary<int, int>();
             for (int i = 0; i < target.Cells.Length; i++)
             {

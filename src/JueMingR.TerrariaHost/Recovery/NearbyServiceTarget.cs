@@ -27,14 +27,27 @@ namespace JueMingR.TerrariaHost.Recovery
             Rectangle current=TileReachCheckSettings.Simple.GetWorldRegion(p);
             if(Valid(p) && tick<next)return npc;
             if(current==region && tick<next)return null;
-            region=current;next=tick+60;npc=null;slot=-1;float distance=Single.MaxValue;
+            region=current;next=tick+60;
+            return Discover(p);
+        }
+        // A stationary player can see a nurse arrive and leave between two
+        // tax polls. Reuse a live target only, never a miss or an invalid slot.
+        internal NPC FindNow(Player p) => Valid(p) ? npc : Discover(p);
+        private NPC Discover(Player p)
+        {
+            npc=null;slot=-1;float distance=Single.MaxValue;
             if(!npcs.Readable)return null;
-            for(int i=0;i<npcs.Count;i++)
+            int count=npcs.Count;
+            for(int i=0;i<count;i++)
             {
 #if DEBUG
                 Reads++;
 #endif
-                var candidate=npcs.Active(i);if(!Eligible(p,candidate,type,allowMouseInterface?.Invoke()??false))continue;
+                // The native active-type table predates NPC updates. Filter
+                // the live slots before requesting any richer observation.
+                var candidate=Main.npc[i];
+                if(candidate==null || !candidate.active || candidate.type!=type)continue;
+                if(!Eligible(p,npcs.Active(i),type,allowMouseInterface?.Invoke()??false))continue;
                 float d=Vector2.DistanceSquared(p.Center,candidate.Center+candidate.netOffset);if(d>=distance)continue;
                 distance=d;npc=candidate;slot=i;generation=npc.generation;
             }
@@ -42,7 +55,7 @@ namespace JueMingR.TerrariaHost.Recovery
         }
         internal int Slot {get{return slot;}}
         internal byte Generation {get{return generation;}}
-        internal bool Valid(Player p){return npc!=null && slot>=0 && slot<Main.maxNPCs && ReferenceEquals(Main.npc[slot],npc) && npc.generation==generation && Eligible(p,npc,type,allowMouseInterface?.Invoke()??false);}
+        internal bool Valid(Player p){return npc!=null && npcs.Readable && slot>=0 && slot<Main.maxNPCs && ReferenceEquals(Main.npc[slot],npc) && npc.generation==generation && Eligible(p,npc,type,allowMouseInterface?.Invoke()??false);}
         internal static bool Eligible(Player p,NPC npc,int type,bool allowMouseInterface=false)
         {
             return Eligible(p,npc,type,TileReachCheckSettings.Simple,allowMouseInterface);
@@ -67,19 +80,28 @@ namespace JueMingR.TerrariaHost.Recovery
         internal void Changed(){changes++;}
         internal bool Open(Player p,NearbyServiceTarget target)
         {
-            if(!host.Admit(p) || !target.Valid(p))return false;
+            if(!host.AdmitInteraction(p) || !target.Valid(p))return false;
             player=p;slot=target.Slot;npc=Main.npc[slot];generation=npc.generation;session=host.Runtime.Generation;
             ownedChange=changes+1;p.SetTalkNPC(slot);
             if(!Owns)return false;
             string text=npc.GetChat();if(!Owns)return false;Main.npcChatText=text;return true;
         }
         internal bool Owns {get{return ReferenceEquals(player,host.Player) && session==host.Runtime.Generation && changes==ownedChange && player.talkNPC==slot && slot>=0 && ReferenceEquals(Main.npc[slot],npc) && npc.generation==generation && npc.active && player.sign<0 && Main.npcShop==0;}}
-        internal void Success()
+        internal void Success(bool preserveMountInput=false)
         {
             if(!Owns)return;
             // Native closure is safe only for this still-owned context. Failed
             // calls deliberately leave the original dialog/text to the player.
-            Main.CloseNPCChatOrSign(true);
+            bool released=player.releaseMount;
+            try{Main.CloseNPCChatOrSign(true);}
+            finally
+            {
+                // Native close consumes a mount press. Automatic healing did
+                // not use that key. Preserve both edges only for our own close.
+                if(preserveMountInput && changes==ownedChange+1 && session==host.Runtime.Generation &&
+                    ReferenceEquals(player,host.Player) && player.talkNPC<0 && player.sign<0)
+                    player.releaseMount=released;
+            }
         }
     }
 }

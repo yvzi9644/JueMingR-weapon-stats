@@ -49,7 +49,8 @@ namespace JueMingR.TerrariaHost.Combat
         {
             if(!OriginalAttackPredictionAllowed)return;
             var selection=observation.Selection;
-            if(!presentationReachable || !observation.Options.ClearLine || !ReferenceEquals(selectionWeapon,combat.Player.HeldItem) || !ReferenceEquals(presentationOptions,observation.Options) || tick-presentationSelectionTick>HostCombatObservation.DisplayMaximumAge || !selection.HasTarget || !selection.Target.Equals(presentationNearest))return;
+            if(selection.Locked || !observation.Options.ClearLine){RestoreWormSelection(tick);return;}
+            if(!presentationReachable || !ReferenceEquals(selectionWeapon,combat.Player.HeldItem) || !ReferenceEquals(presentationOptions,observation.Options) || tick-presentationSelectionTick>HostCombatObservation.DisplayMaximumAge || !selection.HasTarget || !selection.Target.Equals(presentationNearest))return;
             for(int i=0;i<selection.CandidateCount;i++)
             {var npc=selection.Candidate(i);if(CombatSelection.Identity(npc,observation.Session).Equals(presentationSelection)){selection.Choose(npc,observation.Session,true);return;}}
         }
@@ -61,7 +62,14 @@ namespace JueMingR.TerrariaHost.Combat
             if(!CombatPredictionWork.TryContinue())return;
             BeginFlightPreparation(beforeNpc);
             var selection=observation.Selection;var phase=beforeNpc?HostAttackPhase.BeforeNpc:HostAttackPhase.CompletedWorld;
-            if(!observation.Options.ClearLine || !observation.PredictionAvailable || !AttackObservationDemand || selection.CandidateCount==0 || HostPlacementAttack.Handles(combat.Player.HeldItem))
+            if(selection.Locked || !observation.Options.ClearLine)
+            {
+                candidates.Clear();
+                if(observation.Options.Aim && selection.CandidateCount>1 && observation.PredictionAvailable && AttackObservationDemand)
+                    ResolveWormSelection(sampleTick,beforeNpc,phase);
+                return;
+            }
+            if(!observation.PredictionAvailable || !AttackObservationDemand || selection.CandidateCount==0 || HostPlacementAttack.Handles(combat.Player.HeldItem))
             {if(selection.CandidateCount==0)ClearCandidateProgress();candidates.Clear();return;}
             // A held clear-line intent can prepare a future opening during
             // ordinary cooldown even when Path is OFF. This is a small
@@ -460,7 +468,7 @@ namespace JueMingR.TerrariaHost.Combat
             for(int i=0;i<candidatePlans.Length;i++)candidatePlans[i]?.Clear();
         }
         private void ClearCandidatePlans()
-        {ClearCandidateProgress();presentationSelectionTick=-1;selectionWeapon=null;candidates.Clear();}
+        {ClearWormSelection();ClearCandidateProgress();presentationSelectionTick=-1;selectionWeapon=null;candidates.Clear();}
         private readonly struct CandidateFact
         {
             internal readonly bool Present;

@@ -12,6 +12,9 @@ using JueMingR.Platform.Hotkeys;
 using JueMingR.Platform.Settings;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
+using Microsoft.Xna.Framework.Graphics;
+using ReLogic.Content;
+using Terraria.GameContent;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.GameInput;
@@ -20,7 +23,7 @@ using static NativeWorldTextProbe.NativeInformationChecks;
 
 namespace NativeWorldTextProbe
 {
-    internal static class NativeCompanionConfigurationChecks
+    internal static partial class NativeCompanionConfigurationChecks
     {
         private sealed class PreviewIme:RealProxy
         {
@@ -30,6 +33,16 @@ namespace NativeWorldTextProbe
                 var call=(IMethodCallMessage)message;
                 object value=call.MethodName=="get_Composition"?(object)"":call.MethodName=="get_Candidates"?false:(object)null;
                 return new ReturnMessage(value,null,0,call.LogicalCallContext,call);
+            }
+        }
+        private sealed class UnavailableClipboard : RealProxy
+        {
+            internal UnavailableClipboard(Type type) : base(type) { }
+            public override IMessage Invoke(IMessage message)
+            {
+                var call = (IMethodCallMessage)message;
+                bool paste = call.MethodName == "TryPaste";
+                return new ReturnMessage(false, paste ? new object[] { null } : null, paste ? 1 : 0, call.LogicalCallContext, call);
             }
         }
         private static IEnumerable Controls(object window) {return (IEnumerable)Get(window,"controls");}
@@ -69,7 +82,7 @@ namespace NativeWorldTextProbe
                     .Select(axis => ((float)Get(value, axis)).ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
                 Console.WriteLine($"TOOLBAR REPORT physical={Main.screenWidth}x{Main.screenHeight} transform={Main.UIScaleMatrix.M11:R}, panel={Rect(panel)} ownerOffset={Get(window, "ownerOffset")} aiOffset={Get(window, "bodyOffset")}");
                 var pixels = graphics.Pixels(() => Call(Get(context,"Shell"), "DrawLayer"), Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
-                foreach (var key in new[] { "拿走全部", "存放全部", "快速堆叠", "补货", "weapon-select", "item-sort", "item-once", "storage-Inventory" })
+                foreach (var key in new[] { "拿走全部", "存放全部", "快速堆叠", "补货", "weapon-select", "item-once", "storage-Inventory", "item-nearby", "item-sort" })
                 {
                     var item = toolbarProbe[key];
                     var control = Controls(window).Cast<object>().SingleOrDefault(c => ((string)Get(c, "Key")).StartsWith(key + "/", StringComparison.Ordinal));
@@ -78,11 +91,12 @@ namespace NativeWorldTextProbe
                         for (int x = (int)((float)Get(item.Rect, "X") * Main.UIScale) + 5; x < (float)Get(item.Rect, "Right") * Main.UIScale - 5; x++)
                         {
                             var color = pixels[y * Main.screenWidth + x];
-                            if (color.R > 105 && color.G > 105 && color.B > 105 && Math.Abs(color.R - color.B) < 45) ink++;
+                            if (key == "item-nearby" || key == "item-sort" ? Math.Max(color.R, Math.Max(color.G, color.B)) > 100 :
+                                color.R > 105 && color.G > 105 && color.B > 105 && Math.Abs(color.R - color.B) < 45) ink++;
                         }
                     Console.WriteLine($"TOOLBAR REPORT {key} candidate={Rect(item.Rect)} row={Rect(item.Row)} pane={Rect(item.Pane)} inRow={item.InRow} inPane={item.InPane} control={control != null} ink={ink}");
                     Require(item.InRow && item.InPane && control != null && ink > 5,
-                        "both real culling checks, the actual control and original drawn text survive for " + key + " at scale " + Main.UIScale);
+                        "both real culling checks, the actual control and original text or icon survive for " + key + " at scale " + Main.UIScale);
                 }
                 graphics.Image(Path.Combine(output, "reported-toolbar-1920-1.15.png"),
                     () => Call(Get(context,"Shell"), "DrawLayer"), Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
@@ -134,12 +148,22 @@ namespace NativeWorldTextProbe
         {return ((IEnumerable)Get(host,"Profiles")).Cast<CompanionProfile>().Single(p=>p.Id==id);}
         private static void Queue(string value)
         {Main.keyCount=value.Length;for(int i=0;i<value.Length;i++){Main.keyInt[i]=value[i];Main.keyString[i]=value[i].ToString();}}
+        internal static void LoadBackpackIcons()
+        {
+            for (int frameIndex = 0; frameIndex < 2; frameIndex++)
+            {
+                TextureAssets.ChestStack[frameIndex] = Main.Assets.Request<Texture2D>("Images/UI/ChestStack_" + frameIndex, AssetRequestMode.ImmediateLoad);
+                TextureAssets.InventorySort[frameIndex] = Main.Assets.Request<Texture2D>("Images/UI/Sort_" + frameIndex, AssetRequestMode.ImmediateLoad);
+            }
+            TextureAssets.Trash = Main.Assets.Request<Texture2D>("Images/Trash", AssetRequestMode.ImmediateLoad);
+        }
         internal static void Run(object context,ProbeGraphics graphics,string output)
         {
             NativeCombatAimChecks.Initialize();Main.spawnTileX=60;Main.spawnTileY=58;Main.leftWorld=Main.topWorld=0;Main.rightWorld=Main.maxTilesX*16;Main.bottomWorld=Main.maxTilesY*16;
             for(int x=2;x<118;x++){Main.tile[x,60].active(true);Main.tile[x,60].type=TileID.Stone;}
             new Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(AccessTools.Method(typeof(Player),"Spawn"),HarmonyPatchType.Prefix,"JueMingR.Tests.QuickItemOutlets");
             NativeCompanionCoreLifecycleChecks.PrepareHuman();graphics.LoadCompanionAssets();
+            LoadBackpackIcons();
             var host=Get(context,"Companions");var archive=Get(host,"profiles");var shell=Get(context,"Shell");var window=Get(shell,"CompanionUi");var input=Get(context,"Input");
             NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return (bool)Get(archive,"Ready");});
             const string profileName="一二三四五六七八九十一二三四五六七八九十";
@@ -194,6 +218,7 @@ namespace NativeWorldTextProbe
                 CheckWorldNames(graphics, output, body);
                 var renderer=Get(shell,"renderer");Call(renderer,"RefreshResources");Call(renderer,"Prepare",Get(shell,"State"),screen.X,screen.Y,1f);
                 Set(window,"selected",id);Call(shell,"OpenCompanions",Get(Get(Get(shell,"State"),"Layout"),"Viewport"));rest();rest();
+                NativeCompanionZoneUiChecks.Draw(window, graphics, output);
                 TraceReportedToolbar(context, graphics, window, output);
                 graphics.LoadItemTextures(new[] { (int)ItemID.WormholePotion });
                 CheckBackpackTeleport(context, window, host, id, body, click, rest);
@@ -206,6 +231,27 @@ namespace NativeWorldTextProbe
                         "both sets of actual inventory buttons share one tool baseline");
                 NativeCompanionSlotVisualChecks.Run(context, window, host, id, graphics, output, matrix, screen);
                 image("companion-inventory-tools");
+                var heldGun = body.inventory[10];
+                click("slot:False:Inventory:10/");
+                click("configuration/");
+                Require((int)Get(window,"page") == 1 && (bool)Get(host,"HasItemGesture") &&
+                    ((Item)Get(host,"CursorItem")).type == heldGun.type, "configuration retains this teammate's preview");
+                click("inventory/");
+                Require((int)Get(window,"page") == 0 && (bool)Get(host,"HasItemGesture") &&
+                    ReferenceEquals(body.inventory[10], heldGun), "switching back never transfers the preview through a covered click");
+                click("slot:False:Inventory:10/");
+                Require(!(bool)Get(host,"HasItemGesture") && ReferenceEquals(body.inventory[10], heldGun),
+                    "only the new explicit click returns the same item to its original slot");
+                click("toggle-owner/");
+                Require((float)Get(Get(window,"panel"),"Width") < (float)Get(panel,"Width") &&
+                    !Controls(window).Cast<object>().Any(c => (bool)Get(c,"IsSlot") && (bool)Get(c,"Owner")) &&
+                    Controls(window).Cast<object>().Any(c => ((string)Get(c,"Key")).StartsWith("item-nearby/")),
+                    "collapsed controls and actual occlusion shrink together, leaving the AI tools available");
+                image("companion-inventory-collapsed");
+                int collapsedLayouts = (int)Get(window, "LayoutBuilds");
+                for (int i = 0; i < 16; i++) prepare();
+                Require((int)Get(window, "LayoutBuilds") == collapsedLayouts, "a stable collapsed panel reuses its controls");
+                click("toggle-owner/");
                 click("storage-Inventory/");
                 Require(Get(window,"panel").Equals(panel) &&
                     !Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("slot:False:PiggyBank:",StringComparison.Ordinal)),
@@ -216,32 +262,160 @@ namespace NativeWorldTextProbe
                     "once mode goes back to the main inventory without a weapon draft");
                 click("once-cancel/");
                 click("configuration/");
+                Require((float)Get(Get(Control(window,"config-Life/配置/"),"Rect"),"X") <
+                    (float)Get(Get(Control(window,"config-Life/智能/"),"Rect"),"X"), "life setup precedes the mode buttons");
                 var bindingIds = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
-                var generalActions = new[] { "follow", "attack", "life", "mana", "nurse", "buff", "furniture", "growth", "respawn", "auto-warp", "wormhole" };
+                var generalActions = new[] { "attack", "life", "mana", "nurse", "buff", "furniture", "growth", "respawn", "capture" };
                 Require(Get(window,"panel").Equals(panel) && bindingIds.Length == generalActions.Length &&
                     generalActions.All(action => bindingIds.Any(key => key.EndsWith("." + action, StringComparison.Ordinal))) &&
                     !Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("config-tab:",StringComparison.Ordinal)),
-                    "every general toggle and the distinct recall binding share the original fixed envelope: " + String.Join(", ", bindingIds));
+                    "every general toggle stays inside the original fixed envelope: " + String.Join(", ", bindingIds));
                 Require(!Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("actor-state/",StringComparison.Ordinal)||((string)Get(c,"Key")).StartsWith("team:",StringComparison.Ordinal)),"team and membership actions stay on the backpack page");
+                void CheckNameFit()
+                {
+                    object name = Control(window, "rename/");
+                    Require((float)Get(Get(Get(name, "Element"), "TextSize"), "Width") <= (float)Get(Get(name, "Rect"), "Width") - 12 &&
+                        ((string)Get(name, "Hint")).Contains(profileName), "full name stays in hint, measured caption fits within its own field");
+                }
+                CheckNameFit();
                 image("companion-config-behavior");
+                click("configuration-action/");
+                var actionBindings = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
+                Require(Get(window, "panel").Equals(panel) && actionBindings.Count(key => key.StartsWith("companions.profile.", StringComparison.Ordinal)) == 4 &&
+                    new[] { "follow", "auto-warp", "path-line", "wormhole" }.All(action =>
+                        actionBindings.Any(key => key.EndsWith("." + action, StringComparison.Ordinal))),
+                    "the four personal bindings keep their original identities alongside the new world actions");
+                int actionBuilds = (int)Get(window, "LayoutBuilds");
+                for (int i = 0; i < 120; i++) prepare();
+                Require((int)Get(window, "LayoutBuilds") == actionBuilds, "stable action page reuses the projected controls");
+                image("companion-config-action");
+                CheckZoneBindings(context, window, id, other, click, rest, scrollTo, image,
+                    () => graphics.Image(Path.Combine(output, "companion-zone-binding.png"),
+                        () => Call(shell, "DrawLayer"), matrix, (int)screen.X, (int)screen.Y));
+                scrollTo("zone-None/开始/");
+                image("companion-config-action-world");
+                NativeCompanionZoneUiChecks.FromConfiguration(context, window, graphics, output, click, rest);
+                click("configuration-general/");
+                click("profile:" + other + "/");
+                var renameInput = Get(Get(window, "rename"), "Input");
+                object priorIme = imeField.GetValue(renameInput);
+                var clipboard = renameInput.GetType().GetField("clipboard", BindingFlags.Instance | BindingFlags.NonPublic);
+                object priorClipboard = clipboard.GetValue(renameInput);
+                try
+                {
+                    imeField.SetValue(renameInput, new PreviewIme(imeField.FieldType).GetTransparentProxy());
+                    click("configuration-action/");
+                    CheckRenamePopupHandoff(context, window, host, other, click, rest);
+                    click("configuration-general/");
+                    click("rename/");
+                    Require(GetOptional(window, "Editor") == null, "one click never captures keyboard input");
+                    click("rename/");
+                    var edit = Get(window, "Editor");
+                    Require((string)Get(edit, "SelectedText") == "另一位队友", "double click selects the exact original name");
+                    Call(edit, "Insert", profileName);
+                    prepare();
+                    var view = Get(Get(window, "rename"), "view");
+                    object field = Get(window,"configurationNameRect");
+                    Require((float)Get(view,"Caret") <= (float)Get(field,"Width") - 13 &&
+                        (float)Get(field,"Right") < (float)Get(Get(Control(window,"rename-confirm/"),"Rect"),"X"), "long draft keeps the caret inside the field before confirmation");
+                    image("companion-config-rename-edit");
+                    click("rename-confirm/");
+                    Require(GetOptional(window, "Editor") == edit && (string)Get(edit,"Text") == profileName, "duplicate name retains the same draft");
+                    Call(edit, "SelectAll"); Call(edit, "Insert", "另一位队友");
+                    click("rename-confirm/");
+                    Require(GetOptional(window, "Editor") == null && !(bool)Call(host, "Renaming", other), "unchanged name releases input without a save");
+                    scrollTo("request-delete/");
+                    var requestDelete = (Action)Get(Control(window,"request-delete/"),"Execute");
+                    var requestReset = (Action)Get(Control(window,"request-reset/"),"Execute");
+                    click("request-delete/"); scrollTo("confirm-delete/");
+                    var staleConfirm = (Action)Get(Control(window,"confirm-delete/"),"Execute");
+                    object oldTarget = Get(window,"deletionTarget");
+                    scrollTo("cancel-delete/"); click("cancel-delete/");
+                    clipboard.SetValue(renameInput, new UnavailableClipboard(clipboard.FieldType).GetTransparentProxy());
+                    click("rename/"); click("rename/");
+                    edit = Get(window, "Editor");
+                    frame(Vector2.Zero, false, new[] { Keys.LeftControl, Keys.V }, 0);
+                    Require(GetOptional(renameInput, "Error") != null && (string)Get(edit, "SelectedText") == "另一位队友",
+                        "unavailable clipboard retains the full original draft and its selection");
+                    Queue("手输队友"); rest();
+                    Require(Get(window, "Editor") == edit && (string)Get(edit, "Text") == "手输队友" &&
+                        GetOptional(renameInput, "Error") == null, "typed characters retire the paste warning in that same editor");
+                    // Keep the real worker from dequeuing this request while
+                    // replaying controls captured before the editor opened.
+                    lock (Get(Get(archive,"manager"),"gate"))
+                    {
+                        click("rename-confirm/"); rest();
+                        var lockedKeys = Controls(window).Cast<object>().Where(c => GetOptional(c, "HotkeyId") != null).ToArray();
+                        Require(lockedKeys.Length != 0 && lockedKeys.All(c => !(bool)Get(c, "Enabled")),
+                            "the selected profile's binding controls are disabled during rename");
+                        string key = (string)Get(lockedKeys[0], "Key");
+                        click(key); click(key);
+                        Require(!(bool)Get(Get(shell, "HotkeyPopup"), "Visible"), "no binding popup steals a pending edit");
+                        scrollTo("request-delete/");
+                        Require(!(bool)Get(Control(window,"request-delete/"),"Enabled") &&
+                            !(bool)Get(Control(window,"request-reset/"),"Enabled") && (bool)Call(host,"Renaming",other),
+                            "both destructive actions are disabled until the rename receipt");
+                        requestDelete(); requestReset();
+                        Require(GetOptional(window,"deletionTarget") == null && !(bool)Get(window,"confirmingReset") &&
+                            GetOptional(Get(window,"rename"),"pending") != null, "stale actions cannot retire the pending rename");
+                        // Changing panes intentionally detaches this exact receipt.
+                        // Check stale callbacks before that legitimate handoff.
+                        var rename = Get(window, "rename");
+                        object receipt = Get(rename, "pending");
+                        click("configuration-action/");
+                        Require(ReferenceEquals(((IDictionary)Get(rename, "detached"))[other], receipt) &&
+                            (bool)Call(host, "Renaming", other) &&
+                            !(bool)Get(Control(window, "config-AutoTeleportEnabled/配置/"), "Enabled"),
+                            "pane change retains the rename lock and receipt and cannot reopen the numeric popup");
+                        click("configuration-general/");
+                    }
+                    NativeQuickItemChecks.Until(() => { rest(); return !(bool)Call(host, "Renaming", other); });
+                    rest();
+                    Require(!((IDictionary)Get(Get(window, "rename"), "detached")).Contains(other),
+                        "the returning profile consumes its detached rename receipt");
+                    Require(Controls(window).Cast<object>().Any(c => GetOptional(c, "HotkeyId") != null && (bool)Get(c, "Enabled")),
+                        "binding controls unlock after the confirmed rename");
+                    requestDelete(); requestReset();
+                    Require(GetOptional(window,"deletionTarget") == null && !(bool)Get(window,"confirmingReset"),
+                        "controls showing a previous name cannot start destructive commands");
+                    Set(window,"deletionTarget",oldTarget); staleConfirm();
+                    Require(GetOptional(window,"deletionTarget") == oldTarget, "an old same-ID deletion confirmation cannot target a new name");
+                    Set(window,"deletionTarget",null);
+                    Require(Profile(host, other).Name == "手输队友" && GetOptional(window, "Editor") == null &&
+                        Profile(host, other).Behavior.AutoTeleportBlockedSeconds == 30 &&
+                        (Guid)Get(window, "selected") == other, "manual rename preserves the selection and saved teleport threshold");
+                    CheckRenameFishingHandoff(context, window, host, other, id, click, rest);
+                    click("configuration-action/");
+                    CheckRenameRejection(window, host, other, id, click, rest);
+                }
+                finally { imeField.SetValue(renameInput, priorIme); clipboard.SetValue(renameInput, priorClipboard); }
+                click("profile:" + id + "/");
                 click("configuration-fishing/");
                 Require(Get(window,"panel").Equals(panel) &&
-                    Controls(window).Cast<object>().Count(c=>GetOptional(c,"HotkeyId")!=null)==6,
-                    "six actual fishing bindings render inside the same companion envelope");
+                    Controls(window).Cast<object>().Count(c=>GetOptional(c,"HotkeyId")!=null)==7,
+                    "seven actual fishing bindings render inside the same companion envelope");
                 image("companion-config-fishing");
                 click("configuration-general/");
                 CheckNursePaymentUnderline(window, graphics, click, frame, matrix, screen);
                 var supplyMenus = new NativeCompanionSupplyMenuChecks(window, host, id, frame, click, prepare, capture);
                 supplyMenus.CheckBuff(body);
+                click("configuration-action/");
                 CheckAutoTeleportPopup(window, host, input, id, other, click, frame, image);
+                click("configuration-general/");
                 int builds=(int)Get(window,"LayoutBuilds");for(int i=0;i<100;i++)prepare();Require((int)Get(window,"LayoutBuilds")==builds,"stable configuration prepares rebuild no controls");
                 CheckHotkeyOwnership(context, window, host, shell, id, other, click, rest,
                     () => graphics.Image(Path.Combine(output,"companion-independent-hotkey-popup.png"),
                         () => Call(shell,"DrawLayer"),matrix,(int)screen.X,(int)screen.Y));
                 NativeCompanionHotkeyFeedbackChecks.Run(context, window, host, id, other, click, rest, graphics, output);
+                click("configuration-general/");
                 click("config-Attack/关闭/");Require(!Profile(host,id).Behavior.AttackEnabled&&Profile(host,id).Behavior.Follow,"one explicit switch edits its real field and preserves neighbors");
+                click("configuration-action/");
                 click("config-Follow/关闭/");Require(!Profile(host,id).Behavior.Follow,"real follow setting preserves stationary behavior");
+                click("configuration-general/");
                 click("config-Respawn/关闭/");Require(!Profile(host,id).Behavior.AutoRespawn,"real auto-respawn setting uses its existing owner");
+                Require(!Profile(host,id).Behavior.AutoCaptureEnabled, "nearby capture is initially off");
+                click("config-AutoCapture/开启/");Require(Profile(host,id).Behavior.AutoCaptureEnabled,"real capture toggle enables only automatic mode");
+                click("config-AutoCapture/关闭/");Require(!Profile(host,id).Behavior.AutoCaptureEnabled,"real capture toggle can disable opportunistic swings");
                 supplyMenus.CheckWide(body);
                 scrollTo("request-reset/");
                 long beforeConfirmation=Profile(host,id).DataEpoch;click("request-reset/");scrollTo("cancel-reset/");
@@ -284,9 +458,27 @@ namespace NativeWorldTextProbe
                 // input; this is not an accepted native scale/OS-input claim.
                 screen=new Vector2(840,560);matrix=Matrix.CreateScale(1.5f);projected=true;Main.screenWidth=840;Main.screenHeight=560;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1;prepare();
                 var nameRect=Get(window,"configurationNameRect");
-                Require(Terraria.GameContent.FontAssets.MouseText.Value.MeasureString(profileName).X*.85f>(float)Get(nameRect,"Width"),"the existing measured text renderer must ellipsize this actual twenty-character narrow name");
-                frame(NativeToolsUiChecks.Point(nameRect),false,neutral,0);var nameHint=Get(window,"hint");Require((bool)Get(nameHint,"Visible")&&String.Concat(((IEnumerable)Get(nameHint,"Lines")).Cast<object>().Select(line=>(string)Get(line,"Text")))==profileName,"narrow name keeps its complete original through the existing hint path");
+                CheckNameFit();
+                Require(Terraria.GameContent.FontAssets.MouseText.Value.MeasureString(profileName).X*.7f>(float)Get(nameRect,"Width"),"the measured field must ellipsize this actual twenty-character narrow name");
+                frame(NativeToolsUiChecks.Point(nameRect),false,neutral,0);var nameHint=Get(window,"hint");
+                var hintText = String.Concat(((IEnumerable)Get(nameHint,"Lines")).Cast<object>().Select(line=>(string)Get(line,"Text")));
+                Require(!(bool)Get(Control(window,"rename/"),"Enabled") && (bool)Get(nameHint,"Visible") && hintText.Contains(profileName) &&
+                    hintText.Contains("需要AI退出世界"), "narrow disabled field preserves full name and explains presence requirement");
                 graphics.Image(Path.Combine(output,"companion-config-narrow-name.png"),()=>Call(window,"Draw"),matrix,(int)screen.X,(int)screen.Y);
+                click("configuration-action/");
+                scrollTo("zone-None/开始/");
+                image("companion-config-narrow-action");
+                CheckZoneColumns(window, scrollTo);
+                image("companion-config-narrow-zones");
+                click("zone-Move/配置/"); rest();
+                Require(Get(window, "tintEditor").ToString() == "Move" &&
+                    (bool)Get(Control(window, "zone-slider-0/"), "Enabled"), "the last narrow half-row opens its sliders");
+                scrollTo("zone-discard/");
+                image("companion-config-narrow-zone-tint");
+                click("zone-discard/"); rest();
+                Require(Get(window, "tintEditor").ToString() == "None" && (int)Get(window, "bodyOffset") <= (int)Get(window, "bodyMaximum"),
+                    "closing the bottom tint editor clamps the narrow scroll position");
+                click("configuration-general/");
                 scrollTo("config-Buff/配置/");click("config-Buff/配置/");prepare();
                 var narrowPanel=Get(window,"panel");
                 supplyMenus.CheckNarrow(screen, matrix);
@@ -349,6 +541,8 @@ namespace NativeWorldTextProbe
                 screen=new Vector2(1280,800);matrix=Matrix.Identity;projected=false;
                 Main.screenWidth=(int)screen.X;Main.screenHeight=(int)screen.Y;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1;
                 CheckDeletion(window, host, shell, id, other, click, rest, scrollTo, image);
+                CheckEmptyZoneBindings(context, window, click, rest, scrollTo);
+                CheckUnconfirmedRename(window, host, click, rest);
             }
             finally {Call(window,"Close");imeField.SetValue(text,originalIme);owner.name=ownerName;NativeToolsUiChecks.Mouse(Vector2.Zero,false);}
         }
@@ -431,6 +625,129 @@ namespace NativeWorldTextProbe
                 body.inventory[potionSlot] = prior;
                 rest();
             }
+        }
+
+        private static void CheckRenameFishingHandoff(object context, object window, object host, Guid id, Guid neighbor,
+            Action<string> click, Action rest)
+        {
+            click("configuration-fishing/");
+            var archive = Get(host, "profiles");
+            var pane = Get(window, "fishingPane");
+            var text = Get(pane, "TextInput");
+            var ime = text.GetType().GetField("ime", BindingFlags.Instance | BindingFlags.NonPublic);
+            var originalIme = ime.GetValue(text);
+            Vector2 Point(string command) => NativeToolsUiChecks.Point(Get(Get(((IEnumerable)Get(pane, "Parts"))
+                .Cast<object>().First(part => Get(part, "Command").ToString() == command), "Element"), "Rect"));
+            void Press(string command) => NativeToolsUiChecks.Click(context, Point(command));
+            void Saved() => NativeQuickItemChecks.Until(() =>
+            {
+                rest();
+                return !(bool)Call(host, "Renaming", id) && (bool)Call(archive, "IsSaved", id);
+            });
+            try
+            {
+                ime.SetValue(text, new PreviewIme(ime.FieldType).GetTransparentProxy());
+                Press("Filter"); Press("Match"); Saved();
+                var initial = Profile(host, id);
+                Require(!(bool)Call(host, "IsJoined", id) && initial.Fishing.FilterMode == 1 && initial.Fishing.Match == 1,
+                    "saved offline companion uses the real keyword filter");
+                click("rename/"); click("rename/");
+                Require((string)Get(Get(window, "Editor"), "SelectedText") == initial.Name, "fishing page selects the name");
+                Press("Plus"); rest();
+                bool ownsKeyword = (bool)Get(pane, "OwnsTextToken") && GetOptional(Get(window, "rename"), "Editor") == null;
+                Queue("鲈鱼"); rest();
+                Queue("\r"); NativeToolsUiChecks.UiFrame(context, Vector2.Zero, false, Keys.Enter);
+                Saved(); rest();
+                var after = Profile(host, id);
+                Console.WriteLine($"Fishing handoff: keywordToken={ownsKeyword}, name={initial.Name}->{after.Name}, keywords={String.Join(",", after.Fishing.List(1, 1).Keywords)}");
+                Require(ownsKeyword && after.Name == initial.Name && after.Fishing.List(1, 1).Keywords.SequenceEqual(new[] { "鲈鱼" }),
+                    "the keyword editor receives typed text and Enter without renaming the offline companion");
+                click("rename/"); Press("Plus"); rest();
+                click("rename/"); click("rename/");
+                Require(GetOptional(window, "Editor") == null, "the fishing popup and its dismissal interrupt a name double-click");
+                click("rename/");
+                Require((string)Get(Get(window, "Editor"), "SelectedText") == initial.Name, "a fresh double-click still selects the name");
+                Press("Clear"); Saved();
+                Require(GetOptional(window, "Editor") == null && Profile(host, id).Fishing.List(1, 1).Keywords.Count == 1,
+                    "dismissing a rename cannot also clear the fishing list");
+                click("rename/"); click("rename/");
+                Queue("钓鱼队友"); rest();
+                lock (Get(Get(archive, "manager"), "gate"))
+                {
+                    click("rename-confirm/"); rest();
+                    Press("Plus"); rest();
+                    Require((bool)Call(host, "Renaming", id) && !(bool)Get(pane, "Visible") && GetOptional(window, "Editor") == null,
+                        "the fishing popup cannot take over during a pending rename");
+                    CheckPendingRenameNavigation(context, window, host, id, neighbor, click, rest);
+                    var priorPane = pane;
+                    pane = Get(window, "fishingPane");
+                    Press("Plus"); rest();
+                    Require(!ReferenceEquals(pane, priorPane) && !(bool)Get(pane, "Visible") && GetOptional(window, "Editor") == null &&
+                        !(bool)Get(window, "OwnsTextToken"), "a rebuilt fishing page cannot capture a keyword while the same rename is pending");
+                }
+                Saved();
+                Require(Profile(host, id).Name == "钓鱼队友" && Profile(host, id).Fishing.List(1, 1).Keywords.Single() == "鲈鱼" &&
+                    Profile(host, id).Behavior.AutoTeleportBlockedSeconds == 30 && Profile(host, id).Revision == after.Revision + 1,
+                    "a valid rename on the fishing page preserves the keyword list");
+            }
+            finally { ime.SetValue(text, originalIme); }
+            click("configuration-general/");
+        }
+
+        private static void CheckRenamePopupHandoff(object context, object window, object host, Guid id,
+            Action<string> click, Action rest)
+        {
+            const string entry = "config-AutoTeleportEnabled/配置/";
+            var archive = Get(host, "profiles");
+            var popup = Get(window, "autoTeleportPopup");
+            var text = Get(popup, "textInput");
+            var ime = text.GetType().GetField("ime", BindingFlags.Instance | BindingFlags.NonPublic);
+            var originalIme = ime.GetValue(text);
+            Vector2 Field() => NativeToolsUiChecks.Point(Get(Get(popup, "blocked"), "Field"));
+            try
+            {
+                ime.SetValue(text, new PreviewIme(ime.FieldType).GetTransparentProxy());
+                var initial = Profile(host, id);
+                Require(!(bool)Call(host, "IsJoined", id) && (bool)Call(archive, "IsSaved", id) &&
+                    initial.Behavior.AutoTeleportBlockedSeconds == 5, "offline saved profile has the default threshold");
+                click(entry);
+                click("rename/");
+                NativeToolsUiChecks.Click(context, NativeToolsUiChecks.Point(Get(popup, "title")));
+                click("rename/");
+                Require((bool)Get(popup, "Visible") && GetOptional(window, "Editor") == null,
+                    "a popup press breaks the name double-click and a single name click leaves the popup alone");
+                var oldField = Field();
+                click("rename/");
+                Require(!(bool)Get(popup, "Visible") && (string)Get(Get(window, "Editor"), "SelectedText") == initial.Name,
+                    "entering rename retires the popup that would intercept a click outside the name");
+
+                // Replay the old field position. The dismissal must not submit
+                // the following numeric text as a new name on Enter.
+                NativeToolsUiChecks.Click(context, oldField);
+                Queue("30"); rest();
+                Queue("\r"); NativeToolsUiChecks.UiFrame(context, oldField, false, Keys.Enter);
+                rest();
+                Require(GetOptional(window, "Editor") == null && !(bool)Get(window, "OwnsTextToken") &&
+                    !(bool)Call(host, "Renaming", id) && Profile(host, id).Revision == initial.Revision &&
+                    Profile(host, id).Name == initial.Name, "clicking away retires the name draft without a write");
+
+                click(entry);
+                NativeToolsUiChecks.Click(context, Field()); rest();
+                Require((bool)Get(popup, "OwnsTextToken"), "the reopened seconds field owns the native text token");
+                Queue("30"); rest();
+                Queue("\r"); NativeToolsUiChecks.UiFrame(context, Field(), false, Keys.Enter);
+                NativeQuickItemChecks.Until(() => { rest(); return (bool)Call(archive, "IsSaved", id); });
+                Require(Profile(host, id).Name == initial.Name && Profile(host, id).Behavior.AutoTeleportBlockedSeconds == 30 &&
+                    !(bool)Get(window, "OwnsTextToken"), "the saved number updates only blocked seconds");
+                NativeToolsUiChecks.Click(context, Field()); rest();
+                Queue("99"); rest();
+                Require((string)Get(Get(popup, "Editor"), "Text") == "99", "the seconds field starts a fresh draft");
+                click("rename/");
+                Require((bool)Get(popup, "Visible") && GetOptional(window, "Editor") == null &&
+                    Profile(host, id).Behavior.AutoTeleportBlockedSeconds == 30,
+                    "leaving a numeric draft consumes the whole click before a fresh name double-click");
+            }
+            finally { ime.SetValue(text, originalIme); }
         }
 
         private static void CheckAutoTeleportPopup(object window, object host, object input, Guid id, Guid other,
@@ -578,7 +895,7 @@ namespace NativeWorldTextProbe
             scroll("request-delete/"); click("request-delete/"); scroll("confirm-delete/");
             body.inventory[0].SetDefaults(3541); body.selectedItemState.Select(0); body.channel=true;
             Projectile controller;
-            using ((IDisposable)enter.Invoke(null,new[]{actor,(object)body.Center,false}))
+            using ((IDisposable)enter.Invoke(null,new[]{actor,(object)body.Center,false,false}))
                 controller=Main.projectile[Projectile.NewProjectile(new EntitySource_ItemUse(body,body.HeldItem),body.Center,Vector2.UnitX,633,10,0f,slot)];
             Require(controller.active && Call(host,"ProjectileActor",controller)!=null,"real native attached controller owns the selected activation");
             int items = Main.item.Count(item => item.active);
@@ -594,7 +911,9 @@ namespace NativeWorldTextProbe
                     !controller.active && !oldAction.Invoke(HotkeyContext.SinglePlayer) && !oldAutoTeleport.Invoke(HotkeyContext.SinglePlayer) &&
                     !(bool)Call(host,"Join",id),
                     "confirmed deletion retires the active body, controller, slot and keys with no native death or item drop");
-                Require((Guid)Get(window,"selected")==other && Profile(host,other).Id==other,"selected deletion falls through to the remaining real profile");
+                var firstRemaining = ((IEnumerable)Get(host,"Profiles")).Cast<CompanionProfile>().First();
+                Require(firstRemaining.Id != id && (Guid)Get(window,"selected")==firstRemaining.Id && Profile(host,other).Id==other,
+                    "selected deletion falls through to the first real profile in the current name order");
                 Call(window,"Close");
                 NativeQuickItemChecks.Until(() => { rest(); return ((IEnumerable)Get(host,"Deletions")).Cast<CompanionDeletion>().Any(d=>d.FilesRemoved&&d.Error!=null); });
                 Require(!File.Exists(deletedPath) && !File.Exists(deletedPath+".bak") && File.Exists(deletedPath+".delete") &&
@@ -709,7 +1028,7 @@ namespace NativeWorldTextProbe
                     var tile=new Tile { type=TileID.Safes, frameX=(short)(18*column), frameY=(short)(18*row) };
                     tile.active(true);Main.tile[x+column,y+row]=tile;
                 }
-            var owner=Main.LocalPlayer;var savedTrash=owner.trashItem;
+            var owner=Main.LocalPlayer;var savedTrash=owner.trashItem;var savedAiTrash=body.trashItem;
             var savedSlot=body.bank2.item[0];var savedPosition=body.position;
             bool noTrash=Terraria.UI.ItemSlot.Options.DisableQuickTrash, ctrl=Terraria.UI.ItemSlot.Options.DisableLeftShiftTrashCan;
             try
@@ -723,13 +1042,13 @@ namespace NativeWorldTextProbe
                 frame(slot,false,Array.Empty<Keys>(),0);
                 frame(slot,true,new[]{Keys.LeftControl},0);
                 frame(slot,false,Array.Empty<Keys>(),0);
-                Require(body.bank2.item[0].IsAir&&owner.trashItem.type==ItemID.WoodenBow&&!(bool)Get(host,"HasItemGesture"),
-                    "the real modified safe click commits to the owner's trash and never begins ordinary pickup");
-                var trashAfter=owner.trashItem;
+                Require(body.bank2.item[0].IsAir&&body.trashItem.type==ItemID.WoodenBow&&ReferenceEquals(owner.trashItem,savedTrash)&&!(bool)Get(host,"HasItemGesture"),
+                    "the real modified safe click commits to the companion's trash and never begins ordinary pickup");
+                var trashAfter=body.trashItem;
                 body.bank2.item[0]=new Item();body.bank2.item[0].SetDefaults(ItemID.WoodenBow);
                 Main.tile[x+1,y+1].active(false);prepare();
                 frame(slot,true,new[]{Keys.LeftControl},0);frame(slot,false,Array.Empty<Keys>(),0);
-                Require(body.bank2.item[0].type==ItemID.WoodenBow&&ReferenceEquals(owner.trashItem,trashAfter)&&
+                Require(body.bank2.item[0].type==ItemID.WoodenBow&&ReferenceEquals(body.trashItem,trashAfter)&&ReferenceEquals(owner.trashItem,savedTrash)&&
                     !(bool)Get(host,"HasItemGesture")&&!Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("slot:False:Safe:",StringComparison.Ordinal)),
                     "loss of the actual entrance retires the projected bank slot without discarding or picking up");
             }
@@ -737,7 +1056,7 @@ namespace NativeWorldTextProbe
             {
                 for(int column=0;column<2;column++)
                     for(int row=0;row<2;row++) Main.tile[x+column,y+row]=savedTiles[column,row];
-                body.position=savedPosition;body.bank2.item[0]=savedSlot;owner.trashItem=savedTrash;
+                body.position=savedPosition;body.bank2.item[0]=savedSlot;owner.trashItem=savedTrash;body.trashItem=savedAiTrash;
                 Terraria.UI.ItemSlot.Options.DisableQuickTrash=noTrash;
                 Terraria.UI.ItemSlot.Options.DisableLeftShiftTrashCan=ctrl;
             }

@@ -38,7 +38,8 @@ namespace NativeWorldTextProbe
             var timing=new Harmony("JueMingR.Tests.Blueprint.ColdPointPriority");
             heldHost=host;held=true;
             string language=Language.ActiveCulture.Name;
-            Action step=()=>{NativeQuickItemChecks.BeginWorldStep();Call(context,"UpdateRuntime");};
+            Action update=()=>{NativeQuickItemChecks.BeginWorldStep();Call(context,"UpdateRuntime");};
+            Action step=()=>{NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());update();};
             using(NativeBlueprintWorldMatchChecks.EmptyWorld(host,200,160))
             try
             {
@@ -74,6 +75,13 @@ namespace NativeWorldTextProbe
                 LanguageManager.Instance.SetLanguage(language=="zh-Hans"?"en-US":"zh-Hans");Lang.InitializeLegacyLocalization();step();
                 Require(GetOptional(host,"MaterialCatalog")==null && GetOptional(item,"Match")==null && GetOptional(host,"projectionMatchPriority")==null,
                     "a real replacement of a published native catalog still withdraws the old proof and explicit priority");
+                // Native placement metadata advances once per input mapping.
+                // Empty outer callbacks must not mint additional scan batches.
+                var native=Get(Get(host,"materialKnowledge"),"Native");
+                int progress=(int)Get(native,"PlacementProgress");
+                update();update();
+                Require((int)Get(native,"PlacementProgress")==progress && GetOptional(item,"Match")==null,
+                    "world ticks alone cannot rebuild the catalog or republish an old qualification");
                 NativeQuickItemChecks.Until(()=>{step();return (bool)Call(host,"ProjectionQualificationCurrent",item) && GetOptional(item,"Match")!=null;});
                 var replacement=(BlueprintProjectionQualificationReceipt)Get(item,"Qualification");var replacementMatch=Get(item,"Match");
                 Require(replacement.CapabilityRevision>old.CapabilityRevision && GetOptional(host,"projectionMatchPriority")==null,"new directory publication cannot revive an intent revoked with the old directory");

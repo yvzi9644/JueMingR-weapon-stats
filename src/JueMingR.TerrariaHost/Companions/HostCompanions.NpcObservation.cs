@@ -27,6 +27,34 @@ namespace JueMingR.TerrariaHost.Companions
         // The human table remains the original primary-stream native table.
         private NPC[] observedNpcs;
         private NPC[] primaryNpcsBeforeObservation;
+        // Interest eviction says nothing about world presence. Only the actor
+        // view borrows the primary stream, never a decoder or a shop mood view.
+        internal bool InNpcObservation => primaryNpcsBeforeObservation != null &&
+            ReferenceEquals(Main.npc, observedNpcs) && !ReadingObservation;
+
+        internal NPC WorldNpcAt(int slot, ref int limit)
+        {
+            bool extra = slot >= Main.maxNPCs;
+            if (extra) slot -= Main.maxNPCs;
+            var primary = (primaryNpcsBeforeObservation ?? Main.npc)[slot];
+            if (observedNpcs == null || Main.netMode != 1) return primary;
+            // A companion may already have received the boss before the
+            // primary client's 23. A stale local resident, however, must
+            // never grant a quest or unlock stock after primary removal.
+            var local = observedNpcs[slot];
+            if (!local.active || local.isLikeATownNPC ||
+                primary.active && primary.type == local.type && primary.generation == local.generation) return primary;
+            if (primary.active && !local.boss && !NPCID.Sets.DangerThatPreventsOtherDangers[local.type] &&
+                local.type != NPCID.DD2EterniaCrystal && local.type != NPCID.CultistTablet) return primary;
+            if (!TaskNpcObserved(local)) return primary;
+            if (!primary.active || extra) return local;
+            // Two different live identities share a slot across streams.
+            // Only presence predicates may continue into the companion
+            // range. Vanilla tests both, without duplicating its item rules.
+            // Counts, housing and interaction never use extended indices.
+            limit = 2 * Main.maxNPCs;
+            return primary;
+        }
         private uint[] observedTicks;private long[] observedRevisions,advancedRevisions;private long nextObservationRevision;
         private uint observationStep=UInt32.MaxValue;
         private int observationDecodeSlot=-1;

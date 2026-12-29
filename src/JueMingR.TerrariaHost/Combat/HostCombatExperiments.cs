@@ -14,9 +14,14 @@ namespace JueMingR.TerrariaHost.Combat
     // neither forecast clones nor prediction workers install this live owner.
     internal sealed partial class HostCombatExperiments : IRuntimeFeature,F5.ICombatExperimentControls,IDisposable
     {
-        internal static readonly string[] Actions={"combat.hard-lock","combat.fast-fire","combat.projectile-through-wall"};
-        internal static readonly string[] Names={"强锁模式","加快射速","子弹穿墙"};
+        private const int EquipmentField=3;
+        private static readonly string[] Actions=F5.CombatExperimentControls.Actions;
+        private static readonly string[] Names=F5.CombatExperimentControls.Names;
         internal readonly CombatExperimentSettings Settings;
+        internal SocialEquipmentSettings EquipmentSettings {get;private set;}
+        internal SocialEquipment SocialEquipment {get;private set;}
+        private readonly string equipmentPath;
+        private bool equipmentFailed, equipmentReported;
         private readonly HostCombat combat;
         private readonly HostCombatObservation observation;
         private readonly HiddenFeatureAccess hidden;
@@ -25,8 +30,8 @@ namespace JueMingR.TerrariaHost.Combat
         private readonly bool[] reported=new bool[3];
         private int acceptedMask;
         private bool disposed;
-        private readonly DynamicHotkeyOwner[] registrations=new DynamicHotkeyOwner[3];
-        private readonly HotkeyAction[][] registeredActions=new HotkeyAction[3][];
+        private readonly DynamicHotkeyOwner[] registrations=new DynamicHotkeyOwner[Actions.Length];
+        private readonly HotkeyAction[][] registeredActions=new HotkeyAction[Actions.Length][];
         private static readonly HotkeyAction[] noActions=new HotkeyAction[0];
         private bool actionsPublished;
         [ThreadStatic]private static HostCombatExperiments worldOwner;
@@ -39,11 +44,28 @@ namespace JueMingR.TerrariaHost.Combat
         internal HostCombatExperiments(string directory,HostCombat combat,HostCombatObservation observation,HiddenFeatureAccess hidden)
         {
             this.combat=combat;this.observation=observation;this.hidden=hidden;
-            Settings=new CombatExperimentSettings(new AtomicFileDocument(System.IO.Path.Combine(directory,"JueMingRData","config","features","combat-experiments.json"),65536));
+            string path = System.IO.Path.Combine(directory,"JueMingRData","config","features","combat-experiments.json");
+            Settings = new CombatExperimentSettings(new AtomicFileDocument(path, 65536, false, true, false),
+                () => new AtomicFileDocument(path, 65536, false, true, true));
+            equipmentPath=System.IO.Path.Combine(directory,"JueMingRData","config","features","social-equipment.json");
             combat.Experiments=this;observation.Experiments=this;
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
         private bool Access {get{return !disposed && hidden!=null && hidden.IsUnlocked;}}
+        internal void ReopenPage()
+        {
+            if (!Access) return;
+            Settings.Reload();
+            if (!equipmentFailed) EquipmentSettings?.Reload();
+        }
+        // Equipment has its own saved switch. Only attack modifiers belong
+        // in EffectiveMask, which disables ordinary attack prediction.
+        private bool EquipmentReady {get{return !equipmentFailed && SocialEquipment!=null && SocialEquipment.Ready;}}
+        internal bool EquipmentEnabled
+        {
+            get{return Access && EquipmentSettings!=null && EquipmentSettings.Value && EquipmentSettings.CanRun &&
+                EquipmentReady && combat.Runtime.IsSessionActive && LocalPlayer(combat.Player);}
+        }
         internal int EffectiveMask
         {
             get
@@ -55,20 +77,62 @@ namespace JueMingR.TerrariaHost.Combat
         internal bool HardLockEffective {get{return (EffectiveMask&1)!=0;}}
         internal bool FastFireEffective {get{return (EffectiveMask&2)!=0;}}
         internal bool ThroughWallEffective {get{return (EffectiveMask&4)!=0;}}
-        public bool CanConfigure(int field){return field>=0 && field<3 && Access && combat.Runtime.IsSessionActive && Settings.Ready && ready[field];}
-        public bool IsEnabled(int field){return field>=0 && field<3 && (EffectiveMask&(1<<field))!=0;}
+        public bool CanConfigure(int field)
+        {
+            if(!Access || !combat.Runtime.IsSessionActive)return false;
+            if(field==EquipmentField)return EquipmentReady && EquipmentSettings!=null && EquipmentSettings.Ready && LocalPlayer(combat.Player);
+            return field>=0 && field<3 && Settings.Ready && ready[field];
+        }
+        public bool IsEnabled(int field)
+        {return field==EquipmentField?EquipmentEnabled:field>=0 && field<3 && (EffectiveMask&(1<<field))!=0;}
         public string Unavailable(int field)
         {
-            if(field<0 || field>=3 || !Access)return "隐藏战斗功能尚未解锁。";
-            if(!ready[field])return Names[field]+"暂不可用，设置已保留；需要重新进入游戏。";
-            if(!Settings.Loaded)return "正在读取隐藏战斗设置。";
-            if(!Settings.CanRun)return Settings.Message??"隐藏战斗设置暂不可用，原文件已保留。";
+            if(field<0 || field>=Actions.Length || !Access)return "隐藏战斗功能尚未解锁。";
+            if(field==EquipmentField)
+            {
+                if(!EquipmentReady)return "饰品解锁暂不可用，请重新进入游戏。";
+                if(EquipmentSettings==null || !EquipmentSettings.Loaded)return "正在读取饰品解锁设置。";
+                if(!EquipmentSettings.CanRun)return EquipmentSettings.Message;
+            }
+            else
+            {
+                if(!ready[field])return Names[field]+"暂不可用，设置已保留；需要重新进入游戏。";
+                if(!Settings.Loaded)return "正在读取隐藏战斗设置。";
+                if(!Settings.CanRun)return Settings.Message??"隐藏战斗设置暂不可用，原文件已保留。";
+            }
             if(!combat.Runtime.IsSessionActive || !LocalPlayer(combat.Player))return "当前无法使用战斗功能，设置已保留。";
             return null;
         }
-        public void Set(int field,bool enabled){if(CanConfigure(field) && Settings.Value.Enabled(field)!=enabled)Settings.Set(Settings.Value.WithEnabled(field,enabled));}
-        public bool Enabled {get{return EffectiveMask!=0;}}
-        internal void Poll(){Settings.Poll();AcceptModeEdge();}
+        public void Set(int field,bool enabled)
+        {
+            if(!CanConfigure(field))return;
+            if(field==EquipmentField)
+            {
+                if(EquipmentSettings.Value!=enabled)EquipmentSettings.Set(enabled);
+            }
+            else if(Settings.Value.Enabled(field)!=enabled)Settings.Set(Settings.Value.WithEnabled(field,enabled));
+        }
+        public bool Enabled {get{return EffectiveMask!=0 || EquipmentEnabled;}}
+        internal F5.F5FailureReport FaultReport { get; set; }
+        internal void Poll()
+        {
+            Settings.Poll();AcceptModeEdge();
+            // Delay even the file lease and worker until the process unlocks.
+            // A failure here must not disable the existing attack experiments.
+            if(!Access || equipmentFailed)return;
+            try
+            {
+                if (EquipmentSettings == null)
+                    EquipmentSettings = new SocialEquipmentSettings(new AtomicFileDocument(equipmentPath, 65536, false, true, false),
+                        () => new AtomicFileDocument(equipmentPath, 65536, false, true, true));
+                EquipmentSettings.Poll();
+            }
+            catch (Exception error)
+            {
+                equipmentFailed = true;
+                FaultReport?.Report("social-equipment", "poll", error, "equipment-unavailable");
+            }
+        }
         internal void AcceptModeEdge()
         {
             int mask=EffectiveMask;if(mask==acceptedMask)return;acceptedMask=mask;
@@ -77,7 +141,7 @@ namespace JueMingR.TerrariaHost.Combat
         public void Update(ulong tick){}
         public void OnSessionStarted(){ClearTransient();AcceptModeEdge();}
         public void OnSessionEnded(){ClearTransient();AcceptModeEdge();}
-        public void FailClosed(){for(int i=0;i<3;i++)ready[i]=false;ClearTransient();AcceptModeEdge();}
+        public void FailClosed(){equipmentFailed=true;for(int i=0;i<3;i++)ready[i]=false;ClearTransient();AcceptModeEdge();}
         private void ClearTransient()
         {
             timing=default(TimingReceipt);Array.Clear(syncObjects,0,syncObjects.Length);Array.Clear(syncTicks,0,syncTicks.Length);
@@ -146,10 +210,14 @@ namespace JueMingR.TerrariaHost.Combat
         }
         internal void Register(HotkeyRegistry registry,Hotkeys.HotkeyStateFeedback feedback)
         {
-            for(int i=0;i<3;i++)
+            for(int i=0;i<Actions.Length;i++)
             {
-                int field=i;Action command=()=>Set(field,!Settings.Value.Enabled(field));
-                if(feedback!=null)command=feedback.Committed(Actions[i],Names[i],command,()=>IsEnabled(field)?1:0,()=>CanConfigure(field),()=>Settings.AcceptedCommandId,()=>Settings.CompletedCommandId,()=>Settings.CompletionSucceeded);
+                int field=i;
+                Action command=()=>Set(field,field==EquipmentField?!EquipmentEnabled:!Settings.Value.Enabled(field));
+                if(feedback!=null)command=feedback.Committed(Actions[i],Names[i],command,()=>IsEnabled(field)?1:0,()=>CanConfigure(field),
+                    ()=>field==EquipmentField?EquipmentSettings.AcceptedCommandId:Settings.AcceptedCommandId,
+                    ()=>field==EquipmentField?EquipmentSettings.CompletedCommandId:Settings.CompletedCommandId,
+                    ()=>field==EquipmentField?EquipmentSettings.CompletionSucceeded:Settings.CompletionSucceeded);
                 registrations[i]=registry.CreateDynamicActionOwner(Actions[i]);
                 registeredActions[i]=new[]{new HotkeyAction(Actions[i],Names[i],HotkeyContext.Gameplay,()=>CanConfigure(field),command,()=>Access)};
             }
@@ -158,7 +226,7 @@ namespace JueMingR.TerrariaHost.Combat
         internal void RefreshHiddenRegistration()
         {
             bool publish=Access;if(actionsPublished==publish)return;
-            for(int i=0;i<3;i++)
+            for(int i=0;i<Actions.Length;i++)
             {
                 if(registrations[i]==null)continue;
                 string reason;if(!registrations[i].TryReplace(publish?registeredActions[i]:noActions,out reason))throw new InvalidOperationException(reason);
@@ -166,12 +234,19 @@ namespace JueMingR.TerrariaHost.Combat
             actionsPublished=publish;
         }
         public void TakeFeedback(Action<string> show)
-        {Settings.TakeFeedback(show);for(int i=0;i<3;i++)if(Access && errors[i]!=null && Settings.Value.Enabled(i) && !reported[i]){reported[i]=true;show(Unavailable(i));}}
+        {
+            Settings.TakeFeedback(show);
+            if(!Access)return;
+            for(int i=0;i<3;i++)if(errors[i]!=null && Settings.Value.Enabled(i) && !reported[i]){reported[i]=true;show(Unavailable(i));}
+            EquipmentSettings?.TakeFeedback(show);
+            if(!equipmentReported && !EquipmentReady && (equipmentFailed || EquipmentSettings?.Value==true))
+            {equipmentReported=true;show(Unavailable(EquipmentField));}
+        }
         private void Exit(object sender,EventArgs e){Dispose();}
         public void Dispose()
         {
             if(disposed)return;disposed=true;AppDomain.CurrentDomain.ProcessExit-=Exit;
-            DisposeHooks();ClearTransient();Settings.Stop(750);
+            SocialEquipment?.Dispose();DisposeHooks();ClearTransient();EquipmentSettings?.Stop(750);Settings.Stop(750);
         }
     }
 }

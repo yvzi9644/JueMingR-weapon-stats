@@ -8,6 +8,7 @@ namespace JueMingR.ArchitectureTests
     {
         internal static void Check(IList<string> failures)
         {
+            CheckDispatchFailure(failures);
             int edit = 0, ordinary = 0, mouse = 0, single = 0;
             bool available = true;
             HotkeyChord received = null;
@@ -46,6 +47,37 @@ namespace JueMingR.ArchitectureTests
                 if (single != 0) failures.Add("Hotkeys admission: an owner filter bypassed the registered context.");
                 input.Update(sample, false); bindings.Dispatch(input, HotkeyContext.SinglePlayer, false, admit: (action, chord) => true);
                 if (single != 0) failures.Add("Hotkeys admission: an unreliable sample reached an admitted action.");
+            }
+        }
+        private static void CheckDispatchFailure(IList<string> issues)
+        {
+            int calls=0,healthy=0,failures=0;
+            var registry=new HotkeyRegistry();
+            registry.Register(new HotkeyAction("test.failed","异常测试",HotkeyContext.Gameplay,()=>true,
+                ()=>{calls++;throw new InvalidOperationException();}));
+            registry.Register(new HotkeyAction("test.healthy","正常测试",HotkeyContext.Gameplay,()=>true,()=>healthy++));
+            using(var bindings=new HotkeyBindings(registry,new HotkeyCoreChecks.MemoryStorage()))
+            {
+                HotkeyCoreChecks.Wait(bindings,()=>bindings.Loaded);
+                HotkeyCoreChecks.Set(bindings,"test.failed","J",null);
+                HotkeyCoreChecks.Set(bindings,"test.healthy","K",null);
+                var input=new HotkeyInput();var keys=new bool[HotkeyChord.KeyCount];input.Update(keys,true);
+                foreach(bool invoke in new[]{false,true})
+                {
+                    keys[74]=keys[75]=false;input.Update(keys,true);keys[74]=keys[75]=true;input.Update(keys,true);
+                    for(int frame=0;frame<8;frame++)
+                    {
+                        bindings.Dispatch(input,HotkeyContext.SinglePlayer,true,admit:(action,chord)=>{
+                            if(!invoke && chord.MainKey==74)throw new InvalidOperationException();
+                            return true;
+                        },onFailure:(error,executing,key)=>{
+                            if(executing!=invoke || key!=74 || input.IsNew(key))issues.Add("faulting edge retired before observer");
+                            failures++;
+                        });
+                        input.Update(keys,true);
+                    }
+                }
+                if(calls!=1 || failures!=2 || healthy!=2)issues.Add("admission and invocation faults never replay or cancel a different command");
             }
         }
     }

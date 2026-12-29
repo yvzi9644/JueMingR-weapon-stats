@@ -26,6 +26,27 @@ namespace JueMingR.ArchitectureTests
         }
         internal static void Check(IList<string> failures)
         {
+            NotesDomainChecks.Run(failures, "single-click pin survives real worker restart", () => WithRoot(root =>
+            {
+                string path = Path.Combine(root, "notes.json");
+                string id;
+                using (var worker = Open(path))
+                {
+                    var w = new NotesWorkspace(new NotesFeature(worker));
+                    NotesDomainChecks.Require(SpinWait.SpinUntil(() => { w.Poll(); return w.Feature.Loaded; }, 5000), "load pin fixture");
+                    NotesDomainChecks.Require(w.CreatePinned("样本的配方", "木材 ×3\n石块 ×2", 801, 40, null, out string refusal) && refusal == null, "submit one complete pin");
+                    NotesDomainChecks.Require(SpinWait.SpinUntil(() => { w.Poll(); return !w.Feature.Busy; }, 5000) &&
+                        w.Feature.Saved.Notes.Count == 1 && !File.Exists(path + ".bak"), "no intermediate empty note");
+                    id = w.Feature.Saved.Notes[0].Id;
+                }
+                using (var worker = Open(path))
+                {
+                    var book = Take(worker).Value;
+                    var pin = book.Find(id);
+                    NotesDomainChecks.Require(book.SourceSchema == 2 && pin.Title == "样本的配方" && pin.Body == "木材 ×3\n石块 ×2" &&
+                        pin.Pinned && pin.Reading.Same(NoteReading.Default) && pin.X == 801 && pin.Y == 40, "reloaded exact physical pin and content");
+                }
+            }));
             NotesDomainChecks.Run(failures, "notes bounded large documents and hostile element counts", () => WithRoot(root =>
             {
                 var watch = Stopwatch.StartNew(); var codec = new NotebookCodec();

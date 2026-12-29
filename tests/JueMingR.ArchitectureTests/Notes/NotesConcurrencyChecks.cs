@@ -11,6 +11,92 @@ namespace JueMingR.ArchitectureTests
     {
         internal static void Check(IList<string> failures)
         {
+            foreach (string outcome in new[] { "success", "failure", "unconfirmed", "full" })
+                NotesDomainChecks.Run(failures, "recipe pin and prior draft share a single commit: " + outcome, () =>
+                {
+                    var original = Note.Create().WithText(true, "天顶的配方").Pin(60, 80);
+                    var notes = new List<Note> { original };
+                    if (outcome == "full") while (notes.Count < Notebook.MaximumNotes) notes.Add(Note.Create());
+                    var storage = new GateStorage(new Notebook(notes)) { Fail = outcome == "failure", Unconfirmed = outcome == "unconfirmed" };
+                    var codec = new NotebookCodec();
+                    using (var worker = new DocumentWorker<Notebook>(storage, codec.Decode, codec.Encode, Notebook.Empty))
+                    {
+                        var w = new NotesWorkspace(new NotesFeature(worker));
+                        Until(() => { w.Poll(); return w.Feature.Loaded; });
+                        w.Request(new NotesAction(NotesActionKind.BeginEdit, original.Id));
+                        w.Editor.Insert("旧稿");
+                        int receipts = 0; string error = null;
+                        Action<string> completed = e => { receipts++; error = e; };
+                        NotesDomainChecks.Require(!w.CreatePinned(new string('名', 81), "材料", 1, 2, completed, out string refusal) &&
+                            !string.IsNullOrEmpty(refusal) && w.Error == null && storage.Writes == 0 && receipts == 0,
+                            "invalid request stays local to the caller and starts no save");
+                        bool accepted = w.CreatePinned(original.Title, "木材 ×2", 10, 20, completed, out refusal);
+                        if (outcome == "full")
+                            NotesDomainChecks.Require(!accepted && refusal == "最多保存 1,024 篇笔记。" && receipts == 0 &&
+                                storage.Writes == 0 && !w.Feature.Busy && w.Editor.Dirty && w.Feature.Saved.Find(original.Id).Pinned &&
+                                w.Error == null, "full book leaves draft and old pin intact without reporting a save failure");
+                        else
+                        {
+                            string firstRefusal = refusal;
+                            bool duplicate = w.CreatePinned(original.Title, "重复", 10, 20, null, out refusal);
+                            storage.Release.Set();
+                            NotesDomainChecks.Require(accepted && firstRefusal == null && !duplicate && refusal != null &&
+                                w.Error == null && w.Feature.Saved.Notes.Count == 1 && receipts == 0, "busy and unconfirmed pins cannot publish");
+                            Until(() => { w.Poll(); return !w.Feature.Busy; });
+                            bool ok = outcome == "success";
+                            NotesDomainChecks.Require(receipts == 1 && (error == null) == ok && w.Error == error && storage.Writes == 1 &&
+                                w.Feature.NeedsRecovery == (outcome == "unconfirmed"), "exactly one pin completion with its own outcome");
+                            NotesDomainChecks.Require(ok ? w.Feature.Saved.Notes.Count == 2 && w.Feature.Saved.Find(original.Id).Body == "旧稿" &&
+                                w.Feature.Saved.Notes[1].Id != original.Id && w.Feature.Saved.Notes[1].Pinned && w.Editor == null :
+                                w.Feature.Saved.Notes.Count == 1 && w.Editor.Text == "旧稿" && w.Editor.Dirty, "same-title note and earlier draft survive");
+                            if (!ok)
+                            {
+                                string title = w.Feature.NeedsRecovery ? original.Title : new string('名', 81);
+                                NotesDomainChecks.Require(!w.CreatePinned(title, "材料", 1, 2, completed, out refusal) &&
+                                    refusal != null && refusal != error && w.Error == error && receipts == 1 && storage.Writes == 1 && w.Editor.Dirty,
+                                    "a refusal cannot replace a real failure or bypass recovery");
+                            }
+                            if (outcome == "failure")
+                            {
+                                storage.Fail = false;
+                                NotesDomainChecks.Require(w.CreatePinned(original.Title, "木材 ×2", 10, 20, completed, out refusal) &&
+                                    refusal == null && w.Error == error && receipts == 1, "queuing a retry is not confirmation");
+                                Until(() => { w.Poll(); return !w.Feature.Busy; });
+                                NotesDomainChecks.Require(receipts == 2 && error == null && w.Error == null && storage.Writes == 2 &&
+                                    w.Feature.Saved.Notes.Count == 2 && w.Feature.Saved.Find(original.Id).Body == "旧稿" && w.Editor == null,
+                                    "reliable retry clears the failure and commits both changes once");
+                            }
+                        }
+                    }
+                    storage.Entered.Dispose(); storage.Release.Dispose();
+                });
+            foreach (bool fail in new[] { false, true })
+                NotesDomainChecks.Run(failures, "recipe pin rejected during an existing pin's reading save, failure=" + fail, () =>
+                {
+                    var old = Note.Create().Pin(40, 60).WithText(false, "原正文");
+                    var storage = new GateStorage(Notebook.Empty.Add(old)) { Fail = fail };
+                    var codec = new NotebookCodec();
+                    using (var worker = new DocumentWorker<Notebook>(storage, codec.Decode, codec.Encode, Notebook.Empty))
+                    {
+                        var feature = new NotesFeature(worker);
+                        var w = new NotesWorkspace(feature);
+                        Until(() => { w.Poll(); return feature.Loaded; });
+                        feature.AdjustReading(old.Id, false, 1);
+                        Until(() => { w.Poll(); return storage.Entered.IsSet; });
+                        int receipts = 0;
+                        bool accepted = w.CreatePinned("桌子的配方", "木材 ×8", 200, 20, e => receipts++, out string refusal);
+                        storage.Release.Set();
+                        NotesDomainChecks.Require(!accepted && refusal == "上一项还在保存，请稍候。" && w.Error == null,
+                            "busy refusal reaches the query only");
+                        Until(() => { w.Poll(); return !feature.Busy; });
+                        Note saved = codec.Decode(storage.Latest).Find(old.Id);
+                        NotesDomainChecks.Require(receipts == 0 && storage.Writes == 1 && feature.Saved.Notes.Count == 1 && saved.Pinned &&
+                            saved.Body == old.Body && saved.Reading.FontPercent == (fail ? 120 : 130) && w.Error == null &&
+                            (feature.ReadingError != null) == fail && feature.HasPendingReading == fail && !feature.NeedsRecovery,
+                            "only the real reading outcome can signal an error on the old pin");
+                    }
+                    storage.Entered.Dispose(); storage.Release.Dispose();
+                });
             foreach (string outcome in new[] { "success", "failure", "unconfirmed", "newer-draft", "cancel", "suspend" })
                 NotesDomainChecks.Run(failures, "finish editing waits for the current reliable save: " + outcome, () =>
                 {

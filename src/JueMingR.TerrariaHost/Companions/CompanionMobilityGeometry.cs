@@ -9,6 +9,32 @@ using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
+    // Projectiles are mutable and their slots can be reused before contact.
+    // Keep only the identities and transforms of the chosen pair. Actual
+    // collision and exit coordinates must follow the live body and velocity.
+    internal sealed class CompanionPortalPair
+    {
+        internal readonly int Owner, Side;
+        private readonly ProjectileKey entryId, exitId;
+        private readonly Vector2 entry, exit;
+        private readonly float entryAngle, exitAngle;
+
+        internal CompanionPortalPair(Projectile from, Projectile to)
+        {
+            Owner = from.owner;
+            Side = (int)from.ai[1];
+            entryId = from.key;
+            exitId = to.key;
+            entry = from.Center;
+            exit = to.Center;
+            entryAngle = from.ai[0];
+            exitAngle = to.ai[0];
+        }
+
+        internal bool Matches(Projectile from, Projectile to) => entryId.Equals(from.key) && exitId.Equals(to.key) &&
+            entry == from.Center && exit == to.Center && entryAngle == from.ai[0] && exitAngle == to.ai[0];
+    }
+
     internal static class CompanionMobilityGeometry
     {
         private enum RodPosition { Clear, FootprintBlocked, Unknown, Unreachable }
@@ -36,7 +62,8 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal static bool Known(int x, int y) => Main.tile != null && x >= 0 && y >= 0 && x < Main.maxTilesX && y < Main.maxTilesY &&
-            (Main.netMode != 1 || Main.sectionManager != null && Main.sectionManager.TileLoaded(x, y)) && Main.tile[x, y] != null;
+            (Main.netMode != 1 || Main.sectionManager != null && Main.sectionManager.TileLoaded(x, y)) &&
+            Main.tile[x, y] != null && !CompanionPendingSteps.Contains(x, y);
 
         internal static bool KnownBox(Vector2 start, Vector2 end)
             => !FirstUnknownTile(start, end).HasValue;
@@ -116,17 +143,126 @@ namespace JueMingR.TerrariaHost.Companions
                 }
             // The occupied starting pose can retain fractional native
             // floor overlap. From the first movement sample, require clearance.
+            if (CompanionZoneMotion.Enabled && bodyDistance > 0 && CompanionZoneMotion.Enters(body,
+                center + delta * Math.Min(travel, bodyDistance) - halfSize,
+                center + delta * Math.Min(travel + 6f, bodyDistance) - halfSize)) return false;
             return travel <= 0 || travel > bodyDistance || ClearBody(point - halfSize, body.width, body.height);
+        }
+
+        internal static bool TransportSpace(Vector2 position, int width, int height, int margin = 0)
+        {
+            if (CompanionZoneMotion.Enabled && CompanionZones.Current.Intersects(
+                (int)Math.Floor(position.X / 16f), (int)Math.Floor(position.Y / 16f),
+                (int)Math.Ceiling((position.X + width) / 16f) - 1,
+                (int)Math.Ceiling((position.Y + height) / 16f) - 1, ZoneKind.Move)) return false;
+            return ClearBody(position, width, height, margin);
+        }
+
+        // Share the exact release window with Ride. A stationary airborne
+        // rendezvous tolerates slightly more height above its moving target.
+        // A bank or ground destination keeps the tighter clearance.
+        internal static bool HoverHeightAligned(float gap, bool followInAir) =>
+            gap >= -8f && (followInAir ? gap < 12f : gap <= 8f);
+
+        // Admit only a stationary, self-sustaining hover here. A jump apex,
+        // a powered glide and an ordinary supported arrival stay separate.
+        internal static bool StableHoverNear(Player body, Vector2 feet, bool followInAir = false)
+        {
+            if (!body.mount.Active || body.gravDir != 1f || body.wet || body.shimmering ||
+                body.pulley || body.grappling[0] >= 0 || body.CCed || body.tongued || body.isLockedToATile ||
+                Math.Abs(body.velocity.X) > .01f || Math.Abs(body.velocity.Y) > .01f) return false;
+            Vector2 gap = feet - body.Bottom;
+            if (Math.Abs(gap.X) > 24f || !HoverHeightAligned(gap.Y, followInAir) ||
+                !CompanionMobilityState.CanSustainHover(body.mount) || !CompanionZones.Current.Ready) return false;
+
+            // The higher horizontal strip and the lower body's column omit
+            // the unused corner at a bank. Ground and fishing goals keep the
+            // bank as a boundary. Between airborne poses a one-way top can
+            // arrest a descent, but cannot obstruct a horizontal hover.
+            Vector2 target = CompanionNativeContact.TopLeft(body, feet);
+            if (CompanionZoneMotion.Enabled && CompanionZoneMotion.Swept(body, body.position, target)) return false;
+            Vector2 upper = Vector2.Min(body.position, target);
+            int width = body.width + (int)Math.Ceiling(Math.Abs(gap.X));
+            if (!HoverSpace(upper, width, body.height, followInAir)) return false;
+            if (gap.Y == 0f) return true;
+            var lower = gap.Y > 0f ? target : body.position;
+            if (!HoverSpace(lower, body.width, body.height, followInAir)) return false;
+            if (!followInAir || gap.Y < 0f) return true;
+            var contact = CompanionNativeContact.PlatformContact.Native(body, false, body.stairFall);
+            return contact.IgnorePlatforms || CompanionNativeContact.TryMove(body, new Vector2(target.X, body.position.Y),
+                new Vector2(0, gap.Y), contact, false, out var descent) && descent.Position.Y >= target.Y;
+        }
+
+        private static bool HoverSpace(Vector2 top, int width, int height, bool followInAir) =>
+            KnownBox(top, top + new Vector2(width, height)) &&
+            !Collision.SolidCollision(top, width, height, acceptTopSurfaces: !followInAir) &&
+            !TouchesLava(top, width, height) && !TouchesShimmer(top, width, height);
+
+        internal static bool MountFits(Player body, int type)
+        {
+            var data = CompanionMobilityState.MountData(type);
+            if (data == null || type == MountID.Bee && body.wet) return false;
+            var size = CompanionMobilityState.MountSize(body, body.Size, data);
+            var start = body.Bottom - new Vector2(size.X * .5f, size.Y);
+            // SetMount anchors at the current feet. CanFitInSpaceWithSize
+            // tests the next pose. Protect both and the corners in between.
+            using (CompanionCollisionScope.Save())
+                return TransportSpace(Vector2.Min(start, start + body.velocity),
+                    (int)size.X + (int)Math.Ceiling(Math.Abs(body.velocity.X)),
+                    (int)size.Y + (int)Math.Ceiling(Math.Abs(body.velocity.Y)), 16);
+        }
+
+        internal static bool DismountFits(Player body)
+        {
+            // Native expansion can shift sideways or down to fit. Check the
+            // full search margin before asking it for the actual normal pose.
+            var margin = new Vector2(16 + Math.Max(0, 20 - body.width), 16 + Math.Max(0, 42 - body.height));
+            if (!KnownBox(body.TopLeft - margin, body.BottomRight + margin)) return false;
+            using (CompanionCollisionScope.Save())
+            {
+                if (!Collision.TryChangingSizeFromBottomCenter(body.Hitbox, 20, 42, out var rect)) return false;
+                var position = new Vector2(rect.X, rect.Y);
+                return TransportSpace(position, rect.Width, rect.Height, 16) &&
+                    !CompanionZoneMotion.Enters(body, body.position, position);
+            }
+        }
+
+        // GrappleMovement uses slot 2, with a built-in wooden cart fallback.
+        // Never substitute a different cart to bypass automatic digging,
+        // track laying or the enabled super-cart's autonomous targeting.
+        internal static int CartType(Player body)
+        {
+            var item = body.miscEquips[2];
+            if (body.UsingSuperCart || item == null || item.mountType >= MountID.Count) return -1;
+            int type = item.stack > 0 && item.mountType >= 0 && MountID.Sets.Cart[item.mountType] &&
+                (!item.expertOnly || Main.expertMode) ? item.mountType : MountID.MinecartWood;
+            return type == MountID.DiggingMoleMinecart ? -1 : type;
         }
 
         internal static bool TrackEntry(Player body, Vector2 target)
         {
             Point tile = target.ToTileCoordinates();
-            return body.gravDir > 0 && !body.mount.Active && Known(tile.X, tile.Y) &&
-                Main.tile[tile.X, tile.Y].nactive() && Main.tile[tile.X, tile.Y].type == TileID.MinecartTrack &&
-                body.IsInTileInteractionRange(tile.X, tile.Y, TileReachCheckSettings.Simple) &&
-                KnownBox(Vector2.Min(body.Center, target) - new Vector2(16), Vector2.Max(body.Center, target) + new Vector2(16)) &&
-                Collision.CanHitLine(body.Center, 0, 0, target, 0, 0);
+            int type = CartType(body);
+            if (type < 0 || body.gravDir <= 0 || body.mount.Active || !Known(tile.X, tile.Y) ||
+                !Rail(tile.X, tile.Y) || !body.IsInTileInteractionRange(tile.X, tile.Y, TileReachCheckSettings.Simple)) return false;
+            var snap = target - body.Size * .5f;
+            int height = body.height + Mount.GetHeightBoost(type);
+            if (!Minecart.GetOnTrack(tile.X, tile.Y, ref snap, body.width, height, body.MinecartSettings)) return false;
+            // The magnet first snaps the ordinary body, then SetMount adds
+            // height above its feet. Check the pull and both poses together.
+            var top = Vector2.Min(body.position, snap - new Vector2(0, height - body.height));
+            var end = Vector2.Max(body.BottomRight, snap + body.Size);
+            using (CompanionCollisionScope.Save())
+                return TransportSpace(top, (int)Math.Ceiling(end.X - top.X), (int)Math.Ceiling(end.Y - top.Y), 16) &&
+                    Collision.CanHitLine(body.Center, 0, 0, target, 0, 0);
+        }
+
+        internal static bool Rail(int x, int y)
+        {
+            if (!Known(x, y)) return false;
+            var cell = Main.tile[x, y];
+            return cell.nactive() && cell.type == TileID.MinecartTrack && cell.frameX >= 0 && cell.frameX < 36 &&
+                !CompanionZones.Current.Intersects(x, y, x, y, ZoneKind.Interact);
         }
 
         internal static bool PylonAt(Player body, Vector2 target, out TeleportPylonInfo destination, Point? source)
@@ -150,98 +286,76 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private static Vector2 PylonTopLeft(Player body, TeleportPylonInfo info) => info.PositionInTiles.ToWorldCoordinates() - new Vector2(0, body.HeightOffsetBoost);
+        internal static Vector2 PylonTopLeft(Player body, TeleportPylonInfo info) => info.PositionInTiles.ToWorldCoordinates() - new Vector2(0, body.HeightOffsetBoost);
         private static bool PylonExit(Player body, TeleportPylonInfo info) => PylonPresent(info) &&
+            !CompanionZoneMotion.Occupied(body, PylonTopLeft(body, info)) &&
             ClearBody(PylonTopLeft(body, info), body.width, body.height);
-        private static bool PylonPresent(TeleportPylonInfo info)
+        internal static bool PylonPresent(TeleportPylonInfo info)
         {
             int x = info.PositionInTiles.X, y = info.PositionInTiles.Y;
-            return Known(x, y) && Main.tile[x, y].nactive() && Main.tile[x, y].type == TileID.TeleportationPylon;
+            return Known(x, y) && Main.tile[x, y].nactive() && Main.tile[x, y].type == TileID.TeleportationPylon &&
+                !CompanionZones.Current.Intersects(x, y, x + 2, y + 3, ZoneKind.Interact);
         }
 
-        internal static void ReadPylonLinks(Player body, NavigationBudget budget, List<NavigationTransition> links,
-            Point? source, Point? destination)
+        internal static int[,] PortalIndex => portals();
+
+        internal static Vector2 PortalExit(Player body, Projectile to) =>
+            portalOut(body.Size, to.Center, to.ai[0], out _, out _);
+
+        internal static bool PortalAllowed(Player body, Projectile from, Projectile to, Vector2 exit, int margin)
         {
-            var pylons = Main.PylonSystem?.Pylons;
-            if (pylons == null || pylons.Count < 2 || !budget.TryExpand(pylons.Count)) return;
-            // A registered exit can feed another walking/flying segment.
-            // The original request still owns biome/boss/NPC admission.
-            // Charge once for each registration, so a full list does not
-            // repeatedly stop part-way through its Cartesian pairs.
-            foreach (var exit in pylons)
-            {
-                var exitTile = new Point(exit.PositionInTiles.X, exit.PositionInTiles.Y);
-                if (destination.HasValue && destination.Value != exitTile) continue;
-                Vector2 end = PylonTopLeft(body, exit) + new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
-                bool exitKnown = Known(exitTile.X, exitTile.Y);
-                if (exitKnown && !PylonPresent(exit)) continue;
-                // The exit has a different native footprint for every
-                // lawful graph stance. The actual PylonAt check still uses
-                // the current actor when its transport input is dispatched.
-                foreach (var entry in pylons)
-                {
-                    if (entry.PositionInTiles == exit.PositionInTiles) continue;
-                    var entryTile = new Point(entry.PositionInTiles.X, entry.PositionInTiles.Y);
-                    if (source.HasValue && source.Value != entryTile) continue;
-                    var from = entry.PositionInTiles.ToWorldCoordinates(24f, 64f);
-                    bool entryKnown = Known(entry.PositionInTiles.X, entry.PositionInTiles.Y);
-                    if (entryKnown && !PylonPresent(entry)) continue;
-                    links.Add(new NavigationTransition(NavigationAction.Facility, from, end,
-                        entryTile, exitTile,
-                        irreversible: true, detail: NavigationTraversalDetail.Pylon));
-                }
-            }
+            Point startTile = from.Center.ToTileCoordinates(), endTile = to.Center.ToTileCoordinates();
+            return !float.IsNaN(exit.X) && !float.IsNaN(exit.Y) &&
+                Known(startTile.X, startTile.Y) && Known(endTile.X, endTile.Y) &&
+                !CompanionZones.Current.Has(startTile.X, startTile.Y, ZoneKind.Interact | ZoneKind.Move) &&
+                !CompanionZones.Current.Has(endTile.X, endTile.Y, ZoneKind.Interact | ZoneKind.Move) &&
+                TransportSpace(exit, body.width, body.height, margin) &&
+                CompanionFacilityLanding.Safe(body, exit, PortalMomentum(body, to), portal: true);
         }
 
-        internal static void ReadPortalLinks(Player body, NavigationBudget budget, List<NavigationTransition> links)
+        // PortalHelper redirects speed along the exit normal and supplies
+        // a small lift even for an almost horizontal/stationary crossing.
+        private static Vector2 PortalMomentum(Player body, Projectile to)
         {
-            if (!anyPortal() || body.mount.Active) return;
-            int[,] known = portals();
-            Vector2 footOffset = new Vector2(body.width * .5f, body.gravDir > 0 ? body.height : 0);
-            for (int owner = 0; owner < known.GetLength(0); owner++)
-                for (int side = 0; side < 2; side++)
-                {
-                    if (known[owner, side] < 0) continue;
-                    if (!budget.TryExpand()) return;
-                    if (!PortalPair(known, owner, side, out var from, out var to)) continue;
-                    Vector2 exit = portalOut(body.Size, to.Center, to.ai[0], out _, out _);
-                    Vector2 end = exit + footOffset;
-                    Vector2 entry = from.Center + footOffset - body.Size * .5f;
-                    Point fromTile = from.Center.ToTileCoordinates(), toTile = to.Center.ToTileCoordinates();
-                    if (Known(fromTile.X, fromTile.Y) && Known(toTile.X, toTile.Y) &&
-                        !ClearBody(exit, body.width, body.height, 32)) continue;
-                    links.Add(new NavigationTransition(NavigationAction.Facility, entry, end,
-                        fromTile, toTile, irreversible: true,
-                        detail: NavigationTraversalDetail.Portal, interactionPosition: from.Center));
-                }
+            portalOut(body.Size, to.Center, to.ai[0], out int dx, out int dy);
+            Vector2 velocity = Vector2.Normalize(new Vector2(dx, dy)) * Math.Max(.1f, body.velocity.Length());
+            if (dy == -body.gravDir && Math.Sign(velocity.Y) != -body.gravDir || Math.Abs(velocity.Y) < .1f)
+                velocity.Y = -.1f * body.gravDir;
+            return velocity;
         }
 
-        private static bool PortalPair(int[,] known, int owner, int side, out Projectile from, out Projectile to)
+        internal static bool PortalPair(int[,] known, int owner, int side, out Projectile from, out Projectile to)
         {
             from = to = null;
             int first = known[owner, side], second = known[owner, 1 - side];
-            if (first < 0 || second < 0 || portalCooldown()[owner] > 0) return false;
+            if (first < 0 || second < 0 || owner >= portalCooldown().Length || portalCooldown()[owner] > 0) return false;
             from = Main.projectile[first];
             to = Main.projectile[second];
             return from.active && to.active && from.owner == owner && to.owner == owner && from.ai[1] == side && to.ai[1] == 1 - side &&
                 from.type == ProjectileID.PortalGunGate && to.type == ProjectileID.PortalGunGate;
         }
 
-        internal static bool PortalEntry(Player body, Vector2 target, out Vector2 start, out Vector2 end)
+        internal static bool PortalEntry(Player body, Vector2 target, CompanionPortalPair selected,
+            out Vector2 start, out Vector2 end, out Vector2 exit)
         {
-            start = end = default(Vector2);
+            start = end = exit = default(Vector2);
             if (!anyPortal() || body.mount.Active || Vector2.DistanceSquared(body.Center, target) > 96f * 96f) return false;
             var known = portals();
-            for (int owner = 0; owner < known.GetLength(0); owner++)
-                for (int side = 0; side < 2; side++)
+            // Only a direct, target-only action needs a lookup at dispatch.
+            // A routed action never switches to another owner's paired gate.
+            int owners = selected == null ? known.GetLength(0) : selected.Owner + 1;
+            int sides = selected == null ? 2 : selected.Side + 1;
+            for (int owner = selected?.Owner ?? 0; owner < owners; owner++)
+                for (int side = selected?.Side ?? 0; side < sides; side++)
                 {
                     if (!PortalPair(known, owner, side, out var from, out var to) || from.Center != target) continue;
+                    if (selected != null && !selected.Matches(from, to)) return false;
                     portalEdges(from.Center, from.ai[0], out start, out end);
                     float collision = 0f;
                     if (!Collision.CheckAABBvLineCollision(body.position + body.velocity, body.Size, start, end, 2f, ref collision)) continue;
-                    var exit = portalOut(body.Size, to.Center, to.ai[0], out int dx, out int dy) +
+                    exit = portalOut(body.Size, to.Center, to.ai[0], out int dx, out int dy) +
                         Vector2.Normalize(new Vector2(dx, dy)) * body.Hitbox.Distance(from.Center);
-                    return !float.IsNaN(exit.X) && !float.IsNaN(exit.Y) && ClearBody(exit, body.width, body.height, 18);
+                    return PortalAllowed(body, from, to, exit, 18);
                 }
             return false;
         }
@@ -276,8 +390,21 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
+        // Inside the actor's native input scope, derive the same top left
+        // as Player.ItemCheck_UseTeleportRod, including integer mouse
+        // rounding, inverted gravity and vanilla's final reach clamp.
+        internal static bool ManualRodDestination(Player body)
+        {
+            var position=new Vector2(Main.mouseX+Main.screenPosition.X-body.width/2,
+                body.gravDir==1f ? Main.mouseY+Main.screenPosition.Y-body.height :
+                Main.screenPosition.Y+Main.screenHeight-Main.mouseY);
+            body.LimitPointToPlayerReachableArea(ref position);
+            return RodDestination(body, position)==RodPosition.Clear;
+        }
+
         private static RodPosition RodDestination(Player body, Vector2 point)
         {
+            if (CompanionZoneMotion.Occupied(body, point)) return RodPosition.FootprintBlocked;
             if (point.X <= 50 || point.Y <= 50 || point.X >= Main.maxTilesX * 16f - 50 || point.Y >= Main.maxTilesY * 16f - 50) return RodPosition.Unreachable;
             Vector2 limited = point;
             body.LimitPointToPlayerReachableArea(ref limited);

@@ -393,6 +393,7 @@ leaf	DirectionalControl	directional-control
 leaf	NpcSelectedContinuation	npc-selected-continuation
 leaf	TerrainLine	terrain-line
 leaf	CombatExperimentsCpu	combat-experiments
+leaf	SocialEquipmentCpu	social-equipment
 
 leaf	ViewZoomControlCpu	view-zoom-control-cpu
 leaf	ViewZoomControlVisual	view-zoom-control-visual

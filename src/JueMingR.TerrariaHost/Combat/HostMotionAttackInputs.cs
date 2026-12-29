@@ -26,10 +26,9 @@ namespace JueMingR.TerrariaHost.Combat
             {
                 var branch=motion.WithSpeed(speed);
                 if(AttackMotionCandidates.Supports(branch))
-                    foreach(var candidate in AttackMotionCandidates.Generate(timeline,age,origin.X,origin.Y,branch))
+                    foreach(var candidate in AttackMotionCandidates.GenerateForLaunch(timeline,age,origin.X,origin.Y,branch,motion))
                     {
-                        var direction=new Vector2(candidate.X,candidate.Y);float vx=direction.X*motion.Speed,vy=direction.Y*motion.Speed;motion.Launch(ref vx,ref vy);
-                        if(Math.Abs((float)Math.Sqrt(vx*vx+vy*vy)-speed)>.002f)continue;
+                        var direction=new Vector2(candidate.X,candidate.Y);
                         bool duplicate=false;
                         for(int i=0;i<directions.Count;i++)if(Vector2.Dot(directions[i].Direction,direction)>.99999f)
                         {
@@ -45,8 +44,7 @@ namespace JueMingR.TerrariaHost.Combat
             }while(true);
             if(directions.Count>0)
             {
-                // The first reachable replay is the consumer's result. Preserve
-                // centre margin across ALL legal speed classes, with stable
+                // Prefer centres across ALL legal speed classes, with stable
                 // order inside each class and the same finite candidate set.
                 var result=new Vector2[directions.Count];int at=0;
                 foreach(var row in directions)if(row.IsCenter)result[at++]=row.Direction;

@@ -36,7 +36,10 @@ namespace JueMingR.Setup
                 }
                 if (operation == null || directory == null) throw new ArgumentException("请指定 --install、--uninstall 或 --clear-config，以及 --game-dir <游戏目录>。");
                 result = new InstallService().Execute(operation, directory);
-                Console.WriteLine(json ? new JavaScriptSerializer().Serialize(result) : result.message);
+                bool details = operation == "install" && (result.retained.Count != 0 ||
+                    result.completed.Any(step => step.StartsWith("旧组件 ", StringComparison.Ordinal)));
+                Console.WriteLine(json ? new JavaScriptSerializer().Serialize(result) :
+                    details ? SetupResultPresentation.Details(result, directory) : result.message);
                 return result.exitCode;
             }
             catch (Exception error)

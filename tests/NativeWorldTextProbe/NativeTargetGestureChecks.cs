@@ -67,15 +67,23 @@ namespace NativeWorldTextProbe
                 Main.tile[1, 1] = new Tile();
                 Require((bool)Get(gesture, "Ready"), "fixed native read-only gesture hooks install");
                 Set(gesture, "CanPick", (Func<bool>)(() => true)); Set(gesture, "CanAnnounce", (Func<bool>)(() => true));
-                HotkeyChord queryChord; string queryError; HotkeyChord.TryParse("K", out queryChord, out queryError);
-                Set(gesture, "QueryBinding", (Func<HotkeyChord>)(() => queryChord));
+                HotkeyChord sendChord; string sendError; HotkeyChord.TryParse("K", out sendChord, out sendError);
+                Set(gesture, "AnnouncementBinding", (Func<HotkeyChord>)(() => sendChord));
                 object result = null; int delivered = 0, cancelled = 0;
                 Set(gesture, "Picked", Adapt(type.GetProperty("Picked", Flags).PropertyType, value => { delivered++; result = value; }));
                 Set(gesture, "PickCancelled", (Action)(() => cancelled++));
                 Action<bool> uiPass = blocked => { Call(gesture, "BeginPass"); Main.LocalPlayer.mouseInterface = blocked; Main.mouseText = blocked; Call(gesture, "BeforeWorldHover"); Call(gesture, "AfterResources", true); Main.mouseText = true; Call(gesture, "EndPass", true); };
                 uiPass(false); // A complete visible receipt precedes the trigger.
-                Call(gesture, "Request", 1); uiPass(false); UpdateGesture(gesture, 1L);
-                Require(delivered == 1 && result != null, "world tooltip flag after UI boundary is not UI遮挡");
+                var priorDrop = Main.item[0];
+                using (new NativeAnnouncementObjectChecks.DropFrames())
+                try
+                {
+                    Main.item[0] = NativeAnnouncementObjectChecks.Drop(4956, 1, 2, 3);
+                    Call(gesture, "Request", 1); uiPass(false); UpdateGesture(gesture, 1L);
+                    Require(delivered == 1 && result != null && (int)Get(result,"ItemType") == 4956,
+                        "world tooltip flag after UI boundary is not UI遮挡 at sword tip");
+                }
+                finally { Main.item[0] = priorDrop; }
                 Call(gesture, "Request", 1); uiPass(true); UpdateGesture(gesture, 2L);
                 Require(delivered == 1 && cancelled == 1, "fresh UI boundary vetoes world target");
                 Main.playerInventory = true; Main.LocalPlayer.inventory[0] = new Item();

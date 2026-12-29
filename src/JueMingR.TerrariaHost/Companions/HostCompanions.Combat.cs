@@ -234,8 +234,9 @@ namespace JueMingR.TerrariaHost.Companions
             if(item.useAmmo>0)
             {
                 var ammo=AttackAmmoSnapshot.Source(a.Body,item);
-                if(ammo==null || !AttackSourceAvailable(a,Array.IndexOf(a.Body.inventory,ammo)))return false;
+                if(ammo==null || !AttackSourceAvailable(a,Array.IndexOf(a.Body.inventory,ammo)) || TerrainShotRestricted(item, ammo))return false;
             }
+            else if (TerrainShotRestricted(item, null)) return false;
             if (!RoomToSummon(a,item)) return false;
             manaCost = PotionRecovery.ManaCost(a.Body, item);
             return manaCost <= a.Body.statManaMax2;
@@ -622,7 +623,7 @@ namespace JueMingR.TerrariaHost.Companions
             foreach (var wait in actor.Combat.ProbeWaits)
             {
                 if (wait.Sight == null || Main.GameUpdateCount - wait.Tick >= ParkedProbeInterval ||
-                    wait.TerrainEdit != navigationWorld.EditRevision || wait.Facing != actor.Body.direction ||
+                    wait.TerrainEdit != 0 || wait.Facing != actor.Body.direction ||
                     !wait.Opportunity.Choice.SamePair(probe) || wait.TargetWidth != probe.Target.width ||
                     wait.TargetHeight != probe.Target.height) continue;
                 var opportunity = ObserveOpportunity(actor, probe);
@@ -654,7 +655,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Opportunity = ObserveOpportunity(actor, probe), Sight = sight.FreezeCells(),
                 Forecast = terrain != null && terrain.Count <= 64 ? terrain : null,
-                Tick = Main.GameUpdateCount, TerrainEdit = navigationWorld.EditRevision, Facing = actor.Body.direction,
+                Tick = Main.GameUpdateCount, TerrainEdit = 0, Facing = actor.Body.direction,
                 TargetWidth = probe.Target.width, TargetHeight = probe.Target.height
             };
         }

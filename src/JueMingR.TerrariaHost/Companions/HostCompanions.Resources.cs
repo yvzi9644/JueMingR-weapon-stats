@@ -41,7 +41,15 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal void CancelItemGesture()
-        { if (itemDraft == null) return; itemDraft = null; itemMaterialBody = null; itemMaterialTypes.Clear(); ItemGestureRevision++; }
+        {
+            if (itemDraft == null) return;
+            itemDraft = null;
+            ReforgeSlotOccupied = false;
+            ClearResearchSlot();
+            itemMaterialBody = null;
+            itemMaterialTypes.Clear();
+            ItemGestureRevision++;
+        }
         internal void CancelItemGestureForActor(Actor actor)
         {
             if (actor != null && itemDraft != null && itemDraft.UsesCompanion && itemDraft.Profile == actor.Profile.Id &&
@@ -65,7 +73,7 @@ namespace JueMingR.TerrariaHost.Companions
             Actor actor; actors.TryGetValue(id, out actor);
             if (!fromOwner && !ItemActorCurrent(id, actor)) return Result(false, "队友尚未就绪，当前不能交接物品。");
             if (!fromOwner && CompanionResources.IsBank(area) && !StorageAvailable(id, area, out string reason)) return Result(false, reason);
-            if (OwnerOperations?.DiscardBlocked == true) return Result(false, "垃圾桶正在使用，请稍后再试。");
+            if (fromOwner && OwnerOperations?.DiscardBlocked == true) return Result(false, "垃圾桶正在使用，请稍后再试。");
             var access = bankAccess;
             var draft = new CompanionItemDraft(owner, actor?.Body, id, actor?.Generation ?? 0, session, world,
                 (isOwner, a, s) => ItemSlotBlocked(isOwner, isOwner ? owner : actor?.Body, a, s),
@@ -73,10 +81,10 @@ namespace JueMingR.TerrariaHost.Companions
             if (!draft.QuickTrash(fromOwner, area, slot)) return Result(false, "该物品当前不能丢弃。");
             List<CompanionItemChange> changes;
             if (!draft.TryPrepare(out changes)) return Result(false, "物品已变化，请重试。");
-            Item sourceResearch = changes[0].Before.DeepClone(), oldTrash = owner.trashItem;
+            Item sourceResearch = changes[0].Before.DeepClone(), oldTrash = (fromOwner ? owner : actor.Body).trashItem;
             if (!ItemOwnerCurrent() || draft.Session != session || !ReferenceEquals(draft.World, world) ||
                 !ReferenceEquals(draft.Owner, owner) || !fromOwner && (!ItemActorCurrent(id, actor) || actor.Generation != draft.Generation || !ReferenceEquals(actor.Body, draft.Companion)) ||
-                OwnerOperations?.DiscardBlocked == true || !draft.Validate()) return Result(false, "物品已变化，请重试。");
+                fromOwner && OwnerOperations?.DiscardBlocked == true || !draft.Validate()) return Result(false, "物品已变化，请重试。");
             // All allocations precede this short same-thread two-endpoint write.
             // A retry may publish/save the new slots, never replay this debit.
             ItemGestureRevision++;
@@ -84,10 +92,13 @@ namespace JueMingR.TerrariaHost.Companions
             bool result = FinishItemCommit(actor, changes, "已丢入垃圾桶。");
             try
             {
-                // The native quick-trash adjacency consumes detached copies with
-                // the REAL owner identity once, only after an accepted commit.
-                researchTrash(ref sourceResearch, true); researchTrash(ref oldTrash, false);
-                ItemSlot.AnnounceTransfer(new ItemSlot.ItemTransferInfo(owner.trashItem, 0, 6));
+                if (fromOwner)
+                {
+                    researchTrash(ref sourceResearch, true);
+                    researchTrash(ref oldTrash, false);
+                    ItemSlot.AnnounceTransfer(new ItemSlot.ItemTransferInfo(owner.trashItem, 0, 6));
+                }
+                else ResearchCompanionTrash(actor, sourceResearch, oldTrash);
             }
             catch (Exception) { Feedback = "已丢入垃圾桶，原版通知未完成。"; }
             return result;
@@ -119,6 +130,9 @@ namespace JueMingR.TerrariaHost.Companions
                 current = actors.TryGetValue(draft.Profile, out actor) && ItemActorCurrent(draft.Profile, actor) &&
                     actor.Generation == draft.Generation && ReferenceEquals(actor.Body, draft.Companion);
             if (current && draft.Validate()) return true;
+            // A real loadout change invalidates range until the next native
+            // equipment pass. Keep the preview, but authorize no action yet.
+            if (current && draft.InvalidBank && draft.UsesCompanion && !ActorTileReachReady(draft.Companion)) return false;
             CancelItemGesture();
             Feedback = draft.InvalidBank ? "队友储存入口已失效，请重新打开储存。" : "物品已变化，请重新拿取。";
             return false;
@@ -131,6 +145,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (itemDraft != null && itemDraft.Profile == id)
             { var preview = itemDraft.Preview(fromOwner, area, slot); if (preview != null) return preview; }
             var body = fromOwner ? owner : GetBody(id);
+            if (area == CompanionInventoryArea.Trash) return slot == 0 ? body?.trashItem : null;
             return CompanionItemRules.ValidSlot(body, area, slot) ? CompanionResources.Items(body, area)[slot] : null;
         }
         internal Item ItemPreview(bool fromOwner, CompanionInventoryArea area, int slot)
@@ -145,41 +160,52 @@ namespace JueMingR.TerrariaHost.Companions
         private bool ApplyItemGesture(Guid id, bool fromOwner, CompanionInventoryArea area, int slot, CompanionItemGesture gesture, int take)
         {
             if (!ItemOwnerCurrent()) { CancelItemGesture(); return Result(false, "当前不能整理物品。"); }
-            if (Main.mouseItem != null && !Main.mouseItem.IsAir) { CancelItemGesture(); return Result(false, "请先放回原版鼠标上的物品。"); }
+            bool nativeMouse = Main.mouseItem?.IsAir == false;
+            if (HeldSlotOccupied || itemDraft?.HasWorldHand(IsWorldHandSource) == true) return false;
+            if (nativeMouse && (gesture == CompanionItemGesture.Mark || gesture == CompanionItemGesture.Shift ||
+                owner.itemAnimation > 0 || owner.itemTime > 0)) return false;
             if (itemDraft != null && itemDraft.Profile != id) CancelItemGesture();
             if (!ValidateItemGesture()) return false;
             Actor actor; actors.TryGetValue(id, out actor);
             bool usesCompanion = !fromOwner || gesture == CompanionItemGesture.Shift;
             if (usesCompanion && !ItemActorCurrent(id, actor)) return Result(false, "队友尚未就绪，当前不能交接物品。");
             var targetArea = itemStorageProfile == id && CompanionResources.IsBank(itemStorageArea) ? itemStorageArea : CompanionInventoryArea.Inventory;
+            if (!fromOwner && actor.FishingLine.Gear.ManualLoadout >= 0 &&
+                (area == CompanionInventoryArea.Armor || area == CompanionInventoryArea.Dye))
+                return Result(false, "正在切换配装。");
             var bankArea = !fromOwner ? area : gesture == CompanionItemGesture.Shift ? targetArea : CompanionInventoryArea.Inventory;
             if (CompanionResources.IsBank(bankArea) && !StorageAvailable(id, bankArea, out string reason)) return Result(false, reason);
             if (gesture == CompanionItemGesture.Shift && itemDraft != null) return Result(false, "请先放下手中的物品。");
             if (gesture == CompanionItemGesture.Right || gesture == CompanionItemGesture.RightRepeat)
             {
+                if (area == CompanionInventoryArea.Trash) return false;
                 var body = fromOwner ? owner : actor.Body;
-                if (!CompanionItemRules.ValidSlot(body, area, slot) || body.itemAnimation > 0) return false;
+                if (area != CompanionItemDraft.WorldChest && !CompanionItemRules.ValidSlot(body, area, slot) || body.itemAnimation > 0) return false;
                 var source = itemDraft == null ? CompanionResources.Items(body, area)[slot] : itemDraft.Preview(fromOwner, area, slot);
-                var action = CompanionSlotRightClick.Classify(area, slot, source, itemDraft?.Cursor ?? emptyItemCursor);
-                if (action != CompanionSlotRightClick.Kind.Pickup && CompanionItemRules.Available(body, area, slot))
+                var action = CompanionSlotRightClick.Classify(area, slot, source, itemDraft?.Cursor ?? Main.mouseItem ?? emptyItemCursor);
+                if (action != CompanionSlotRightClick.Kind.Pickup && area != CompanionItemDraft.WorldChest && CompanionItemRules.Available(body, area, slot))
                 {
-                    if (gesture == CompanionItemGesture.RightRepeat) return false;
+                    if (gesture == CompanionItemGesture.RightRepeat || nativeMouse) return false;
                     if (action != CompanionSlotRightClick.Kind.Mode)
                         return RunNativeRightClick(actor, fromOwner, area, slot, action);
                 }
             }
             if (itemDraft == null)
             {
-                var access = bankAccess;
+                // A page change may bind another bank, but never substitute
+                // an entrance for a source whose provider disappeared.
+                var accesses = new Dictionary<CompanionInventoryArea, BankAccess>();
                 itemDraft = new CompanionItemDraft(owner, actor?.Body, id, actor?.Generation ?? 0, session, world,
-                    (isOwner, a, s) => ItemSlotBlocked(isOwner, isOwner ? owner : actor?.Body, a, s),
-                    transferTarget: targetArea, bankCurrent: bank =>
+                    (isOwner, a, s) => !isOwner && a != CompanionInventoryArea.Trash &&
+                        IsWorldHandSource(actor?.Body, CompanionResources.Items(actor.Body, a), s)
+                        ? false : ItemSlotBlocked(isOwner, isOwner ? owner : actor?.Body, a, s),
+                    () => OwnerOperations?.DiscardBlocked == true, targetArea, bank =>
                     {
-                        // An owner-only cursor may first cross into the bank
-                        // later. Once bound, its provider can never be swapped.
-                        if (access == null) access = bankAccess;
+                        if ((!accesses.TryGetValue(bank, out var access) || !itemDraft.HoldsBank(bank)) && bankAccess?.Area == bank)
+                            accesses[bank] = access = bankAccess;
                         return BankCurrent(access, bank);
                     });
+                if (nativeMouse) itemDraft.TakeMouse(Main.mouseItem);
             }
             // Owner-only organization is allowed with an offline AI. A newly
             // joined AI cannot silently become the target of that older chain.
@@ -188,24 +214,18 @@ namespace JueMingR.TerrariaHost.Companions
             string message;
             if (!itemDraft.Gesture(fromOwner, area, slot, gesture, take, out message))
             {
-                if (itemDraft.Cursor.IsAir) CancelItemGesture();
+                if (itemDraft.Cursor.IsAir || nativeMouse) CancelItemGesture();
                 if (message != null) Feedback = message;
                 return false;
             }
             ItemGestureRevision++;
-            if (!itemDraft.Cursor.IsAir) { Feedback = ""; return true; }
-            List<CompanionItemChange> changes;
-            if (!itemDraft.TryPrepare(out changes) || !ValidateItemGesture())
-            { CancelItemGesture(); return Result(false, "物品已变化，请重新拿取。"); }
-            CancelItemGesture();
-            // Every replacement is allocated and all identities/finite reads
-            // are validated. No callback/I/O runs between these slot writes.
-            foreach (var change in changes) change.Apply();
-            return FinishItemCommit(actor, changes, message);
+            if (!itemDraft.CanCommit) { Feedback = ""; return true; }
+            return CommitHeldItems(actor, message);
         }
 
         private bool ItemSlotBlocked(bool isOwner, Player body, CompanionInventoryArea area, int slot)
         {
+            if (area == CompanionInventoryArea.Trash) return body == null || isOwner && OwnerOperations?.DiscardBlocked == true;
             if (body == null || CompanionItemRules.Blocked(body, area, slot, isOwner ? OwnerOperations : null)) return true;
             if (SupplySlotBlocked(body, CompanionResources.Items(body, area), slot)) return true;
             if (!isOwner && area == CompanionInventoryArea.Inventory && CompanionProjectileMaterial(body, body.inventory[slot])) return true;
@@ -230,11 +250,33 @@ namespace JueMingR.TerrariaHost.Companions
             return itemMaterialTypes.Contains(item.type);
         }
 
-        private bool FinishItemCommit(Actor actor, List<CompanionItemChange> changes, string message, bool nativeEquip = false)
+        private bool FinishItemCommit(Actor actor, List<CompanionItemChange> changes, string message, bool nativeEquip = false,
+            bool deferCapture = false)
         {
+            // All real writes have succeeded. Publish quantity ownership
+            // before any notifications, native sync or save can throw.
+            // Same-value cells never wrote, so they cannot donate a veto.
+            var written=new HashSet<Item>();
+            foreach(var change in changes)if(change.Before!=null)written.Add(change.Before);
+            foreach(var change in changes)
+            {
+                if(change.Origins==null)continue;
+                foreach(var origin in change.Origins)
+                {
+                    if(!written.Contains(origin))continue;
+                    var observation=OwnerItems?.World;
+                    bool fish=actor?.FishingLine.Storage?.RetainedSources?.Contains(origin)==true ||
+                        observation?.ReturnedFish.Contains(origin)==true;
+                    observation?.Transfer(origin,change.After);
+                    if(!fish)continue;
+                    if(change.Owner)observation?.ReturnedFish.Hold(change.After);
+                    else RememberUnconfirmedSource(actor,change.After,origin.type);
+                }
+            }
             bool companionChanged = false, backpackChanged = false; string failure = null;
             foreach (var change in changes)
             {
+                if (change.WorldChest) continue;
                 companionChanged |= !change.Owner;
                 backpackChanged |= !change.Owner && change.Area == CompanionInventoryArea.Inventory;
                 if (!change.Owner && change.Area == CompanionInventoryArea.Inventory)
@@ -270,9 +312,14 @@ namespace JueMingR.TerrariaHost.Companions
                 // Capture failure retains this exact latest body. Retry only
                 // captures/sends; it never executes the accepted transfer twice.
                 actor.Dirty = true;
-                pendingItemCaptures.Add(actor.Profile.Id);
-                try { CaptureActorState(actor); pendingItemCaptures.Remove(actor.Profile.Id); }
-                catch (Exception) { failure = "物品已移动，人物保存失败，请重试保存。"; }
+                // Continuous reforge captures at the end of that operation.
+                // Slot publication still follows each real debit immediately.
+                if (!deferCapture)
+                {
+                    pendingItemCaptures.Add(actor.Profile.Id);
+                    try { CaptureActorState(actor); pendingItemCaptures.Remove(actor.Profile.Id); }
+                    catch (Exception) { failure = "物品已移动，人物保存失败，请重试保存。"; }
+                }
             }
             FlushItemSync(true);
             if (pendingItemSync.Count != 0) failure = "物品已移动，同步未完成。";
@@ -354,7 +401,7 @@ namespace JueMingR.TerrariaHost.Companions
             var snapshots = new List<CompanionItemChange>(); var values = new List<Item>();
             for (int side = 0; side < 2; side++) foreach (CompanionInventoryArea area in Enum.GetValues(typeof(CompanionInventoryArea)))
             {
-                if (CompanionResources.IsBank(area)) continue;
+                if (CompanionResources.IsBank(area) || area == CompanionInventoryArea.Trash) continue;
                 var array = CompanionResources.Items(side == 0 ? owner : actor.Body, area);
                 for (int slot = 0; slot < array.Length && (area != CompanionInventoryArea.Inventory || slot < 58); slot++)
                 { snapshots.Add(new CompanionItemChange { Owner = side == 0, Area = area, Slot = slot, Array = array, Before = array[slot] }); values.Add(array[slot].Clone()); }

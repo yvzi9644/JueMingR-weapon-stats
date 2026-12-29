@@ -29,7 +29,7 @@ namespace NativeWorldTextProbe
             int previousNetMode=Main.netMode;var previousSections=Main.sectionManager;
             try
             {
-            if(!(bool)Get(host,"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);
+
             for(int i=0;i<Main.maxPlayers;i++){if(Main.player[i]==null)Main.player[i]=new Player{whoAmI=i};Main.player[i].active=false;}
             foreach(var npc in Main.npc)npc.active=false;
             Main.netMode=1;Main.dayTime=false;Main.worldSurface=20;Main.tileSolid[TileID.Stone]=true;
@@ -40,7 +40,7 @@ namespace NativeWorldTextProbe
             Main.sectionManager=new WorldSections(Netplay.GetSectionX(Main.maxTilesX-1)+1,Netplay.GetSectionY(Main.maxTilesY-1)+1);Main.sectionManager.SetAllSectionsLoaded();
             Lighting.Mode=Terraria.Graphics.Light.LightMode.Color;
             NativeCombatObservationChecks.Save(host,new ObservationOptions(path:true,marker:true));Set(host,"LayerStatus",Enum.Parse(Get(host,"LayerStatus").GetType(),"Ready"));
-            Console.WriteLine("STRATEGY PREREQUISITES pathAccess="+Get(host,"PathAccess")+" path="+Get(host,"Path")+" settingsReady="+Get(Get(host,"Settings"),"Ready")+" netMode="+Main.netMode+" sections="+(Main.sectionManager!=null)+" playerTileLoaded="+(Main.sectionManager!=null && Main.sectionManager.TileLoaded((int)p.Center.X/16,(int)p.Center.Y/16)));
+            Console.WriteLine("STRATEGY PREREQUISITES path="+Get(host,"Path")+" settingsReady="+Get(Get(host,"Settings"),"Ready")+" netMode="+Main.netMode+" sections="+(Main.sectionManager!=null)+" playerTileLoaded="+(Main.sectionManager!=null && Main.sectionManager.TileLoaded((int)p.Center.X/16,(int)p.Center.Y/16)));
             string only=Environment.GetEnvironmentVariable("JUEMINGR_STRATEGY_ONLY");
             if(!string.IsNullOrEmpty(only))NativeStrategyScopes.Require(only);
             if(only=="facing"){Facing(source,p);return;}

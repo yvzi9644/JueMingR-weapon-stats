@@ -41,6 +41,20 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static void ExtendMobilityUpdate(List<CodeInstruction> code)
         {
+            // FindPulley consumes ordinary Up/Down as well as planned rope
+            // controls. The following pulley branch also runs for players
+            // already attached and can transfer sideways before Jump.
+            var findPulley = AccessTools.Method(typeof(Player), nameof(Player.FindPulley));
+            var pulley = AccessTools.Field(typeof(Player), nameof(Player.pulley));
+            var forward = AccessTools.Method(typeof(Player), "CanMoveForwardOnRope");
+            int find = code.FindIndex(c => c.Calls(findPulley));
+            int riding = find < 0 ? -1 : code.FindIndex(find + 1, c => c.LoadsField(pulley));
+            int move = find < 0 ? -1 : code.FindIndex(find + 1, c => c.Calls(forward));
+            if (riding < 0 || riding >= move || code.FindLastIndex(c => c.Calls(findPulley)) != find)
+                throw new InvalidOperationException("Companion pulley input layout changed.");
+            code[find].opcode = code[riding].opcode = OpCodes.Call;
+            code[find].operand = AccessTools.Method(typeof(CompanionHooks), nameof(ActorFindPulley));
+            code[riding].operand = AccessTools.Method(typeof(CompanionHooks), nameof(ActorRidingPulley));
             var phase = AccessTools.Method(typeof(Player), "UpdateTeleportVisuals");
             var dash = AccessTools.Method(typeof(Player), nameof(Player.DashMovement));
             var forcedGravity = AccessTools.Field(typeof(Player), nameof(Player.forcedGravity));
@@ -79,6 +93,25 @@ namespace JueMingR.TerrariaHost.Companions
                 throw new InvalidOperationException("Companion mobility native layout changed: start=" + phaseCount + " dash=" + dashCount + " gravity=" + gravityCount);
         }
 
+        private static void ActorFindPulley(Player body)
+        {
+            if ((body.controlUp || body.controlDown) && ReferenceEquals(playerStep?.Actor.Body, body) &&
+                !CompanionNavigator.SafePulleyInput(body, 0))
+                body.controlUp = body.controlDown = false;
+            body.FindPulley();
+        }
+
+        private static bool ActorRidingPulley(Player body)
+        {
+            if (!body.pulley || !ReferenceEquals(playerStep?.Actor.Body, body)) return body.pulley;
+            if ((body.controlLeft || body.controlRight) && !CompanionNavigator.SafePulleyInput(body, body.controlLeft ? -1 : 1))
+                body.controlLeft = body.controlRight = false;
+            if (!body.controlJump && (body.controlUp || body.controlDown) &&
+                !CompanionNavigator.SafePulleyTravel(body, body.controlUp ? -1 : 1))
+                body.controlUp = body.controlDown = false;
+            return body.pulley;
+        }
+
         private static bool ActorGravityControl(Player player)
         {
             if (!player.controlUp) return false;
@@ -91,7 +124,52 @@ namespace JueMingR.TerrariaHost.Companions
         private static void ApplyMobilityAtBodyStart(Player player)
         {
             var actor = host?.Owned(player);
-            if (actor?.Mobility != null && actor.Ready && !actor.Closing && !actor.Faulted && !player.dead) host.SubmitMobility(actor);
+            if (actor?.Mobility == null || !actor.Ready || actor.Closing || actor.Faulted || player.dead) return;
+            var state = actor.Mobility;
+            state.SkipCancelledCartPull = false;
+            if (state.Prepared && state.Action == CompanionMovementActivation.QuickCart)
+                state.PendingCartType = CompanionMobilityGeometry.CartType(player);
+            // GrappleMovement reads the cart slot again on attachment. Stop
+            // our own pending hook if the slot, the snap or the rail has
+            // changed. A rejected cast must not remove someone else's hook.
+            if (state.Action == CompanionMovementActivation.QuickCart && state.Result == CompanionMobilityResult.Started &&
+                state.LiveHook(player) && state.Hook.type == Terraria.ID.ProjectileID.TrackHook &&
+                (state.PendingCartType != CompanionMobilityGeometry.CartType(player) ||
+                state.PendingCartType != Terraria.ID.MountID.MinecartWood && !state.SourceCurrent(player) ||
+                !CompanionMobilityGeometry.TrackEntry(player, state.Target) ||
+                state.Hook.ai[0] == 2 && state.Hook.Center.ToTileCoordinates() != state.Target.ToTileCoordinates()))
+            {
+                // Native RemoveAll also retires the current pull. Only use
+                // it if this actor has no other hook. On a mixed list Kill
+                // just the leased projectile and let Player.Update clear its
+                // own scratch list at the tail, before the next pull.
+                using (Enter(actor, state.Target))
+                {
+                    if (SoleCartHook(player, state.Hook)) player.RemoveAllGrapplingHooks();
+                    else
+                    {
+                        for (int i = 0; i < player.grapCount; i++)
+                            state.SkipCancelledCartPull |= player.grappling[i] == state.Hook.whoAmI;
+                        state.Hook.Kill();
+                    }
+                }
+                state.Result = CompanionMobilityResult.Rejected;
+            }
+            host.SubmitMobility(actor);
+        }
+
+        private static bool SoleCartHook(Player player, Projectile lease)
+        {
+            if (player.grapCount > 1 || player.grapCount == 1 && player.grappling[0] != lease.whoAmI) return false;
+            // This scan is confined to a cancelled track cast, never ordinary
+            // movement. Mirror the exact projectile filter of the native exit.
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                var hook = Main.projectile[i];
+                if (hook.active && hook.owner == player.whoAmI && hook.aiStyle == 7 && !ReferenceEquals(hook, lease))
+                    return false;
+            }
+            return true;
         }
 
         private static void ActorDash(Player player)
@@ -167,6 +245,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal static bool MobilityDoor(CompanionDoor door, int direction, bool close)
         {
+            if (!door.InteractionAllowed(direction)) return false;
             Point tile = door.Hinge;
             // Player.TileInteractionsUse and MessageBuffer 19 share these
             // outlets. In a client the primary stream owns shared terrain;
@@ -278,12 +357,21 @@ namespace JueMingR.TerrariaHost.Companions
             // Movement has truly occurred here. Merely animating a rod or
             // submitting a packet does not retire any route as successful.
             if (state.Result != CompanionMobilityResult.Started || state.Generation != actor.Generation) return;
-            if (Style == 1 && state.Action == CompanionMovementActivation.Rod && state.PreviousSelection >= 0 ||
-                Style == 9 && state.Action == CompanionMovementActivation.Pylon && Vector2.DistanceSquared(state.Target, newPos) <= 96f * 96f ||
+            // Pylons send the height-adjusted top left as floats. Only the
+            // rod rounds a mouse coordinate. Pads can use the server's last
+            // shared position; keep the existing local tolerance for those.
+            if (Style == 1 && state.Action == CompanionMovementActivation.Rod && state.PreviousSelection >= 0 &&
+                    Vector2.DistanceSquared(state.ExpectedExit, newPos) <= 2f ||
+                Style == 9 && state.Action == CompanionMovementActivation.Pylon &&
+                    Vector2.DistanceSquared(state.ExpectedExit, newPos) <= 1f ||
                 Style == 0 && state.Action == CompanionMovementActivation.Teleporter && Vector2.DistanceSquared(state.ExpectedExit, newPos) <= 24f * 24f ||
-                Style == 4 && state.Action == CompanionMovementActivation.Portal && mobilityPortal ||
+                Style == 4 && state.Action == CompanionMovementActivation.Portal && mobilityPortal &&
+                    Vector2.DistanceSquared(state.ExpectedExit, newPos) <= 1f ||
                 Style == 10 && state.Action == CompanionMovementActivation.Hook && state.ReachedHookAnchor(__instance) && state.Hook.type == 935)
+            {
+                state.FacilityArrived();
                 state.Result = CompanionMobilityResult.Completed;
+            }
         }
 
         internal static void MobilitySwitch(Point tile)

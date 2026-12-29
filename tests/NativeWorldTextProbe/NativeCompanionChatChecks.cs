@@ -26,10 +26,12 @@ namespace NativeWorldTextProbe
             internal bool CompatibilityAdapter = true;
             internal string FixturePlayerText;
             internal LlmTurn FixtureMeaning;
+            internal Action<LlmRequest> ObserveRequest;
             private LlmTurn emittedFixtureMeaning;
             public async Task<LlmTurn> CompleteAsync(LlmConnectionSnapshot connection, LlmRequest request,
                 Action<string> onText, CancellationToken cancellation)
             {
+                ObserveRequest?.Invoke(request);
                 if (FixtureMeaning != null && request.PlayerText == FixturePlayerText)
                 {
                     if (!ReferenceEquals(FixtureMeaning, emittedFixtureMeaning) &&
@@ -231,6 +233,16 @@ namespace NativeWorldTextProbe
                     "changing owner position during inference keeps the send-time feet");
                 Require(Entries().Any(entry => entry.Kind == "action" && entry.Text.Contains("发送时")),
                     "native activity start returns a separate real action result");
+                // A bare stop does not authorize the extra movement choice
+                // carried by the historical proposal. Keep this rejection as
+                // the control for the fully authorized stop below.
+                bool originalFollow=((CompanionProfile)Get(actor,"Profile")).Behavior.Follow;
+                remote.Reply=request=>Task.FromResult(request.Messages.Last().Kind==LlmMessageKind.ToolResults ?
+                    textReply() : StopAndFollow());
+                Sent("停止。");Ended();
+                Require(isFishing() && ReferenceEquals(fishing,Get(actor,"Fishing")) &&
+                    ((CompanionProfile)Get(actor,"Profile")).Behavior.Follow==originalFollow,
+                    "a stop-only effect cannot admit an unbound movement mode");
                 // Gear reporting is driven by the production bait observer;
                 // cross this guard with the established hold state and no bait.
                 Set(fishing, "Hold", true);
@@ -241,17 +253,25 @@ namespace NativeWorldTextProbe
 
                 const string privateClosedTurn = "{\"reasoning_content\":\"closed-a-private-field\"}";
                 bool recoveredBait = false;
+                // Inspect the first actual request before the compatibility
+                // adapter strips the player's interpretation exchange.
+                remote.ObserveRequest = request =>
+                {
+                    recoveredBait=request.Messages.Last().Text.Contains("缺少可用鱼饵");
+                    remote.ObserveRequest=null;
+                };
                 remote.Reply = request => Task.FromResult(request.Messages.Last().Kind == LlmMessageKind.ToolResults ?
                     new LlmTurn("跟随已设置。", Array.Empty<LlmToolCall>(), privateClosedTurn) :
-                    ReadBaitAndStop(request));
-                LlmTurn ReadBaitAndStop(LlmRequest request)
+                    StopAndFollow());
+                LlmTurn StopAndFollow()
                 {
-                    recoveredBait = request.Messages.Last().Text.Contains("缺少可用鱼饵");
                     return calls(tool("stop", "stop_activity", new KeyValuePair<string, object>("mode", "follow")));
                 }
                 Sent("停止，跟我走。");
                 Ended();
-                Require(recoveredBait && !isFishing() && ((CompanionProfile)Get(actor, "Profile")).Behavior.Follow,
+                bool stopped = !isFishing(), follows = ((CompanionProfile)Get(actor, "Profile")).Behavior.Follow;
+                Console.WriteLine($"HISTORICAL MODEL missingBait={recoveredBait} stopped={stopped} follows={follows}");
+                Require(recoveredBait && stopped && follows,
                     "next model request sees late bait and stops real fishing before applying follow");
 
                 var delayed = new TaskCompletionSource<LlmTurn>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -640,7 +660,9 @@ namespace NativeWorldTextProbe
             {
                 case "在这里钓鱼，缺饵告诉我。":
                 case "再次钓鱼。": return SemanticGrant(text, "start_fishing");
-                case "停止，跟我走。": return SemanticGrant(text, "stop_activity");
+                case "停止。": return SemanticGrant(text,"stop_activity");
+                // Changing movement mode requires the second explicit effect.
+                case "停止，跟我走。": return SemanticGrant(text, "stop_activity", "follow_owner");
                 case "先看看状态，然后在这里等。": return SemanticGrant(text, "set_behavior");
                 case "出生点有怪，你在这里待命。": return SemanticGrant(text, "stand_by");
                 case "去右海岸等我。":

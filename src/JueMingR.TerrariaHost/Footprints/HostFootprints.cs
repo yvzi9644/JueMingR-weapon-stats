@@ -106,7 +106,13 @@ namespace JueMingR.TerrariaHost.Footprints
             if (!CanClear || !store.Clear(generation, Guid.NewGuid().ToString("N"))) return false;
             clearAccepted = true; recorderGeneration = generation; Recorder = null; previousValid = false; playingClock.Suspend(); Layer.Invalidate(); return true;
         }
-        public void PrepareConfiguration() { archiveRequested = true; }
+        public void PrepareConfiguration()
+        {
+            archiveRequested = true;
+            // An explicit reopen grants one verified history reload, never
+            // a per-frame retry or permission to bypass a failed commit.
+            RelevantStore?.RecheckHistory();
+        }
         public void RetryClear() { if (CanRetryClear) RelevantStore.RetryClear(); }
         public void OnSessionStarted() { token = probe.SessionIdentity; width = Main.maxTilesX; height = Main.maxTilesY; pair = null; previousValid = false; discontinuity = true; playingClock.Suspend(); }
         public void OnSessionEnded()
@@ -132,7 +138,7 @@ namespace JueMingR.TerrariaHost.Footprints
                 {
                     // A real re-entry grants one finite retry round to the same
                     // worker/lease, never a fresh archive that loses its FIFO.
-                    if (!ReferenceEquals(old.RetrySession, token) && old.Store.RetrySave()) old.RetrySession = token;
+                    if (!ReferenceEquals(old.RetrySession, token) && (old.Store.RetrySave() || old.Store.RecheckHistory())) old.RetrySession = token;
                     return;
                 }
                 if (retired.Count >= 8) return;
@@ -194,10 +200,10 @@ namespace JueMingR.TerrariaHost.Footprints
         {
             for (int i = retired.Count - 1; i >= 0; i--)
             {
-                var old = retired[i]; var state = old.Store.Snapshot;
-                bool acceptedTail = old.Recorder == null || !old.Recorder.Dirty || old.Recorder.Flush();
-                if (acceptedTail && !old.Store.HasUnsavedFacts && !state.Clearing) old.Store.Dispose();
-                if (old.Store.Finished && acceptedTail && !old.Store.HasUnsavedFacts && !state.Clearing) retired.RemoveAt(i);
+                var old = retired[i];
+                if (!old.Store.FlushRetired(old.Recorder)) continue;
+                old.Store.Dispose();
+                if (old.Store.Finished) retired.RemoveAt(i);
             }
         }
         private void OnExit(object sender, EventArgs args)

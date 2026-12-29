@@ -224,7 +224,7 @@ namespace NativeWorldTextProbe
                 var worker = Get(library, "worker");
                 NativeQuickItemChecks.Until(() => ((ICollection)Get(worker, "projectionSourceReceipts")).Count != 0);
                 var catalog = (BlueprintPlacementCatalog)Get(host, "MaterialCatalog");
-                var key = new BlueprintMaterialKey(entry.AssetId, false, Guid.Parse(entry.ContentRevision), entry.ContentHash, false, null, catalog.Revision);
+                var key = new BlueprintMaterialKey(entry.AssetId, false, Guid.Parse(entry.ContentRevision), entry.ContentHash, false, null, catalog.Revision, catalog.TargetVersion);
                 var audit = new Harmony("JueMingR.Tests.MaterialProjectionRetirement");
                 materialIndexEntered = new ManualResetEventSlim(); materialIndexContinue = new ManualResetEventSlim();
                 materialPauseWorker = worker; materialPauseAsset = entry.AssetId; materialFallbackReads = 0; materialIndexStream = null;

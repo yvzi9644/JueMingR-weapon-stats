@@ -21,6 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool BlueprintLocalEffect, NeedsDebit;
             internal Point Point;
             internal string Operation;
+            internal Rectangle? Placement;
             internal TileFact Before;
             internal Item Source;
             internal Item Auxiliary;
@@ -111,6 +112,7 @@ namespace JueMingR.TerrariaHost.Companions
         private sealed class WorldUse
         {
             internal Point Point;
+            internal Rectangle? Placement;
             internal TileFact Before;
             internal string Operation;
             internal ArrivalSearch Arrival;
@@ -287,6 +289,8 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 return TaskTravelProgress(actor, "正在接近原版作业范围。");
             }
+            if (!WorldActionPermitted(work.Point, work.Operation, work.Placement))
+                return TaskOutcome("blocked","当前行动设置不允许在这里操作。");
             if (work.ObjectReady?.Invoke() == false) return TaskOutcome("blocked","整件物体的原版占位、朝向或支撑条件尚未满足。");
             bool switchClick = work.Operation == "switch";
             if (switchClick && (!current.Active || current.Inactive || current.Type != TileID.Switches && current.Type != TileID.Lever))
@@ -299,7 +303,7 @@ namespace JueMingR.TerrariaHost.Companions
             HoldTaskHandPosition(execution);
             work.Hand = new TaskWorldHand
             {
-                Execution = execution, Point = work.Point, Before = current, Operation = work.Operation,
+                Execution = execution, Point = work.Point, Before = current, Operation = work.Operation, Placement = work.Placement,
                 Slot = slot, Source = item, Type = item?.type ?? 0, Stack = item?.stack ?? 0,
                 CreatedTile = item?.createTile ?? 0, CreatedWall = item?.createWall ?? 0,
                 AuxiliarySlot = auxiliary, Auxiliary = auxiliary >= 0 ? actor.Body.inventory[auxiliary] : null,
@@ -643,11 +647,13 @@ namespace JueMingR.TerrariaHost.Companions
             (hand.Slot < 0 || ReferenceEquals(actor.Body.inventory[hand.Slot],hand.Source) && hand.Source.type == hand.Type &&
              hand.Source.stack == hand.Stack) &&
             (hand.Critter != null ? TaskCritterCurrent(hand.Critter,hand.CritterGeneration) &&
-                CompanionMotionAction.Near(actor.Body.Center,hand.Critter.Center,36f,32f) : WorldTileHandCurrent(actor,hand));
+                Math.Abs(actor.Body.Center.X-hand.Critter.Center.X)<=36f &&
+                Math.Abs(actor.Body.Center.Y-hand.Critter.Center.Y)<=32f : WorldTileHandCurrent(actor,hand));
 
         private bool WorldTileHandCurrent(Actor actor,TaskWorldHand hand) => ActorTileReachReady(actor.Body) &&
             ReferenceEquals(actor.TaskWork?.Current, hand.Execution) && WorldWorkTravelReady(hand.Execution) &&
             CompanionNativeContact.Loaded(hand.Point.X,hand.Point.Y) &&
+            WorldActionPermitted(hand.Point, hand.Operation, hand.Placement) &&
             actor.Body.IsInTileInteractionRange(hand.Point.X,hand.Point.Y,ActorTileReach(actor.Body)) &&
             (hand.AuxiliarySlot < 0 || ReferenceEquals(actor.Body.inventory[hand.AuxiliarySlot],hand.Auxiliary) &&
              hand.Auxiliary.stack == hand.AuxiliaryStack &&

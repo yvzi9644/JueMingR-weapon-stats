@@ -5,6 +5,7 @@ using JueMingR.Platform.Companions;
 using JueMingR.TerrariaHost.Movement;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.GameContent;
 using Terraria.GameContent.NetModules;
 using Terraria.ID;
@@ -37,11 +38,32 @@ namespace JueMingR.TerrariaHost.Companions
             if (ValidMountItem(equippedMount) && SupplyAdmitted(actor, p.miscEquips, -1, 3))
                 ObserveMount(p, equippedMount, -1, mountChoices);
             state.Observed.RodSlot = -1;
+            state.Observed.StepSlotPlusOne = state.Observed.StepSourceType = state.Observed.RopeSlotPlusOne = 0;
+            int material = CompanionZones.Current.ForbidBuild ? 4 : 0;
             int discord = -1;
             for (int slot = 0; slot < CompanionBehavior.MainInventorySlots; slot++)
             {
                 Item item = p.inventory[slot];
                 if (item == null || item.IsAir) continue;
+                // Reuse this inventory pass. An actor with no available
+                // material must never suspend movement to request a step.
+                if (material < 4)
+                {
+                    int rank = StepPriority(item);
+                    // A rope has a different contact height and interaction
+                    // gate. Keep the best foothold even when a rope exists.
+                    if (item.type == ItemID.Rope)
+                    {
+                        if (rank > 0 && state.Observed.RopeSlotPlusOne == 0 && SupplyAdmitted(actor, p.inventory, 0, slot))
+                            state.Observed.RopeSlotPlusOne = slot + 1;
+                    }
+                    else if (rank > material && SupplyAdmitted(actor, p.inventory, 0, slot))
+                    {
+                        material = rank;
+                        state.Observed.StepSlotPlusOne = slot + 1;
+                        state.Observed.StepSourceType = item.type;
+                    }
+                }
                 if (ValidMountItem(item) && SupplyAdmitted(actor, p.inventory, 0, slot))
                     ObserveMount(p, item, slot, mountChoices);
                 if (state.Observed.RodSlot < 0 && item.type == ItemID.RodOfHarmony && SupplyAdmitted(actor, p.inventory, 0, slot))
@@ -70,9 +92,7 @@ namespace JueMingR.TerrariaHost.Companions
             // The book uses Hover instead of CanFly. The shark's hover is
             // limited to native swimming frames and isn't dry flight.
             bool hover = data.usesHover && type != MountID.LavaShark;
-            int flyTime = type == MountID.DarkMageBook ? 0 : data.flightTimeMax;
-            int flight = hover && data.fatigueMax == 0 ? CompanionMountChoice.UnboundedFlight :
-                Math.Max(flyTime, hover ? data.fatigueMax : 0);
+            int flight = CompanionMobilityState.FlightBudget(body, type, data);
             var normal = body.DefaultSize;
             var shape = CompanionMobilityState.MountSize(body, normal, data);
             int width = (int)shape.X, height = (int)shape.Y;
@@ -103,7 +123,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool IsMobilityHand(CompanionMovementActivation action) => action == CompanionMovementActivation.Rod ||
             action == CompanionMovementActivation.Hook || action == CompanionMovementActivation.QuickMount ||
-            action == CompanionMovementActivation.Dismount || action == CompanionMovementActivation.QuickCart;
+            action == CompanionMovementActivation.Dismount || action == CompanionMovementActivation.QuickCart ||
+            action == CompanionMovementActivation.PlaceStep;
 
         private static bool HandlessMount(int type) => type == MountID.Rat || type == MountID.Bat || type == MountID.Pixie;
 
@@ -133,6 +154,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool StageMobility(Actor actor, CompanionMobilityFrame frame, bool maintenance, bool handNeedsShapeExit, bool attackReady,
             out CompanionMovementDelivery delivery)
         {
+            actor.Behavior.Navigator.GuardZoneInput(actor.Body, actor.Mobility.Observed, ref frame);
             bool occupiesHand = StageMobilityInputs(actor, frame, maintenance, handNeedsShapeExit, attackReady, out var deferral);
             delivery = new CompanionMovementDelivery(actor.Body, actor.Mobility, frame, deferral);
             return occupiesHand;
@@ -152,7 +174,9 @@ namespace JueMingR.TerrariaHost.Companions
             p.controlRight = (p.controlDash ? frame.Dash : frame.Move) > 0;
             p.controlJump = frame.Jump;
             p.controlUp = frame.Vertical < 0;
-            p.controlDown = frame.Drop || frame.Vertical > 0;
+            // Down can suppress the release bounce. Never deliver it alone
+            // when the corresponding native Jump edge is deferred.
+            p.controlDown = frame.Activation != CompanionMovementActivation.ReleaseHook && (frame.Drop || frame.Vertical > 0);
 
             state.Prepared = false;
             if (state.PreviousSelection >= 0)
@@ -192,10 +216,13 @@ namespace JueMingR.TerrariaHost.Companions
                 (state.Result == CompanionMobilityResult.Completed || state.Result == CompanionMobilityResult.Rejected)) return false;
 
             state.Sequence = frame.Sequence;
+            state.FacilitySent = state.PylonRequested = false;
             state.Action = frame.Activation;
             state.ShapeHandExit = shapeExit;
             state.Target = shapeExit ? p.position : new Vector2(frame.WorldX, frame.WorldY);
             state.PylonSource = frame.PylonSource;
+            state.Portal = frame.Portal;
+            state.PadOffset = frame.PadOffset;
             if (state.Action == CompanionMovementActivation.Door)
             {
                 state.DoorFamily = frame.DoorFamily;
@@ -226,11 +253,21 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 case CompanionMovementActivation.Hook:
                     var hook = p.QuickGrapple_GetItemToUse();
-                    if (hook == null || !CompanionMobilityGeometry.HookAnchor(p, state.Target, hook.shoot, SmartFallGrapple.Range(hook.shoot), swept: true) ||
+                    // A wall climb aims along the face; keep the anchor distinct
+                    // from that cursor so a different attachment cannot confirm it.
+                    state.Aim = state.Target;
+                    if (hook == null || !(frame.ClimbWall
+                        ? CompanionNavigator.WallHookAim(p, state.Target, hook.shoot, SmartFallGrapple.Range(hook.shoot), out state.Aim)
+                        : CompanionMobilityGeometry.HookAnchor(p, state.Target, hook.shoot, SmartFallGrapple.Range(hook.shoot), swept: true)) ||
                         !BindMobilitySource(actor, hook, -1)) return RejectMobility(state);
                     break;
+                case CompanionMovementActivation.PlaceStep:
+                    if (attackReady || !BindStep(actor, frame.ItemSlot)) return RejectMobility(state);
+                    break;
                 case CompanionMovementActivation.QuickCart:
-                    if (!CompanionMobilityGeometry.TrackEntry(p, state.Target)) return RejectMobility(state);
+                    if (!CompanionMobilityGeometry.TrackEntry(p, state.Target) ||
+                        (CompanionMobilityGeometry.CartType(p) != MountID.MinecartWood || !p.miscEquips[2].IsAir) &&
+                        !BindMobilitySource(actor, p.miscEquips[2], -1)) return RejectMobility(state);
                     break;
                 case CompanionMovementActivation.QuickMount:
                     if (p.mount.Active || p.gravDir < 0 || p.noItems || p.cursed) return RejectMobility(state);
@@ -251,7 +288,7 @@ namespace JueMingR.TerrariaHost.Companions
                     int slot = frame.ItemSlot;
                     if (slot < 0 || slot >= CompanionBehavior.MainInventorySlots || !ActiveRod(p, p.inventory[slot]) ||
                         !BindMobilitySource(actor, p.inventory[slot], slot) ||
-                        !CompanionMobilityGeometry.RodAim(p, state.Target, correct: true, out state.Aim)) return RejectMobility(state);
+                        !CompanionMobilityGeometry.RodAim(p, state.Target, correct: false, out state.Aim)) return RejectMobility(state);
                     break;
                 case CompanionMovementActivation.ReleaseHook:
                     if (p.grappling[0] < 0)
@@ -263,8 +300,10 @@ namespace JueMingR.TerrariaHost.Companions
                         p.controlJump = false;
                         return false;
                     }
+                    if (!state.OwnsAttachedHooks(p, out _)) return RejectMobility(state);
+                    if (!p.releaseJump) { deferral = CompanionMovementDeferral.ReleaseInput; return false; }
                     p.controlJump = true;
-                    if (!p.releaseJump) { p.controlJump = false; deferral = CompanionMovementDeferral.ReleaseInput; return false; }
+                    p.controlDown = frame.Drop;
                     break;
                 case CompanionMovementActivation.Gravity:
                     if (p.gravDir == state.Target.Y) { state.Result = CompanionMobilityResult.Completed; return false; }
@@ -274,7 +313,8 @@ namespace JueMingR.TerrariaHost.Companions
                     break;
             }
 
-            if (state.Action == CompanionMovementActivation.Rod || state.Action == CompanionMovementActivation.QuickMount && frame.ItemSlot >= 0)
+            if (state.Action == CompanionMovementActivation.Rod || state.Action == CompanionMovementActivation.PlaceStep ||
+                state.Action == CompanionMovementActivation.QuickMount && frame.ItemSlot >= 0)
             {
                 state.PreviousSelection = p.selectedItem;
                 state.HandPressed = true;
@@ -318,10 +358,20 @@ namespace JueMingR.TerrariaHost.Companions
             body.controlUseItem = state.HandPressed && state.Generation == actor.Generation && SupplyActorReady(actor) &&
                 state.SourceCurrent(body) && body.selectedItem == state.SourceSlot && !body.noItems && !body.cursed && !body.CCed;
             state.HandPressed = false;
+            if (state.Action == CompanionMovementActivation.PlaceStep)
+            {
+                aim = state.Target;
+                body.controlUseItem = body.controlUseItem && state.Result == CompanionMobilityResult.Started &&
+                    state.Started == Main.GameUpdateCount && StepCurrent(actor);
+            }
             if (body.controlUseItem && state.Action == CompanionMovementActivation.Rod)
             {
-                body.controlUseItem = ActiveRod(body, state.Source) &&
-                    CompanionMobilityGeometry.RodAim(body, state.Target, correct: true, out aim);
+                // Never turn a late obstruction into a different, unplanned
+                // teleport. Recheck at the native hand, after movement.
+                body.controlUseItem = ActiveRod(body, state.Source) && body.gravDir == 1f &&
+                    CompanionMobilityGeometry.RodAim(body, state.Target, correct: false, out aim);
+                state.ExpectedExit = aim - new Vector2(body.width / 2, body.height);
+                body.controlUseItem = body.controlUseItem && CompanionFacilityLanding.Safe(body, state.ExpectedExit, body.velocity);
                 state.Aim = aim;
             }
             if (body.controlUseItem && state.Action == CompanionMovementActivation.QuickMount)
@@ -346,7 +396,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 case CompanionMovementActivation.Hook:
                     if (!state.SourceCurrent(body) || !ReferenceEquals(state.Source, body.QuickGrapple_GetItemToUse())) { RejectMobility(state); break; }
-                    using (CompanionHooks.Enter(actor, state.Target)) CompanionHooks.MobilityGrapple(body);
+                    using (CompanionHooks.Enter(actor, state.Aim)) CompanionHooks.MobilityGrapple(body);
                     if (!state.LiveHook(body)) RejectMobility(state);
                     break;
                 case CompanionMovementActivation.QuickCart:
@@ -379,22 +429,32 @@ namespace JueMingR.TerrariaHost.Companions
                     OpenRouteDoor(actor, tile);
                     break;
                 case CompanionMovementActivation.Pylon:
-                    if (!CompanionMobilityGeometry.PylonAt(body, state.Target, out var info, state.PylonSource)) { RejectMobility(state); break; }
+                    if (state.AmbiguousPylonExit(state.Target.ToTileCoordinates()) ||
+                        !CompanionMobilityGeometry.PylonAt(body, state.Target, out var info, state.PylonSource) ||
+                        !PylonSourceAdmitted(body, state.PylonSource)) { RejectMobility(state); break; }
+                    state.ExpectedExit = CompanionMobilityGeometry.PylonTopLeft(body, info);
+                    if (!CompanionFacilityLanding.Safe(body, state.ExpectedExit, Vector2.Zero)) { RejectMobility(state); break; }
                     if (Main.netMode == 0)
                     {
+                        state.PylonRequested = true;
                         using (CompanionHooks.Enter(actor, state.Target)) Main.PylonSystem.RequestTeleportation(info, body);
                         if (state.Result != CompanionMobilityResult.Completed) RejectMobility(state);
                     }
-                    else if (!SendPylon(actor, info)) RejectMobility(state);
+                    else if (!PublishFacilityPosition(actor) || !SendPylon(actor, info)) RejectMobility(state);
+                    else { state.PylonRequested = true; state.FacilityQueued(); }
                     break;
                 case CompanionMovementActivation.Portal:
-                    if (!CompanionMobilityGeometry.PortalEntry(body, state.Target, out var start, out var end))
+                    if (!CompanionMobilityGeometry.PortalEntry(body, state.Target, state.Portal, out var start, out var end, out state.ExpectedExit))
                     { state.Result = CompanionMobilityResult.Deferred; break; }
                     using (CompanionHooks.Enter(actor, state.Target)) CompanionHooks.MobilityPortal(body, start, end);
                     if (state.Result != CompanionMobilityResult.Completed) RejectMobility(state);
                     break;
                 case CompanionMovementActivation.Teleporter:
-                    if (!CompanionMobilityWiring.TryDestination(body, tile, out state.ExpectedExit)) { RejectMobility(state); break; }
+                    if (!CompanionTeleporter.TryDestination(body, tile, out state.ExpectedExit) ||
+                        state.AmbiguousPadExit(state.ExpectedExit) ||
+                        state.PadOffset.HasValue && Vector2.DistanceSquared(state.ExpectedExit - body.position, state.PadOffset.Value) > 1f ||
+                        Main.netMode == 1 && !PublishFacilityPosition(actor))
+                    { RejectMobility(state); break; }
                     using (var scope = CompanionHooks.Enter(actor, state.Target))
                     {
                         if (Main.netMode == 0) CompanionHooks.MobilitySwitch(tile);
@@ -405,6 +465,7 @@ namespace JueMingR.TerrariaHost.Companions
                             // would toggle the shared switch frame twice.
                             NetMessage.SendData(59, -1, -1, null, tile.X, tile.Y);
                             if (!scope.PacketAccepted) RejectMobility(state);
+                            else state.FacilityQueued();
                         }
                     }
                     break;
@@ -420,7 +481,15 @@ namespace JueMingR.TerrariaHost.Companions
             if (door.Open) { state.Result = CompanionMobilityResult.Completed; return; }
             if (state.DoorPass == 0 || !door.AtApproach(body, state.DoorPass))
             { state.Result = CompanionMobilityResult.Deferred; return; }
-            if (!door.InReach(body, ActorTileReach(body))) { RejectMobility(state); return; }
+            if (!ActorTileReachReady(body) || !door.InReach(body, ActorTileReach(body))) { RejectMobility(state); return; }
+            // A client's local tiles remain closed until the authoritative
+            // update arrives. Only the actor with the outstanding request
+            // can own that open receipt; a companion can use the same opening.
+            if (Main.netMode == 1)
+                foreach (var other in actors.Values)
+                    if (other != actor && !other.Closing && other.Mobility.Action == CompanionMovementActivation.Door &&
+                        other.Mobility.Result == CompanionMobilityResult.Started && other.Mobility.Target == door.Target)
+                    { state.Result = CompanionMobilityResult.Deferred; return; }
             state.DoorFamily = door.Family;
             state.Target = door.Target;
             int direction = state.DoorPass;
@@ -428,6 +497,9 @@ namespace JueMingR.TerrariaHost.Companions
             if (!door.SwingClear(direction)) { RejectMobility(state); return; }
             if (door.Family == CompanionDoorFamily.Gate && !DoorApertureEmpty(door)) { RejectMobility(state); return; }
 
+            state.DoorStyle = door.Style;
+            state.DoorSwing = direction;
+            state.DoorRevision = state.PositionRevision;
             using (var scope = CompanionHooks.Enter(actor, door.Target))
             {
                 bool sent = scope.TileInteractionReady && CompanionHooks.MobilityDoor(door, direction, close: false);
@@ -451,20 +523,101 @@ namespace JueMingR.TerrariaHost.Companions
             var opened = state.DoorOpened;
             if (Main.GameUpdateCount - state.DoorOpenedAt > 120 || !SupplyActorReady(actor) || body.CCed || body.tongued ||
                 body.shimmering || body.isLockedToATile || Main.netMode == 1 && actor.Connection?.Finished != false ||
-                !CompanionDoor.TryRead(opened.Hinge, out var door) || !door.Open || door.Family != opened.Family || door.Tiles != opened.Tiles)
+                state.DoorRevision != state.PositionRevision || !CompanionDoor.TryRead(opened.Hinge, out var door) || !door.Open ||
+                door.Family != opened.Family || door.Hinge != opened.Hinge || door.Style != opened.Style || door.Tiles != opened.Tiles)
             { state.DoorNeedsClose = false; return; }
 
             // Clear the actual closing footprint and one body step on the
             // far side before releasing this actor's one close opportunity.
+            // A changed owner direction can also withdraw through the original
+            // side; the opening request was necessarily within eight pixels.
             Rectangle aperture = door.Aperture;
             int passage = state.DoorOpenedPass;
             bool crossed = door.Family == CompanionDoorFamily.Trapdoor ?
                 (passage > 0 ? body.Top.Y > aperture.Bottom + 4 : body.Bottom.Y < aperture.Top - 4) :
-                (passage > 0 ? body.Left.X > aperture.Right + 12 : body.Right.X < aperture.Left - 12);
-            if (!crossed || !door.InReach(body, ActorTileReach(body)) || !DoorApertureEmpty(door)) return;
+                body.Left.X > aperture.Right + 12 || body.Right.X < aperture.Left - 12;
+            if (!crossed || actor.Behavior.Navigator.EnteringDoor(door, body) || !ActorTileReachReady(body) ||
+                !door.InReach(body, ActorTileReach(body)) || !DoorApertureEmpty(door)) return;
             state.DoorNeedsClose = false;
             using (var scope = CompanionHooks.Enter(actor, door.Target))
                 if (scope.TileInteractionReady) CompanionHooks.MobilityDoor(door, passage, close: true);
+        }
+
+        // HandleTeleportRequest accepts ANY eligible source in range. In
+        // overlapping ranges a successful destination alone cannot witness
+        // the specified source. Never rely on the local tower order or let
+        // an interaction-excluded tower authorize a transfer.
+        private static bool PylonSourceAdmitted(Player body, Point? source)
+        {
+            if (!PylonOverlap(body, source, out var from)) return false;
+            if (!from.HasValue) return true;
+            return !MissingPylonBiome(from.Value).HasValue && PylonAdmission.Accepts(from.Value, body);
+        }
+
+        private static bool PylonOverlap(Player body, Point? source, out TeleportPylonInfo? from)
+        {
+            int inReach = 0;
+            from = null;
+            foreach (var info in Main.PylonSystem.Pylons)
+            {
+                int x = info.PositionInTiles.X, y = info.PositionInTiles.Y;
+                if (!body.InTileEntityInteractionRange(x, y, 3, 4, TileReachCheckSettings.Pylons)) continue;
+                if (CompanionZones.Current.Intersects(x, y, x + 2, y + 3, ZoneKind.Interact)) return false;
+                ++inReach;
+                if (source == new Point(x, y)) from = info;
+            }
+            if (inReach < 2) from = null;
+            return true;
+        }
+
+        internal static Point? MissingPylonBiome(Player body, Point source) =>
+            Main.netMode == 1 && PylonOverlap(body, source, out var from) && from.HasValue ? MissingPylonBiome(from.Value) : null;
+
+        private static Point? MissingPylonBiome(TeleportPylonInfo info) =>
+            RequiresPylonScan(info.TypeOfPylon) ? MissingEnvironmentSection(new Point(info.PositionInTiles.X, info.PositionInTiles.Y)) : null;
+
+        private static bool RequiresPylonScan(TeleportPylonType type) =>
+            type != TeleportPylonType.Victory && type != TeleportPylonType.Underground &&
+            type != TeleportPylonType.Underworld && type != TeleportPylonType.Beach;
+
+        private static class PylonAdmission
+        {
+            // Only a real ambiguous dispatch pays for the original admission
+            // checks. Keep their biome scan off the human's SceneMetrics and
+            // the live pylon system's scratch. Never scan a missing section.
+            private static readonly TeleportPylonsSystem probe = new TeleportPylonsSystem();
+            private static readonly SceneMetrics scene = AccessTools.FieldRefAccess<TeleportPylonsSystem, SceneMetrics>("_sceneMetrics")(probe);
+            private static readonly Func<TeleportPylonInfo, Player, int> count =
+                AccessTools.MethodDelegate<Func<TeleportPylonInfo, Player, int>>(AccessTools.Method(typeof(TeleportPylonsSystem), "HowManyNPCsDoesPylonNeed"), probe);
+            private static readonly Func<TeleportPylonInfo, int, bool> enough =
+                AccessTools.MethodDelegate<Func<TeleportPylonInfo, int, bool>>(AccessTools.Method(typeof(TeleportPylonsSystem), "DoesPylonHaveEnoughNPCsAroundIt"), probe);
+            private static readonly Func<TeleportPylonInfo, Player, bool> biome =
+                AccessTools.MethodDelegate<Func<TeleportPylonInfo, Player, bool>>(AccessTools.Method(typeof(TeleportPylonsSystem), "DoesPylonAcceptTeleportation"), probe);
+
+            internal static bool Accepts(TeleportPylonInfo info, Player player)
+            {
+                if (!enough(info, count(info, player))) return false;
+                if (RequiresPylonScan(info.TypeOfPylon))
+                    scene.Scan(new SceneMetricsScanSettings { BiomeScanCenterPositionInWorld = info.PositionInTiles.ToWorldCoordinates() });
+                return biome(info, player);
+            }
+        }
+
+        // A module identifies only the destination. A 59 identifies the
+        // switch, not the occupant. Publish this actor's actual position in
+        // the same FIFO first. Acceptance here is never a server receipt.
+        private static bool PublishFacilityPosition(Actor actor)
+        {
+            var connection = actor.Connection;
+            var body = actor.Body;
+            var position = body.position;
+            if (connection == null || connection.Finished) return false;
+            using (var scope = CompanionHooks.Enter(actor, actor.Aim))
+            {
+                NetMessage.SendData(MessageID.PlayerControls, -1, -1, null, body.whoAmI);
+                return scope.PacketAccepted && ReferenceEquals(actor.Connection, connection) && !connection.Finished &&
+                    ReferenceEquals(body, actor.Body) && body.position == position && actor.Generation == actor.Mobility.Generation;
+            }
         }
 
         private static bool SendPylon(Actor actor, TeleportPylonInfo info)
@@ -494,7 +647,8 @@ namespace JueMingR.TerrariaHost.Companions
                 RejectMobility(state);
             }
             state.ObserveBody(body, !FreeHand(body) || ManualHandBusy(actor));
-            state.Observed.CanUseCart = !body.mount.Active && body.gravDir > 0 && !state.Observed.Controlled;
+            state.Observed.CanUseCart = !body.mount.Active && body.gravDir > 0 && !state.Observed.Controlled &&
+                CompanionMobilityGeometry.CartType(body) >= 0;
             state.Observed.CanDismount = CanDismountKnown(body);
             if (state.Result != CompanionMobilityResult.Started) return;
 
@@ -502,6 +656,10 @@ namespace JueMingR.TerrariaHost.Companions
             int allowance = 0;
             switch (state.Action)
             {
+                case CompanionMovementActivation.PlaceStep:
+                    done = StepPlaced(actor);
+                    allowance = Main.netMode == 1 && state.ConstructionSent ? 90 : 0;
+                    break;
                 case CompanionMovementActivation.Hook:
                     done = state.ReachedHookAnchor(body) && ProjectileActor(state.Hook) == actor;
                     allowance = state.LiveHook(body) && state.Hook.ai[0] == 0f ? 120 : 0;
@@ -516,7 +674,9 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionMovementActivation.Gravity: done = body.gravDir == state.Target.Y; break;
                 case CompanionMovementActivation.Door:
                     done = CompanionDoor.TryRead(state.Target.ToTileCoordinates(), out var door) && door.Open &&
-                        door.Family == state.DoorFamily && door.Target == state.Target;
+                        door.Family == state.DoorFamily && door.Target == state.Target && state.DoorRevision == state.PositionRevision &&
+                        (door.Family != CompanionDoorFamily.Door || door.Style == state.DoorStyle &&
+                            (door.Hinge.X == door.Tiles.Left ? 1 : -1) == state.DoorSwing);
                     if (done)
                     {
                         state.DoorNeedsClose = true;
@@ -545,21 +705,11 @@ namespace JueMingR.TerrariaHost.Companions
             using (CompanionCollisionScope.Save()) return body.mount.CanDismount(body);
         }
 
-        private static bool DismountKnown(Player body)
-        {
-            // Terraria tests the whole size increase in both directions
-            // before choosing how much of the extra body fits on each side.
-            var margin = new Vector2(16 + Math.Max(0, 20 - body.width), 16 + Math.Max(0, 42 - body.height));
-            return CompanionMobilityGeometry.KnownBox(body.TopLeft - margin, body.BottomRight + margin);
-        }
+        private static bool DismountKnown(Player body) => CompanionMobilityGeometry.DismountFits(body);
 
         private static bool CanMountKnown(Player body, int type)
         {
-            var data = CompanionMobilityState.MountData(type);
-            if (data == null) return false;
-            var size = CompanionMobilityState.MountSize(body, body.Size, data);
-            var topLeft = body.Bottom - new Vector2(size.X * .5f, size.Y) + body.velocity;
-            if (!CompanionMobilityGeometry.KnownBox(topLeft - new Vector2(16f), topLeft + size + new Vector2(16f))) return false;
+            if (!CompanionMobilityGeometry.MountFits(body, type)) return false;
             using (CompanionCollisionScope.Save()) return body.mount.CanMount(type, body);
         }
     }

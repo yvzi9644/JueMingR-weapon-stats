@@ -160,16 +160,13 @@ namespace NativeWorldTextProbe
                 run.Step();
                 Require(OnFloor(body, row) && body.accRunSpeed > 4.2f,
                     "the fixed control section starts on actual platform support with legal Hermes speed");
-                object observed = Get(Get(run.Actor, "Mobility"), "Observed");
-                Type actionType = Get(Navigator(run.Actor), "action").GetType();
                 bool allForward = true;
-                // Static control inputs isolate the old 48px gate. The paired live
-                // fixture separately earns these speeds through original updates.
+                // Drive the same speeds through the normal follow decision and native input delivery.
                 foreach (float speed in new[] { 4.10f, 4.12f, 5.25f })
                 {
-                    var testAction = Activator.CreateInstance(actionType, nonPublic: true);
                     body.velocity = new Vector2(speed, 0f);
-                    int move = (int)Call(testAction, "GroundInput", body, observed, human.Bottom.X, 3f, 34f, true, true);
+                    run.Step();
+                    int move = (body.controlRight ? 1 : 0) - (body.controlLeft ? 1 : 0);
                     allForward &= move == 1;
                     Console.WriteLine($"FOLLOW FIXED PLATFORM speed={speed:F2} move={move} left={body.Left.X:F2} " +
                         $"acceleration={body.runAcceleration:F2} slowdown={body.runSlowdown:F2} owner={human.Bottom}");
@@ -278,7 +275,7 @@ namespace NativeWorldTextProbe
                         if (wait >= 3 && wait <= 19)
                             Console.WriteLine($"FOLLOW STEADY DASH wait={tick}/{wait} gap={gap:F2} speed={speed:F2}->{body.velocity.X:F2} " +
                                 $"prepared={GetOptional(navigation, "dashPreparedUntil")} check={GetOptional(navigation, "nextDashCheck")} " +
-                                $"offer={GetOptional(navigation, "hasOffer")} direct={GetOptional(Get(navigation, "action"), "Direct")} " +
+                                $"{PlanStatus(navigation)} " +
                                 $"keys={body.controlLeft}/{body.controlRight}/{body.controlDash} {PlanStatus(navigation)} {RouteTrace(navigation)}");
                     }
                     Console.WriteLine($"FOLLOW STEADY DASH launches=[{string.Join(",", launches)}] hotkeyPulses={pulses} " +
@@ -337,7 +334,9 @@ namespace NativeWorldTextProbe
             {
                 Player body = run.Body;
                 var nav = Navigator(run.Actor);
-                Require((long)Get(nav, "ActionId") == 0 && OnFloor(body, lower) && OnFloor(human, upper),
+                bool fresh = GetOptional(nav, "ActionId") is long action ? action == 0 :
+                    !(bool)Get(nav, "ActionCommitted") && (int)Get(Get(nav, "program"), "Length") == 0;
+                Require(fresh && OnFloor(body, lower) && OnFloor(human, upper),
                     "the cold companion has no preceding Walk and the owner starts one floor above");
                 int firstRight = -1;
                 for (int tick = 0; tick < samples; tick++)
@@ -440,12 +439,12 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void NativeWallFirstLift(object context, object host, object profiles, Player human)
+        private static void NativeWallFirstLift(object context, object host, object profiles, Player human, bool waiting = false)
         {
             const int wall = 62, lower = 88, upper = 78, ticks = 145;
             float wallX = wall * 16, start = wallX - 13f;
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "offset-wall-lift",
-                new Vector2(start, lower * 16), new Vector2(RoomX(68), upper * 16), () =>
+            using (var run = new NativeFollowWorld(context, host, profiles, human, waiting ? "wall-wait" : "offset-wall-lift",
+                new Vector2(start, lower * 16), new Vector2(waiting ? wallX + 16 : RoomX(68), upper * 16), () =>
                 {
                     PlaceFixtureStrip(43, 115, lower, TileID.Stone);
                     for (int row = upper; row < lower; row++) PlaceFixtureStrip(wall, wall, row, TileID.Stone);
@@ -457,11 +456,15 @@ namespace NativeWorldTextProbe
                 int wings = -1, lift = -1, cleared = -1, movedRight = -1, direction = 1;
                 Require(wallX - body.Right.X <= 4f && body.Right.X < wallX && OnFloor(body, lower) && OnFloor(human, upper),
                     "the original body stands directly beside a high wall with its own vertical shaft open");
-                for (int tick = 0; tick < ticks && movedRight < 0; tick++)
+                int settled = 0;
+                for (int tick = 0; tick < ticks && (waiting || movedRight < 0); tick++)
                 {
                     if (human.Bottom.X >= RoomX(85)) direction = -1;
                     else if (human.Bottom.X <= RoomX(65)) direction = 1;
-                    run.Step(direction);
+                    run.Step(waiting ? 0 : direction);
+                    if (waiting)
+                        settled = body.Bottom.X >= wallX && OnFloor(body, upper) && Math.Abs(body.velocity.X) < .1f &&
+                            Math.Abs(human.Bottom.X - body.Bottom.X) <= OrdinaryFollowSpacing ? settled + 1 : 0;
                     if (wings < 0 && body.wingsLogic > 0 && body.wingTimeMax > 0) wings = tick;
                     if (lift < 0 && body.Bottom.Y < lower * 16 - 8f && body.Right.X <= wallX + .1f && body.velocity.Y < -1f)
                         lift = tick;
@@ -469,29 +472,38 @@ namespace NativeWorldTextProbe
                     if (cleared >= 0 && body.Left.X > wallX + 12f && body.controlRight && body.velocity.X > .5f)
                         movedRight = tick;
                 }
-                Console.WriteLine($"FOLLOW SIDE WALL wings={wings} lift={lift} clears={cleared} right={movedRight} " +
+                Console.WriteLine($"FOLLOW SIDE WALL wings={wings} lift={lift} clears={cleared} right={movedRight} waiting={waiting} settled={settled} " +
                     $"owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} {RouteTrace(Navigator(run.Actor))}");
-                Require(wings >= 0 && lift >= wings && lift <= wings + 12 && cleared > lift && movedRight >= cleared &&
+                Require(wings >= 0 && lift >= wings && lift <= wings + 12 && cleared > lift &&
+                    (waiting ? settled >= 12 : movedRight >= cleared) &&
                     run.NativeRelocations == 0 && !body.dead,
                     "the winged companion lifts through its clear shaft while the wall blocks horizontal travel, then crosses toward its moving owner");
             }
         }
 
-        private static void NativeDirectLiftRecovery(object context, object host, object profiles, Player human)
+        private static void NativeDirectLiftRecovery(object context, object host, object profiles, Player human, bool canopy = false)
         {
-            const int upper = 73, floor = 86, roof = floor - 4, ownerMoves = 42, ticks = 108;
+            const int upper = 73, floor = 86, left = 44, walkWindow = 108;
+            int roof = floor - (canopy ? 7 : 4), end = canopy ? 61 : 105;
+            int ownerMoves = canopy ? 18 : 42, ticks = canopy ? 200 : walkWindow;
             float start = RoomX(55);
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "offset-lift-retry",
+            using (var run = new NativeFollowWorld(context, host, profiles, human, canopy ? "lift-canopy" : "offset-lift-retry",
                 new Vector2(start, floor * 16), new Vector2(start + 25f, upper * 16), () =>
                 {
                     PlaceFixtureStrip(43, 115, floor, TileID.Stone);
-                    PlaceFixtureStrip(44, 113, upper, TileID.Platforms);
+                    PlaceFixtureStrip(left, 113, upper, TileID.Platforms);
                 }))
             {
                 Player body = run.Body;
                 body.armor[3] = new Item(Starboard);
                 var nav = Navigator(run.Actor);
+                // One real delivery starts this flight. The blocked receipt
+                // must belong to it, even after local ground steering resumes.
+                Require(GetOptional(nav, "FlightId") is long, "direct lift needs a real flight and its own collision receipt");
                 int changed = -1, contact = -1, blocked = -1, walked = -1, repeatedLift = -1;
+                int relaunch = -1, emerged = -1;
+                int advanced = -1, leftExit = -1, climbed = -1, rejoined = -1;
+                bool checkLeftExit = false;
                 long original = 0;
                 float blockedAt = 0f, blockedOwnerGap = 0f, walkedFrom = 0f, walkOwnerGap = 0f;
                 for (int tick = 0; tick < ticks; tick++)
@@ -499,22 +511,23 @@ namespace NativeWorldTextProbe
                     float before = body.Bottom.X;
                     float previousVertical = body.velocity.Y;
                     bool supported = OnFloor(body, floor);
-                    run.Step(tick < ownerMoves ? 0 : 1);
-                    long id = (long)Get(nav, "ActionId");
-                    string kind = Get(nav, "ActionKind").ToString();
-                    bool direct = id > 0 && (bool)Get(Get(nav, "action"), "Direct");
-                    if (changed < 0 && direct && kind == "Flight" && body.controlJump && body.velocity.Y < -2f)
+                    run.Step(tick < ownerMoves || canopy && tick > 131 ? 0 : 1);
+                    long id = (long)Get(nav, "FlightId");
+                    bool delivered = (bool)Get(nav, "FlightDelivered");
+                    string kind = Get(Get(nav, "program"), "Kind").ToString();
+                    if (changed < 0 && id > 0 && delivered && (bool)Get(nav, "Flying") &&
+                        body.controlJump && body.velocity.Y < -2f)
                     {
                         Require(body.Top.Y >= (roof + 1) * 16, "the arriving roof does not overlap the original flight body");
                         original = id;
                         changed = tick;
-                        PlaceFixtureStrip(44, 105, roof, TileID.Stone);
+                        PlaceFixtureStrip(left, end, roof, TileID.Stone);
                     }
                     if (changed >= 0 && contact < 0 && tick > changed && previousVertical < -.5f && body.velocity.Y >= -.1f &&
                         Math.Abs(body.Top.Y - (roof + 1) * 16) < 1f)
                         contact = tick;
-                    string outcome = Get(nav, "ActionOutcome").ToString();
-                    if (contact >= 0 && blocked < 0 && id == original && (outcome == "Blocked" || outcome == "Rejected"))
+                    bool rejected = (bool)Get(nav, "FlightBlocked");
+                    if (contact >= 0 && blocked < 0 && id == original && rejected && !(bool)Get(nav, "Flying"))
                     {
                         blocked = tick;
                         blockedAt = body.Bottom.X;
@@ -522,26 +535,62 @@ namespace NativeWorldTextProbe
                     }
                     if (blocked >= 0 && walked < 0 && tick > blocked)
                     {
-                        if (kind == "Flight" && body.controlJump && body.velocity.Y < -2f) repeatedLift = tick;
+                        if (delivered && body.controlJump && body.velocity.Y < -2f) repeatedLift = tick;
                         float gap = human.Bottom.X - before;
-                        if (supported && direct && kind == "Walk" && body.controlRight && body.Bottom.X > before + .05f)
+                        if (supported && !delivered && kind == "Walk" && body.controlRight && body.Bottom.X > before + .05f &&
+                            GetOptional(nav, "movementDeliveredAt") is uint sent && sent == Main.GameUpdateCount)
                         { walked = tick; walkedFrom = before; walkOwnerGap = gap; }
                     }
-                    if (tick < 5 || tick == blocked || tick == walked)
-                        Console.WriteLine($"FOLLOW DIRECT LIFT step={tick} action={id}/{direct}/{kind}/{outcome} " +
+                    // Keep the original rightward recovery window. The far
+                    // canopy also has a shorter exit on the left. A reversal
+                    // only counts if this same body clears that edge and
+                    // actually rejoins the moving owner on the upper floor.
+                    if (!canopy && walked >= 0)
+                    {
+                        if (advanced < 0 && tick < walkWindow && OnFloor(body, floor) && body.Bottom.X > walkedFrom + 8f)
+                            advanced = tick;
+                        if (advanced >= 0 && leftExit < 0 && body.Right.X <= left * 16) leftExit = tick;
+                        if (leftExit >= 0 && climbed < 0 && body.Bottom.Y <= roof * 16 && body.velocity.Y < 0)
+                            climbed = tick;
+                        if (tick + 1 == walkWindow && (leftExit >= 0 || body.Bottom.X <= walkedFrom + 8f))
+                        {
+                            checkLeftExit = true;
+                            ticks = 300;
+                        }
+                        if (climbed >= 0 && OnFloor(body, upper) && OnFloor(human, upper) &&
+                            Math.Abs(body.Bottom.X - human.Bottom.X) <= OrdinaryFollowSpacing) rejoined = tick;
+                    }
+                    // A second collision under either roof repeats the trap.
+                    if (tick > contact && contact >= 0 && previousVertical < -.5f && body.velocity.Y >= -.1f &&
+                        Math.Abs(body.Top.Y - (roof + 1) * 16) < 1f) repeatedLift = tick;
+                    if (canopy && blocked >= 0 && tick > blocked)
+                    {
+                        if (emerged < 0 && body.Left.X >= (end + 1) * 16) emerged = tick;
+                        if (emerged >= 0 && relaunch < 0 && id > original && delivered &&
+                            body.velocity.Y < -2f && body.Bottom.Y < roof * 16) relaunch = tick;
+                    }
+                    if (tick < 9 || tick == blocked || tick == walked || tick == relaunch ||
+                        tick == leftExit || tick == climbed || tick == rejoined)
+                        Console.WriteLine($"FOLLOW DIRECT LIFT canopy={canopy} step={tick} flight={id} delivered={delivered} blocked={rejected} local={kind} " +
                             $"owner={human.Bottom}/{human.velocity} body={body.Bottom}/{body.velocity} " +
                             $"keys={body.controlLeft}/{body.controlRight}/{body.controlJump} {RouteTrace(nav)}");
+                    if (checkLeftExit && rejoined > climbed) break;
                 }
-                Console.WriteLine($"FOLLOW DIRECT LIFT roof={changed} contact={contact} blocked={blocked}/{blockedAt:F2}/{blockedOwnerGap:F2} " +
+                Console.WriteLine($"FOLLOW DIRECT LIFT roof={changed} canopy={canopy} emerged={emerged} relaunch={relaunch} contact={contact} blocked={blocked}/{blockedAt:F2}/{blockedOwnerGap:F2} " +
                     $"directWalk={walked}/{walkedFrom:F2}/{walkOwnerGap:F2} repeatedLift={repeatedLift} " +
-                    $"owner={human.Bottom} body={body.Bottom}");
+                    $"advanced={advanced} leftExit={leftExit} climbed={climbed} rejoined={rejoined} owner={human.Bottom} body={body.Bottom}");
                 // The failed lift has the same owner side and same local body position as the next ground request.
                 Require(changed >= 0 && contact > changed && blocked >= contact && walked > blocked && walked - blocked < 36 &&
                     blockedOwnerGap > 0f && walkOwnerGap > 0f &&
-                    Math.Abs(walkedFrom - blockedAt) < 24f && repeatedLift < 0 && body.Bottom.X > walkedFrom + 8f &&
+                    Math.Abs(walkedFrom - blockedAt) < 24f && repeatedLift < 0 &&
+                    (canopy || advanced >= walked) && (checkLeftExit ? leftExit > advanced && climbed > leftExit &&
+                        rejoined > climbed : body.Bottom.X > walkedFrom + 8f) &&
                     Main.tile[55, roof].nactive() &&
                     ReferenceEquals(nav, Navigator(run.Actor)) && run.NativeRelocations == 0,
                     "after a native direct lift hits the roof and fails, the same body immediately takes the clear ground segment while the roof still blocks lift");
+                if (canopy)
+                    Require(emerged > walked && relaunch >= emerged,
+                        "after clearing a higher canopy the same companion starts a new flight and rises above the roof");
             }
         }
 
@@ -582,7 +631,7 @@ namespace NativeWorldTextProbe
                             Math.Abs(body.velocity.X) < 1.8f) slowed = true;
                         if (tick >= firstStop && tick < firstReverse && (tick - firstStop) % 5 == 0)
                             Console.WriteLine($"FOLLOW LIVE TURN brake tick={tick} gap={gap:F1} velocities={human.velocity.X:F2}/{body.velocity.X:F2} " +
-                                $"keys={body.controlLeft}/{body.controlRight} id={(long)Get(navigation, "ActionId")}");
+                                $"keys={body.controlLeft}/{body.controlRight} {PlanStatus(navigation)}");
                         if (tick >= firstReverse && tick < secondStop && firstUsefulLeft < 0 && gap <= -48 && human.velocity.X < -1)
                             firstUsefulLeft = tick;
                         if (firstUsefulLeft >= 0 && firstLeft < 0 && body.controlLeft && !body.controlRight) firstLeft = tick;
@@ -668,10 +717,10 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void NativeAirDashSelection(object context, object host, object profiles, Player human)
+        private static void NativeAirDashSelection(object context, object host, object profiles, Player human, bool removeWings = false)
         {
             const int floor = 97, shieldSlot = 4, packSlot = 45, wall = 61, ticks = 325;
-            using (var run = new NativeFollowWorld(context, host, profiles, human, "air-dash-live",
+            using (var run = new NativeFollowWorld(context, host, profiles, human, removeWings ? "air-dash-no-wing" : "air-dash-live",
                 new Vector2(RoomX(58), floor * 16), new Vector2(RoomX(82), floor * 16), () =>
                 {
                     PlaceFixtureStrip(44, 130, floor, TileID.Stone);
@@ -692,6 +741,7 @@ namespace NativeWorldTextProbe
                     body.armor[shieldSlot] = new Item(ItemID.EoCShield);
                     int dash = -1, wingAndDash = -1, unequipped = -1, wingAfter = -1, wallCross = -1;
                     int direction = 1, turns = 0, ownerMoving = 0, nearby = 0, longestNear = 0;
+                    bool ownerFlew = false;
                     long dashAction = 0;
                     float maxDashSpeed = 0;
                     for (int tick = 0; tick < ticks; tick++)
@@ -699,18 +749,22 @@ namespace NativeWorldTextProbe
                         if (direction > 0 && human.Center.X >= RoomX(106) || direction < 0 && human.Center.X <= RoomX(74))
                         { direction = -direction; turns++; }
                         Vector2 previousOwner = human.Bottom, before = body.Bottom;
-                        float wingBefore = body.wingTime;
+                        float wingBefore = body.wingTime, ownerFuel = human.wingTime;
                         int delayBefore = body.dashDelay;
-                        // The owner continues its original climb while the follower clears the obstruction.
-                        run.Step(direction, jump: tick < 218, down: tick >= 61 && tick < 165);
-                        if (tick < 130 && tick % 8 == 0)
+                        // Equip on a grounded Update first. Launching on the
+                        // equipment tick can start a jump with zero wing fuel.
+                        run.Step(direction, jump: tick > 0 && tick < 218, down: tick >= 61 && tick < 165);
+                        ownerFlew |= human.wingTime < ownerFuel && human.velocity.Y < 0;
+                        if (tick % 16 == 0 || unequipped >= 0 && tick <= unequipped + 2)
                             Console.WriteLine($"FOLLOW LIVE ABILITY tick={tick} dashType={body.dashType}/{body.dashDelay} " +
-                                $"prepared={GetOptional(navigation, "dashPreparedUntil")} wing={wingBefore}->{body.wingTime} " +
+                                $"ownerWing={human.wingTime} wing={wingBefore}->{body.wingTime} " +
                                 RoomTrace(run, human, navigation, tick, turns));
                         if (dash < 0 && delayBefore >= 0 && body.dashDelay < 0 && before.Y < floor * 16 - 12)
                         {
                             dash = tick;
-                            dashAction = (long)Get(navigation, "ActionId");
+                            Require(body.controlDash && (bool)Get(navigation, "FlightDelivered"),
+                                "the native dash starts on a delivered flight input");
+                            dashAction = (long)Get(navigation, "FlightId");
                             maxDashSpeed = Math.Abs(body.velocity.X);
                             Console.WriteLine($"FOLLOW LIVE ABILITY dash tick={tick} id={dashAction} route={RouteStep(run.Actor)} " +
                                 $"feet={body.Bottom} speed={body.velocity} wing={wingBefore}->{body.wingTime} controls={body.controlJump}/{body.controlDown}");
@@ -719,24 +773,46 @@ namespace NativeWorldTextProbe
                             wingAndDash = tick;
                         if (dash >= 0 && wingAndDash >= dash && unequipped < 0 && body.dashDelay >= 0)
                         {
-                            Require((bool)Call(host, "ItemGesture", profile.Id, false, CompanionInventoryArea.Armor, shieldSlot, leftClick) &&
+                            int slot = removeWings ? 3 : shieldSlot;
+                            Require((bool)Call(host, "ItemGesture", profile.Id, false, CompanionInventoryArea.Armor, slot, leftClick) &&
                                 (bool)Call(host, "ItemGesture", profile.Id, false, CompanionInventoryArea.Inventory, packSlot, leftClick) &&
-                                body.armor[shieldSlot].IsAir && body.inventory[packSlot].type == ItemID.EoCShield,
-                                "the ordinary item transaction actually transfers the equipped shield to the same body's backpack");
+                                body.armor[slot].IsAir && body.inventory[packSlot].type == (removeWings ? ItemID.AngelWings : ItemID.EoCShield),
+                                "the ordinary item transaction transfers the selected accessory to the same body's backpack");
                             unequipped = tick;
+                        }
+                        if (unequipped >= 0 && tick > unequipped)
+                        {
+                            if (removeWings)
+                            {
+                                Require(!(bool)Get(navigation, "FlightDelivered") && !body.controlJump && body.wingsLogic == 0,
+                                    "neither the equipment update nor a later follow step can borrow the transferred wings");
+                                if (tick == unequipped + 2)
+                                {
+                                    Require(body.dashType == 2 && dashAction > 0 && !body.dead && run.NativeRelocations == 0,
+                                        "the original shield remains equipped while the wing observation is retired");
+                                    Console.WriteLine($"FOLLOW LIVE WING REMOVAL transfer={unequipped} rechecked={tick} shield={body.dashType}");
+                                    return;
+                                }
+                            }
+                            else Require(!body.controlDash && body.dashDelay >= 0, "no new dash after shield removal");
                         }
                         if (unequipped >= 0 && tick > unequipped && body.controlJump && body.dashType == 0 && body.wingTime < wingBefore &&
                             Math.Abs(body.Bottom.X - before.X) > 1f && wingAfter < 0) wingAfter = tick;
-                        if (wallCross < 0 && body.Left.X >= (wall + 1) * 16 && body.Bottom.Y <= (floor - 5) * 16) wallCross = tick;
+                        // The last horizontal step can also begin a descent.
+                        // Observe clearance at the lip, not a later climb
+                        // anywhere on the far side of the wall.
+                        float edge = (wall + 1) * 16;
+                        if (wallCross < 0 && before.X - body.width * .5f < edge && body.Left.X >= edge &&
+                            Math.Min(before.Y, body.Bottom.Y) <= (floor - 5) * 16) wallCross = tick;
                         bool moving = Vector2.DistanceSquared(previousOwner, human.Bottom) > .75f;
                         if (moving) ownerMoving++;
                         nearby = moving && unequipped >= 0 && Vector2.DistanceSquared(body.Bottom, human.Bottom) <= 96 * 96 ? nearby + 1 : 0;
                         longestNear = Math.Max(longestNear, nearby);
                     }
-                    Console.WriteLine($"FOLLOW LIVE ABILITY ownerMoving={ownerMoving} turns={turns} airDash={dash}/{dashAction} speed={maxDashSpeed:F2} " +
+                    Console.WriteLine($"FOLLOW LIVE ABILITY ownerMoving={ownerMoving} ownerFlew={ownerFlew} turns={turns} airDash={dash}/{dashAction} speed={maxDashSpeed:F2} " +
                         $"wingsWithDash={wingAndDash} clearedWall={wallCross} unequipped={unequipped} wingOnly={wingAfter} close={longestNear} " +
                         $"nativeTeleports={run.NativeRelocations} body={body.Bottom}/{body.velocity} owner={human.Bottom}/{human.velocity}");
-                    Require(dash >= 0 && dashAction > 0 && maxDashSpeed > 10 && wingAndDash >= dash && wallCross >= 0 &&
+                    Require(!removeWings && ownerFlew && dash >= 0 && dashAction > 0 && maxDashSpeed > 10 && wingAndDash >= dash && wallCross >= 0 &&
                         unequipped > wingAndDash && wingAfter > unequipped && longestNear >= 12 && turns >= 2 && ownerMoving > 220 &&
                         run.NativeRelocations == 0 && !body.dead,
                         "the original body combines real airborne wing use and dash, then continues following with wings after the shield is transferred");
@@ -758,7 +834,6 @@ namespace NativeWorldTextProbe
                 body.inventory[fastSlot] = new Item(ItemID.BlessedApple);
                 var fast = body.inventory[fastSlot];
                 var mobility = Get(run.Actor, "Mobility");
-                var navigation = Navigator(run.Actor);
                 try
                 {
                     human.armor[3] = new Item();
@@ -770,13 +845,23 @@ namespace NativeWorldTextProbe
                         if (direction > 0 && human.Center.X >= RoomX(108) || direction < 0 && human.Center.X <= RoomX(81))
                         { direction = -direction; turns++; }
                         float ownerBefore = human.Center.X;
+                        bool previouslyMounted = body.mount.Active;
                         run.Step(direction);
                         if (ownSources == 0 && Get(Get(mobility,"Observed"), "MountChoices") is Array choices)
                             ownSources = choices.Length;
-                        var edge = Get(navigation, "ActionTransition");
-                        var choice = Get(edge, "MountChoice");
-                        if (Get(edge, "Kind").ToString() == "Mount" && (int)Get(choice, "Type") == fast.mountType)
-                            source = (int)Get(choice, "ItemSlot");
+                        // The host binds the inventory item before ItemCheck.
+                        // Match its completion to the actual native transition,
+                        // never to a retained result from an earlier update.
+                        if (!previouslyMounted && body.mount.Active && body.mount.Type == fast.mountType)
+                        {
+                            Require(Get(mobility, "Action").ToString() == "QuickMount" &&
+                                Get(mobility, "Result").ToString() == "Completed" &&
+                                ReferenceEquals(Get(mobility, "SourceItems"), body.inventory) &&
+                                ReferenceEquals(Get(mobility, "Source"), fast),
+                                "the native mount transition completes the same body's selected inventory item");
+                            source = (int)Get(mobility, "SourceSlot");
+                            Require(source == fastSlot, "the completed fast mount uses the selected slot");
+                        }
                         if (body.mount.Active)
                         {
                             neverUsedSlime &= body.mount.Type != body.inventory[slowSlot].mountType;
@@ -790,7 +875,7 @@ namespace NativeWorldTextProbe
                             Math.Abs(body.Center.X - human.Center.X) < 86 ? movingNear + 1 : 0;
                         longestNear = Math.Max(longestNear, movingNear);
                     }
-                    Console.WriteLine($"FOLLOW LIVE MOUNTS count={ownSources} plannedSlot={source} actualMount={mounted}/{fast.mountType} " +
+                    Console.WriteLine($"FOLLOW LIVE MOUNTS count={ownSources} completedSlot={source} actualMount={mounted}/{fast.mountType} " +
                         $"peak={peak:F2} unrelatedSlowUnused={neverUsedSlime} ownerTurns={turns} nearMoving={longestNear} nativeTeleports={run.NativeRelocations}");
                     Require(ownSources == 2 && source == fastSlot && mounted >= 0 && peak > 4.5f && neverUsedSlime &&
                         turns >= 1 && longestNear >= 18 && ReferenceEquals(fast, body.inventory[fastSlot]) && run.NativeRelocations == 0 && !body.dead,

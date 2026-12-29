@@ -42,7 +42,11 @@ namespace NativeWorldTextProbe
                 body.SetDefaults(14);body.whoAmI=2;body.active=true;body.dontTakeDamage=body.immortal=false;body.position=new Vector2(720,450);body.ai[1]=0;body.realLife=-1;
                 var input=Get(context,"Input");PlayerInput.MouseInfo=new MouseState((int)(body.Center.X-Main.screenPosition.X),(int)(body.Center.Y-Main.screenPosition.Y),0,ButtonState.Released,ButtonState.Released,ButtonState.Released,ButtonState.Released,ButtonState.Released);Call(input,"BeginUpdate");Call(input,"AfterNativeMouse",new List<string>());Call(input,"AfterMapping");Call(input,"AfterKeyboardRefresh");
                 NativeCombatObservationChecks.Save(host,new ObservationOptions(path:true,marker:true,mouseCenter:true,radius:0));Call(host,"SampleMouse");NativeCombatObservationChecks.Fresh(context,host);Call(world,"Prepare");NativeCombatPresentationChecks.Project(world);var identity=(NpcIdentity)Get(marker,"identity");
-                Require(identity.Slot==2 && identity.Type==14 && ReferenceEquals(identity.Token,body) && cache.Read(0)?.Strategy==PredictionStrategy.SegmentedTrend,"Marker and light segmented path retain actually selected body, never the head.");
+                var routes=Get(host,"Routes");
+                Require(identity.Slot==2 && identity.Type==14 && ReferenceEquals(identity.Token,body) && cache.Read(0)==null &&
+                    (int)Get(routes,"Requested")==1,"marker retains actual body while display separately requests the live head");
+                if((int)Get(routes,"Count")>0)
+                    Require(((NpcTrajectory)Get(Call(routes,"Read",0),"Path")).Identity.Slot==0,"a body trend cannot be substituted for the head");
                 var pieces=(Array)Get(marker,"Pieces");var center=Vector2.Zero;foreach(var piece in pieces)center+=(Vector2)Get(piece,"Position");center/=pieces.Length;Require(Vector2.Distance(center,body.Center-Main.screenPosition)<.01f,"Selected segment marker uses current visible body center.");
                 body.active=false;NativeCombatObservationChecks.Fresh(context,host);Call(world,"Prepare");NativeCombatPresentationChecks.Project(world);Require(!(bool)Get(marker,"Visible"),"Selected segment death immediately clears current marker.");
                 for(int i=0;i<Main.maxPlayers;i++)if(Main.player[i]==null)Main.player[i]=new Player{whoAmI=i};

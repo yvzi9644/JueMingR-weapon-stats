@@ -29,6 +29,7 @@ namespace NativeWorldTextProbe
             for (int x = 0; x < 8; x++) for (int y = 0; y < 8; y++) { savedTiles[x, y] = Main.tile[18 + x, 18 + y]; Main.tile[18 + x, 18 + y] = new Tile(); }
             var origin = new Point16(20, 20); TileEntity oldEntity; bool hadEntity = TileEntity.ByPosition.TryGetValue(origin, out oldEntity);
             WorldItem[] drops = (WorldItem[])Main.item.Clone();
+            using (new DropFrames())
             try
             {
                 foreach (int type in types) Main.tileFrameImportant[type] = true;
@@ -127,6 +128,8 @@ namespace NativeWorldTextProbe
                 object query = observe.Invoke(null, new object[] { new Vector2(328, 328), catalog, false });
                 check((int)Get(query, "ItemType") == 9 && (int)Get(query, "Quantity") == 8 && ((List<string>)Get(query, "Entries")).Count == 1, "single-item query preserves deterministic primary target");
                 for (int i = 0; i < Main.item.Length; i++) Main.item[i] = new WorldItem();
+                DropBounds(observe, catalog, check);
+                for (int i = 0; i < Main.item.Length; i++) Main.item[i] = new WorldItem();
                 var layered = Make(27, 0, 0); layered.liquid = 60; layered.wall = 4; layered.wire(true); layered.wire2(true); layered.actuator(true); Main.tile[20, 20] = layered;
                 check(textOf(at(20, 20)) == Lang.GetItemNameValue(63) + "|水|红线、蓝线|执行器", "same-cell visible object/liquid/wires/actuator retain Legacy ordering without adding occluded wall");
                 layered.invisibleBlock(true);
@@ -183,7 +186,70 @@ namespace NativeWorldTextProbe
         }
         private static Tile Make(int type, int frameX, int frameY)
         { var tile = new Tile { type = (ushort)type, frameX = (short)frameX, frameY = (short)frameY }; tile.active(true); return tile; }
-        private static WorldItem Drop(int type, int stack, int x, int y)
+        // BrowserCpu has no graphics device. Only supply source texture sizes.
+        // The game still owns item defaults, asset lookup and frame selection.
+        internal sealed class DropFrames : IDisposable
+        {
+            private readonly Main prior = Main.instance;
+            private readonly Action restore;
+            internal DropFrames()
+            {
+                if (Main.instance == null)
+                {
+                    Main.instance = (Main)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(Main));
+                    GC.SuppressFinalize(Main.instance);
+                }
+                var assets = Terraria.GameContent.TextureAssets.Item;
+                var previous = new[] { 8, 9, 4956, 75, 353 }.ToDictionary(id => id, id => assets[id]);
+                restore = () => { foreach (var pair in previous) assets[pair.Key] = pair.Value; Main.instance = prior; };
+                assets[8] = assets[9] = NativeTargetMotionInputChecks.CpuTexture(16, 16);
+                assets[4956] = NativeTargetMotionInputChecks.CpuTexture(64, 64);
+                assets[75] = NativeTargetMotionInputChecks.CpuTexture(10, 80);
+                assets[353] = NativeTargetMotionInputChecks.CpuTexture(10, 30);
+            }
+            public void Dispose() { restore(); }
+        }
+
+        private static void DropBounds(MethodInfo observe, object catalog, Action<bool, string> check)
+        {
+            Func<int,int,bool,object> point = (x,y,announce) => observe.Invoke(null, new object[] { new Vector2(x,y), catalog, announce });
+            Func<int,int,int> query = (x,y) => (int)Get(point(x,y,false), "ItemType");
+            WorldItem sword = Main.item[0] = Drop(4956, 1, 20, 20);
+            Main.item[1] = Drop(8, 2, 21, 20);
+            Main.item[2] = Drop(9, 4, 22, 20);
+            Main.item[400] = Drop(4956, 8, 20, 20);
+            object tip = point(359, 272, true);
+            var entries = (List<string>)Get(tip, "Entries");
+            check(!sword.Hitbox.Contains(359,272) && query(359,272) == 4956 && entries.Count == 2 &&
+                entries[0].StartsWith("1 个 ") && entries[0].Contains("[i:4956]") && entries[1].Contains("[i:8]"),
+                "draw tip over background selects first, aggregates by center, excludes second hop and tail");
+            check(query(296,335) == 4956 && query(295,335) != 4956 && query(360,335) != 4956 &&
+                query(328,336) != 4956 && query(328,271) != 4956, "half-open source frame edges");
+            Main.item[1] = Main.item[2] = new WorldItem();
+            object frozen = point(359,272,false);
+            sword.position.X = -18;
+            check((bool)Call(frozen,"StillMatches"), "partial frame visible after physical box exits");
+            sword.TurnToAir();
+            check(!(bool)Call(frozen,"StillMatches"), "pickup cancels");
+            sword.inner.SetDefaults(4956);
+            Main.item[0] = Drop(4956, 1, 20, 20);
+            check(!(bool)Call(frozen,"StillMatches"), "slot replacement cancels");
+            check(Terraria.ID.ItemID.Sets.IsFood[353], "food fixture");
+            foreach (int id in new[] { 75, 353 })
+            {
+                Main.item[0] = Drop(id, 1, 20, 20);
+                check(query(328,326) == id && query(328,325) != id && query(322,332) != id, "native frame smaller than physics " + id);
+            }
+            Main.item[0] = new WorldItem();
+            check(query(328,328) != 4956, "inactive array tail excluded from primary");
+            for (int i = 0; i < 400; i++) Main.item[i] = Drop(9,1,i == 399 ? 20 : 30,20);
+            check(query(328,328) == 9 && query(328,328) == 9, "dense last-slot repeat");
+            Terraria.GameContent.TextureAssets.Item[9] = null;
+            object missing = point(328,328,true);
+            check(Get(missing,"Issue").ToString() == "Unconfirmed" && !(bool)Get(missing,"EmptyAir"), "missing frame vetoes air");
+            Terraria.GameContent.TextureAssets.Item[9] = Terraria.GameContent.TextureAssets.Item[8];
+        }
+        internal static WorldItem Drop(int type, int stack, int x, int y)
         { var item = new Item(); item.SetDefaults(type); item.stack = stack; return new WorldItem(item) { position = new Vector2(x * 16, y * 16), width = 16, height = 16 }; }
     }
 }

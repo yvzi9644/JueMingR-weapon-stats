@@ -6,12 +6,24 @@ using JueMingR.Platform.Settings;
 
 namespace JueMingR.Features.Combat
 {
-    public sealed class CombatExperimentSettings : IDisposable
+    // The two hidden settings documents commit independently. Busy keeps the
+    // last reliable value live, but commands serialize within their own file.
+    public abstract class HiddenCombatSettings<T> : IDisposable
     {
-        private readonly DocumentWorker<CombatExperimentOptions> worker;
+        private DocumentWorker<T> worker;
+        private readonly SettingsReadLease<T> lease;
+        public bool CanReload => lease.Available && Loaded && !Busy;
+        public bool Reload()
+        {
+            if (!CanReload || !lease.Request(worker)) return false;
+            Loaded = feedback = false;
+            Revision++;
+            return true;
+        }
+        private readonly string label;
         private long command;
         private bool feedback;
-        public CombatExperimentOptions Value {get;private set;}=new CombatExperimentOptions();
+        public T Value {get;private set;}
         public bool Loaded {get;private set;}
         public bool Busy {get;private set;}
         public bool Protected {get;private set;}
@@ -25,35 +37,68 @@ namespace JueMingR.Features.Combat
         public long CompletedCommandId {get;private set;}
         public bool CompletionSucceeded {get;private set;}
         public string Message {get;private set;}
-        public CombatExperimentSettings(IPreferenceStorage storage)
-        {worker=new DocumentWorker<CombatExperimentOptions>(storage,Decode,Encode,Value);}
-        public bool Set(CombatExperimentOptions value)
+        internal HiddenCombatSettings(IPreferenceStorage storage,string label,T initial,Func<byte[],T> decode,Func<T,byte[]> encode, Func<IPreferenceStorage> reopen = null)
         {
-            if(!Ready || value==null || !worker.TrySubmit(++command,value))return false;
+            this.label=label;Value=initial;
+            worker = new DocumentWorker<T>(storage, decode,encode,initial);
+            lease = new SettingsReadLease<T>(reopen, file =>
+                new DocumentWorker<T>(file, decode,encode,initial), verifyWrites: true);
+        }
+        public bool Set(T value)
+        {
+            if(!Ready || ReferenceEquals(value,null) || !worker.TrySubmit(++command,value))return false;
             AcceptedCommandId=command;Busy=true;Revision++;return true;
         }
         public void Poll()
         {
-            DocumentResult<CombatExperimentOptions> result;if(!worker.TryTake(out result))return;
+            DocumentResult<T> result;if(!lease.TryTake(ref worker, out result))return;
+            if (lease.IdentityChanged)
+            {
+                Loaded = Protected = feedback = true;
+                Message = "重新读取时发现设置已在外部更改，已暂停使用，请先核对文件。";
+                Revision++;
+                return;
+            }
             if(result.CommandId==0)Loaded=true;
             else{CompletedCommandId=result.CommandId;CompletionSucceeded=result.Success;}
             Busy=false;Protected=result.IsProtected || result.CommitUnconfirmed || result.CommandId==0 && !result.Success;
             if(result.Success){Value=result.Value;Message=null;feedback=false;}
-            else{Message=FailureMessage(result);feedback=true;}
+            else{Message=FailureMessage(result) + (CanReload ? "处理后请重新进入战斗页。" : "");feedback=true;}
             Revision++;
         }
         public void TakeFeedback(Action<string> display){if(feedback){feedback=false;display(Message);}}
-        public bool Stop(int milliseconds){return worker.Stop(milliseconds);}
-        public void Dispose(){worker.Dispose();}
-        private static string FailureMessage(DocumentResult<CombatExperimentOptions> result)
+        public bool Stop(int milliseconds){return lease.Stop(ref worker, milliseconds);}
+        public void Dispose(){if (!Stop(3000)) throw new TimeoutException("Settings worker still owns storage.");}
+        private string FailureMessage(DocumentResult<T> result)
         {
-            if(result.CommitUnconfirmed)return "隐藏战斗设置保存结果未确认，已暂停并保护文件。";
+            if(result.CommitUnconfirmed)return label+"保存结果未确认，已暂停并保护文件。";
             string error=result.Error??string.Empty;
             string reason=error=="UnsupportedVersion"?"版本不受支持":error=="UnknownFields"?"含有未知字段":error=="Invalid"?"内容损坏或字段无效":
                 error.IndexOf("access-denied",StringComparison.Ordinal)>=0?"没有文件访问权限":error.IndexOf("identity",StringComparison.Ordinal)>=0?"文件已被其它程序修改":
                 error=="another-writer"?"文件正由其它程序使用":error=="document-too-large"?"文件超过允许大小":result.CommandId==0?"读取失败":"保存失败";
-            return "隐藏战斗设置"+reason+"，已暂停；原文件保留。";
+            return label+reason+"，已暂停；原文件保留。";
         }
+    }
+
+    public sealed class SocialEquipmentSettings : HiddenCombatSettings<bool>
+    {
+        public SocialEquipmentSettings(IPreferenceStorage storage, Func<IPreferenceStorage> reopen = null)
+            :base(storage,"饰品解锁设置",false,Decode,Encode,reopen) { }
+        private static bool Decode(byte[] bytes)
+        {
+            var root=PreferenceJson.Read(bytes,"JueMingR.SocialEquipment","format","version","enabled");
+            var field=PreferenceJson.Required(root,"enabled","boolean");
+            if(field.HasElements || field.Value!="true" && field.Value!="false")throw PreferenceJson.Invalid();
+            return field.Value=="true";
+        }
+        private static byte[] Encode(bool enabled)
+        {return new UTF8Encoding(false,true).GetBytes("{\"format\":\"JueMingR.SocialEquipment\",\"version\":1,\"enabled\":"+(enabled?"true":"false")+"}\n");}
+    }
+
+    public sealed class CombatExperimentSettings : HiddenCombatSettings<CombatExperimentOptions>
+    {
+        public CombatExperimentSettings(IPreferenceStorage storage, Func<IPreferenceStorage> reopen = null)
+            :base(storage,"隐藏战斗设置",new CombatExperimentOptions(),Decode,Encode,reopen) { }
         private static CombatExperimentOptions Decode(byte[] bytes)
         {
             var root=PreferenceJson.Read(bytes,"JueMingR.CombatExperiments",new[]{"format","version","enabledMask"});

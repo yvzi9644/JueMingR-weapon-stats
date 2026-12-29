@@ -225,18 +225,46 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             try { Color light = Lighting.GetColor(x, y); if (light.R > 0 || light.G > 0 || light.B > 0) return true; } catch { }
             return VisionReveals(tile, x, y);
         }
+        // Main.DrawMouseOver uses the current source frame at Bottom, including
+        // transparent edges. GetDrawHitbox may load an asset, so only call it
+        // for an explicit gesture or its frozen identities, never on idle frames.
+        private static bool TryDropBounds(WorldItem drop, out Rectangle bounds)
+        {
+            bounds = Rectangle.Empty;
+            try
+            {
+                Rectangle frame = Item.GetDrawHitbox(drop.inner.type, null);
+                if (frame.Width <= 0 || frame.Height <= 0) return false;
+                Vector2 bottom = drop.Bottom;
+                bounds = new Rectangle((int)(bottom.X - frame.Width * .5f), (int)(bottom.Y - frame.Height), frame.Width, frame.Height);
+                return true;
+            }
+            catch (Exception error) when (!(error is OutOfMemoryException || error is StackOverflowException)) { return false; }
+        }
+
         private static bool DroppedItems(TargetValue value, Point position, bool announcement)
         {
             WorldItem first = null;
-            foreach (var drop in Main.item)
-                if (drop != null && drop.active && drop.inner != null && !drop.inner.IsAir && drop.Hitbox.Contains(position)) { first = drop; break; }
+            int slots = Math.Min(Main.maxItems, Main.item.Length);
+            for (int i = 0; i < slots; i++)
+            {
+                WorldItem drop = Main.item[i];
+                if (drop == null || !drop.active || drop.inner == null || drop.inner.IsAir) continue;
+                if (!TryDropBounds(drop, out Rectangle draw))
+                {
+                    // A missing earlier frame cannot certify a later item or air.
+                    value.Reject(TargetIssue.Unconfirmed, "暂时无法确认掉落物范围");
+                    return true;
+                }
+                if (draw.Contains(position)) { first = drop; break; }
+            }
             if (first == null) return false;
             int tx = (int)Math.Floor(first.Center.X / 16), ty = (int)Math.Floor(first.Center.Y / 16);
             var counts = new Dictionary<int, long>(); var order = new List<int>();
             // Keep Legacy's fixed neighbourhood, not a transitive flood fill.
             // One additional pass aggregates every type, instead of rescanning
             // the world-item array once for each co-located item.
-            for (int index = 0; index < Main.item.Length; index++)
+            for (int index = 0; index < slots; index++)
             {
                 var drop = Main.item[index];
                 if (drop == null || !drop.active || drop.inner == null || drop.inner.IsAir || !announcement && drop.inner.type != first.inner.type ||
@@ -245,8 +273,9 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 counts[drop.inner.type] = count + drop.inner.stack;
                 int slot = index, type = drop.type, stack = drop.stack, prefix = drop.prefix, age = drop.timeSinceItemSpawned;
                 Item item = drop.inner;
-                value.Identity.Add(() => ReferenceEquals(Main.item[slot], drop) && ReferenceEquals(drop.inner, item) && drop.active &&
-                    drop.type == type && drop.stack == stack && drop.prefix == prefix && drop.timeSinceItemSpawned >= age && InView(drop.Hitbox));
+                value.Identity.Add(() => slot < Main.item.Length && ReferenceEquals(Main.item[slot], drop) && ReferenceEquals(drop.inner, item) && drop.active &&
+                    drop.type == type && drop.stack == stack && drop.prefix == prefix && drop.timeSinceItemSpawned >= age &&
+                    TryDropBounds(drop, out Rectangle draw) && InView(draw));
             }
             value.ItemType = first.inner.type; value.Quantity = (int)Math.Min(int.MaxValue, counts[first.inner.type]); value.JoinItems = announcement;
             value.LocationBound = false;

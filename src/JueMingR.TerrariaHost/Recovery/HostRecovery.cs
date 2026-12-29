@@ -41,7 +41,7 @@ namespace JueMingR.TerrariaHost.Recovery
         private Player identityPlayer;
         private object identityWorld,identitySocket;
         private int identityMode;
-        internal readonly ulong[] UnknownSlots=new ulong[5];
+        internal readonly ItemRetryGuard InterruptedUses=new ItemRetryGuard();
         internal ulong Tick {get;private set;}
         internal long ManualEpoch {get;private set;}
         internal long PresentationRevision {get;private set;}
@@ -53,10 +53,17 @@ namespace JueMingR.TerrariaHost.Recovery
         {
             Runtime=runtime;Items=items;Input=input;
             string root=Path.Combine(directory,"JueMingRData","config","features");
-            var potionsFile=new AtomicFileDocument(Path.Combine(root,"recovery-potions.json"),65536,true,".schema1-original");
-            Potions=new RecoverySettings(potionsFile,0,new RetainingPotionCodec(potionsFile));
-            Buffs=new RecoverySettings(new AtomicFileDocument(Path.Combine(root,"recovery-buffs.json"),65536),1);
-            Services=new RecoverySettings(new AtomicFileDocument(Path.Combine(root,"nearby-services.json"),65536),2);
+            string potions = Path.Combine(root, "recovery-potions.json");
+            var potionsFile = new AtomicFileDocument(potions, 65536, true, ".schema1-original");
+            Potions = new RecoverySettings(potionsFile, 0, new RetainingPotionCodec(potionsFile),
+                () => new AtomicFileDocument(potions, 65536, true, ".schema1-original", requireClearTemporary: true),
+                storage => new RetainingPotionCodec((AtomicFileDocument)storage));
+            string buffs = Path.Combine(root, "recovery-buffs.json"), services = Path.Combine(root, "nearby-services.json");
+            Buffs = new RecoverySettings(new AtomicFileDocument(buffs, 65536), 1,
+                reopen: () => new AtomicFileDocument(buffs, 65536, false, true, true));
+            Services = new RecoverySettings(new AtomicFileDocument(services, 65536), 2,
+                reopen: () => new AtomicFileDocument(services, 65536, false, true, true));
+            Items.World.Track(InterruptedUses);
             PotionsUse=new PotionRecovery(this);BuffUse=new BuffRecovery(this);Learning=new BuffLearning(this);Furniture=new FurnitureRecovery(this,tiles);Catalog=new RecoveryCatalog(this);
             Dialog=new ServiceDialog(this);Nurse=new NurseRecovery(this,npcs);Tax=new TaxRecovery(this,npcs);
             try{RecoveryHooks.Install(this);Available=Items.Available;}
@@ -85,18 +92,25 @@ namespace JueMingR.TerrariaHost.Recovery
                 registry.Register(new HotkeyAction(Actions[id],Names[id],HotkeyContext.Gameplay,()=>Controls(id),command));
             }
         }
-        internal void Poll(){Potions.Poll();Buffs.Poll();Services.Poll();Learning.Poll();Tax.ObserveSettlement();}
-        internal bool Admit(Player p)
+        internal void Poll(){Potions.Poll();Buffs.Poll();Services.Poll();Learning.Poll();Nurse.ObserveRecovery();Tax.ObserveSettlement();}
+        // Vanilla QuickHeal/QuickBuff reject item-use disabilities. Talking
+        // to a nurse and pressing Heal do not, even for removable debuffs.
+        private static bool CanUseItems(Player p) => !p.CCed && !p.cursed && !p.noItems;
+        internal bool Admit(Player p) => AdmitInteraction(p) && CanUseItems(p);
+        internal bool AdmitInteraction(Player p)
         {return Input.CanRunAutomaticActions && CanGameplay!=null && CanGameplay() && SafePlayer(p);}
         // Automatic execution shares the shell's actual ownership checks.
-        // Never unpause, manufacture input, or discard unknown source ownership.
+        // Never unpause or manufacture input. Interrupted uses skip the
+        // original stack without reserving its slot against manual actions.
         internal bool AdmitBuff(Player p)
-        {return Input.CanRunAutomaticActions && (CanBuffInterface?.Invoke()??false) && SafePlayer(p);}
+        {return Input.CanRunAutomaticActions && (CanBuffInterface?.Invoke()??false) && SafePlayer(p) && CanUseItems(p);}
         private bool SafePlayer(Player p)
         {
             return Available && p!=null && ReferenceEquals(p,Player) && !Main.gamePaused &&
-                !p.dead && !p.CCed && !p.cursed && !p.noItems && !p.isOperatingAnotherEntity &&
-                !p.HasLockedInventory() && !Main.LocalPlayerHasPendingInventoryActions() && !Items.World.Busy &&
+                !p.dead && !p.isOperatingAnotherEntity &&
+                // Busy includes pending crafts and the fake cursor. Native
+                // stack replies own their source, not an unrelated potion.
+                !Items.World.Busy &&
                 p.chest==-1 && p.talkNPC<0 && p.sign<0 && Main.npcShop==0 && Main.mouseItem!=null && Main.mouseItem.IsAir &&
                 !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && !PlayerInput.WritingText && !Main.blockInput &&
                 !Main.ServerSideCharacter && (Main.ActivePlayerFileData==null || !Main.ActivePlayerFileData.ServerSideCharacter) && !WorldGen.isGeneratingOrLoadingWorld;
@@ -104,7 +118,7 @@ namespace JueMingR.TerrariaHost.Recovery
         internal bool Protected(Player p,Item[] array,int account,int slot)
         {
             Item item=array[slot];
-            return item==null || item.IsAir || ReferenceEquals(item,Main.mouseItem) || Items.Ownership.IsProtected(account,slot) ||
+            return item==null || item.IsAir || account==4 && p.disableVoidBag>=0 || InterruptedUses.Contains(item) || ReferenceEquals(item,Main.mouseItem) || Items.Ownership.IsProtected(account,slot) ||
                 Items.World.ManualMaterials.Contains(item) || account==0 && (slot==Items.World.ManualSlot || p.inventoryChestStack[slot]) ||
                 Items.World.AdditionalProtection!=null && Items.World.AdditionalProtection(item);
         }
@@ -112,22 +126,30 @@ namespace JueMingR.TerrariaHost.Recovery
         {return new RecoverySource{Player=p,Items=array,Item=array[slot],Account=account,Slot=slot,Type=array[slot].type,Stack=array[slot].stack,Session=Runtime.Generation,Revision=revision};}
         public void OnSessionStarted()
         {
-            var socket=Main.netMode==1?Netplay.Connection.Socket:null;
-            if(!ReferenceEquals(identityPlayer,Main.LocalPlayer) || Main.ActiveWorldFileData!=null && !ReferenceEquals(identityWorld,Main.ActiveWorldFileData) || socket!=null && !ReferenceEquals(identitySocket,socket) || identityMode!=Main.netMode)
-            {Array.Clear(UnknownSlots,0,5);PotionsUse.Reset();BuffUse.Reset();Furniture.Reset();Nurse.Reset();Tax.Reset();Error=null;feedback=false;}
-            identityPlayer=Main.LocalPlayer;if(Main.ActiveWorldFileData!=null)identityWorld=Main.ActiveWorldFileData;if(socket!=null || Main.netMode==0)identitySocket=socket;identityMode=Main.netMode;
-            Items.Ownership.HoldRecovery(Runtime.Generation,UnknownSlots);
+            // Rebinding the same live player after a temporary observation
+            // gap must preserve interrupted uses and pending services.
+            // Only a real identity change or leaving for the menu retires them.
+            var player=Main.ActivePlayerFileData?.Player;
+            var socket=Main.netMode==1?Netplay.Connection?.Socket:null;
+            if(!ReferenceEquals(identityPlayer,player) || !ReferenceEquals(identityWorld,Main.ActiveWorldFileData) ||
+                socket!=null && identitySocket!=null && !ReferenceEquals(identitySocket,socket) || identityMode!=Main.netMode)
+            {InterruptedUses.Clear();PotionsUse.Reset();BuffUse.Reset();Furniture.Reset();Nurse.Reset();Tax.Reset();Error=null;feedback=false;identitySocket=null;}
+            identityPlayer=player;identityWorld=Main.ActiveWorldFileData;identityMode=Main.netMode;
+            if(socket!=null)identitySocket=socket;
         }
         public void OnSessionEnded(){if(Main.gameMenu){identityPlayer=null;identityWorld=null;identitySocket=null;}Learning.Reset();Catalog.Close();}
         public void Update(ulong tick)
         {
             Tick=tick;if(!Enabled)return;
-            Player p=Player;if(!Admit(p)){if(Value(4)!=0 && AdmitBuff(p))BuffUse.Update(p,tick);return;}
+            Player p=Player;if(!AdmitInteraction(p)){if(Value(4)!=0 && AdmitBuff(p))BuffUse.Update(p,tick);return;}
+            bool itemsAllowed=CanUseItems(p);
+            if(!itemsAllowed && Value(2)==0)return;
             Items.World.RefreshManualRelease();
-            if(Value(0)!=0)PotionsUse.Heal(p);
-            if(Value(1)!=0)PotionsUse.Mana(p);
-            if(Value(2)!=0)Nurse.Update(p,tick);
-            if(!Admit(p))return;
+            if(itemsAllowed && Value(0)!=0)PotionsUse.Heal(p);
+            if(itemsAllowed && Value(1)!=0)PotionsUse.Mana(p);
+            // NursePayment checks only the coin and change slots BuyItem can use.
+            if(Value(2)!=0)Nurse.Update(p);
+            if(!itemsAllowed || !Admit(p))return;
             if(Value(3)!=0)Furniture.Update(p,tick);
             if(Value(4)!=0)BuffUse.Update(p,tick);
             if(Value(5)!=0)Tax.Update(p,tick);

@@ -17,12 +17,7 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly string[] GearTabs = { "饰品", "时装", "装备" };
         private static readonly string[] LoadoutTabs = { "I", "II", "III" };
         private const float LoadoutButtonWidth = 27;
-        private CompanionProfile CurrentProfile()
-        {
-            var profiles = host.Profiles;
-            for (int i = 0; i < profiles.Count; i++) if (profiles[i].Id == selected) return profiles[i];
-            return null;
-        }
+        private CompanionProfile CurrentProfile() => host.Find(selected);
         private void BuildSelected(float row)
         {
             if (page >= ChatPage) { BuildAiPage(row); return; }
@@ -33,6 +28,7 @@ namespace JueMingR.TerrariaHost.F5
             if (page == 0)
             {
                 RefreshWeaponSlots(body);
+                fishingPowerRow = profile != null && host.IsFishing(profile.OwnerId, selected);
                 // Shared structural measurements align both columns. Current
                 // values/status never change these baselines; only native maxima,
                 // style, chosen subpage or viewport geometry can do so.
@@ -41,14 +37,20 @@ namespace JueMingR.TerrariaHost.F5
                 sharedHeroHeight = profile == null ? Math.Max(ShowcaseHeight, resourcesHeight) :
                     Math.Max(Math.Max(ShowcaseHeight, 78 + row), resourcesHeight + 4 + row);
                 sharedEquipmentHeight = SharedEquipment(paneWidth);
-                BuildActor(Main.LocalPlayer, true, ownerView, ownerOffset, row);
+                if (!OwnerHidden) BuildActor(Main.LocalPlayer, true, ownerView, ownerOffset, row);
+                else ownerToolbarView = default;
                 BuildActor(profile == null ? null : body, false, companionView, bodyOffset, row);
                 return;
             }
             if (profile == null)
             {
                 float x = bodyView.X + 8;
-                configurationViewport = new F5Rect(x, bodyView.Y, bodyView.Width - 16, bodyView.Height);
+                ConfigurationTabs(x, bodyView.Y, bodyView.Width - 16, row, false);
+                if (pane == Pane.Action)
+                {
+                    BuildWorldRows(row);
+                    return;
+                }
                 BuildDeletionReceipts(row);
                 var pending = PendingCreationStatus();
                 ConfigurationText(pending == null ? pendingCreatedName ?? host.ArchiveNotice ?? (host.CanCreate ? "点击左下角＋创建队友" : "") :
@@ -79,7 +81,7 @@ namespace JueMingR.TerrariaHost.F5
             float pane=(width-106)/2;
             float header=8+row+6+(pane-24<RespawnTextWidth()+100?24:0)+ShowcaseHeight+4;
             return row+20+header+6+(8+26+6+2*GridHeight(pane,10))+6+row+6+
-                (4+GridHeight(pane,50))+6+(4+GridHeight(pane,8))+8;
+                (4+GridHeight(pane,50))+6+(4+GridHeight(pane,9))+8;
         }
         private float RespawnTextWidth() => Math.Max(120, measure("复活倒计时 99 秒", .65f).Width + 8);
         private void BuildActor(Player body, bool owner, F5Rect view, int offset, float row)
@@ -141,6 +143,19 @@ namespace JueMingR.TerrariaHost.F5
                 string[] teams={"无队伍","红队","绿队","蓝队","黄队","粉队"};
                 for(int i=0;i<6;i++){int team=i;var r=new F5Rect(displayPanel.X-52+i%2*24,displayPanel.Y+8+i/2*24,20,20);if(ActorVisible(r,view)){var c=Button("team:"+i,"",r,()=>Command(()=>host.SetTeam(selected,team)),true,body!=null&&body.team==team);c.ActorOverlay=true;c.TeamIcon=i;c.Hint=teams[i];}}
             }
+            if (fishingPowerRow)
+            {
+                // Reserve a separate row below the taller resource display and
+                // its action buttons. Catch/gear changes only replace the text.
+                var power = new F5Rect(x, y + heroHeight + 2, width, 22);
+                if (!owner && ActorVisible(power, view))
+                {
+                    fishingPowerLabel = labels.Count;
+                    labels.Add(new F5Element(F5ElementKind.Text, power, "", default(F5Size), .7f, F5Command.None));
+                }
+                headerHeight += 24;
+                y += 24;
+            }
             AddActorHeader(new F5Rect(view.X+4,headerTop,view.Width-8,headerHeight),view);
             y+=heroHeight+4+6;
             float groupTop=y;y+=8;
@@ -172,7 +187,7 @@ namespace JueMingR.TerrariaHost.F5
             {
                 int target=t;float tw=Math.Max(46,measure(GearTabs[t],.7f).Width+18);var r=new F5Rect(tabX,y,tw,26);tabX+=tw+4;
                 if (ActorVisible(r,view)) Button("gear:"+owner+":"+t,GearTabs[t],r,() => {
-                    host.CancelItemGesture(); CancelSelectionModes(); if(owner) ownerGearPage=target; else companionGearPage=target; Invalidate();
+                    rightSlot=null; CancelSelectionModes(); if(owner) ownerGearPage=target; else companionGearPage=target; Invalidate();
                 },true,gear==t);
             }
             y+=26+6;float equipmentTop=y;
@@ -207,6 +222,25 @@ namespace JueMingR.TerrariaHost.F5
                 }
                 ActorGroup(view.X+7,groupTop,view.Width-14,y-groupTop,view);
             }
+            if (!owner && body != null && Main.npcShop > 0)
+            {
+                var revision = host.BuybackRevision;
+                int index = 0;
+                foreach (var offer in host.Buybacks(selected))
+                {
+                    var r = new F5Rect(x,y+4,width,row);
+                    y += row + 4;
+                    index++;
+                    if (!ActorVisible(r,view)) continue;
+                    string soldName = offer.Stock.AffixName();
+                    string cost = " ×" + offer.Stock.stack + "  " + offer.Price + " 铜币";
+                    string label = "回购 " + soldName + cost;
+                    if (measure(label,.7f).Width+16>width) label = "回购 #" + index + cost;
+                    var button = Button("buyback/"+revision+"/"+index,label,r,
+                        () => Command(() => host.BuyBack(selected,offer,revision)),!HandOccupied);
+                    button.Hint = soldName + cost + "\n由队友付款，整组放入队友背包。";
+                }
+            }
             int maximum=Math.Max(0,(int)Math.Ceiling(y + offset + 8 - view.Bottom));
             if (owner) { ownerMaximum=maximum; if(ownerOffset>maximum) { ownerOffset=maximum; bodyOffsetClamped=true; Invalidate(); } }
             else { bodyMaximum=maximum; if(bodyOffset>maximum) { bodyOffset=maximum; bodyOffsetClamped=true; Invalidate(); } }
@@ -214,7 +248,9 @@ namespace JueMingR.TerrariaHost.F5
 
         private void SwitchCompanionLoadout(Player body, int target)
         {
-            if (body == null || body.dead || Main.mouseItem?.IsAir == false || host.HasItemGesture) return;
+            if (body == null || body.dead || host.HeldSlotOccupied) return;
+            rightSlot = null;
+            CancelSelectionModes();
             if (ReferenceEquals(body, host.GetBody(selected)))
                 Command(() => host.TrySwitchCompanionLoadout(selected, target));
         }
@@ -224,18 +260,23 @@ namespace JueMingR.TerrariaHost.F5
             // shows fewer columns using the same layout, with vertical scrolling.
             int columns=Math.Max(1,Math.Min(10,(int)((view.Width-24)/40)));
             float cell=Math.Min(CellStep,(view.Width-24)/columns);
-            for(int i=0;i<count;i++)
+            // The trash can participates only in layout. It never extends the
+            // inventory range into Terraria's real mouse mirror at slot 58.
+            int cells = !owner && area == CompanionInventoryArea.Inventory && start == 50 ? count + 1 : count;
+            for(int i=0;i<cells;i++)
             {
-                int slot=start+i;
-                float inset=count<columns?(columns-count)*cell/2:0;
+                bool trash = i == count;
+                var endpoint = trash ? CompanionInventoryArea.Trash : area;
+                int slot = trash ? 0 : start+i;
+                float inset = cells < columns ? (columns-count)*cell/2 : 0;
                 var rect=new F5Rect(view.X+12+inset+i%columns*cell,y+i/columns*cell,cell-1,cell-1);
                 if(!ActorVisible(rect,view)) continue;
-                Item item=ReadSlotPreview(body,owner,area,slot);
-                var c=Button("slot:"+owner+":"+area+":"+slot,"",rect,null);
-                c.IsSlot=true; c.Owner=owner; c.Area=area; c.Slot=slot; c.Element=null;
+                Item item=ReadSlotPreview(body,owner,endpoint,slot);
+                var c=Button("slot:"+owner+":"+endpoint+":"+slot,"",rect,null);
+                c.IsSlot=true; c.Owner=owner; c.Area=endpoint; c.Slot=slot; c.Element=null;
                 ApplyItemPresentation(c,body,item); icons.AddVisible(c.ItemType);
             }
-            y+=(float)Math.Ceiling((double)count/columns)*cell+4;
+            y+=(float)Math.Ceiling((double)cells/columns)*cell+4;
         }
         private Item ReadSlotPreview(Player player,bool owner,CompanionInventoryArea area,int slot)
         {
@@ -243,6 +284,7 @@ namespace JueMingR.TerrariaHost.F5
             // finding that same profile for every cell. An active gesture reads
             // the Host's projection; all mutations still use its atomic outlet.
             if(host.HasItemGesture) return host.ItemPreview(selected,owner,area,slot);
+            if (area == CompanionInventoryArea.Trash) return player.trashItem;
             var items=CompanionResources.Items(player,area);return items!=null&&slot>=0&&slot<items.Length?items[slot]:null;
         }
 
@@ -256,22 +298,31 @@ namespace JueMingR.TerrariaHost.F5
         internal Item PrepareNativeSlotHover()
         {
             if (!Visible || !ready || page != 0 || PasswordPromptVisible || Captured || host.HasItemGesture ||
-                !Main.MouseDisplayItem.IsAir) return null;
+                !Main.MouseDisplayItem.IsAir || drawnNotice.Contains(pointer.X,pointer.Y) ||
+                NoticeBounds(CanDisplayFishNotice()).Contains(pointer.X,pointer.Y)) return null;
             foreach (var c in controls)
             {
                 if (!c.IsSlot || c.ItemType <= 0 || !c.Rect.Contains(pointer.X, pointer.Y)) continue;
                 var body = c.Owner ? Main.LocalPlayer : host.GetBody(selected);
-                if (!CompanionItemRules.ValidSlot(body, c.Area, c.Slot)) return null;
-                var array = CompanionResources.Items(body, c.Area);
-                if (array[c.Slot]?.IsAir != false)
+                if (c.Area == CompanionInventoryArea.Trash)
                 {
-                    if (c.LoadoutIcon < 313 || SharedSlot(body,c.Area,c.Slot,out int? shared)?.IsAir != false || !shared.HasValue) return null;
-                    var loadout=body.Loadouts[shared.Value];
-                    array=c.Area==CompanionInventoryArea.Armor?loadout.Armor:loadout.Dye;
+                    if (body?.trashItem?.IsAir != false) return null;
+                    ItemSlot.MouseHover(body.trashItem, ItemSlot.Context.TrashItem);
                 }
-                // Only nonempty actual slots reach MouseHover. Its empty armor
-                // path would look up shared loadouts on the human LocalPlayer.
-                ItemSlot.MouseHover(array, CompanionItemRules.SlotContext(c.Area, c.Slot), c.Slot);
+                else
+                {
+                    if (!CompanionItemRules.ValidSlot(body, c.Area, c.Slot)) return null;
+                    var array = CompanionResources.Items(body, c.Area);
+                    if (array[c.Slot]?.IsAir != false)
+                    {
+                        if (c.LoadoutIcon < 313 || SharedSlot(body,c.Area,c.Slot,out int? shared)?.IsAir != false || !shared.HasValue) return null;
+                        var loadout=body.Loadouts[shared.Value];
+                        array=c.Area==CompanionInventoryArea.Armor?loadout.Armor:loadout.Dye;
+                    }
+                    // Only nonempty actual slots reach MouseHover. Its empty armor
+                    // path would look up shared loadouts on the human LocalPlayer.
+                    ItemSlot.MouseHover(array, CompanionItemRules.SlotContext(c.Area, c.Slot), c.Slot);
+                }
                 int x = Main.SettingsEnabled_OpaqueBoxBehindTooltips ? Main.mouseX + 6 : -1;
                 int y = Main.SettingsEnabled_OpaqueBoxBehindTooltips ? Main.mouseY + 6 : -1;
                 Main.instance.MouseTextNoOverride(Main.hoverItemName, 0, 0, x, y);
@@ -307,6 +358,7 @@ namespace JueMingR.TerrariaHost.F5
             // A real item is described by Terraria's own hover renderer.
             // Empty slots and operation failures still have a window hint.
             c.Hint=type>0?null:unavailable??(locked?"此槽尚未解锁。":
+                c.Area==CompanionInventoryArea.Trash?"队友垃圾桶":
                 c.Area==CompanionInventoryArea.Dye||c.Area==CompanionInventoryArea.MiscDye?"染料":"空格");
             c.EmptyIcon=-1;c.Placeholder=null;
             if(type==0)
@@ -360,7 +412,7 @@ namespace JueMingR.TerrariaHost.F5
         private void ProcessItemInput(Control hit, Microsoft.Xna.Framework.Input.KeyboardState keys, bool left,bool right,bool wasDragging,bool resources)
         {
             bool changed=false;
-            if(page!=0||editor!=null||wasDragging) { rightSlot=null; return; }
+            if(page!=0||editor!=null||wasDragging || host.HeldSlotOccupied) { rightSlot=null; return; }
             if (weaponDraft != null || onceSelection != null)
             {
                 if (onceSelection != null && left && !previousLeft && hit == null) ShowUnavailableSlot();
@@ -399,23 +451,24 @@ namespace JueMingR.TerrariaHost.F5
                 bool shift=keys.IsKeyDown(Microsoft.Xna.Framework.Input.Keys.LeftShift)||keys.IsKeyDown(Microsoft.Xna.Framework.Input.Keys.RightShift);
                 // Until the next physical click the modifier chooses one
                 // intent. A rejected bank trash cannot fall through to pickup.
-                if(keys.IsKeyDown(Main.FavoriteKey) && !Main.drawingPlayerChat && hit.ItemType>0 &&
+                if(!HandOccupied && keys.IsKeyDown(Main.FavoriteKey) && !Main.drawingPlayerChat && hit.ItemType>0 &&
                     hit.LoadoutIcon<313 && CompanionItemRules.CanMark(hit.Area))
                 {
                     if(host.ItemGesture(selected,hit.Owner,hit.Area,hit.Slot,CompanionItemGesture.Mark))
                         Terraria.Audio.SoundEngine.PlaySound(12);
                     changed=true;
                 }
-                else if((hit.Area == CompanionInventoryArea.Inventory || !hit.Owner && CompanionResources.IsBank(hit.Area)) &&
+                else if(!HandOccupied && (hit.Area == CompanionInventoryArea.Inventory || !hit.Owner && CompanionResources.IsBank(hit.Area)) &&
                     HostCompanions.QuickTrashRequested(control,shift))
                 {host.QuickTrashGesture(selected,hit.Owner,hit.Area,hit.Slot);changed=true;}
                 else {
-                    host.ItemGesture(selected,hit.Owner,hit.Area,hit.Slot,shift?CompanionItemGesture.Shift:CompanionItemGesture.Left); changed=true; }
+                    host.ItemGesture(selected,hit.Owner,hit.Area,hit.Slot,shift&&!HandOccupied?CompanionItemGesture.Shift:CompanionItemGesture.Left); changed=true; }
             }
-            if(right)
+            if(right && !left)
             {
                 bool fresh=!previousRight;
-                if(fresh) rightSlot=hit.Key;
+                if(fresh) { rightSlot=hit.Key; repeatPoint=pointer; }
+                if(rightSlot != null && rightSlot != hit.Key) rightSlot = null;
                 if(rightSlot!=null)
                 {
                     int count=RightPickupCount(fresh);

@@ -81,6 +81,7 @@ namespace NativeWorldTextProbe
             Main.screenWidth = 1280; Main.screenHeight = 720; NativeBlueprintUiChecks.SetScale(1.5f); PlayerInput.CacheOriginalScreenDimensions();
             NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
             Set(state, "Ready", true); Call(state, "Navigate", 6); Call(state, "RestoreVisible");
+            Call(shell, "RefreshBlueprintPageState");
             Call(renderer, "Prepare", state, 1280f, 720f, 1.5f); Sample(state, null, false);
             var elements = Objects(Get(layout, "Elements"));
             var name = elements.Single(e => (string)GetOptional(e, "Text") == "同类替换");

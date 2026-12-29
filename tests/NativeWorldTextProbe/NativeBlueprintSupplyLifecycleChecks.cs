@@ -307,7 +307,7 @@ namespace NativeWorldTextProbe
             catch{Console.Error.WriteLine("NATIVE DEATH STIMULUS calls="+lifecyclePaintCalls+" stillArmed="+lifecycleKillInside+" seen="+lifecycleInsideSeen+" state="+lifecyclePaintState);throw;}
             finally{p.difficulty=difficulty;Main.spawnTileX=x;Main.spawnTileY=y;lifecycleKillInside=false;lifecycleInsideTools=lifecycleInsidePreparation=null;}
         }
-        private static void LifecycleNativeDeath(Player p,Action afterDeath=null,bool revive=true)
+        internal static void LifecycleNativeDeath(Player p,Action afterDeath=null,bool revive=true)
         {
             string saveRoot=System.IO.Path.GetFullPath(Terraria.Program.SavePath).TrimEnd(System.IO.Path.DirectorySeparatorChar)+System.IO.Path.DirectorySeparatorChar;
             Require(Main.ActivePlayerFileData!=null && System.IO.Path.GetFullPath(Main.ActivePlayerFileData.Path).StartsWith(saveRoot,StringComparison.OrdinalIgnoreCase),

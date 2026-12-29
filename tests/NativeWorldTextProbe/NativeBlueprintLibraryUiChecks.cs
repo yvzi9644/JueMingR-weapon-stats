@@ -184,7 +184,7 @@ namespace NativeWorldTextProbe
                     flow.Status = BlueprintCaptureStatus.DraftReady; Call(ui, "CancelEdit");
                 }
             }
-            finally { Call(ui, "ReleasePresentation"); foreach (var item in prior) item.Key.SetValue(flow, item.Value); Set(library, "snapshot", snapshot); }
+            finally { Call(ui, "ReleasePresentation", false); foreach (var item in prior) item.Key.SetValue(flow, item.Value); Set(library, "snapshot", snapshot); }
         }
         private static void BlueprintHints(object context)
         {

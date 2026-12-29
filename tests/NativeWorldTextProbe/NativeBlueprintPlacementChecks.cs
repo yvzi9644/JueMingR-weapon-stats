@@ -27,6 +27,7 @@ namespace NativeWorldTextProbe
         }
         internal static void Run(object context)
         {
+            NativeBlueprintFollowChecks.Run(context);
             var host = Get(context, "Blueprint"); var input = Get(context, "Input"); var shell = Get(context, "Shell");
             var state = (BlueprintCaptureState)Get(host, "State"); var library = (LibraryState)Get(host, "Library");
             Call(shell, "CloseAndSubmitPosition"); Call(host, "ClearProjection"); Call(host, "CancelCaptureOrDraft");

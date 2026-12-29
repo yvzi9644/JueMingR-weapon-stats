@@ -27,7 +27,7 @@ namespace NativeWorldTextProbe
         private static readonly List<byte[]> packets=new List<byte[]>();
         private static bool throwNativeUse;
         private static bool Match(Item item,SmartFallFamily family)
-        {return family==SmartFallFamily.DoubleJump?item.type==ItemID.CloudinaBottle:family==SmartFallFamily.Horseshoe?item.type==ItemID.LuckyHorseshoe:family==SmartFallFamily.DjinnLegs?item.type==ItemID.DjinnsCurse:family==SmartFallFamily.Grapple?Main.projHook[item.shoot]:family==SmartFallFamily.FlyingMount || family==SmartFallFamily.SafeMount?item.mountType>=0:family==SmartFallFamily.Umbrella?item.type==ItemID.Umbrella:family==SmartFallFamily.TeleportRod && item.type==ItemID.RodofDiscord;}
+        {return family==SmartFallFamily.Cobweb?item.type==ItemID.Cobweb:family==SmartFallFamily.DoubleJump?item.type==ItemID.CloudinaBottle:family==SmartFallFamily.Horseshoe?item.type==ItemID.LuckyHorseshoe:family==SmartFallFamily.DjinnLegs?item.type==ItemID.DjinnsCurse:family==SmartFallFamily.Grapple?Main.projHook[item.shoot]:family==SmartFallFamily.FlyingMount || family==SmartFallFamily.SafeMount?item.mountType>=0:family==SmartFallFamily.Umbrella?item.type==ItemID.Umbrella:family==SmartFallFamily.TeleportRod && item.type==ItemID.RodofDiscord;}
         internal static void Run(object context)
         {
             items=Get(context,"items");ownership=(ItemOperationOwnership)Get(items,"Ownership");generation=(long)Get(Get(items,"Runtime"),"Generation");
@@ -37,7 +37,7 @@ namespace NativeWorldTextProbe
             patch.Patch(pick,postfix:new HarmonyMethod(typeof(NativeSmartFallBorrowChecks),nameof(Pick)));
             try
             {
-                Conservation();PreparationFacts();PartialWrite();Takeover();MovedOriginal();BlockedReturn();ReturnConflict();HeldSelection();GrappleBorrow();Lifecycle();NativeSync();NativeOwnedUse();
+                Conservation();InterruptedCobweb();PreparationFacts();PartialWrite();Takeover();MovedOriginal();BlockedReturn();ReturnConflict();HeldSelection();GrappleBorrow();Lifecycle();NativeSync();NativeOwnedUse();
                 Main.player[Main.myPlayer]=saved;Call(context,"UpdateRuntime");FishingOverlap(context);
                 Console.WriteLine("PASS SmartFallBorrow real item conservation, second-write failure, same-signature takeover, moved original, native held selection, pulse finalizer and generation boundary.");
             }
@@ -69,6 +69,21 @@ namespace NativeWorldTextProbe
             p=Reset();shoe=Put(p.inventory,12,ItemID.LuckyHorseshoe);Main.mouseItem.SetDefaults(ItemID.StoneBlock);var cursor=Main.mouseItem;
             Require(Borrow(p,shoe,SmartFallFamily.Horseshoe),"an unrelated real cursor item does not block disjoint equipment endpoints");Return(p);
             Require(ReferenceEquals(Main.mouseItem,cursor) && cursor.type==ItemID.StoneBlock && ReferenceEquals(p.inventory[12],shoe) && (SmartFallResult)Get(owner,"ReturnResult")==SmartFallResult.Returned,"disjoint equipment return preserves the exact unrelated cursor object");Main.mouseItem.TurnToAir();
+        }
+        private static void InterruptedCobweb()
+        {
+            var p=Reset();var source=Put(p.inventory,17,ItemID.Cobweb);source.stack=4;
+            Require(Borrow(p,source,SmartFallFamily.Cobweb),"real cobweb held selection admitted");
+            long operation=(long)Get(owner,"Operation");var replacement=source.Clone();p.inventory[17]=replacement;
+            Require(!(bool)Call(owner,"SettleCobweb",p,operation,true,null,0) && ownership.IsUseSlot(17),
+                "foreign stack cannot settle the debit or release an active selection");
+            Return(p);
+            Require(!ownership.SaleBlocked && !ownership.HasUse && source.stack==4 && replacement.stack==4,
+                "return leaves both actual quantities and no inventory-wide conflict");
+            p.inventory[18]=source;
+            Require(!Borrow(p,source,SmartFallFamily.Cobweb) && Borrow(p,replacement,SmartFallFamily.Cobweb),
+                "only the original interrupted stack is ineligible, even after moving to another slot");
+            Return(p);
         }
         private static void PartialWrite()
         {
@@ -347,7 +362,11 @@ namespace NativeWorldTextProbe
                 // Native action1 intentionally ignores an occupied same-signature
                 // swap. A player can replace it by removing/storing S first,
                 // then equipping the twin into the now-empty legal armor slot.
-                Click(p.armor,8,2);Require(ReferenceEquals(Main.mouseItem,rescue) && p.armor[2].IsAir,"native player click removes the exact borrowed object before replacement");
+                Main.mouseLeft=Main.mouseLeftRelease=true;
+                ItemSlot.Handle(p.armor,8,2,false);
+                Require((bool)Get(owner,"HasPending") && Main.mouseItem.IsAir,"disabled outer slot cannot signal a takeover");
+                ItemSlot.Handle(p.armor,8,2,true);Main.mouseLeft=false;
+                Require(ReferenceEquals(Main.mouseItem,rescue) && p.armor[2].IsAir,"native player click removes the exact borrowed object before replacement");
                 Click(p.inventory,0,19);Click(p.inventory,0,18);Click(p.armor,8,2);
                 Return(p);Require(!(bool)Get(owner,"HasPending") && (SmartFallResult)Get(owner,"ReturnResult")==SmartFallResult.TakenOver && ReferenceEquals(p.armor[2],twin) && ReferenceEquals(p.inventory[19],rescue),"real native same-signature manual exchange is permitted and cannot be replaced by old restoration");
                 Require((long)Get(world,"Revision")>revision,"actual native manual inventory/equipment transfers invalidate source hints even with Items automatic processing off");

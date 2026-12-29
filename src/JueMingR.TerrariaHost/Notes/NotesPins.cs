@@ -51,6 +51,91 @@ namespace JueMingR.TerrariaHost.Notes
         internal IReadOnlyList<NotesPin> Pins { get { return pins; } }
         internal NotesPins(NotesWorkspace workspace, NotesRenderer renderer, Func<NotesAction, bool> request)
         { this.workspace = workspace; this.renderer = renderer; this.request = request; }
+        internal bool TryPlaceNew(F5Rect window, Vector2 inset, Vector2 screen, out F5Rect position)
+        {
+            position = default(F5Rect);
+            var measure = new NotesPin();
+            if (!TrySize(measure, NoteReading.Default, screen.X, screen.Y, out float w, out float h)) return false;
+            int maxX = (int)(screen.X - w), maxY = (int)(screen.Y - h);
+            int right = (int)Math.Ceiling(window.Right + inset.X), left = (int)Math.Floor(window.X - inset.X - w);
+            int start = Math.Max(0, Math.Min(maxY, (int)(window.Y + inset.Y)));
+            // A receipt or resize can precede the next Prepare. Project the saved
+            // positions with the current reading sizes, without reflowing bodies
+            // or moving any existing note. Only an explicit pin runs this search.
+            var occupied = new List<F5Rect> { window };
+            foreach (var note in workspace.Feature.Saved.Notes)
+                if (note.Pinned && TrySize(measure, workspace.Feature.ReadingFor(note), screen.X, screen.Y, out float width, out float height))
+                    occupied.Add(Place(note.X, note.Y, width, height, screen.X, screen.Y));
+            occupied.Sort((a, b) => a.Y.CompareTo(b.Y));
+
+            // At a fixed X, scan the sorted vertical gaps once. Any free
+            // rectangle can slide left to X=0 or a blocker's right edge.
+            // Thus at most one extra column per pin, independent of resolution.
+            bool Free(int x, out F5Rect result)
+            {
+                result = default(F5Rect);
+                if (x < 0 || x > maxX) return false;
+                int y = 0, distance = int.MaxValue;
+                foreach (var box in occupied)
+                {
+                    if (box.Right <= x || box.X >= x + w) continue;
+                    int bottom = (int)Math.Floor(box.Y - h);
+                    if (y <= bottom)
+                    {
+                        int candidate = Math.Max(y, Math.Min(start, bottom));
+                        if (Math.Abs(candidate - start) < distance)
+                        {
+                            result = new F5Rect(x, candidate, w, h);
+                            distance = Math.Abs(candidate - start);
+                        }
+                    }
+                    y = Math.Max(y, (int)Math.Ceiling(box.Bottom));
+                    if (y > maxY) break;
+                }
+                if (y <= maxY && Math.Abs(Math.Max(start, y) - start) < distance)
+                    result = new F5Rect(x, Math.Max(start, y), w, h);
+                return result.Width > 0;
+            }
+            if (Free(right, out position) || Free(left, out position) || Free(maxX, out position) || Free(0, out position)) return true;
+            foreach (var box in occupied)
+                if (Free((int)Math.Ceiling(box.Right), out position)) return true;
+
+            // Crowded or narrow screen: try both clamped sides at a bounded
+            // set of heights. Prefer leaving the existing handles accessible.
+            float best = float.MaxValue;
+            foreach (int x in new[] { maxX, 0 })
+                for (int i = -1; i <= 24; i++)
+                {
+                    int y = i < 0 ? start : maxY * i / 24;
+                    float cost = 0;
+                    foreach (var box in occupied)
+                    {
+                        float dx = Math.Min(x + w, box.Right) - Math.Max(x, box.X);
+                        float dy = Math.Min(y + h, box.Bottom) - Math.Max(y, box.Y);
+                        if (dx <= 0 || dy <= 0) continue;
+                        cost += dx * dy;
+                        if (box.X == x && box.Y == y) cost += w * h * (Notebook.MaximumNotes + 1);
+                    }
+                    if (cost < best) { best = cost; position = new F5Rect(x, y, w, h); }
+                }
+            return true;
+        }
+
+        private bool TrySize(NotesPin pin, NoteReading reading, float width, float height, out float w, out float h)
+        {
+            pin.ToolbarHeight = renderer.ControlHeight;
+            pin.ToolWidth = Math.Max(pin.ToolbarHeight, Math.Max(renderer.ButtonWidth("×"), Math.Max(renderer.ButtonWidth("<"), renderer.ButtonWidth(">"))));
+            pin.DragWidth = renderer.ButtonWidth("按住拖动");
+            float minimum = Math.Max(pin.DragWidth + 3 * pin.ToolWidth + 20, renderer.ButtonWidth(ErrorHint) + 16);
+            w = Math.Min(width, Math.Max(minimum, reading.Width));
+            h = 0;
+            if (w < minimum) return false;
+            PrepareFooter(pin, w - 16);
+            float minimumHeight = pin.ToolbarHeight + 24 + pin.FooterHeight + renderer.LineHeight(reading.FontPercent / 100f);
+            h = Math.Min(height, Math.Max(minimumHeight, reading.Height));
+            return h >= minimumHeight;
+        }
+
         internal void Prepare(float width, float height)
         {
             if (pendingDrop != null && !workspace.Feature.Busy) pendingDrop = null;
@@ -61,24 +146,17 @@ namespace JueMingR.TerrariaHost.Notes
                 retained.Add(note.Id); NotesPin pin;
                 if (!states.TryGetValue(note.Id, out pin)) { pin = new NotesPin(); states.Add(note.Id, pin); }
                 NoteReading reading = workspace.Feature.ReadingFor(note);
-                float toolbar = renderer.ControlHeight, tool = Math.Max(toolbar, Math.Max(renderer.ButtonWidth("×"), Math.Max(renderer.ButtonWidth("<"), renderer.ButtonWidth(">"))));
-                float minimum = Math.Max(renderer.ButtonWidth("按住拖动") + 3 * tool + 20, renderer.ButtonWidth(ErrorHint) + 16);
                 // Stored preference is independent of viewport and current font.
                 // Temporary projection never rewrites it, including a tiny screen.
-                float w = Math.Min(width, Math.Max(minimum, reading.Width));
-                if (w < minimum) continue;
+                if (!TrySize(pin, reading, width, height, out float w, out float h)) continue;
                 float scale = reading.FontPercent / 100f;
-                PrepareFooter(pin, w - 16);
-                float minimumHeight = toolbar + 24 + pin.FooterHeight + renderer.LineHeight(scale);
-                float h = Math.Min(height, Math.Max(minimumHeight, reading.Height));
-                if (h < minimumHeight) continue;
                 bool reflow = pin.Layout == null || !ReferenceEquals(pin.Layout.Text, note.Body) || pin.Font != renderer.FontIdentity || pin.Body.Width != w - 16 || pin.Scale != scale;
                 if (reflow && pin.Layout != null && pin.Anchor < 0 && ReferenceEquals(pin.Layout.Text, note.Body))
                 {
                     int line = Math.Min(pin.Layout.Lines.Count - 1, (int)(pin.Scroll / pin.LineHeight));
                     pin.Anchor = pin.Layout.Lines[line].Start; pin.AnchorFraction = pin.Scroll / pin.LineHeight - line;
                 }
-                pin.Note = note; pin.ToolbarHeight = toolbar; pin.ToolWidth = tool; pin.DragWidth = renderer.ButtonWidth("按住拖动");
+                pin.Note = note;
                 if (!ReferenceEquals(drag, pin) && !ReferenceEquals(pendingDrop, pin)) SetRect(pin, Place(note.X, note.Y, w, h, width, height));
                 else SetRect(pin, pin.Rect);
                 if (reflow)
@@ -171,6 +249,10 @@ namespace JueMingR.TerrariaHost.Notes
             if (hintText == text && hintWidth == width && hintFont == renderer.FontIdentity) return;
             hintText = text; hintWidth = width; hintFont = renderer.FontIdentity;
             hintLayout = renderer.Layout(text, width, 0.6f);
+        }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = ConsumeWheel = false;
         }
         internal void Suspend(bool focusLost = false)
         { if (focusLost) { CancelDrag(); previousLeft = true; } else EndDrag(); OwnsPointer = false; hover = null; armed = null; armedPin = null; }

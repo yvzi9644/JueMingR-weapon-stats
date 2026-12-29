@@ -69,10 +69,129 @@ namespace NativeWorldTextProbe
                 var playback = (FootprintPlayback)Get(layer, "Playback"); playback.Seek(2, recorder.End);
                 graphics.Image(Path.Combine(output, "footprints-paused.png"), () => { Call(layer, "DrawRoutes", frame); Main.spriteBatch.End(); Call(layer, "DrawBar", frame); Main.spriteBatch.Begin(); }, Matrix.Identity);
                 NativeFootprint200HourVisualChecks.Run(graphics, host, assembly, output);
+                LandmarkMap(context, host, graphics, output);
                 string generated = Environment.GetEnvironmentVariable("JUEMINGR_FOOTPRINTS_200H_ARCHIVE"); if (!String.IsNullOrEmpty(generated)) NativeFootprint200HourVisualChecks.RunLongArchive(graphics, host, assembly, output, generated, context);
                 Console.WriteLine("PASS: original XNB footprint config/three-stage labels/compact viewport, 201h timeline and real two-pixel route pixels; inspect PNG layout separately.");
             }
             finally { Main.gameMenu = true; Call(context, "UpdateRuntime"); StopContext(context); Main.gameMenu = false; }
+        }
+        // Keep the existing isolated XNB host. Only the world contents and
+        // native map camera are synthetic. The scan, physical owner, XNA
+        // buttons, shared icon callback and completion receipt are production.
+        private static void LandmarkMap(object context, object footprints, ProbeGraphics graphics, string output)
+        {
+            object map = Get(context, "MapFeatures"), owner = Get(map, "Landmarks"), layer = Get(map, "LandmarkLayer");
+            object input = Get(context, "Input"), playback = Get(footprints, "Layer"), drawing = Get(layer, "drawing");
+            var oldIcons = Main.MapIcons;
+            var tiles = Main.tile;
+            var npcs = Main.npc;
+            double surface = Main.worldSurface;
+            try
+            {
+                Main.MapIcons = new Terraria.Map.MapIconOverlay();
+                Main.worldSurface = 420;
+                Main.tile = new Tile[4200,1200];
+                Main.npc = new NPC[Main.maxNPCs + 1];
+                for (int x = 200; x < 360; x++) for (int y = 880; y < 980; y++)
+                {
+                    var liquid = Main.tile[x,y] = new Tile { liquid = 255 };
+                    liquid.liquidType(3);
+                }
+                for (int x = 1140; x < 1240; x++)
+                {
+                    for (int y = 100; y < 110; y++)
+                    {
+                        var cloud = Main.tile[x,y] = new Tile { type = Terraria.ID.TileID.Cloud }; cloud.active(true);
+                        cloud = Main.tile[x + 1350,y] = new Tile { type = Terraria.ID.TileID.Cloud }; cloud.active(true);
+                    }
+                    for (int y = 88; y < 100; y++) Main.tile[x + 1350,y] = new Tile { liquid = 255 };
+                }
+                var chest = Main.tile[1180,98] = new Tile { type = Terraria.ID.TileID.Containers, frameX = 13 * 36 }; chest.active(true);
+                Until(() => (bool)Get(owner, "Available"));
+                Require((bool)Call(owner, "SetEnabled", true), "landmarks enabled through the real owner");
+                var renderer = Get(Get(context, "Shell"), "renderer");
+                var state = Activator.CreateInstance(renderer.GetType().Assembly.GetType("JueMingR.TerrariaHost.F5.F5Interaction"), true);
+                Set(state, "Ready", true); Call(state, "Navigate", 2); Call(state, "RestoreVisible");
+                Call(renderer, "Prepare", state, 960f, 640f, 1f);
+                graphics.Image(Path.Combine(output, "landmarks-reading.png"), () => Call(renderer, "Draw", state, Matrix.Identity, false, false), Matrix.Identity);
+                Until(() => { Call(owner, "Update"); return !(bool)Get(owner, "Reading"); });
+                Require((bool)Get(owner, "Visible") && ((Array)Get(owner, "Terrain")).Length == 3, "three real terrain categories available to draw");
+                Call(renderer, "Prepare", state, 960f, 640f, 1f);
+                graphics.Image(Path.Combine(output, "landmarks-ready.png"), () => Call(renderer, "Draw", state, Matrix.Identity, false, false), Matrix.Identity);
+
+                PlayerInput.Triggers.Initialize(); FocusHelper.IsSelectedApplication = true;
+                Set(input, "gameWindow", (Func<IntPtr>)(()=>new IntPtr(1))); Set(input, "foregroundWindow", (Func<IntPtr>)(()=>new IntPtr(1)));
+                PlayerInput.RawMouseScale = Vector2.One;
+                Action<int,int,bool> sample = (x,y,down) => {
+                    Call(input, "BeginUpdate");
+                    PlayerInput.MouseInfo = new MouseState(x,y,0,down ? ButtonState.Pressed : ButtonState.Released,
+                        ButtonState.Released,ButtonState.Released,ButtonState.Released,ButtonState.Released);
+                    PlayerInput.MouseKeys.Clear(); if (down) PlayerInput.MouseKeys.Add("Mouse1");
+                    Call(input, "AfterNativeMouse", PlayerInput.MouseKeys);
+                    PlayerInput.ScrollWheelDelta = PlayerInput.ScrollWheelDeltaForUI = 120;
+                    Call(input, "AfterMapping"); Main.keyState = new KeyboardState(); Call(input, "AfterKeyboardRefresh");
+                    Call(layer, "ProcessInput"); Call(playback, "ProcessInput");
+                };
+                string hint = "";
+                int hoverX = 28, hoverY = 330;
+                Action draw = () => {
+                    Main.spriteBatch.End();
+                    Main.spriteBatch.Begin(SpriteSortMode.Immediate, BlendState.AlphaBlend);
+                    drawing.GetType().GetMethod("BeginMap", Flags).Invoke(null, null);
+                    try
+                    {
+                        Main.mouseX = hoverX; Main.mouseY = hoverY; hint = "";
+                        Main.MapIcons.Draw(Vector2.Zero, new Vector2(-40, 100), null, .25f, 1f, 255, ref hint);
+                        Main.spriteBatch.End();
+                        Call(playback, "DrawBar", Get(drawing, "Frame"));
+                        Main.spriteBatch.Begin();
+                    }
+                    finally { drawing.GetType().GetMethod("EndMap", Flags).Invoke(null, new object[] { null }); }
+                };
+                Call(footprints, "SetDisplay", false);
+                sample(0,0,false); sample(0,0,false);
+                graphics.Image(Path.Combine(output, "landmarks-alone.png"), draw, Matrix.Identity);
+                var before = graphics.Pixels(draw, Matrix.Identity);
+                Require(hint == "微光湖" && before[320*960 + 12].A > 0 && before[320*960 + 19].A == 0,
+                    "shimmer hover and independent on/off dash pixel at known projection");
+                // The third forecast overlaps part of the actual lake.
+                hoverX = 594; hoverY = 129; graphics.Pixels(draw, Matrix.Identity);
+                Require(hint == "天湖", "confirmed lake wins inside the larger pillar forecast");
+                hoverY = 162; graphics.Pixels(draw, Matrix.Identity);
+                Require(hint == "四柱（预估）", "the rest of the same forecast remains identifiable");
+                hoverX = 28; hoverY = 330;
+                var layout = Get(layer,"layout");
+                var rect = Get(((Array)Get(layout, "Buttons")).GetValue(0), "Rect");
+                int x0 = (int)(float)Get(rect, "X") + 6, y0 = (int)(float)Get(rect, "Y") + 6;
+                sample(480,380,true); sample(x0,y0,true);
+                Require(PlayerInput.MouseKeys.Contains("Mouse1"), "a map drag crossing the toolbar retains its native source");
+                sample(x0,y0,false); sample(x0,y0,true);
+                Require(!PlayerInput.MouseKeys.Contains("Mouse1") && PlayerInput.ScrollWheelDelta == 0, "the control owns a fresh press and wheel");
+                sample(x0,y0,false);
+                Call(footprints, "SetDisplay", true); Call(playback, "Update");
+                graphics.Image(Path.Combine(output, "landmarks-footprints.png"), draw, Matrix.Identity);
+                var after = graphics.Pixels(draw, Matrix.Identity);
+                Require(hint == "" && after[320*960 + 12].A == 0 && after.Contains(Color.IndianRed) && after.Contains(Color.LightGreen),
+                    "real release hides exactly the selected layer and updates red/green marks");
+                Require((float)Get(Get(layout,"Panel"),"Right") < (float)Get(Get(playback,"panel"),"X"), "landmarks sit left of the playback bar");
+                var tower = Main.npc[0] = new NPC { active = true, type = 517, Center = new Vector2(840*16,300*16) };
+                for (int i=0; i<6; i++) Call(owner,"Update");
+                tower.active = false;
+                for (int i=0; i<6; i++) Call(owner,"Update");
+                graphics.Image(Path.Combine(output, "landmarks-defeated.png"), draw, Matrix.Identity);
+                var actual = graphics.Pixels(draw, Matrix.Identity);
+                Require(before[125*960 + 150].A > 0 && actual[125*960 + 150].A == 0 && actual[164*960 + 161].A > 0,
+                    "the forecast gives way to a smaller box retained after defeat");
+                Console.WriteLine("PASS: XNA landmark F5, standalone and shared bars, dash pixels, real staged mouse and retained pillar.");
+            }
+            finally
+            {
+                Call(owner, "SetEnabled", false);
+                Main.MapIcons = oldIcons;
+                Main.tile = tiles;
+                Main.npc = npcs;
+                Main.worldSurface = surface;
+            }
         }
         private static void PopupChecks(object context, object host, object popup, object renderer, ProbeGraphics graphics, string output, Action<float,float> layout)
         {

@@ -15,6 +15,10 @@ namespace JueMingR.ArchitectureTests
             try { ReenterDuringFinalWrite(); } catch (Exception e) { failures.Add("world time retirement: " + e.Message); }
             try { FinalFailureIsNotForgotten(); } catch (Exception e) { failures.Add("world time final receipt: " + e.Message); }
             try { FinalRetrySuccess(); } catch (Exception e) { failures.Add("world time final retry: " + e.Message); }
+            try { BusyReentry(0); BusyReentry(100); } catch (Exception e) { failures.Add("world time read recovery: " + e.Message); }
+            try { RecoverAtCapacity(); } catch (Exception e) { failures.Add("world time capacity: " + e.Message); }
+            try { PartialConfirmation(); } catch (Exception e) { failures.Add("world time suffix: " + e.Message); }
+            try { ProtectedWrite(); } catch (Exception e) { failures.Add("world time protected write: " + e.Message); }
             string folder = Path.Combine(Path.GetTempPath(), "JueMingR-time-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(folder);
             long now = 0; var time = new WorldTimeHistory(pair => new AtomicFileDocument(Path.Combine(folder, pair + ".json"), 65536, true), () => now);
             bool stopped = false;
@@ -37,6 +41,132 @@ namespace JueMingR.ArchitectureTests
             }
             catch (Exception e) { failures.Add("world time: " + e.Message); }
             finally { stopped = time.Stop(3000); if (!stopped) failures.Add("world time worker did not stop"); if (stopped) Directory.Delete(folder, true); }
+        }
+        private sealed class BusyTime : IPreferenceStorage
+        {
+            private readonly string error;
+            internal BusyTime(string error = "busy") { this.error = error; }
+            public PreferenceReadResult Read() => new PreferenceReadResult(PreferenceReadStatus.Busy, null, null, error);
+            public PreferenceWriteResult Write(string identity, byte[] bytes) => throw new InvalidOperationException("unread baseline");
+            public void Dispose() { }
+        }
+        private static void RecoverAtCapacity()
+        {
+            bool unavailable = true;
+            int opened = 0;
+            var time = new WorldTimeHistory(pair =>
+            {
+                opened++;
+                if (unavailable) return new BusyTime(pair);
+                return new BlockingTime(() => null, _ => { });
+            }, () => 0);
+            try
+            {
+                for (int i=0; i<32; i++)
+                {
+                    string pair = i.ToString("x64");
+                    time.BeginSession(i+1); time.UsePair(pair); time.Advance(10+i); time.EndSession();
+                    DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.BackgroundError == pair; });
+                }
+                unavailable = false;
+                string other = new string('b',64);
+                time.BeginSession(33); time.Advance(5); time.UsePair(other); time.Advance(6); time.Poll();
+                DeathArchiveChecks.Require(!time.HasPair && opened == 32 && time.Total == 0 && time.Error == "world-time-pending-capacity",
+                    "full failure set rejects both unattributed and new-pair increments with a visible capacity error");
+                time.BeginSession(34); time.Advance(5); time.UsePair(3.ToString("x64")); time.Advance(2);
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Known; });
+                DeathArchiveChecks.Require(time.Total == 15 && time.Error == null, "only the attributed tail and new contribution drain");
+                time.BeginSession(35); time.Advance(6); time.UsePair(other);
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Known; });
+                DeathArchiveChecks.Require(time.Total == 6 && opened == 34, "reclaimed capacity accepts a new identity and pre-bind contribution");
+            }
+            finally { DeathArchiveChecks.Require(time.Stop(3000), "capacity drain"); }
+        }
+        private static void PartialConfirmation()
+        {
+            var entered = new ManualResetEvent(false); var release = new ManualResetEvent(false);
+            int writes=0; long now=0; byte[] saved=null;
+            var time = new WorldTimeHistory(_ => new RetryTime(() => saved, bytes =>
+            {
+                int n = Interlocked.Increment(ref writes);
+                if (n == 1) { entered.Set(); release.WaitOne(); }
+                if (n == 2) return new PreferenceWriteResult(PreferenceWriteStatus.IoFailure,"saved","pre-write-failure");
+                saved = bytes;
+                return new PreferenceWriteResult(PreferenceWriteStatus.Saved,"saved",null);
+            }), () => now);
+            try
+            {
+                string pair = new string('a',64);
+                time.BeginSession(1); time.UsePair(pair);
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Known; });
+                time.Advance(100); now=15000; time.Poll();
+                DeathArchiveChecks.Require(entered.WaitOne(3000), "periodic prefix in flight");
+                time.Advance(20); time.EndSession(); release.Set();
+                time.BeginSession(2); time.UsePair(pair);
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Known; });
+                DeathArchiveChecks.Require(time.Total == 120 && writes == 2, "successful periodic prefix was not re-added after final failure");
+                time.BeginSession(3); time.UsePair(pair);
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Known; });
+                DeathArchiveChecks.Require(time.Total == 120 && writes == 3, "only the known unwritten suffix was saved once");
+            }
+            finally { release.Set(); DeathArchiveChecks.Require(time.Stop(3000), "suffix drain"); entered.Dispose(); release.Dispose(); }
+        }
+        private static void ProtectedWrite()
+        {
+            int opened = 0;
+            var time = new WorldTimeHistory(key =>
+            {
+                opened++;
+                return new RetryTime(() => null, bytes => new PreferenceWriteResult(PreferenceWriteStatus.Conflict, null, "external-change", false, true));
+            }, () => 0);
+            string pair = new string('a', 64);
+            try
+            {
+                time.BeginSession(1); time.UsePair(pair); time.Advance(123);
+                time.BeginSession(2); time.UsePair(pair);
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Error != null; });
+                DeathArchiveChecks.Require(!time.Known && !time.CommitUnconfirmed && opened == 1 && time.Error == "external-change",
+                    "a protected conflict cannot be treated as a transient initial read or an unknown commit");
+            }
+            finally { DeathArchiveChecks.Require(time.Stop(3000), "protected write drain"); }
+        }
+        private static void BusyReentry(int initial)
+        {
+            string pair = new string('d', 64);
+            var files = new Dictionary<string, byte[]>();
+            IPreferenceStorage Open(string key) => new BlockingTime(() => files.TryGetValue(key, out var bytes) ? bytes : null, bytes => files[key] = bytes);
+            if (initial != 0)
+            {
+                var seed = new WorldTimeHistory(Open, () => 0);
+                seed.BeginSession(1); seed.UsePair(pair); seed.Advance(initial);
+                DeathArchiveChecks.Require(seed.Stop(3000), "initial time baseline committed");
+            }
+            int opened = 0;
+            long now = 0;
+            var time = new WorldTimeHistory(key => ++opened == 1 ? new BusyTime() : Open(key), () => now);
+            try
+            {
+                time.BeginSession(2); time.UsePair(pair); time.Advance(86400);
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Error != null; });
+                DeathArchiveChecks.Require(!time.Known, "busy baseline never shown as a known day");
+                time.BeginSession(3); time.UsePair(pair); time.Advance(86400);
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Known || time.Error != null; });
+                DeathArchiveChecks.Require(time.Known && time.Total == initial + 172800, "same pair recovers each unwritten day once");
+                now = 12000;
+                DeathHistoryWorkerChecks.Wait(() => { time.Poll(); return time.Saved; });
+            }
+            finally { DeathArchiveChecks.Require(time.Stop(3000), "time read recovery drain"); }
+            for (int n = 0; n < 2; n++)
+            {
+                var check = new WorldTimeHistory(Open, () => 0);
+                try
+                {
+                    check.BeginSession(4+n); check.UsePair(pair);
+                    DeathHistoryWorkerChecks.Wait(() => { check.Poll(); return check.Known; });
+                    DeathArchiveChecks.Require(check.Total == initial + 172800, "periodic and final saves do not double the recovered tail");
+                }
+                finally { DeathArchiveChecks.Require(check.Stop(3000), "time readback drain"); }
+            }
         }
         private static void ReenterDuringFinalWrite()
         {

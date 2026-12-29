@@ -41,6 +41,7 @@ namespace NativeWorldTextProbe
                     Set(shell, "LayersReady", true); Set(state, "Ready", true); Call(shell, "CloseAndSubmitPosition");
                     Action<Keys[], bool, bool, bool, int, int> frame = (keys, left, right, mouse4, x, y) =>
                     {
+                        NativeBlueprintInputRecoveryChecks.PresentWorld(host);
                         Main.LocalPlayer.mouseInterface = Main.mouseText = false; FocusHelper.IsSelectedApplication = true;
                         PlayerInput.MouseInfo = new MouseState(x, y, 0, left ? ButtonState.Pressed : ButtonState.Released, ButtonState.Released,
                             right ? ButtonState.Pressed : ButtonState.Released, mouse4 ? ButtonState.Pressed : ButtonState.Released, ButtonState.Released);

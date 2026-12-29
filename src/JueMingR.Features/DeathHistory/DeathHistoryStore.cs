@@ -17,6 +17,10 @@ namespace JueMingR.Features.DeathHistory
             internal string Pair;
             internal bool InUse, Closing, Initialized, Known, Conflict;
             internal int Outstanding, Failures;
+            internal int ReadFailures;
+            internal bool Reentered, ReadBusy, FinalBusyRead;
+            internal long ReadDue;
+            internal string ReadError, ExpectedRoot;
             internal long Due, Revision;
             internal string Error;
             internal List<DeathFact> Incoming = new List<DeathFact>();
@@ -66,7 +70,12 @@ namespace JueMingR.Features.DeathHistory
             lock (gate)
             {
                 if (stopping) return null;
-                foreach (var lease in leases) if (lease.Pair == pair) { if (lease.Closing) return null; lease.InUse = true; return lease; }
+                foreach (var lease in leases) if (lease.Pair == pair)
+                {
+                    if (lease.Closing) return null;
+                    lease.Reentered |= !lease.InUse;
+                    lease.InUse = true; Monitor.Pulse(gate); return lease;
+                }
                 if (leases.Count == 8) { eviction = true; Monitor.Pulse(gate); return null; }
                 var added = new Lease { Pair = pair, InUse = true }; leases.Add(added); Monitor.Pulse(gate); return added;
             }
@@ -95,16 +104,30 @@ namespace JueMingR.Features.DeathHistory
             {
                 while (!cancelled)
                 {
-                    Lease lease = null; List<DeathFact> incoming = null; Query query = null; bool close = false;
+                    Lease lease = null; List<DeathFact> incoming = null; Query query = null; bool close = false, reload = false;
                     lock (gate)
                     {
                         PumpHandoffs();
                         foreach (var item in leases)
                         {
                             if (item.Closing) continue;
-                            if (!item.Initialized || item.Incoming.Count != 0 || !ReferenceEquals(item.Desired, item.Processed) ||
-                                item.Pending.Count != 0 && item.Known && !item.Archive.IsProtected && item.Failures < 3 && (stopping || clock.ElapsedMilliseconds >= item.Due))
-                            { lease = item; break; }
+                            if (item.Reentered)
+                            {
+                                item.Reentered = false;
+                                if (item.ReadError != null) { item.ReadFailures = 0; item.ReadDue = 0; }
+                            }
+                            bool changed = !ReferenceEquals(item.Desired, item.Processed);
+                            // Decide once under the handoff gate. Stop wakes the worker
+                            // before ReadDue, but a persistently busy first pair must
+                            // not spend the whole exit budget retrying ahead of others.
+                            reload = !item.Initialized || CanReload(item) &&
+                                (stopping || clock.ElapsedMilliseconds >= item.ReadDue || changed && item.Desired != null);
+                            if (reload || item.Incoming.Count != 0 || changed ||
+                                CanAppend(item) && (stopping || clock.ElapsedMilliseconds >= item.Due))
+                            {
+                                if (reload && stopping && item.ReadBusy) item.FinalBusyRead = true;
+                                lease = item; break;
+                            }
                             if (eviction && !item.InUse && item.Outstanding == 0) { lease = item; close = item.Closing = true; break; }
                         }
                         if (lease == null) { if (stopping) break; Monitor.Wait(gate, NextWait()); continue; }
@@ -112,7 +135,7 @@ namespace JueMingR.Features.DeathHistory
                     }
                     if (close)
                     { lease.Files?.Dispose(); lock (gate) { leases.Remove(lease); eviction = false; } continue; }
-                    Process(lease, incoming, query);
+                    Process(lease, incoming, query, reload);
                 }
             }
             catch (Exception e)
@@ -151,24 +174,73 @@ namespace JueMingR.Features.DeathHistory
         private int NextWait()
         {
             long wait = Int32.MaxValue;
-            foreach (var item in leases) if (item.Pending.Count != 0 && item.Known && !item.Archive.IsProtected && item.Failures < 3) wait = Math.Min(wait, Math.Max(1, item.Due - clock.ElapsedMilliseconds));
+            foreach (var item in leases)
+            {
+                if (CanReload(item)) wait = Math.Min(wait, Math.Max(1, item.ReadDue - clock.ElapsedMilliseconds));
+                if (CanAppend(item)) wait = Math.Min(wait, Math.Max(1, item.Due - clock.ElapsedMilliseconds));
+            }
             return wait == Int32.MaxValue ? Timeout.Infinite : (int)wait;
         }
-        private void Process(Lease lease, List<DeathFact> incoming, Query query)
+        private static bool CanAppend(Lease item) => item.Pending.Count != 0 && item.Known && item.ReadError == null &&
+            !item.Conflict && !item.Archive.IsProtected && item.Failures < 3;
+        // Only a busy root or page with already accepted facts warrants
+        // occasional further attempts without user input. Eight busy leases
+        // can otherwise strand the entire handoff queue after a short lock.
+        private bool CanReload(Lease item) => item.ReadError != null &&
+            (item.ReadBusy && stopping ? item.Outstanding > 0 && !item.FinalBusyRead :
+             item.ReadFailures < 3 || item.ReadBusy && item.Outstanding > 0) && !item.Conflict &&
+            (!item.Known || !item.Archive.IsProtected) && (item.InUse || item.Outstanding != 0);
+        private void FailedRead(Lease lease, Exception error, bool rootBusy = false)
+        {
+            // Root reads report Busy. Immutable pages propagate Windows sharing
+            // and lock violations directly. Never classify writes by this rule.
+            lease.ReadBusy = rootBusy || error is System.IO.IOException &&
+                (error.HResult == unchecked((int)0x80070020) || error.HResult == unchecked((int)0x80070021));
+            lease.ReadError = error.Message;
+            lease.ReadFailures = Math.Min(3, lease.ReadFailures + 1);
+            lease.ReadDue = clock.ElapsedMilliseconds + (lease.ReadFailures == 1 ? 250 : lease.ReadFailures == 2 ? 1000 : 5000);
+        }
+        private void Process(Lease lease, List<DeathFact> incoming, Query query, bool reload)
         {
             int released = 0;
-            if (!lease.Initialized)
+            // Only the worker reopens the lease. A failed lookup can leave
+            // accepted facts of unknown membership. Reconcile them in FIFO
+            // order against the verified root before accepting an append.
+            if (reload)
             {
-                try { lease.Files = factory(lease.Pair); lease.Archive = new DeathArchive(lease.Files, lease.Pair, () => cancelled); lease.Archive.Load(); lease.Known = true; }
-                catch (Exception e) { lease.Error = e.Message; }
+                DeathArchive next = null;
+                try
+                {
+                    lease.Files?.Dispose();
+                    lease.Files = null;
+                    lease.Files = factory(lease.Pair);
+                    next = new DeathArchive(lease.Files, lease.Pair, () => cancelled);
+                    next.Load();
+                    if (lease.ExpectedRoot != null && next.RootIdentity != lease.ExpectedRoot)
+                        throw new InvalidOperationException("death-history-root-changed");
+                    lease.Archive = next; lease.ExpectedRoot = next.RootIdentity;
+                    lease.Known = true; lease.ReadError = null; lease.ReadBusy = false;
+                    lease.RowsDirty = lease.MarkersDirty = true;
+                    lease.CachedSelected = null; lease.Selected = null; lease.SelectedText = null;
+                    incoming.InsertRange(0, lease.Pending);
+                    lease.Pending.Clear();
+                }
+                catch (Exception e)
+                {
+                    lease.Known = false;
+                    FailedRead(lease, e, next?.RootBusy == true);
+                    // Even a first load interrupted on a page has seen a root.
+                    // Pin its identity without treating its contents as valid.
+                    if (lease.ReadBusy && lease.ExpectedRoot == null) lease.ExpectedRoot = next?.RootIdentity;
+                }
                 lease.Initialized = true; lease.Revision++;
             }
             foreach (var fact in incoming)
             {
                 DeathFact existing = null;
                 foreach (var pending in lease.Pending) if (pending.EventId == fact.EventId) { existing = pending; break; }
-                try { if (existing == null && lease.Known) existing = lease.Archive.Find(fact.EventId); }
-                catch (Exception e) { lease.Error = e.Message; lease.Failures = 3; }
+                try { if (existing == null && lease.Known && lease.ReadError == null) existing = lease.Archive.Find(fact.EventId); }
+                catch (Exception e) { FailedRead(lease, e); }
                 if (existing != null)
                 {
                     released++;
@@ -184,12 +256,12 @@ namespace JueMingR.Features.DeathHistory
                     lease.MarkersDirty |= fact.HasPosition;
                 }
             }
-            if (lease.Pending.Count != 0 && lease.Known && !lease.Conflict && !lease.Archive.IsProtected && lease.Failures < 3 && (stopping || clock.ElapsedMilliseconds >= lease.Due))
+            if (CanAppend(lease) && (stopping || clock.ElapsedMilliseconds >= lease.Due))
             {
-                try { lease.Archive.Append(lease.Pending.ToArray()); released += lease.Pending.Count; lease.Pending.Clear(); lease.Failures = 0; lease.Error = null; }
+                try { lease.Archive.Append(lease.Pending.ToArray()); lease.ExpectedRoot = lease.Archive.RootIdentity; released += lease.Pending.Count; lease.Pending.Clear(); lease.Failures = 0; lease.Error = null; }
                 catch (Exception e) { lease.Error = e.Message; lease.Failures++; lease.Due = clock.ElapsedMilliseconds + (lease.Failures == 1 ? 250 : 1000); }
             }
-            try
+            if (lease.ReadError == null) try
             {
                 long offset = query?.Offset ?? -1; int markers = query?.Markers ?? 0; string selected = query?.Selected;
                 bool changed = lease.CachedRevision != lease.Revision;
@@ -203,21 +275,26 @@ namespace JueMingR.Features.DeathHistory
                     lease.SelectedText = lease.Selected == null ? null : new DeathReadText(lease.Selected.Reason); lease.CachedSelected = selected;
                 }
                 lease.CachedRevision = lease.Revision;
+                lease.ReadFailures = 0;
             }
-            catch (Exception e)
+            catch (Exception e) { FailedRead(lease, e); }
+            if (lease.ReadError != null)
             {
-                lease.Error = e.Message; lease.Failures = 3;
                 // A failed target page must never relabel the previous page as
                 // the new request. Reliable count survives; failed views clear.
                 lease.Rows = Array.AsReadOnly(new DeathFact[0]); lease.Markers = Array.AsReadOnly(new DeathMarker[0]);
                 lease.CachedOffset = -2; lease.CachedMarkers = -1; lease.CachedRevision = -1;
+                lease.CachedSelected = null; lease.Selected = null; lease.SelectedText = null;
             }
-            var snapshot = new DeathHistorySnapshot(lease.Known, checked((lease.Known ? lease.Archive.Count : 0) + lease.Pending.Count), lease.Revision, query?.Id ?? 0,
-                lease.Pending.Count, lease.Rows, lease.Markers, lease.Selected, lease.Error, lease.Archive != null && lease.Archive.CommitUnconfirmed, lease.SelectedText);
+            bool known = lease.Known && (lease.ReadError == null || lease.Pending.Count == 0);
+            var snapshot = new DeathHistorySnapshot(known, checked((known ? lease.Archive.Count : 0) + lease.Pending.Count), lease.Revision, query?.Id ?? 0,
+                lease.Pending.Count, lease.Rows, lease.Markers, lease.Selected, lease.Error ?? lease.ReadError, lease.Archive != null && lease.Archive.CommitUnconfirmed, lease.SelectedText);
             lock (gate)
             {
                 lease.Outstanding -= released; lease.Processed = query;
-                if (!lease.InUse && lease.Error != null) BackgroundError = lease.Pair + ": " + lease.Error;
+                if (!lease.InUse && snapshot.Error != null) BackgroundError = lease.Pair + ": " + snapshot.Error;
+                else if (snapshot.Error == null && BackgroundError != null && BackgroundError.StartsWith(lease.Pair, StringComparison.Ordinal))
+                    BackgroundError = null;
                 // New requests can arrive during disk work. Publish only the
                 // matching query; the next pass observes the latest intent.
                 if (ReferenceEquals(query, lease.Desired)) Volatile.Write(ref lease.Current, snapshot);

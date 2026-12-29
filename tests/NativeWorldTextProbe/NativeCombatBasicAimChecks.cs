@@ -94,11 +94,6 @@ namespace NativeWorldTextProbe
         }
         internal static void Run(object context)
         {
-            // These positive Path-only scenes keep selection while Aim is
-            // off, so obtain the existing real display qualification first.
-            var pathHost=Get(context,"CombatObservation");bool pathAccessBefore=(bool)Get(pathHost,"PathAccess");
-            if(!pathAccessBefore)NativeHiddenEntryChecks.RevealForComposition(context);
-            Console.WriteLine("BASIC PATH QUALIFICATION before="+pathAccessBefore+" after="+Get(pathHost,"PathAccess")+" settingsReady="+Get(Get(pathHost,"Settings"),"Ready"));
             var audit=new Harmony("JueMingR.Tests.BasicAimNaturalConsumers");
             foreach(string name in new[]{"HandleSpecialEvent","HandleRunning","HandleMining"})
                 audit.Patch(typeof(Terraria.GameContent.Achievements.AchievementsHelper).GetMethod(name,Flags),prefix:new HarmonyMethod(typeof(NativeCombatCadenceChecks),"SkipAchievement"));
@@ -124,6 +119,7 @@ namespace NativeWorldTextProbe
                 // boundary observable, rather than testing just its endpoints.
                 foreach(int x in new[]{52,56,64,70})Check(context,1228,222,228,x,false,true,failures);
                 reverseGravity=true;Check(context,65,9,0,85,false,true,failures);reverseGravity=false;
+                InventoryAim(context);
                 PureSwing(context);
                 FutureFaultBasic(context);
                 // Pure impact preview was retired by the owner. Its old
@@ -187,6 +183,54 @@ namespace NativeWorldTextProbe
             int oldManual=manualConsumers;for(int i=0;i<30;i++)Step(context,true,false);
             Require(manualConsumers>oldManual,"Aim revocation takes effect at the next real consumer");
             Console.WriteLine("PASS BASIC item="+item+" targetTileX="+tileX+" moving="+moving+" reverseGravity="+reverseGravity+" assist="+assist+" consumers="+parentBirths+" assisted="+assistedConsumers+" enhanced="+enhancedConsumers+" manual="+manualConsumers+" parentHits="+parentHits+" childHits="+childHits);
+        }
+        private static void InventoryAim(object context)
+        {
+            var combat=Get(context,"Combat");var tools=Get(context,"Tools");var world=Get(Get(tools,"Items"),"World");
+            var host=Get(context,"CombatObservation");currentAttack=Get(combat,"Attack");
+            NativeCombatObservationChecks.Save(host,new ObservationOptions());NativeCombatCadenceChecks.Save(combat,new CombatOptions());
+            player=NativeToolExecutionChecks.Reset(context,tools,Get(context,"Input"),ItemID.Minishark,0,0);
+            player.position=new Vector2(700,646);player.releaseUseItem=true;
+            player.inventory[12]=new Item(ItemID.StoneBlock){stack=5};
+            player.inventory[13]=new Item(ItemID.MusketBall){stack=99};
+            player.inventory[54]=new Item(ItemID.MusketBall){stack=99};
+            target=NativeCombatControlPreviewChecks.Dummy(2,60,40);physical=new Vector2(550,430);
+            itemType=ItemID.Minishark;parentType=ProjectileID.Bullet;childType=0;assisted=true;parentBirths=0;
+            var mode=Main.netMode;var server=Netplay.Connection;var buffer=NetMessage.buffer[256];var client=Main.clientPlayer;
+            bool Aim()=>(bool)Call(combat,"AimAdmitted",player);
+            bool Cadence()=>(bool)Call(combat,"Admitted",player,false);
+            try
+            {
+                Netplay.Connection=new RemoteServer{PendingTermination=true,State=10};NetMessage.buffer[256]=new MessageBuffer();
+                Main.clientPlayer=new Player();Main.netMode=1;
+                NativeCombatObservationChecks.Save(host,new ObservationOptions(false,false,false,false,true,50,true,true));
+                for(int i=0;i<3;i++)Step(context,false,false);
+                // Native quick-stack locks backpack slots 12/13, not the gun or
+                // selected ammo in 54. Birth above must observe target input.
+                Terraria.GameContent.QuickStacking.QuickStackToNearbyChests(player,false);
+                for(int i=0;i<10;i++)Step(context,true,false);
+                Require(parentBirths>=2 && player.inventoryChestStack[12] && player.inventoryChestStack[13] &&
+                    player.inventory[13].stack==99 && Aim() && !Cadence(),"unrelated locks retain aim without freeing items or granting cadence");
+                player.LockNetSlot(54);Require(!Aim(),"locked selected ammunition denies direction");
+                player.inventoryChestStack[54]=false;
+                player.LockNetSlot(0);Require(!Aim(),"locked weapon denies direction");
+                player.inventoryChestStack[0]=player.inventoryChestStack[12]=player.inventoryChestStack[13]=false;
+                // Freeze only the manual receipt. A direction check must never
+                // synthesize release for other inventory consumers.
+                Set(world,"ManualSlot",12);Set(world,"ManualItem",player.inventory[12]);
+                Require(Aim() && !Cadence() && (int)Get(world,"ManualSlot")==12,"closed unrelated slot only permits direction");
+                Main.playerInventory=true;Require(!Aim(),"open manual transaction retained");Main.playerInventory=false;
+                Main.drawingPlayerChat=true;Require(!Aim(),"chat retains input");Main.drawingPlayerChat=false;
+                Set(world,"ManualSlot",0);Set(world,"ManualItem",player.HeldItem);Require(!Aim(),"manual weapon conflict");
+                Set(world,"ManualSlot",-1);Set(world,"ManualItem",null);Require(Aim() && Cadence(),"fresh release restores ordinary permission");
+                Console.WriteLine("PASS BASIC inventory aim: natural client shots="+parentBirths+" protected hand, ammunition, manual UI and cadence");
+            }
+            finally
+            {
+                Main.playerInventory=Main.drawingPlayerChat=false;Set(world,"ManualSlot",-1);Set(world,"ManualItem",null);
+                Array.Clear(player.inventoryChestStack,0,player.inventoryChestStack.Length);
+                Main.netMode=mode;Netplay.Connection=server;NetMessage.buffer[256]=buffer;Main.clientPlayer=client;
+            }
         }
         private static void PureSwing(object context)
         {

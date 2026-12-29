@@ -16,6 +16,7 @@ namespace JueMingR.TerrariaHost.ChestLocator
 {
     internal sealed class ChestMatch
     {
+        internal bool Marked;
         internal Chest Chest; internal WorldObject Object; internal long Revision, ObservedTick;
         internal readonly List<KeyValuePair<int, long>> Counts = new List<KeyValuePair<int, long>>();
         internal readonly Dictionary<int, int> Slots = new Dictionary<int, int>();
@@ -35,6 +36,25 @@ namespace JueMingR.TerrariaHost.ChestLocator
         private long tick, started, generation;
         private long localMutation;
         private bool scanning;
+        private bool awaitingMarker, markerDrawn;
+        internal bool DisplaySuspended { get; private set; }
+        internal void ResetDisplay()
+        {
+            DisplaySuspended = false;
+            Clear();
+        }
+        internal void SuspendDisplay()
+        {
+            DisplaySuspended = true;
+            RetainDetails();
+        }
+        private void RetainDetails()
+        {
+            markerDrawn = awaitingMarker = false;
+            if (Results.Count == 0 || scanning) return;
+            Status = "标记暂不可见，请查看下方箱子坐标。";
+            PrepareDetails();
+        }
         internal string Status { get; private set; } = "提交后查找附近箱子；未知库存不当作空箱";
         internal long Revision { get; private set; }
         internal IReadOnlyList<string> Details { get; private set; } = new string[0];
@@ -59,7 +79,7 @@ namespace JueMingR.TerrariaHost.ChestLocator
             Status = "正在查找附近箱子…";
         }
         internal void Clear()
-        { scanning = false; types = null; Results.Clear(); visited.Clear(); candidates = unknown = 0; Details = new string[0]; Revision++; Status = "已清除定位结果"; }
+        { scanning = markerDrawn = awaitingMarker = false; types = null; Results.Clear(); visited.Clear(); candidates = unknown = 0; Details = new string[0]; Revision++; Status = "已清除定位结果"; }
         internal void Update(long currentTick)
         {
             Receiver.Tick = currentTick; Receiver.Update();
@@ -74,6 +94,15 @@ namespace JueMingR.TerrariaHost.ChestLocator
                 if (result.Chest.index >= Main.chest.Length || !ReferenceEquals(Main.chest[result.Chest.index], result.Chest) ||
                     !WorldObjectResolver.TryResolve(shape.TileX, shape.TileY, world.Read(shape.TileX, shape.TileY), world.Read, out actual) || actual.Type != shape.Type || actual.Style != shape.Style ||
                     Main.netMode == 1 && Receiver.Knowledge.Revision(result.Chest.index) != result.Revision) { Results.RemoveAt(i); Status = "部分定位证据已变化，保留 " + Results.Count + " 个有效结果；可重新定位"; PrepareDetails(); }
+            }
+            if (markerDrawn)
+            {
+                markerDrawn = false;
+                // Revalidation may have removed the only visible match.
+                bool valid = false;
+                foreach (var match in Results) valid |= match.Marked;
+                if (valid) PositiveResult?.Invoke();
+                else RetainDetails();
             }
             if (!scanning) return;
             for (int budget = 0; budget < 512 && scanning; budget++)
@@ -122,7 +151,12 @@ namespace JueMingR.TerrariaHost.ChestLocator
             Status = "已确认 " + Results.Count + " 箱 / " + Results.Sum(r => r.Slots.Values.Sum()) + " 槽 / " + Results.Sum(r => r.Counts.Sum(c => c.Value)) + " 件" +
                 (unknown > 0 ? "；部分库存或区块未知" + (Main.netMode == 1 ? "，需收到完整同步后重新定位" : "") : "") + (truncated ? "；达到查询上限，结果未完整列出" : "") +
                 (Main.netMode == 1 ? "；最近接收的数据" : "");
-            PrepareDetails(); if (Results.Count > 0) PositiveResult?.Invoke();
+            PrepareDetails();
+            if (Results.Count == 0) return;
+            // A successful lookup is independent of its optional map overlay.
+            // Only the corresponding successful draw may close the browser.
+            if (DisplaySuspended) RetainDetails();
+            else awaitingMarker = true;
         }
         private void PrepareDetails()
         {
@@ -143,7 +177,11 @@ namespace JueMingR.TerrariaHost.ChestLocator
         }
         internal void Draw()
         {
-            if (Results.Count == 0 || !Rendering.WorldPresentation.CanDraw || Main.spriteBatch == null || TextureAssets.MagicPixel?.Value == null || FontAssets.MouseText?.Value == null) return;
+            if (DisplaySuspended || Results.Count == 0) return;
+            if (!Rendering.WorldPresentation.CanDraw || Main.spriteBatch == null || TextureAssets.MagicPixel?.Value == null ||
+                TextureAssets.MagicPixel.Value.IsDisposed || FontAssets.MouseText?.Value == null)
+            { if (awaitingMarker) RetainDetails(); return; }
+            bool visible = false;
             float pulse = .22f + .10f * (float)Math.Sin(tick * .09), gravity = Main.LocalPlayer.gravDir;
             foreach (var result in Results)
             {
@@ -160,7 +198,15 @@ namespace JueMingR.TerrariaHost.ChestLocator
                 Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value, new Rectangle(box.X, box.Y, 2, box.Height), border);
                 Main.spriteBatch.Draw(TextureAssets.MagicPixel.Value, new Rectangle(box.Right - 2, box.Y, 2, box.Height), border);
                 Utils.DrawBorderString(Main.spriteBatch, result.WorldLabel, new Vector2(box.Center.X, box.Y - 22), Color.LightGreen, .7f, .5f);
+                // The spare 24 pixels in the coarse cull are not proof of
+                // any submitted ink. Count the actual filled chest rectangle.
+                if (awaitingMarker && Math.Max(0, near.X) < Math.Min(Main.screenWidth, far.X) &&
+                    Math.Max(0, Vector2.Transform(new Vector2(box.Left, box.Top), zoom).Y) < Math.Min(Main.screenHeight, far.Y))
+                    result.Marked = visible = true;
             }
+            if (!awaitingMarker) return;
+            if (!visible) { RetainDetails(); return; }
+            awaitingMarker = false; markerDrawn = true;
         }
         public void Dispose() { Receiver.Dispose(); Clear(); }
     }

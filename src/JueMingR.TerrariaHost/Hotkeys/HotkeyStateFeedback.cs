@@ -4,8 +4,8 @@ using JueMingR.TerrariaHost.Feedback;
 
 namespace JueMingR.TerrariaHost.Hotkeys
 {
-    // Only explicitly registered switch commands enter here. F5, configuration
-    // loading and business execution retain their own feedback and state owners.
+    // Only registered switch commands enter the pending queue. Immediate
+    // action results reuse the display without acquiring switch semantics.
     internal sealed class HotkeyStateFeedback
     {
         private readonly LocalShortFeedback display;
@@ -24,6 +24,11 @@ namespace JueMingR.TerrariaHost.Hotkeys
         }
         internal int PendingCount { get { return pending.Count; } }
         internal HotkeyStateFeedback(LocalShortFeedback display) { this.display = display; display.Ended += () => pending.Clear(); }
+        internal void ShowResult(string id, string text, bool on, Func<bool> valid)
+        {
+            try { display.Show(id, text, on, valid, display.Capture()); }
+            catch { } // Presentation cannot undo or retry the completed action.
+        }
         internal Action Immediate(string id, string name, Action command, Func<int> state, Func<bool> available, Action apply = null, Func<int, string> mode = null)
         {
             return () =>

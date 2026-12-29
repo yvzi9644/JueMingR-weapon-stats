@@ -2,6 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using JueMingR.Features.Combat;
 using JueMingR.Platform.Combat;
@@ -65,7 +67,44 @@ namespace NativeWorldTextProbe
             if(plan==null)return "none";
             var value=Get(plan,"Solution");return "balanced"+Get(plan,"Balanced")+"/has"+Get(value,"HasPoint")+"/"+Get(value,"Reachability")+"/receive"+Get(value,"ReceiveTick");
         }
-        private static void AbortPreparedPlan(object[] __args)
+        // MonoMod cannot re-emit PrepareMotion's exception filter. Observe
+        // the two direct calls instead, AFTER their operands are on the stack.
+        // Early returns during proposal preparation must not count as solves.
+        private static readonly CounterSlot motionCalls=new CounterSlot();
+        private static void CountMotion(){motionCalls.Value++;}
+        private static void ObserveMotion(Harmony audit,Type owner,bool exhaust)
+        {
+            var ordinary=owner.GetMethods(Flags).Single(m=>m.Name=="Prepare" && m.GetParameters().Length==8);
+            var hook=new HarmonyMethod(typeof(NativeCombatAttackCostChecks),exhaust?nameof(InjectAtMotion):nameof(CountAtMotion));
+            audit.Patch(ordinary,transpiler:hook);
+            if(!exhaust)
+            {
+                calls["HostRepresentativeAttack.PrepareMotion"]=motionCalls;
+                audit.Patch(owner.GetMethod("PrepareSpear",Flags),transpiler:hook);
+            }
+        }
+        private static IEnumerable<CodeInstruction> CountAtMotion(IEnumerable<CodeInstruction> instructions,MethodBase original)
+        {return AtMotion(instructions,original,false);}
+        private static IEnumerable<CodeInstruction> InjectAtMotion(IEnumerable<CodeInstruction> instructions,MethodBase original)
+        {return AtMotion(instructions,original,true);}
+        private static IEnumerable<CodeInstruction> AtMotion(IEnumerable<CodeInstruction> instructions,MethodBase original,bool exhaust)
+        {
+            var solve=original.DeclaringType.GetMethod("PrepareMotion",Flags);
+            var code=instructions.ToList();int at=code.FindIndex(i=>i.Calls(solve));
+            Require(at>=0 && code.Count(i=>i.Calls(solve))==1 && code[at].labels.Count==0 && code[at].blocks.Count==0,
+                "one direct representative motion call outside branch/exception boundaries");
+            if(exhaust)
+            {
+                var args=original.GetParameters();
+                Require(args[2].Name=="path" && args[4].Name=="clock" && args[5].Name=="terrain","locked ordinary representative operands");
+                code.InsertRange(at,new[]{new CodeInstruction(OpCodes.Ldarg_2),new CodeInstruction(OpCodes.Ldarg_S,(byte)4),
+                    new CodeInstruction(OpCodes.Box,args[4].ParameterType),new CodeInstruction(OpCodes.Ldarg_S,(byte)5),
+                    new CodeInstruction(OpCodes.Call,typeof(NativeCombatAttackCostChecks).GetMethod(nameof(AbortPreparedPlan),Flags))});
+            }
+            else code.Insert(at,new CodeInstruction(OpCodes.Call,typeof(NativeCombatAttackCostChecks).GetMethod(nameof(CountMotion),Flags)));
+            return code;
+        }
+        private static void AbortPreparedPlan(NpcTrajectory path,object clock,object terrain)
         {
             if(!forceBudget)return;
             var plans=(Array)Get(budgetAttack,"candidatePlans");
@@ -73,7 +112,7 @@ namespace NativeWorldTextProbe
             // PrepareBalancedPlan publishes its scratch before entering this
             // real representative motor. Completed representative plans also
             // have null Contact, so bind the exact active path/terrain/phase.
-            var path=(NpcTrajectory)__args[1];var clock=__args[3];var terrain=__args[4];var phase=Get(clock,"Phase");
+            var phase=Get(clock,"Phase");
             var matching=plans.Cast<object>().Concat(new[]{preview}).Where(p=>p!=null && (bool)Get(p,"Prepared") && (bool)Get(p,"Balanced") && (uint)Get(p,"PreparedTick")==Main.GameUpdateCount && Equals(Get(p,"Phase"),phase) && ReferenceEquals(GetOptional(p,"Timeline"),path) && ReferenceEquals(Get(p,"Terrain"),terrain)).ToArray();
             Require(matching.Length==1,"forced budget enters exactly one real candidate's already-published representative scratch");abortedPlan=matching[0];
             Require(!(bool)Get(Get(abortedPlan,"Solution"),"HasPoint") && GetOptional(abortedPlan,"Contact")==null,"forced budget interrupts the active solve before its result is published");
@@ -97,8 +136,7 @@ namespace NativeWorldTextProbe
             foreach(string name in new[]{"HandleSpecialEvent","HandleRunning","HandleMining"})audit.Patch(typeof(Terraria.GameContent.Achievements.AchievementsHelper).GetMethod(name,Flags),prefix:new HarmonyMethod(typeof(NativeCombatCadenceChecks),"SkipAchievement"));
             audit.Patch(typeof(Projectile).GetMethods(Flags).Single(m=>m.Name=="NewProjectile" && m.GetParameters().Length==13),postfix:new HarmonyMethod(typeof(NativeCombatAttackCostChecks),nameof(IncidentBirth)));
             audit.Patch(AccessTools.Method(typeof(NPC),"StrikeNPC",new[]{typeof(int),typeof(float),typeof(int),typeof(bool),typeof(bool),typeof(int)}),postfix:new HarmonyMethod(typeof(NativeCombatAttackCostChecks),nameof(IncidentHit)));
-            var solve=attack.GetType().Assembly.GetType("JueMingR.TerrariaHost.Combat.HostRepresentativeAttack",true).GetMethod("PrepareMotion",Flags);
-            audit.Patch(solve,prefix:new HarmonyMethod(typeof(NativeCombatAttackCostChecks),nameof(AbortPreparedPlan)));
+            if(budgetComponent)ObserveMotion(audit,attack.GetType().Assembly.GetType("JueMingR.TerrariaHost.Combat.HostRepresentativeAttack",true),true);
             try
             {
                 if(!budgetComponent){if(recoverCold)PathOffSelection(context,combat,host,attack,input,true,true);else foreach(bool clearLine in new[]{false,true})PathOffSelection(context,combat,host,attack,input,clearLine);return;}

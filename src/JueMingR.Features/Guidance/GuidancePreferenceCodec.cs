@@ -27,18 +27,22 @@ namespace JueMingR.Features.Guidance
                     var format = PreferenceJson.Required(root, "format", "string");
                     if ((string)root.Attribute("type") != "object" || format.HasElements || format.Value != "JueMingR.Guidance") throw PreferenceJson.Invalid();
                     int version = Number(root, "version");
-                    if (version != 1 && version != 2) throw new PreferenceFormatException(PreferenceStatus.UnsupportedVersion, "Unsupported guidance version.");
+                    if (version < 1 || version > 3) throw new PreferenceFormatException(PreferenceStatus.UnsupportedVersion, "Unsupported guidance version.");
+                    int mask = Number(root, "enabled");
+                    if (version < 3 && (mask & ~7) != 0) throw PreferenceJson.Invalid();
                     GuidancePreferences value;
                     if (version == 1)
                     {
                         PreferenceJson.ExactFields(root, "format", "version", "enabled");
                         // Only the known pre-style format may supply defaults.
-                        value = new GuidancePreferences(Number(root, "enabled"));
+                        value = new GuidancePreferences(mask);
                     }
                     else
                     {
-                        PreferenceJson.ExactFields(root, "format", "version", "enabled", "rare", "merchant");
-                        value = new GuidancePreferences(Number(root, "enabled"), Style(root, "rare"), Style(root, "merchant"));
+                        if (version == 2) PreferenceJson.ExactFields(root, "format", "version", "enabled", "rare", "merchant");
+                        else PreferenceJson.ExactFields(root, "format", "version", "enabled", "rare", "merchant", "treasureRgb");
+                        value = new GuidancePreferences(mask, Style(root, "rare"), Style(root, "merchant"),
+                            version == 2 ? GuidancePreferences.Default.Style(GuidanceKind.Treasure).Rgb : Number(root, "treasureRgb"));
                     }
                     sourceVersion = version; return value;
                 }
@@ -49,7 +53,8 @@ namespace JueMingR.Features.Guidance
         public byte[] Encode(GuidancePreferences value)
         {
             if (value == null) throw new ArgumentNullException(nameof(value));
-            string json = "{\"format\":\"JueMingR.Guidance\",\"version\":2,\"enabled\":" + Integer(value.Mask);
+            string json = "{\"format\":\"JueMingR.Guidance\",\"version\":3,\"enabled\":" + Integer(value.Mask)
+                + ",\"treasureRgb\":" + Integer(value.Style(GuidanceKind.Treasure).Rgb);
             foreach (var kind in new[] { GuidanceKind.Rare, GuidanceKind.Merchant })
             {
                 var style = value.Style(kind);

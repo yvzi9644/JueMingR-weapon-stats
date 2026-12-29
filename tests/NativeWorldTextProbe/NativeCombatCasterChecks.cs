@@ -85,7 +85,7 @@ namespace NativeWorldTextProbe
             int leaf=-1;string selector=Environment.GetEnvironmentVariable("JUEMINGR_CASTER_SCENE");if(!string.IsNullOrEmpty(selector))Require(int.TryParse(selector,out leaf) && leaf>=0 && leaf<4,"Caster selector0..3.");
             Console.WriteLine("CASTER actual leaf="+(leaf<0?"0,1,2,3":leaf.ToString())+" client/server/bodyclock; attack emissions not certified");
             var host=Get(context,"CombatObservation");var source=Get(host,"Prediction");
-            if(!(bool)Get(host,"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);
+
             // This independent original-action oracle must not reset the
             // production Source's acquired cells or its continuation leases.
             var terrain=(IPredictionTerrain)Activator.CreateInstance(Get(source,"Terrain").GetType(),true);

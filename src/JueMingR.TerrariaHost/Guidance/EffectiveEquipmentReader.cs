@@ -1,4 +1,6 @@
 using System;
+using JueMingR.Features.Guidance;
+using JueMingR.TerrariaHost.Combat;
 using Terraria;
 using Terraria.ID;
 
@@ -6,7 +8,7 @@ namespace JueMingR.TerrariaHost.Guidance
 {
     internal sealed class EffectiveEquipmentReader
     {
-        internal readonly int[] Types = new int[15];
+        internal readonly int[] Types = new int[EquipmentWarning.MaximumEquipment];
         internal int Count { get; private set; }
 #if DEBUG
         internal int EffectiveSlotReads { get; private set; }
@@ -14,18 +16,19 @@ namespace JueMingR.TerrariaHost.Guidance
         internal bool Read(Player player)
         {
             Count = 0;
-            if (player.armor == null || player.armor.Length < 10 || player.miscEquips == null || player.miscEquips.Length < 5) return false;
-            // These .8 read-only methods reproduce unlocked slots and favorite
-            // sharing/conflicts. Never call UpdateEquips or mutate returned Item.
-            for (int slot = 0; slot < 10; slot++)
+            int end = SocialEquipment.Enabled(player) ? 20 : 10;
+            if (player.armor == null || player.armor.Length < end || player.miscEquips == null || player.miscEquips.Length < 5) return false;
+            // Use the effective shared item and the equip owner's conflict
+            // policy. Never call UpdateEquips or mutate returned Item.
+            for (int slot = 0; slot < end; slot++)
             {
                 if (!player.IsItemSlotUnlockedAndUsable(slot)) continue;
-                Item item = player.GetEffectiveArmor(slot);
+                Item item = slot < 10 ? player.GetEffectiveArmor(slot) : SocialEquipment.ActiveItem(player, slot);
 #if DEBUG
                 EffectiveSlotReads++;
 #endif
-                if (Valid(item) && (!item.expertOnly || Main.expertMode) &&
-                    (slot == 0 ? item.headSlot >= 0 : slot == 1 ? item.bodySlot >= 0 : slot == 2 ? item.legSlot >= 0 : item.accessory)) Types[Count++] = item.type;
+                if (Valid(item) && (slot >= 10 || (!item.expertOnly || Main.expertMode) &&
+                    (slot == 0 ? item.headSlot >= 0 : slot == 1 ? item.bodySlot >= 0 : slot == 2 ? item.legSlot >= 0 : item.accessory))) Types[Count++] = item.type;
             }
             for (int slot = 0; slot < 5; slot++)
             {

@@ -152,6 +152,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return WaitForServiceTerrain(actor, furnitureGap, "正在等原版家具的完整多格结构资料。");
             if (!WorldTileKnowledge.RegionKnown(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom))
                 return TaskOutcome("failed", "原版家具的多格结构超出可操作范围。");
+            if (CompanionZones.Current.Intersects(bounds.Left, bounds.Top, bounds.Right - 1, bounds.Bottom - 1, ZoneKind.Interact))
+                return TaskOutcome("blocked", "这件家具位于交互禁区内。");
             if (!FishingHandFree(body)) return TaskOutcome("waiting", "正在等待队友手部空闲。");
             var tile = Main.tile[x,y];
             bool seat = action == "sit";
@@ -166,26 +168,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return WaitForServiceTerrain(actor, housingGap, "正在等床位周围的原版住房地形。");
                 if (!HousingFootprintLoaded(spawnX, spawnY - 1))
                     return TaskOutcome("waiting", "床位周围的住房地形尚未完整加载。");
-                bool valid = ReadHousing(() =>
-                {
-                    var floor = Main.tile[spawnX, spawnY - 1];
-                    if (floor?.active() != true || floor.type != TileID.Beds) return false;
-                    // Match native CheckSpawn's temporary solidity while suppressing its human-facing text.
-                    bool solid = Main.tileSolid[TileID.Bubble];
-                    Main.tileSolid[TileID.Bubble] = true;
-                    try
-                    {
-                        for (int xx = spawnX - 1; xx <= spawnX + 1; xx++)
-                            for (int yy = spawnY - 3; yy < spawnY; yy++)
-                            {
-                                var cell = Main.tile[xx,yy];
-                                if (cell == null || cell.nactive() && Main.tileSolid[cell.type] && !Main.tileSolidTop[cell.type])
-                                    return false;
-                            }
-                        return WorldGen.StartRoomCheck(spawnX, spawnY - 1, NoRoomCheckFeedback.WithoutText);
-                    }
-                    finally { Main.tileSolid[TileID.Bubble] = solid; }
-                });
+                bool valid = ValidCompanionBed(spawnX, spawnY);
                 if (!valid) return TaskOutcome("failed", "原版床位需要封闭且出生空间没有阻挡。");
                 body.ChangeSpawn(spawnX, spawnY);
                 actor.Dirty = true;
@@ -199,6 +182,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     if (!PlayerSittingHelper.GetSittingTargetInfo(body, x, y, out _, out var anchor, out _, out _))
                         return TaskOutcome("failed", "原版未找到该家具的就座位置。");
+                    if (CompanionZoneMotion.AtFeet(body, anchor)) return TaskOutcome("blocked", "座位位于通行禁区内。");
                     if (!body.sitting.isSitting || body.Bottom != anchor) body.sitting.SitDown(body, x, y);
                     if (body.sitting.isSitting && body.Bottom == anchor)
                         return HoldTaskFurniture(execution, "队友已实际坐在指定座位。");
@@ -207,6 +191,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     if (!PlayerSleepingHelper.GetSleepingTargetInfo(x, y, out _, out var anchor, out _))
                         return TaskOutcome("failed", "原版未找到该床的睡眠位置。");
+                    if (CompanionZoneMotion.AtFeet(body, anchor)) return TaskOutcome("blocked", "床位位于通行禁区内。");
                     if (!body.sleeping.isSleeping || body.Bottom != anchor) body.sleeping.StartSleeping(body, x, y);
                     if (body.sleeping.isSleeping && body.Bottom == anchor)
                         return HoldTaskFurniture(execution, "队友已实际在指定床上睡下。");
@@ -259,6 +244,29 @@ namespace JueMingR.TerrariaHost.Companions
                 default: return reason;
             }
         }
+
+        // A queued recall also needs this read before admission. Match native
+        // CheckSpawn without sending human-facing messages or retaining its
+        // shared housing scratch state.
+        private static bool ValidCompanionBed(int spawnX, int spawnY) => ReadHousing(() =>
+        {
+            var floor = Main.tile[spawnX, spawnY - 1];
+            if (floor?.active() != true || floor.type != TileID.Beds) return false;
+            bool solid = Main.tileSolid[TileID.Bubble];
+            Main.tileSolid[TileID.Bubble] = true;
+            try
+            {
+                for (int xx = spawnX - 1; xx <= spawnX + 1; xx++)
+                    for (int yy = spawnY - 3; yy < spawnY; yy++)
+                    {
+                        var cell = Main.tile[xx,yy];
+                        if (cell == null || cell.nactive() && Main.tileSolid[cell.type] && !Main.tileSolidTop[cell.type])
+                            return false;
+                    }
+                return WorldGen.StartRoomCheck(spawnX, spawnY - 1, NoRoomCheckFeedback.WithoutText);
+            }
+            finally { Main.tileSolid[TileID.Bubble] = solid; }
+        });
 
         private static bool HousingFootprintLoaded(int x, int y)
         {
@@ -369,8 +377,18 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        private bool LiveServiceNpc(int type) => (TaskNpcTable?.Any(npc => npc?.type == type && TaskNpcObserved(npc)) ?? false) ||
-            Main.netMode == 1 && Main.npc.Any(npc => npc?.active == true && npc.type == type);
+        private bool LiveServiceNpc(int type)
+        {
+            // This task can also run outside the actor's native item scope.
+            // Use the same world slots as the native summon checks.
+            int limit = Main.maxNPCs;
+            for (int i = 0; i < limit; i++)
+            {
+                var npc = WorldNpcAt(i, ref limit);
+                if (npc.active && npc.type == type) return true;
+            }
+            return false;
+        }
 
         private CompanionTaskOutcome ObserveTaskEvent(TaskExecution execution)
         {

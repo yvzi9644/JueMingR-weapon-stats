@@ -172,10 +172,10 @@ namespace NativeWorldTextProbe
         private static int pendingBlockPreparations,pendingNeutralChecks;
         private static bool pendingArm;
         private static object pendingHost,pendingUse;
-        private static bool BlockPendingDiscovery(ref bool __result)
+        private static bool BlockPendingDiscovery()
         {
             if(pendingBlockPreparations<=0)return true;
-            pendingBlockPreparations--;__result=false;return false;
+            pendingBlockPreparations--;return false;
         }
         private static void ArmPendingGap()
         {
@@ -195,7 +195,9 @@ namespace NativeWorldTextProbe
         private static void PendingBuildInput(object context,object host,object tools,object input)
         {
             var patch=new Harmony("JueMingR.Tests.BlueprintPendingInput");pendingHost=host;pendingUse=Get(tools,"Use");pendingNeutralChecks=0;
-            patch.Patch(host.GetType().GetMethod("TryGetBuildTarget",F),prefix:new HarmonyMethod(typeof(NativeBlueprintBuildChecks),nameof(BlockPendingDiscovery)));
+            // Preferred continuations can bypass TryGetBuildTarget entirely.
+            // Withhold selection itself, including the preferred branch.
+            patch.Patch(host.GetType().GetMethod("AdvanceAutomaticBuildSelection",F),prefix:new HarmonyMethod(typeof(NativeBlueprintBuildChecks),nameof(BlockPendingDiscovery)));
             patch.Patch(host.GetType().GetMethod("CheckedAutomaticBuild",F),postfix:new HarmonyMethod(typeof(NativeBlueprintBuildChecks),nameof(ArmPendingGap)));
             patch.Patch(typeof(Player).GetMethod("ItemCheck",F),prefix:new HarmonyMethod(typeof(NativeBlueprintBuildChecks),nameof(ObservePendingInput)));
             try
@@ -208,8 +210,13 @@ namespace NativeWorldTextProbe
                 // every Ready target still comes from production preparation.
                 Until(context,input,()=>p.inventory[12].stack<10);
                 long token=(long)Get(pendingUse,"Operation"),starts=(long)Get(host,"BuildUsesStarted"),native=(long)Get(host,"BuildNativeChecks");
-                for(int i=0;i<2;i++)Step(context,input);
-                Require((long)Get(pendingUse,"Operation")==token && (long)Get(host,"BuildUsesStarted")==starts && (long)Get(host,"BuildNativeChecks")==native && pendingNeutralChecks>0,
+                Console.WriteLine("Pending first token="+token+" starts="+starts+" native="+native+" gap="+pendingBlockPreparations);
+                for(int i=0;i<2;i++)
+                {
+                    Step(context,input);
+                    Console.WriteLine("Pending step="+i+" token="+Get(pendingUse,"Operation")+" starts="+Get(host,"BuildUsesStarted")+" native="+Get(host,"BuildNativeChecks")+" neutral="+pendingNeutralChecks+" gap="+pendingBlockPreparations);
+                }
+                Require((long)Get(pendingUse,"Operation")==token && (long)Get(host,"BuildUsesStarted")==starts && (long)Get(host,"BuildNativeChecks")==native && pendingBlockPreparations==0 && pendingNeutralChecks>0,
                     "short discovery Pending keeps the source without a new animation, old-target consumption or native rejection");
                 Until(context,input,()=>p.inventory[12].stack==5 && Scene(host).Length==0 && !(bool)Get(pendingUse,"Active"));
                 Require((long)Get(host,"BuildUnknownResults")==0,"neutral waiting does not create unknown consumption");

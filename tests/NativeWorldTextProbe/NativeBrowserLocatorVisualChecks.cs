@@ -35,6 +35,8 @@ namespace NativeWorldTextProbe
                 Set(page, "LocatorDetails", (Func<System.Collections.Generic.IReadOnlyList<string>>)(() => (System.Collections.Generic.IReadOnlyList<string>)Get(locator, "Details")));
                 Set(page, "LocatorRevision", (Func<long>)(() => (long)Get(locator, "Revision")));
                 Set(page, "locatorView", 1);
+                int closes = 0;
+                Set(locator, "PositiveResult", (Action)(() => closes++));
                 Call(locator, "Submit", "#9"); for (int i = 0; i < 100 && (bool)Get(locator, "scanning"); i++) update();
                 Require(((IList)Get(locator, "Results")).Count == 0 && ((string)Get(locator, "Status")).Contains("未知"), "visual unknown state originates in the real evidence gate");
                 draw(960, 760, 1, "locator-unknown.png");
@@ -43,8 +45,20 @@ namespace NativeWorldTextProbe
                 draw(960, 760, 1, "locator-success-details.png");
                 Require(graphics.Pixels(() => Call(locator, "Draw"), Matrix.Identity).Count(c => c.G > c.R && c.G > c.B && c.A > 0) > 100, "production locator emits visible green fill, border and text pixels");
                 graphics.Scene(() => Call(locator, "Draw"), Path.Combine(output, "locator-world-highlight.png"));
+                update(); update();
+                Require(closes == 1, "multiple draws acknowledge the same successful query exactly once");
                 Main.LocalPlayer.gravDir = -1;
                 graphics.Scene(() => Call(locator, "Draw"), Path.Combine(output, "locator-inverted-highlight.png"));
+                Call(locator, "SuspendDisplay");
+                Call(locator, "Submit", "#9");
+                for (int i = 0; i < 100 && (bool)Get(locator, "scanning"); i++) update();
+                Require(((IList)Get(locator, "Results")).Count == 2 && ((IList)Get(locator, "Details")).Count > 2 &&
+                    ((string)Get(locator, "Status")).Contains("坐标") && closes == 1,
+                    "paused display keeps both new coordinate results without closing the page");
+                Call(locator,"ResetDisplay");
+                Main.screenWidth=960; Main.screenHeight=640; Main.GameViewMatrix.SetViewportOverride(new Viewport(0,0,960,640));
+                NativeChestScanChecks.MarkerEdges(locator,update,
+                    ()=>graphics.Pixels(()=>Call(locator,"Draw"),Main.GameViewMatrix.ZoomMatrix,960,640),()=>closes);
             }
             finally { ((IDisposable)locator).Dispose(); Main.netMode = 0; Main.LocalPlayer.gravDir = 1; }
         }

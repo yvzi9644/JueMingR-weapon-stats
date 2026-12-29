@@ -18,6 +18,8 @@ namespace JueMingR.TerrariaHost.Map
         private readonly object map = Main.Map;
         private readonly int worldWidth = Main.maxTilesX, worldHeight = Main.maxTilesY, epoch = ExplorationMapHooks.Epoch;
         internal object HoverOwner;
+        internal string LandmarkHover;
+        internal float LeftBarReserve;
         internal MapView(Vector2 position, Vector2 offset, float zoom, float iconScale, int alpha)
         { Position = position; Offset = offset; Zoom = zoom; IconScale = iconScale; Alpha = alpha; Width = Main.screenWidth; Height = Main.screenHeight; UiMatrix = Main.UIScaleMatrix; Device = Main.spriteBatch?.GraphicsDevice; }
         internal bool Valid
@@ -93,14 +95,24 @@ namespace JueMingR.TerrariaHost.Map
             var owner = current;
             if (owner == null || !owner.Ready || owner.depth != 1 || !__runOriginal || !Main.mapFullscreen || Main.gameMenu || Main.hideUI || Main.dedServ || !ReferenceEquals(__instance, Main.MapIcons)) return;
             var frame = new MapView(mapPosition, mapOffset, mapScale, drawScale, alpha); if (!frame.Valid) return;
-            owner.Frame = frame; owner.Routes?.Invoke(frame); owner.Icons?.Invoke(frame); if (frame.HoverOwner != null) text = "";
+            owner.Frame = frame; owner.Routes?.Invoke(frame); owner.Icons?.Invoke(frame);
+            // Preserve native and custom icon hints above the passive boxes.
+            if (frame.HoverOwner != null) text = "";
+            else if (String.IsNullOrEmpty(text) && frame.LandmarkHover != null) text = frame.LandmarkHover;
         }
         private void Post(Vector2 ignoredPosition, float ignoredScale) { if (depth == 1 && Frame != null) Overlay?.Invoke(Frame); }
+        // Last release can run in ProcessExit, before independent archives
+        // drain. Retain the first cleanup fault without calling the game-
+        // thread reporter or abandoning the remaining hooks.
+        internal Exception CleanupError { get; private set; }
         public void Dispose()
         {
             if (references > 1) { references--; return; }
             Ready = false; Main.OnPostFullscreenMapDraw -= Post; if (ReferenceEquals(current, this)) current = null;
-            foreach (var method in patched) harmony.Unpatch(method, HarmonyPatchType.All, Owner); patched.Clear(); Frame = null;
+            foreach (var method in patched)
+                try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); }
+                catch (Exception error) { CleanupError = CleanupError ?? error; }
+            patched.Clear(); Frame = null;
         }
     }
 }

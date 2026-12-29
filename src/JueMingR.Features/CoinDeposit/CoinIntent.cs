@@ -18,7 +18,7 @@ namespace JueMingR.Features.CoinDeposit
         public void Configure(bool enabled, long revision)
         {
             if (enabled == Enabled && revision == preference) return;
-            if (enabled && !Enabled) Protected = Pending = false;
+            if (enabled && !Enabled) Protected = Pending = Faulted = false;
             Enabled = enabled; preference = revision; Generation++;
         }
         public bool Allows(long currentSession, long generation)
@@ -39,5 +39,8 @@ namespace JueMingR.Features.CoinDeposit
         }
         public void Invalidate() { Generation++; }
         public void Unconfirmed() { Faulted = true; Generation++; }
+        // A disjoint movable wallet is a new request. Keep independent
+        // withdrawal intent and invalidate every old admission generation.
+        public void NewSources() { if (Faulted) { Faulted = false; Generation++; } }
     }
 }

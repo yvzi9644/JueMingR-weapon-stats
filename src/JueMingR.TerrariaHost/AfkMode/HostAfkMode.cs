@@ -75,9 +75,11 @@ namespace JueMingR.TerrariaHost.AfkMode
             // it is granted only inside this owner's native ItemCheck scope.
             var prior=tools.Items.AllowsOwnedCombat;
             tools.Items.AllowsOwnedCombat=(items,index)=>(prior?.Invoke(items,index)??false) || Owns(items,index);
-            try{AfkNativeHooks.Install(this);}catch(Exception error){SetupError=error;failed=true;}
+            StartupHooks.Install(() => AfkNativeHooks.Install(this),
+                error => { SetupFailed(error); AfkNativeHooks.Uninstall(this); });
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
+        internal void SetupFailed(Exception error) { SetupError=error; failed=true; }
         public bool SetModeEnabled(bool value)
         {
             if(!ControlsEnabled)return false;

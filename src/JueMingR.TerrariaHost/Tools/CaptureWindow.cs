@@ -11,11 +11,33 @@ namespace JueMingR.TerrariaHost.Tools
     internal sealed class CaptureWindow
     {
         internal static readonly string[] Names={"鱼饵","仙灵","金色","宝石","普通","松露虫","七彩草蛉","其他"};
-        private readonly HostTools host;
+        // One popup owns the pointer tail for both pages. Only the selected
+        // page's owner may read or submit settings, including after reflow.
+        private static readonly string[] Materials={"泥沙块","雪泥块","沙漠化石","钓鱼垃圾","发光苔藓","臭臭","蜂巢","贝壳堆","黑曜石"};
+        internal HostTools Tools;
+        internal Processing.HostProcessing Processing;
+        internal bool Extraction {get;private set;}
+        private string[] Labels => Extraction?Materials:Names;
+        private string Caption => Extraction?"自动提炼配置":"自动捕捉配置";
+        private long Session => Extraction?Processing.Runtime.Generation:Tools.Runtime.Generation;
+        private Input.HostInputState InputState => Extraction?Processing.Input:Tools.Input;
+        private long Revision => Extraction?Processing.Settings[1].Revision:Tools.Settings[0].Revision;
+        private bool Enabled => Extraction?Processing.Controls(1):Tools.Controls(0);
+        private int Mask => Extraction?Processing.Settings[1].Value.Materials:Tools.Settings[0].Value.Categories;
+        private void Toggle(int hit)
+        {
+            int mask=Mask^(1<<hit);
+            if(Extraction)
+            {
+                var settings=Processing.Settings[1];
+                settings.Set(new Features.Processing.ProcessingOptions(settings.Value.Enabled,materials:mask));
+            }
+            else Tools.Settings[0].Set(Tools.Settings[0].Value.WithCategories(mask));
+        }
         private readonly Func<string,float,F5Size> measure;
         private readonly ItemsRenderer renderer=new ItemsRenderer();
-        private readonly F5Rect[] cells=new F5Rect[8];
-        private readonly F5Element[] buttons=new F5Element[8];
+        private F5Rect[] cells;
+        private F5Element[] buttons;
         internal int LayoutBuilds {get;private set;}
         private F5Rect anchor,close,title;
         private Matrix matrix;
@@ -32,8 +54,21 @@ namespace JueMingR.TerrariaHost.Tools
         internal bool ConsumeRight {get;private set;}
         internal bool CanHint {get;private set;}
         internal Action Opened;
-        internal CaptureWindow(HostTools host,Func<string,float,F5Size> measure){this.host=host;this.measure=measure;}
-        internal void Open(F5Rect button){bool was=Visible;Close();if(was)return;Visible=true;layoutDirty=true;anchor=button;session=host.Runtime.Generation;Opened?.Invoke();}
+        internal CaptureWindow(Func<string,float,F5Size> measure){this.measure=measure;}
+        internal void Open(F5Rect button){Show(button,false);}
+        internal void OpenExtraction(F5Rect button){Show(button,true);}
+        private void Show(F5Rect button,bool extraction)
+        {
+            bool same=Visible && Extraction==extraction;
+            Close();if(same)return;
+            Extraction=extraction;
+            if(cells==null || cells.Length!=Labels.Length){cells=new F5Rect[Labels.Length];buttons=new F5Element[Labels.Length];}
+            Visible=true;layoutDirty=true;anchor=button;session=Session;Opened?.Invoke();
+        }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = false;
+        }
         internal void Close(){Visible=false;armed=-1;CanHint=false;renderer.Dispose();}
         internal bool Contains(float x,float y){return Visible && Panel.Contains(x,y);}
         internal void MoveAnchor(F5Rect current,int generation)
@@ -46,48 +81,48 @@ namespace JueMingR.TerrariaHost.Tools
         internal void Prepare(Matrix transform,Vector2 physical,bool resources=true)
         {
             if(!Visible)return;if(resources && !renderer.Refresh())return;
-            if(revision!=host.Settings[0].Revision){armed=-1;revision=host.Settings[0].Revision;}
+            if(revision!=Revision){armed=-1;revision=Revision;}
             if(!layoutDirty && buttons[0]!=null && screen==physical && matrix==transform && skin==renderer.Generation)return;
             float longest=0,tallest=0;
-            for(int i=0;i<Names.Length;i++){var size=measure(Names[i],.7f);longest=Math.Max(longest,size.Width);tallest=Math.Max(tallest,size.Height);}
+            for(int i=0;i<Labels.Length;i++){var size=measure(Labels[i],.7f);longest=Math.Max(longest,size.Width);tallest=Math.Max(tallest,size.Height);}
             // Symmetric 18px text clearance keeps the shared corner check off
             // even the longest label. Grid width follows content, not old notes.
-            float cellWidth=Math.Max(30,longest+36),row=Math.Max(34,tallest+12),header=Math.Max(40,measure("自动捕捉配置",.75f).Height+12);
-            float width=Math.Max(cellWidth*2+24,measure("自动捕捉配置",.75f).Width+58);
-            float height=header+row*4+8;Vector2 logical=physical/transform.M11;
+            float cellWidth=Math.Max(30,longest+36),row=Math.Max(34,tallest+12),header=Math.Max(40,measure(Caption,.75f).Height+12);
+            float width=Math.Max(cellWidth*2+24,measure(Caption,.75f).Width+58);
+            float height=header+row*((Labels.Length+1)/2)+8;Vector2 logical=physical/transform.M11;
             if(width>logical.X-24 || height>logical.Y-24){Close();return;}
             float x=Math.Max(12,Math.Min(logical.X-width-12,anchor.Right+8)),y=Math.Max(12,Math.Min(logical.Y-height-12,anchor.Y));
             var panel=new F5Rect(x,y,width,height);
-            if(screen!=physical || matrix!=transform || Panel.X!=x || Panel.Y!=y || Panel.Width!=width || Panel.Height!=height || revision!=host.Settings[0].Revision || skin!=renderer.Generation)armed=-1;
-            Panel=panel;screen=physical;matrix=transform;revision=host.Settings[0].Revision;skin=renderer.Generation;
+            if(screen!=physical || matrix!=transform || Panel.X!=x || Panel.Y!=y || Panel.Width!=width || Panel.Height!=height || revision!=Revision || skin!=renderer.Generation)armed=-1;
+            Panel=panel;screen=physical;matrix=transform;revision=Revision;skin=renderer.Generation;
             title=new F5Rect(x+8,y+4,width-50,header-8);close=new F5Rect(x+width-36,y+5,30,30);
             float gridX=x+(width-(cellWidth*2+8))/2;
-            for(int i=0;i<8;i++){cells[i]=new F5Rect(gridX+i%2*(cellWidth+8),y+header+i/2*row,cellWidth,row-4);buttons[i]=new F5Element(F5ElementKind.Button,cells[i],Names[i],measure(Names[i],.7f),.7f,F5Command.None);}LayoutBuilds++;
+            for(int i=0;i<Labels.Length;i++){cells[i]=new F5Rect(gridX+i%2*(cellWidth+8),y+header+i/2*row,cellWidth,row-4);buttons[i]=new F5Element(F5ElementKind.Button,cells[i],Labels[i],measure(Labels[i],.7f),.7f,F5Command.None);}LayoutBuilds++;
             layoutDirty=false;
         }
         internal void Process(bool active,KeyboardState keys,Vector2 point,Matrix transform,Vector2 physical,bool focused)
         {
             pointer=point;OwnsPointer=false;CanHint=false;ConsumeLeft=leftTail;ConsumeRight=rightTail;
             bool left=PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed,right=PlayerInput.MouseInfo.RightButton==ButtonState.Pressed,escape=keys.IsKeyDown(Keys.Escape);
-            if(!active || !focused || session!=host.Runtime.Generation){Close();previousLeft=focused?left:true;previousEscape=focused?escape:true;if(focused){if(!left)leftTail=false;if(!right)rightTail=false;}return;}
+            if(!active || !focused || Visible && session!=Session){Close();previousLeft=focused?left:true;previousEscape=focused?escape:true;if(focused){if(!left)leftTail=false;if(!right)rightTail=false;}return;}
             if(!Visible){previousLeft=left;previousEscape=escape;if(!left)leftTail=false;if(!right)rightTail=false;return;}
-            bool current=matrix==transform && screen==physical && revision==host.Settings[0].Revision && renderer.Refresh() && skin==renderer.Generation;
+            bool current=matrix==transform && screen==physical && revision==Revision && renderer.Refresh() && skin==renderer.Generation;
             OwnsPointer=Captured || Contains(point.X,point.Y);int hit=-1;
-            if(current){if(close.Contains(point.X,point.Y))hit=-2;else for(int i=0;i<8;i++)if(cells[i].Contains(point.X,point.Y)){hit=i;break;}}
-            if(escape && !previousEscape){host.Input.Hotkeys.SuppressKey((int)Keys.Escape);host.Input.ConsumeHotkeyActions();Close();}previousEscape=escape;
+            if(current){if(close.Contains(point.X,point.Y))hit=-2;else for(int i=0;i<Labels.Length;i++)if(cells[i].Contains(point.X,point.Y)){hit=i;break;}}
+            if(escape && !previousEscape){InputState.ConsumeCancellation((int)Keys.Escape);Close();}previousEscape=escape;
             if(left && !previousLeft)armed=hit;if(!current)armed=-1;
-            if(OwnsPointer){if(left)leftTail=true;if(right)rightTail=true;for(int key=256;key<=260;key++)if(host.Input.Hotkeys.IsNew(key))host.Input.Hotkeys.SuppressKey(key);}
-            if(Visible && !left && previousLeft && armed==hit && hit!=-1){if(hit==-2)Close();else if(host.Controls(0))host.Settings[0].Set(host.Settings[0].Value.WithCategories(host.Settings[0].Value.Categories^(1<<hit)));}
+            if(OwnsPointer){if(left)leftTail=true;if(right)rightTail=true;for(int key=256;key<=260;key++)if(InputState.Hotkeys.IsNew(key))InputState.Hotkeys.SuppressKey(key);}
+            if(Visible && !left && previousLeft && armed==hit && hit!=-1){if(hit==-2)Close();else if(Enabled)Toggle(hit);}
             ConsumeLeft=leftTail;ConsumeRight=rightTail;if(!left){leftTail=false;armed=-1;}if(!right)rightTail=false;previousLeft=left;
             CanHint=Visible && current && !left && !right && !ConsumeLeft && !ConsumeRight;
         }
         internal string Hint(float x,float y,out F5Rect rect)
-        {rect=default(F5Rect);if(!Visible)return null;for(int i=0;i<8;i++)if(cells[i].Contains(x,y)){rect=cells[i];return host.Error??host.Settings[0].Message??(i==7?"保留此分类；当前原版正常捕捉观察没有独立候选。":"勾选后允许主动捕捉"+Names[i]);}return null;}
+        {rect=default(F5Rect);if(!Visible)return null;for(int i=0;i<Labels.Length;i++)if(cells[i].Contains(x,y)){rect=cells[i];if(Extraction)return Processing.Error??Processing.Settings[1].Message??(i==3?"旧鞋、海草、锡罐":i==4?"熔岩苔藓、氩苔藓、氪苔藓、氙苔藓、氖苔藓、氦苔藓":"勾选后允许自动提炼"+Labels[i]);return Tools.Error??Tools.Settings[0].Message??(i==7?"保留此分类；当前原版正常捕捉观察没有独立候选。":"勾选后允许主动捕捉"+Names[i]);}return null;}
         internal void Draw()
         {
             if(!Visible)return;
-            renderer.Pass(matrix,Panel,()=>{renderer.Panel(Panel);renderer.Text("自动捕捉配置",title,Color.White,.75f);renderer.Cross(close,true);
-                for(int i=0;i<8;i++){renderer.Button(buttons[i],false,host.Controls(0),false,cells[i].Contains(pointer.X,pointer.Y));if((host.Settings[0].Value.Categories&(1<<i))!=0)renderer.Selection(cells[i]);}});
+            renderer.Pass(matrix,Panel,()=>{renderer.Panel(Panel);renderer.Text(Caption,title,Color.White,.75f);renderer.Cross(close,true);
+                for(int i=0;i<Labels.Length;i++){renderer.Button(buttons[i],false,Enabled,false,cells[i].Contains(pointer.X,pointer.Y));if((Mask&(1<<i))!=0)renderer.Selection(cells[i]);}});
         }
     }
 }

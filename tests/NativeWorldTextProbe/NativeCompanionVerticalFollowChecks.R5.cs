@@ -151,14 +151,12 @@ namespace NativeWorldTextProbe
                 bool falseSuccess = false;
                 int lastFailures = 0;
                 long lastAction = 0;
-                int firstExpansion = (int)Get(nav, "AStarWork");
+                int firstRequest = (int)Get(nav, "revision");
                 for (int frame = 0; frame < 1700 && (stable < 12 || fixedGoal && fixedReceipt < 0); frame++)
                 {
                     run.Step();
                     R5TraceFailure(nav, frame, "wall", ref lastFailures);
-                    if (firstBlocked < 0 && GetOptional(nav, "persistentRoute") is object route &&
-                        GetOptional(route, "blockedInlets") is IList inlets && inlets.Count > 0)
-                        firstBlocked = frame;
+                    if (firstBlocked < 0 && run.Body.controlRight && Math.Abs(run.Body.Right.X - wall * 16) < .1f) firstBlocked = frame;
                     if (firstBack < 0 && run.Body.controlLeft && run.Body.velocity.X < -.08f && run.Body.Bottom.X < start.X - 2) firstBack = frame;
                     if (crossed < 0 && run.Body.Left.X > (wall + 1) * 16f) crossed = frame;
                     string state = R5MoveState(host, run.Actor, task);
@@ -174,20 +172,20 @@ namespace NativeWorldTextProbe
                         fixedReceipt = frame;
                         falseSuccess = stable < 12;
                     }
-                    long id = (long)Get(nav, "ActionId");
+                    long id = (long)Get(nav, "actionId");
                     if (frame == 0 || frame == firstBack || frame == crossed || frame == 1699 || id != lastAction && traceCount < 22)
                     {
                         Console.WriteLine($"R5 wall fixed={fixedGoal} sealed={sealedPassage} tick={frame} feet={run.Body.Bottom}/{run.Body.velocity} " +
-                            $"left={run.Body.controlLeft} right={run.Body.controlRight} expansions={Get(nav, "AStarWork")} state={state} " +
+                            $"left={run.Body.controlLeft} right={run.Body.controlRight} requests={Get(nav, "revision")} state={state} " +
                             $"action={RouteStep(run.Actor)} {PlanStatus(nav)} {RouteTrace(nav)}");
                         traceCount++;
                     }
                     lastAction = id;
                 }
-                int expansions = (int)Get(nav, "AStarWork");
+                int requests = (int)Get(nav, "revision");
                 Console.WriteLine($"R5 wall fixed={fixedGoal} sealed={sealedPassage} observedBlockedInlet={firstBlocked} reverse={firstBack} " +
-                    $"across={crossed} stable={stable} fixedReceipt={fixedReceipt} falseSuccess={falseSuccess} expansions={expansions - firstExpansion} relocations={run.NativeRelocations}");
-                Require(expansions > firstExpansion && run.NativeRelocations == 0 && !falseSuccess &&
+                    $"across={crossed} stable={stable} fixedReceipt={fixedReceipt} falseSuccess={falseSuccess} requests={requests - firstRequest} relocations={run.NativeRelocations}");
+                Require(requests > firstRequest && run.NativeRelocations == 0 && !falseSuccess &&
                     (sealedPassage ? crossed < 0 && stable == 0 : firstBack >= 0 && crossed > firstBack &&
                         stable == 12 && (!fixedGoal || fixedReceipt >= 0)),
                     "the real wall blocks direct motion and the independent graph delivers a legal reverse route when its passage exists");
@@ -196,17 +194,10 @@ namespace NativeWorldTextProbe
 
         private static void R5TraceFailure(object navigator, int tick, string scene, ref int priorCount)
         {
-            object route = Get(navigator, "persistentRoute");
-            var failed = (IList)Get(route, "failures");
-            if (failed.Count > priorCount && failed.Count <= 5)
-            {
-                object entry = failed[failed.Count - 1], edge = Get(entry, "Edge"), refinement = Get(navigator, "refine");
-                Console.WriteLine($"R5 route failure scene={scene} tick={tick} kind={Get(edge, "Kind")} from={Get(edge, "From")} " +
-                    $"to={Get(edge, "To")} contact={Get(entry, "Contact")} attachment={Get(entry, "Attachment")} " +
-                    $"geometric={Get(entry, "Geometric")} predictedFrames={Get(refinement, "ticks")} " +
-                    $"predictedPosition={Get(refinement, "position")} predictedVelocity={Get(refinement, "velocity")}");
-            }
-            priorCount = failed.Count;
+            int requests = (int)Get(navigator, "revision");
+            if (requests != priorCount && requests <= 5)
+                Console.WriteLine($"R5 requests scene={scene} tick={tick} {PlanStatus(navigator)} {RouteTrace(navigator)}");
+            priorCount = requests;
         }
 
         private static void R5OwnerContactSection(object context, object host, object profiles, Player human)
@@ -639,7 +630,7 @@ namespace NativeWorldTextProbe
                             receivedBody = body.Bottom;
                             stable = 0;
                         }
-                        long id = (long)Get(nav, "ActionId");
+                        long id = (long)Get(nav, "actionId");
                         bool first = firstAction == 0 && id != 0;
                         if (first) firstAction = id;
                         if (frame == 0 || first || frame == nativeRod || frame == firstEntry || frame == firstSlot ||
@@ -647,7 +638,7 @@ namespace NativeWorldTextProbe
                         {
                             Console.WriteLine($"R5 base trip={trip} outbound={outbound} tick={frame} owner={human.Bottom}/{human.velocity} " +
                                 $"body={body.Bottom}/{body.velocity} LRJD={body.controlLeft}/{body.controlRight}/{body.controlJump}/{body.controlDown} " +
-                                $"query={Get(nav, "QueryStatus")} generation={Get(nav, "QueryGeneration")} expansions={Get(nav, "AStarWork")} " +
+                                $"query={Get(nav, "QueryStatus")} generation={Get(nav, "revision")} requests={Get(nav, "revision")} " +
                                 $"act={RouteStep(run.Actor)} task={state} {RouteTrace(nav)}");
                             traceCount++;
                         }

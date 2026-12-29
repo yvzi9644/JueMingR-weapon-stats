@@ -143,11 +143,9 @@ namespace NativeWorldTextProbe
                 if (i < 30)
                 {
                     object observed = Get(mobility, "Observed");
-                    object staged = GetOptional(navigation, "LastMovementDelivery");
                     dashTrace.Add($"NAV DASH sample={i} feet={body.Bottom}/{body.velocity} delay={body.dashDelay} right={body.controlRight} " +
-                        $"ready={Get(observed, "DashReady")} type={Get(observed, "DashType")} prepared={Get(navigation, "dashPreparedUntil")} " +
-                        $"nextCheck={Get(navigation, "nextDashCheck")} slowdown={body.runSlowdown:F2} kind={Get(navigation, "ActionKind")} " +
-                        $"staged={(staged == null ? null : Get(staged, "Dash"))}");
+                        $"ready={Get(observed, "DashReady")} type={Get(observed, "DashType")} slowdown={body.runSlowdown:F2} " +
+                        $"dash={body.controlDash} {NativeCompanionVerticalFollowChecks.PlanStatus(navigation)}");
                 }
             }
             Console.WriteLine($"NAV DASH RUNWAY firstDash={firstDash} peak={peak:F2} removedAt={removedAt} firstBrake={firstBrake} " +
@@ -227,11 +225,11 @@ namespace NativeWorldTextProbe
                 Step(host, body);
                 maximumY = Math.Max(maximumY, body.position.Y);
                 if (jump < 0 && body.controlJump && body.gravDir == -1 && body.velocity.Y > 0) jump = i;
-                long action = (long)Get(nav, "ActionId");
+                long action = (long)Get(nav, "actionId");
                 if (i % 35 == 0 || i == jump || action != previousAction || i >= 255)
                     Console.WriteLine($"NAV INVERTED trace step={i} pos={body.position}/{body.velocity} " +
                         $"support={Get(nav, "Supported")} keys={body.controlLeft}/{body.controlRight}/{body.controlJump} " +
-                        $"action={action}/{Get(nav, "ActionKind")}/{Get(nav, "ActionOutcome")} query={Get(nav, "QueryStatus")}/{Get(nav, "QueryGeneration")} " +
+                        $"action={action} {NativeCompanionVerticalFollowChecks.PlanStatus(nav)} " +
                         $"{NativeCompanionVerticalFollowChecks.RefinementTrace(nav)} {NativeCompanionVerticalFollowChecks.RouteTrace(nav)}");
                 previousAction = action;
                 if (jump >= 0 && body.gravDir == -1 && body.position.X > 79 * 16 && (bool)Get(nav, "Supported") &&
@@ -289,16 +287,9 @@ namespace NativeWorldTextProbe
                 Step(host, body);
                 if (i % 60 == 0)
                 {
-                    object refine = Get(navigation, "refine");
-                    object edge = Get(refine, "Edge");
-                    object caps = Get(Get(navigation, "route"), "capabilities");
-                    object geometry = Get(caps, "Geometry");
                     Console.WriteLine($"NAV CARPET sample={i} feet={body.Bottom}/{body.velocity} jump={body.controlJump}/{body.releaseJump} " +
-                        $"carpet={body.canCarpet}/{body.carpetFrame}/{body.carpetTime} query={Get(navigation, "QueryStatus")}/{Get(navigation, "QueryGeneration")} " +
-                        $"capability={Get(caps, "Modes")}/{Get(geometry, "CarpetAvailable")} ticks={Get(caps, "FlightTicks")}/{Get(caps, "MaxFlightTicks")} " +
-                        $"action={Get(navigation, "ActionKind")}/{Get(navigation, "ActionOutcome")} " +
-                        $"proof={Get(refine, "Active")}/{Get(edge, "Detail")}:{Get(edge, "From")}->{Get(edge, "To")} " +
-                        $"steps={Get(refine, "ticks")} reserve={Get(refine, "flightTicks")}");
+                        $"carpet={body.canCarpet}/{body.carpetFrame}/{body.carpetTime} {NativeCompanionVerticalFollowChecks.PlanStatus(navigation)} " +
+                        $"{NativeCompanionVerticalFollowChecks.RefinementTrace(navigation)} {NativeCompanionVerticalFollowChecks.RouteTrace(navigation)}");
                 }
                 if (jump < 0 && body.controlJump && body.velocity.Y < 0 && body.carpetTime == 0) jump = i;
                 if (body.carpetFrame >= 0 && body.carpetTime > 0)
@@ -328,9 +319,8 @@ namespace NativeWorldTextProbe
             Warm(host, body);
             human.position = AtGround(human, 93, BankFloor);
             var observer = new Harmony("JueMingR.Tests.PlannedCarpetBank");
-            var action = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionMotionAction", true);
-            var execute = AccessTools.Method(action, "Input");
-            Require(execute != null, "the chosen glide is visible at the actual native input boundary");
+            var execute = AccessTools.Method(Get(Get(actor, "Behavior"), "Navigator").GetType(), "GapLane");
+            Require(execute != null, "the production gap check is visible before the takeoff command");
             bankProbeBody = body;
             bankRemovalTick = -1;
             bool jumped = false;
@@ -342,6 +332,9 @@ namespace NativeWorldTextProbe
                 for (int tick = 0; tick < 260; tick++)
                 {
                     Step(host, body);
+                    if (!jumped && body.controlJump && body.velocity.Y < 0)
+                        Console.WriteLine($"NAV CARPET BANK jump tick={tick} body={body.Bottom}/{body.velocity} carpet={body.carpetTime} " +
+                            NativeCompanionVerticalFollowChecks.RefinementTrace(Get(Get(actor, "Behavior"), "Navigator")));
                     jumped |= body.controlJump && body.velocity.Y < 0;
                     furthest = Math.Max(furthest, body.position.X);
                 }
@@ -352,11 +345,12 @@ namespace NativeWorldTextProbe
                 "the production action rechecks the missing far shore before sending the carpet takeoff input");
         }
 
-        private static void RemoveBankBeforeGlide(object __instance, Player body)
+        private static void RemoveBankBeforeGlide(Player body)
         {
-            if (bankRemovalTick >= 0 || !ReferenceEquals(body, bankProbeBody) || Get(Get(__instance, "Edge"), "Kind").ToString() != "Flight") return;
-            // Change actual terrain after production has picked a glide edge,
-            // while leaving the plan, inputs and real Player.Update in charge.
+            if (bankRemovalTick >= 0 || !ReferenceEquals(body, bankProbeBody) || !body.carpet || !body.canCarpet ||
+                RemovableBank * 16 - body.Center.X <= 0 || body.Center.X < (RemovableBank - 32) * 16) return;
+            // GapLane is the current decision and clearance check. Remove only
+            // the live shore at the takeoff opportunity, never write the decision.
             for (int x = RemovableBank; x <= 109; x++) Main.tile[x, BankFloor] = new Tile();
             bankRemovalTick = (int)Main.GameUpdateCount;
         }

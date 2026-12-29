@@ -78,11 +78,31 @@ namespace JueMingR.ArchitectureTests
         {
             string root=Path.Combine(Path.GetTempPath(),"JMR-mirror-scene-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);string path=Path.Combine(root,"scene.bin");
             byte[] original=V1();File.WriteAllBytes(path,original);
-            var history=new BlueprintSceneHistory(scope=>new AtomicFileDocument(path,int.MaxValue,true,".schema1-original"),(file,value)=>{if(value.SourceVersion==1)((AtomicFileDocument)file).RetainLoadedSource();});
+            var history=new BlueprintSceneHistory(scope=>AtomicFileDocument.ForArchiveRead(path,int.MaxValue,".schema1-original"),(file,value)=>{if(value.SourceVersion==1)((AtomicFileDocument)file).RetainLoadedSource();});
             try
             {
-                history.BeginSession(1,1000,500);history.UseScope(Scope);Until(()=>{history.Poll();return history.Loaded;});
+                using (var held = new FileStream(path+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+                {
+                    history.BeginSession(1,1000,500);history.UseScope(Scope);Until(()=>{history.Poll();return history.Loaded;});
+                    Require(history.Protected && !history.Offer(Array.Empty<BlueprintSceneRecord>()),"busy first read cannot save an empty temporary scene");
+                }
+                history.BeginSession(2,1000,500);history.UseScope(Scope);Until(()=>{history.Poll();return history.Loaded;});
                 Require(!history.Protected && File.ReadAllBytes(path).SequenceEqual(original) && !File.Exists(path+".schema1-original"),"loading old document does not rewrite or fabricate an archive");
+                history.ProtectRecord("template-missing");
+                history.EndSession();
+                using (var held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    history.BeginSession(3, 1000, 500); history.UseScope(Scope);
+                    Until(() => { history.Poll(); return history.Loaded; });
+                    history.CompleteRecordRecovery();
+                    Require(history.Protected && history.CanRecoverRecord && history.Error == "template-missing" &&
+                        !history.Offer(Array.Empty<BlueprintSceneRecord>()), "a cached scene with a busy primary stays recoverable but cannot authorize a write");
+                }
+                history.BeginSession(4, 1000, 500); history.UseScope(Scope);
+                Until(() => { history.Poll(); return history.Loaded; });
+                history.CompleteRecordRecovery();
+                Require(!history.Protected && File.ReadAllBytes(path).SequenceEqual(original) && !File.Exists(path+".schema1-original"),
+                    "verification after contention never migrates the archive");
                 var record=history.Restored.Records[0];Require(history.Offer(new[]{new BlueprintSceneRecord(record.Template,record.OriginX,record.OriginY,record.Order,record.Mask,true)}),"real committed pose accepted");
                 Until(()=>{history.Poll();return history.Saved;});
                 Require(File.ReadAllBytes(path+".schema1-original").SequenceEqual(original) && BlueprintSceneCodec.Decode(File.ReadAllBytes(path),Scope,1000,500).Records[0].MirroredHorizontally,"first actual current-version write retains exact authenticated source bytes");

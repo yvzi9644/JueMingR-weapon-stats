@@ -54,7 +54,7 @@ namespace JueMingR.TerrariaHost.Combat
 #if JMR_AIM_LIGHT
             if(Prediction.AimLightTrace.PrismConsuming)return PrismReceiver();
 #endif
-            return observation.Selection.HasTarget && CombatSelection.Valid(observation.Selection.Target,observation.Session) && CombatSelection.Receives(Main.npc[observation.Selection.Target.Slot],observation.Options.Dummy);}}
+            return observation.Selection.HasTarget && CombatSelection.Valid(observation.Selection.Target,observation.Session) && observation.Selection.LockedReceiverCurrent && CombatSelection.Selectable(Main.npc[observation.Selection.Target.Slot],Main.LocalPlayer,observation.Options);}}
         // This is the receiver already selected by aim, independent of the
         // current weapon's predicted contact. Marker/path alone grant no lock.
         internal bool TryWhipReceiver(out NpcIdentity target)
@@ -89,7 +89,7 @@ namespace JueMingR.TerrariaHost.Combat
         }
         private FacingTarget SharedFacing(Player player)
         {
-            if(!ReferenceEquals(player,combat.Player) || !BasicPermission || !observation.Selection.HasTarget || !CombatSelection.Valid(observation.Selection.Target,observation.Session))return null;
+            if(!ReferenceEquals(player,combat.Player) || !BasicPermission || !CurrentReceiver || !WormReceiverCurrent())return null;
             var npc=Main.npc[observation.Selection.Target.Slot];if(!CombatSelection.Receives(npc,observation.Options.Dummy))return null;
             // This finite hand solver can choose either facing at native start,
             // but an already progressing hand is replayed in its real facing.
@@ -485,7 +485,7 @@ namespace JueMingR.TerrariaHost.Combat
         internal CombatCursorScope BeginShot(Player player,Item item,bool regular)
         {
             if(player==null || !ReferenceEquals(player,combat.Player) || item==null || !ReferenceEquals(item,player.HeldItem) || !BasicPermission || !Eligible(item))return null;
-            if(!CurrentReceiver){ClearExecution();return null;}
+            if(!CurrentReceiver || !WormReceiverCurrent()){ClearExecution();return null;}
             if(item!=null && item.type==3852)
             {
                 // Native ItemCheck has now resolved alt1->2 and slow-mana

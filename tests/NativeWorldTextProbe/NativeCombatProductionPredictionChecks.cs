@@ -173,8 +173,7 @@ namespace NativeWorldTextProbe
                     // Saving the Path preference does not unlock its real
                     // composition gate. Enter through the existing Shell gesture
                     // before expecting either ordinary or diagnostics-OFF windows.
-                    if(!(bool)Get(host,"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);
-                    Require((bool)Get(host,"PathAccess"),"ordinary production native windows require the real hidden-entry qualification");
+
                     NativeCombatObservationChecks.Save(host,new ObservationOptions(path:true));
                     if(Environment.GetEnvironmentVariable("JUEMINGR_AIM_LIGHT_PAIR")!=null)
                     {phase="light-natural-pair";NativeAimLightSessionChecks.Run(context,cache,()=>Step(context,samples,prepares,false),output);return;}

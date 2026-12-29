@@ -389,8 +389,23 @@ namespace JueMingR.TerrariaHost.Blueprint
             internal static void Install(HostBlueprint value)
             {
                 if (ReferenceEquals(owner, value)) return;
-                harmony.UnpatchAll(harmony.Id);
+                Uninstall();
+                // This set is required for the wiring consumer. After a failed
+                // ordinary retry, keep the original composition failure boundary.
+                StartupHooks.Install(() => Bind(value), error =>
+                {
+                    Uninstall();
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                });
+            }
+            private static void Uninstall()
+            {
                 if(owner?.buildTools!=null && owner.buildTools.BuildProjectile==(Action<Player,Projectile>)Created)owner.buildTools.BuildProjectile=null;
+                owner = null;
+                harmony.UnpatchAll(harmony.Id);
+            }
+            private static void Bind(HostBlueprint value)
+            {
                 owner = value;
                 // Share the actual factory outlet with Tools. BindGrandBuild
                 // still owns the exact 651/source/operation guards; a separate
@@ -412,7 +427,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 var native = type.GetMethod(method, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance, null, args, null);
                 if (native?.GetMethodBody() == null) throw new MissingMethodException("blueprint-construction-abi:" + method);
-                harmony.Patch(native, Hook(before), Hook(after), null, Hook(final));
+                StartupHooks.Patch(harmony, native, Hook(before), Hook(after), null, Hook(final));
             }
             private static HarmonyMethod Hook(string name)
             { return name == null ? null : new HarmonyMethod(typeof(ConstructionNativeHooks).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)) { priority = Priority.First }; }

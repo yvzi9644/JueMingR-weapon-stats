@@ -29,22 +29,24 @@ namespace JueMingR.TerrariaHost.F5
         ConfigureChest, ChestAlways, ChestOpened, ChestOff,
         ConfigureSign, SignAll, SignLines, SignCharacters, SignOff, SignLess, SignMore,
         ConfigureTombstone, TombstoneAll, TombstoneLines, TombstoneCharacters, TombstoneOff, TombstoneLess, TombstoneMore,
-        EnableRare, DisableRare, EnableMerchant, DisableMerchant, EnableEquipment, DisableEquipment, SummonMerchant,
+        EnableRare, DisableRare, EnableMerchant, DisableMerchant, EnableEquipment, DisableEquipment,
+        EnableTreasure, DisableTreasure, SummonMerchant, ConfigureTreasure,
         ConfigureRare, ConfigureMerchant, DeathDetails, DeathConfigure, DeathEnable, DeathDisable,
-        MarkerManage, MarkerEnable, MarkerDisable, ExplorationDetails, ExplorationValue,
+        SpelunkerEnable, SpelunkerDisable, MarkerManage, MarkerEnable, MarkerDisable,
+        LandmarkEnable, LandmarkDisable, LandmarkReading, SearchEnable, SearchDisable, ExplorationDetails, ExplorationValue,
         FootprintConfigure, FootprintEnable, FootprintDisable, AnnouncementEnable, AnnouncementDisable,
         AboutCopyGroup, AboutRevealHidden, EnableJourney, DisableJourney,
         CombatAutoClickOn, CombatAutoClickOff, CombatFlailOn, CombatFlailOff, CombatSwitchOn, CombatSwitchOff,
         CombatRevolverOn, CombatRevolverOff, CombatStringOn, CombatStringOff, CombatFacingOn, CombatFacingOff,
         CombatReportOn, CombatReportOff, CombatGoblinOn, CombatGoblinOff, CombatWhipAutoSwitchOn, CombatWhipAutoSwitchOff, CombatInterval, CombatWhipTagSlots,
-        ObservationPolicy,ObservationCenter,ObservationDummy,ObservationRadius,
-        ObservationCollisionOn,ObservationCollisionOff,ObservationPathOn,ObservationPathOff,ObservationMarker,ObservationAimOn,ObservationAimOff,
+        ObservationPolicy,ObservationCenter,ObservationDummy,ObservationCritters,ObservationRadius,
+        ObservationCollisionOn,ObservationCollisionOff,ObservationPathOn,ObservationPathOff,ObservationMarker,ObservationAimOn,ObservationAimOff,ObservationAimLock,
         EnableViewUnlock, DisableViewUnlock, ViewZoomMinus, ViewZoomTrack, ViewZoomPlus, ViewZoomValue,
         MovementJumpOn, MovementJumpOff, MovementDashOn, MovementDashOff, MovementTeleportOn, MovementTeleportOff, MovementDashMode,
         MovementFallOn, MovementFallOff, MovementFallConfigure,
         BlueprintCapture, BlueprintSave, BlueprintToolbarOn, BlueprintToolbarOff, BlueprintLibrary, BlueprintMove, BlueprintRemove,
         BlueprintMirror, BlueprintTrim, BlueprintConfirmTrim, BlueprintAutoBuildOn, BlueprintAutoBuildOff, BlueprintMaterials,
-        BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, WeaponStatsOn, WeaponStatsOff, WhipSwitchConfigure, WhipSwitchOn, WhipSwitchOff, BossDebuffConfigure, BossDebuffOn, BossDebuffOff, HoverDpsPreviewOn, HoverDpsPreviewOff, BossRefDamageOn, BossRefDamageOff, SpawnZoneOn, SpawnZoneOff, PlayerMicroBarsOn, PlayerMicroBarsOff, FarmStatsOn, FarmStatsOff, BossTacticalOn, BossTacticalOff, HoikOverlayOn, HoikOverlayOff, HoikOverlayOpacity, CraftTreeOpenExplorer, CraftTreeOn, CraftTreeOff, ChestSearchOn, ChestSearchOff, PartyStatusPreview, PartyStatusOn, PartyStatusOff, RareDropRadarOn, RareDropRadarOff, TravelingMerchantOn, TravelingMerchantOff, MapWorldHintsOn, MapWorldHintsOff }
+        BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, SocialEquipmentOn, SocialEquipmentOff, WeaponStatsOn, WeaponStatsOff, WhipSwitchConfigure, WhipSwitchOn, WhipSwitchOff, BossDebuffConfigure, BossDebuffOn, BossDebuffOff, HoverDpsPreviewOn, HoverDpsPreviewOff, BossRefDamageOn, BossRefDamageOff, SpawnZoneOn, SpawnZoneOff, PlayerMicroBarsOn, PlayerMicroBarsOff, FarmStatsOn, FarmStatsOff, BossTacticalOn, BossTacticalOff, HoikOverlayOn, HoikOverlayOff, HoikOverlayOpacity, CraftTreeOpenExplorer, CraftTreeOn, CraftTreeOff, ChestSearchOn, ChestSearchOff, PartyStatusPreview, PartyStatusOn, PartyStatusOff, RareDropRadarOn, RareDropRadarOff, TravelingMerchantOn, TravelingMerchantOff, MapWorldHintsOn, MapWorldHintsOff }
 
     internal sealed class F5Element
     {
@@ -96,15 +98,23 @@ namespace JueMingR.TerrariaHost.F5
         internal void SetBlueprintLibraryVisible(bool value) { blueprintLibraryVisible = value; }
         internal void SetBlueprintContentHeight(float height) { if (page == 6) ContentHeight = Math.Max(0, height); }
         internal void SetMovementMode(Features.Movement.ContinuousDashMode value) { movementMode = value; }
-        internal void SetObservationOptions(Features.Combat.ObservationOptions value)
+        internal bool SetObservationOptions(Features.Combat.ObservationOptions value)
         {
-            if(observation.ClearLine!=value.ClearLine || observation.MouseCenter!=value.MouseCenter || observation.Dummy!=value.Dummy || observation.Marker!=value.Marker || observation.Aim!=value.Aim)observationRevision++;
+            // These four toggles change only the underline. Signal stale
+            // presses independently of label/geometry cache invalidation.
+            bool colorsChanged=observation.Dummy!=value.Dummy || observation.Critters!=value.Critters || observation.Marker!=value.Marker || observation.AimLock!=value.AimLock;
+            if(observation.ClearLine!=value.ClearLine || observation.MouseCenter!=value.MouseCenter || observation.Aim!=value.Aim)observationRevision++;
             observation=value;
+            return colorsChanged;
         }
         private Features.WorldObjectText.WorldObjectSettings objectSettings = Features.WorldObjectText.WorldObjectSettings.Default;
         private long informationRevision, builtInformationRevision;
         private string deathCount = "正在读取…", worldDays = "正在读取…";
         private long deathRevision, builtDeathRevision;
+        // Replacing the switch by a disabled reading button also retires the
+        // old press. A release after completion must not toggle the new row.
+        internal bool LandmarkReading { get; set; }
+        private bool builtLandmarkReading;
         private float announcementWidth=120, builtAnnouncementWidth;
         internal void SetAnnouncementWidth(float width){announcementWidth=width;}
         internal void SetDeathInformation(string count, string days)
@@ -176,7 +186,7 @@ namespace JueMingR.TerrariaHost.F5
         // Qualification changes affect both pages that own hidden names. A
         // stable qualification remains a cache hit even while the pointer moves.
         internal bool Matches(float width, float height, float scale, int currentPage)
-        { return Generation > 0 && width == screenWidth && height == screenHeight && scale == uiScale && page == currentPage && (currentPage != 6 || builtBlueprintActive == blueprintActive && builtBlueprintOperation == blueprintOperation && builtBlueprintPreviewRevision == blueprintPreviewRevision && builtBlueprintAttached == BlueprintAttached && builtBlueprintLibraryVisible == blueprintLibraryVisible) && (currentPage != 11 || builtMovementMode == movementMode) && (currentPage != 1 && currentPage != 8 || builtHiddenVisible == hiddenVisible) && (currentPage != 8 || builtObservationRevision == observationRevision) && (currentPage != 9 || builtInformationRevision == informationRevision) && (currentPage != 2 || builtDeathRevision == deathRevision && builtAnnouncementWidth == announcementWidth) && (currentPage != 5 || builtAboutRevision == About.Revision); }
+        { return Generation > 0 && width == screenWidth && height == screenHeight && scale == uiScale && page == currentPage && (currentPage != 6 || builtBlueprintActive == blueprintActive && builtBlueprintOperation == blueprintOperation && builtBlueprintPreviewRevision == blueprintPreviewRevision && builtBlueprintAttached == BlueprintAttached && builtBlueprintLibraryVisible == blueprintLibraryVisible) && (currentPage != 11 || builtMovementMode == movementMode) && (currentPage != 1 && currentPage != 8 || builtHiddenVisible == hiddenVisible) && (currentPage != 8 || builtObservationRevision == observationRevision) && (currentPage != 9 || builtInformationRevision == informationRevision) && (currentPage != 2 || builtLandmarkReading == LandmarkReading && builtDeathRevision == deathRevision && builtAnnouncementWidth == announcementWidth) && (currentPage != 5 || builtAboutRevision == About.Revision); }
 
         internal void Ensure(float width, float height, float scale, int currentPage,
             object font, Func<string, F5Size> measureText)
@@ -235,7 +245,6 @@ namespace JueMingR.TerrariaHost.F5
             else if (currentPage == 8)
             {
                 CombatObservationControls.AddRows(elements,TextSize,observation,ref y);
-                CombatObservationControls.AddHiddenPathRow(elements,TextSize,ref y,hiddenVisible);
                 CombatExperimentControls.AddRows(elements,TextSize,ref y,hiddenVisible);
                 WeaponStats.WeaponStatsControls.AddCombatRows(elements,TextSize,ref y);CombatControls.AddRows(elements,TextSize,ref y,0,7);GuidanceControls.AddRows(elements,TextSize,ref y,8);CombatControls.AddRows(elements,TextSize,ref y,7,CombatControls.Names.Length-7);
             }
@@ -243,7 +252,7 @@ namespace JueMingR.TerrariaHost.F5
             if (currentPage == 1) JourneyControls.AddRows(elements, TextSize, ref y, hiddenVisible);
             if (currentPage == 2) DeathControls.AddRows(elements, DynamicTextSize, ref y, deathCount, worldDays);
             if (currentPage == 2) ViewControls.AddRows(elements, TextSize, ref y);
-            if (currentPage == 2) MapControls.AddRows(elements, TextSize, ref y);
+            if (currentPage == 2) MapControls.AddRows(elements, TextSize, ref y, LandmarkReading);
             if (currentPage == 2) FootprintControls.AddRows(elements, TextSize, ref y);
             if (currentPage == 2) AnnouncementControls.AddRows(elements, TextSize, ref y, announcementWidth);
             if (currentPage == 2) WeaponStats.WeaponStatsControls.AddMapRows(elements, TextSize, ref y);
@@ -260,6 +269,7 @@ namespace JueMingR.TerrariaHost.F5
             screenWidth = width; screenHeight = height; uiScale = scale; page = currentPage;
             builtInformationRevision = informationRevision;
             builtDeathRevision = deathRevision; builtAnnouncementWidth = announcementWidth;
+            builtLandmarkReading = LandmarkReading;
             builtAboutRevision = About.Revision;
             builtHiddenVisible = hiddenVisible;
             builtObservationRevision=observationRevision;
@@ -301,22 +311,27 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal static F5Rect ButtonSurface(F5Element element)
         {
-            // Skin stays within the shared hit rectangle. Tall glyph rows keep
-            // the extra decoration space allocated by the common row layout.
+            // The lock skin and its underline span both adjacent hit regions.
+            // Its label remains centered in the text region alone, so the
+            // keyboard stays on the same column as the public row above.
             float inset = Math.Min(1, Math.Max(0, (element.Rect.Height - element.TextSize.Height - 12) / 2));
-            return new F5Rect(element.Rect.X, element.Rect.Y + inset, element.Rect.Width, element.Rect.Height - 2 * inset);
+            float width = element.Rect.Width + (element.Command == F5Command.ObservationAimLock ? F5RowLayout.HotkeySlotWidth : 0);
+            return new F5Rect(element.Rect.X, element.Rect.Y + inset, width, element.Rect.Height - 2 * inset);
         }
         internal static F5Rect ButtonLabel(F5Element element, float scale = 1)
         {
             F5Rect surface = ButtonSurface(element);
-            return new F5Rect(surface.X + (surface.Width - element.TextSize.Width) / 2,
+            return new F5Rect(surface.X + (element.Rect.Width - element.TextSize.Width) / 2,
                 LabelTop(surface, element.TextSize.Height, scale), element.TextSize.Width, element.TextSize.Height);
         }
         internal static F5Rect ButtonUnderline(F5Element element)
         { return ButtonUnderline(element, Microsoft.Xna.Framework.Matrix.Identity); }
         internal static F5Rect ButtonUnderline(F5Element element, Microsoft.Xna.Framework.Matrix matrix, float x = 0, float y = 0)
-        { return ShortUnderline(ButtonSurface(element).Offset(x, y), element.TextSize.Width,
-            ButtonLabel(element, matrix.M22).Bottom + y, matrix); }
+        {
+            var surface = ButtonSurface(element).Offset(x, y);
+            float contentWidth = element.Command == F5Command.ObservationAimLock ? surface.Width : element.TextSize.Width;
+            return ShortUnderline(surface, contentWidth, ButtonLabel(element, matrix.M22).Bottom + y, matrix);
+        }
         private static F5Rect ShortUnderline(F5Rect surface, float contentWidth, float textBottom, Microsoft.Xna.Framework.Matrix matrix)
         {
             // Ten-unit side clearance stays away from the visible rounded

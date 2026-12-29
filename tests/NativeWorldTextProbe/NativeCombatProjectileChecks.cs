@@ -42,7 +42,7 @@ namespace NativeWorldTextProbe
                 var ownership=(ItemOperationOwnership)Get(Get(tools,"Items"),"Ownership");
                 Require(ownership.IsUseSlot(0),"combat source has real shared use ownership");
                 int stack=p.inventory.Sum(item=>item.stack),projectiles=Main.projectile.Count(q=>q.active);bool channel=p.channel,release=p.releaseUseItem,mouse=Main.mouseLeft;
-                ulong unknown=(ulong)Get(tools,"unknown");entered=false;toolEnds=0;toolError=null;
+                bool unknown=(bool)Call(Get(tools,"InterruptedTools"),"Contains",p.inventory[0]);entered=false;toolEnds=0;toolError=null;
                 audit.Patch(AccessTools.Method(typeof(Projectile),"AI"),transpiler:new HarmonyMethod(typeof(NativeCombatProjectileChecks),nameof(Inject)));
                 audit.Patch(AccessTools.Method(toolUse.GetType(),"EndProjectile"),prefix:new HarmonyMethod(typeof(NativeCombatProjectileChecks),nameof(ToolEndEntered)),finalizer:new HarmonyMethod(typeof(NativeCombatProjectileChecks),nameof(ToolEndFinal)));
                 Exception observed=null;try{watched.AI();}catch(Exception e){observed=e;}
@@ -51,7 +51,7 @@ namespace NativeWorldTextProbe
                 Require(toolEnds==0 && toolError==null,"a combat receipt must never dispatch to the tool finalizer");
                 Require(((IList)Get(combatUse,"scopes")).Count==0 && !(bool)Get(combatUse,"Active") && !ownership.HasUse && !ownership.IsProtected(0),"combat scope and real use ownership end before any frame fallback");
                 Require(!p.controlUseItem && p.controlUseTile && p.channel==channel && p.releaseUseItem==release && Main.mouseLeft==mouse,"temporary controls return without rolling back native channel/release");
-                Require(!(bool)Get(toolUse,"Active") && GetOptional(toolUse,"Intent")==null && (long)Get(toolUse,"Operation")==0 && (ulong)Get(tools,"unknown")==unknown,"combat fault cannot fabricate a tool operation or unknown source");
+                Require(!(bool)Get(toolUse,"Active") && GetOptional(toolUse,"Intent")==null && (long)Get(toolUse,"Operation")==0 && (bool)Call(Get(tools,"InterruptedTools"),"Contains",p.inventory[0])==unknown,"combat fault cannot fabricate a tool operation or unknown source");
                 Require(p.inventory.Sum(item=>item.stack)==stack && Main.projectile.Count(q=>q.active)==projectiles,"fault does not add an attack or consume an item");
                 Console.WriteLine("PASS G11A real shared Projectile.AI finalizer preserves original fault and immediately cleans only combat ownership.");
                 CombatCases(context,combat,tools,input,audit);
@@ -171,11 +171,11 @@ namespace NativeWorldTextProbe
                 Main.mouseX=211;Main.mouseY=219;Player.tileTargetX=34;Player.tileTargetY=35;
                 inAi=q=>{Require((bool)Get(toolUse,"borrowed") && Scopes==0 && Main.mouseX!=211,"actual drill AI consumes the tool aim scope");};
                 toolEnds=0;Require(RunAi(watched)==null && toolEnds==1 && Main.mouseX==211 && Main.mouseY==219 && Player.tileTargetX==34 && Player.tileTargetY==35 && ownership.IsUseSlot(0) && notices==0,"normal drill AI restores exact aim without completing ongoing mining");
-                failPostfix=true;try{Require(ReferenceEquals(RunAi(watched),fault) && toolEnds==2 && notices==0 && !(bool)Get(toolUse,"cancelled") && (ulong)Get(tools,"unknown")==0,"tool Postfix/Finalizer must not dispatch twice");}finally{failPostfix=false;}
+                failPostfix=true;try{Require(ReferenceEquals(RunAi(watched),fault) && toolEnds==2 && notices==0 && !(bool)Get(toolUse,"cancelled") && !(bool)Call(Get(tools,"InterruptedTools"),"Contains",p.inventory[0]),"tool Postfix/Finalizer must not dispatch twice");}finally{failPostfix=false;}
 
                 object receipt=BeginReceipt(tools,watched);int ownX=Main.mouseX;
                 foreach(long invalid in new[]{0L,-1L,token+1})Call(toolUse,"EndProjectile",invalid,fault);
-                Require((bool)Get(toolUse,"borrowed") && Main.mouseX==ownX && !(bool)Get(toolUse,"cancelled") && notices==0 && (ulong)Get(tools,"unknown")==0,"zero/invalid/mismatched tokens cannot restore or cancel a real tool operation");
+                Require((bool)Get(toolUse,"borrowed") && Main.mouseX==ownX && !(bool)Get(toolUse,"cancelled") && notices==0 && !(bool)Call(Get(tools,"InterruptedTools"),"Contains",p.inventory[0]),"zero/invalid/mismatched tokens cannot restore or cancel a real tool operation");
                 var afterArgs=new[]{(object)watched,receipt};Hook(tools,"ProjectileAfter").Invoke(null,afterArgs);
                 Hook(tools,"ProjectileFinal").Invoke(null,new[]{(object)watched,afterArgs[1],fault});
                 Require(Main.mouseX==211 && notices==0 && !(bool)Get(toolUse,"cancelled"),"consumed tool receipt is idempotent");
@@ -184,17 +184,17 @@ namespace NativeWorldTextProbe
                 int stacks=p.inventory.Sum(item=>item.stack),shots=Main.projectile.Count(q=>q.active);
                 inAi=q=>{Require((bool)Get(toolUse,"borrowed") && Scopes==0,"tool fault belongs only to its actual aim borrower");throw fault;};
                 Require(ReferenceEquals(RunAi(watched),fault) && Main.mouseX==211 && Main.mouseY==219 && Player.tileTargetX==34 && Player.tileTargetY==35 && !(bool)Get(toolUse,"borrowed"),"tool exception preserves original fault and returns its temporary aim");
-                Require((bool)Get(toolUse,"Active") && (bool)Get(toolUse,"cancelled") && ownership.IsUseSlot(0) && ownership.IsProtected(0) && (ulong)Get(tools,"unknown")==1 && notices==1 && noticeUnknown,"tool exception retains exact unknown source and pending legal return responsibility");
+                Require((bool)Get(toolUse,"Active") && (bool)Get(toolUse,"cancelled") && ownership.IsUseSlot(0) && ownership.IsProtected(0) && (bool)Call(Get(tools,"InterruptedTools"),"Contains",p.inventory[0]) && notices==1 && noticeUnknown,"tool exception retains exact unknown source and pending legal return responsibility");
                 Require(p.inventory.Sum(item=>item.stack)==stacks && Main.projectile.Count(q=>q.active)==shots,"tool failure creates no extra use or consumption");
                 Call(toolUse,"EndProjectile",token,fault);Require(notices==1,"duplicate error cannot notify twice");
                 watched=null;inAi=null;for(int i=0;i<100;i++)NativeToolsChecks.Frame(context,input);
-                Require(!(bool)Get(toolUse,"Active") && !ownership.HasUse && ownership.IsProtected(0) && p.selectedItem==0 && notices==1,"native legal return retires use but retains real unknown-source protection");
+                Require(!(bool)Get(toolUse,"Active") && !ownership.HasUse && !ownership.SaleBlocked && !(bool)Call(tools,"Candidate",p,0,false) && p.selectedItem==0 && notices==1,"native legal return retires use but retains real unknown-source protection");
 
                 Main.ActiveWorldFileData=new Terraria.IO.WorldFileData(System.IO.Path.Combine(Terraria.Program.SavePath,"projectile-new-world.wld"),false){UniqueId=Guid.NewGuid()};Call(context,"UpdateRuntime");
                 p=PrepareDrill(context,tools,input);long next=(long)Get(toolUse,"Operation");Require(next!=token,"real successor has new tool token");
                 Main.mouseX=211;var successorReceipt=BeginReceipt(tools,watched);ownX=Main.mouseX;
                 Call(toolUse,"EndProjectile",token,fault);
-                Require((long)Get(toolUse,"Operation")==next && (bool)Get(toolUse,"borrowed") && Main.mouseX==ownX && ownership.IsUseSlot(0) && !(bool)Get(toolUse,"cancelled") && (ulong)Get(tools,"unknown")==0,"retired tool callback cannot restore or cancel successor");
+                Require((long)Get(toolUse,"Operation")==next && (bool)Get(toolUse,"borrowed") && Main.mouseX==ownX && ownership.IsUseSlot(0) && !(bool)Get(toolUse,"cancelled") && !(bool)Call(Get(tools,"InterruptedTools"),"Contains",p.inventory[0]),"retired tool callback cannot restore or cancel successor");
                 Hook(tools,"ProjectileAfter").Invoke(null,new[]{(object)watched,successorReceipt});
                 Console.WriteLine("PASS real drill AI normal/error, exact source protection, deferred legal return, invalid/duplicate/late callbacks and unchanged consumption.");
             }

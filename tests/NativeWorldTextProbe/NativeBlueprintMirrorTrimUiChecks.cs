@@ -95,11 +95,13 @@ namespace NativeWorldTextProbe
             Action unchanged = () => Require(ReferenceEquals(Get(target, "Mask"), mask) && (long)Get(host, "projectionSceneRevision") == scene &&
                 (long)Get(host, "TrimPreviewRevision") == preview && ReferenceEquals(GetOptional(host, "editorTarget"), target) &&
                 (bool)Get(host, "CanInvokeConfirmTrim"), "rejected public F5 confirmation retains the exact target, mask and stable preview");
+            bool worldPass = true;
             Action<bool> draw = nativeUi =>
             {
                 // These are controlled calls to the production observer hooks,
                 // after its own Capture. They do not execute Main.DrawInterface,
                 // an OS event, a resource renderer or any GPU work.
+                if (worldPass) NativeBlueprintInputRecoveryChecks.PresentWorld(host);
                 pointer.GetType().GetMethod("Begin", F).Invoke(null, null);
                 Main.mouseText = nativeUi;
                 try
@@ -152,6 +154,10 @@ namespace NativeWorldTextProbe
                 accepted(); // no Draw: a valid public intent is still insufficient
                 frame(1256, 450, false); unchanged();
                 Require((long)Get(host, "trimConfirmMapping") < 0 && !(bool)Get(pointer, "pending"), "missing Draw retires the public intent without replay");
+                worldPass = false;
+                accepted(); draw(false); frame(1256, 450, false); unchanged();
+                Require((long)Get(host, "trimConfirmMapping") < 0, "UI completion alone cannot commit an unseen trim revision");
+                worldPass = true;
 
                 // A real control press owns its physical release even when the
                 // pointer leaves the window; releasing outside executes nothing.
@@ -343,7 +349,8 @@ namespace NativeWorldTextProbe
                 Main.drawingPlayerChat = false;
                 Require(!(bool)Call(shell, "CanDispatchBlueprintEdit", false, false, false), "missing current input permission never admits editing");
 
-                Call(state, "Navigate", 6); Call(renderer, "Prepare", state, 1280f, 900f, 1f);
+                Call(state, "Navigate", 6); Call(shell, "RefreshBlueprintPageState");
+                Call(renderer, "Prepare", state, 1280f, 900f, 1f);
                 var keys = Objects(Get(layout, "Elements")).Where(e => GetOptional(e, "HotkeyTarget") != null).ToArray();
                 foreach (string id in EditIds.Take(2))
                 {

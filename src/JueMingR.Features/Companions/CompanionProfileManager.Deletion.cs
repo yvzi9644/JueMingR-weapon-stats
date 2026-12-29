@@ -19,13 +19,15 @@ namespace JueMingR.Features.Companions
         public IReadOnlyList<CompanionDeletion> Deletions { get; private set; } = Array.Empty<CompanionDeletion>();
         public bool IsDeletionComplete(Guid id) => deleted.Contains(id);
 
-        public bool NameInUse(string name)
+        public bool NameInUse(string name, Guid except = default(Guid))
         {
             if (!Ready) return false;
             // An ambiguous name is still taken. Keep pending first commits and
             // their tombstones counted until their own cleanup settles.
             foreach (var entry in entries.Values)
-                if (!IsDeleting(entry.Profile.Id) && String.Equals(entry.Profile.Name, name, StringComparison.OrdinalIgnoreCase)) return true;
+                if (entry.Profile.Id != except && !IsDeleting(entry.Profile.Id) &&
+                    (String.Equals(entry.Profile.Name, name, StringComparison.OrdinalIgnoreCase) ||
+                    entry.Rename != null && String.Equals(entry.Rename.Name, name, StringComparison.OrdinalIgnoreCase))) return true;
             foreach (var state in deletions.Values)
                 if (String.Equals(state.Receipt.Name, name, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
@@ -33,7 +35,7 @@ namespace JueMingR.Features.Companions
 
         public bool RequestDeletion(Guid owner, Guid id)
         {
-            if (!CanManage(owner, id)) return false;
+            if (!CanManage(owner, id) || entries[id].Rename != null) return false;
             var profile = entries[id].Profile;
             // All older captures already belong to this same serial worker. Fence every
             // new save and activation before putting the delete behind those writes.

@@ -127,7 +127,9 @@ namespace NativeWorldTextProbe
                 // The Host lifetime peak now also covers earlier four/six-owner
                 // cases. Measure this dense single-owner interval from its
                 // real retained state rather than relabel that global peak.
-                long peak=sourcePeak;Require(peak>0 && peak<=8192L+2048L*64,"ordinary scene charges its single physical source payload plus actual transport/Host descriptors");
+                long peak=sourcePeak;
+                Console.WriteLine("Dense source peak="+peak+" controlled="+controlledSupply);
+                Require(peak>0 && peak<=8192L+2048L*64,"ordinary scene charges its single physical source payload plus actual transport/Host descriptors");
                 double[] ms=completionUpdateCosts.Select(t=>t*1000.0/Stopwatch.Frequency).OrderBy(v=>v).ToArray();
                 Console.WriteLine("PASS BlueprintCompletion dense mode="+(controlledSupply?"controlled-worker-supply":"natural-worker-production")+" records=65536 objects=0 physicalBlocks=32 targets=65536 sourceRequests="+actualRequests+" sourceArrivals="+actualBatches+" worldReads="+((long)Get(host,"ProjectionMatchCellReads")-reads)+" sourceSteps="+((long)Get(host,"ProjectionMatchSourceSteps")-steps)+" updates="+updates+" productive="+productive+" zeroReadsWaitingForSupplyOrCommit="+supplyWait+" readyIdle="+readyIdle+" firstCoverageUpdate="+firstCoverage+" firstVisibleMatchUpdate="+visibleHidden+" retirementUpdate="+updates+" bodyReads="+(after.BlockReads-before.BlockReads)+" decoded="+(after.DecodedRecords-before.DecodedRecords)+" sourceBytesPeak="+peak+" elapsedMs="+elapsed.ElapsedMilliseconds+" matchUpdateMedianMs="+ms[ms.Length/2].ToString("F3",System.Globalization.CultureInfo.InvariantCulture)+" p95Ms="+ms[(ms.Length-1)*95/100].ToString("F3",System.Globalization.CultureInfo.InvariantCulture)+" maxMs="+ms[ms.Length-1].ToString("F3",System.Globalization.CultureInfo.InvariantCulture)+"; no 60Hz conversion, no FPS/owner acceptance claim");
                 WorldGen.KillTile(ox,oy,false,false,true);for(int n=0;n<3;n++)step();

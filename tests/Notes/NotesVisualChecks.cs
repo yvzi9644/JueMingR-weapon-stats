@@ -28,6 +28,20 @@ namespace Terraria
                     var pins = new NotesPins(workspace, renderer, action => workspace.Request(action));
                     var shell = NewShell(); var presentation = new NotesPresentation(workspace);
                     Render(graphics, renderer, chrome, cards, pins, shell, output, "notes-actual-empty", presentation);
+                    presentation.Attach(shell);
+                    shell.Navigate(3);
+                    var scale = Matrix.CreateScale(1.5f);
+                    chrome.Prepare(shell, 1920, 1080, 1.5f);
+                    presentation.Prepare(true, scale, new Vector2(1920, 1080));
+                    string error = ""; bool complete = false;
+                    presentation.PinRecipe("样本的配方", "木材 ×3\n石块 ×2", e => { error = e; complete = true; });
+                    if (!System.Threading.SpinWait.SpinUntil(() => { workspace.Poll(); return complete; }, 5000) || error != null)
+                        throw new InvalidOperationException("recipe pin receipt: " + error);
+                    pins.Prepare(1920, 1080);
+                    if (pins.Pins.Count != 1 || pins.Pins[0].Rect.X < (shell.X + shell.Layout.Window.Width) * 1.5f || shell.Page != 3)
+                        throw new InvalidOperationException("scaled pin must appear beside F5 without leaving the browser");
+                    shell.Navigate(4);
+                    Render(graphics, renderer, chrome, cards, pins, shell, output, "notes-recipe-pin", presentation, 1920, 1080, 1.5f);
                 }
             }, Notebook.Empty);
             Note note = Note.Create().WithText(true, "旅途笔记").WithText(false,

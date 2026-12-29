@@ -142,16 +142,17 @@ namespace JueMingR.TerrariaHost.Combat
         {
             if(player.itemAnimation>0)return SolvePrepared(player,item,timeline,clock,terrain,playerFrame,steps:steps);
             var body=(Player)copy.Invoke(player,null);
-            int frames=HostMeleeAttack.UsesMeleeSpeed(item)?Math.Max(1,(int)(item.useAnimation*player.meleeSpeed)):item.useAnimation;
+            int frames=HostMeleeAttack.AnimationDuration(player,item);
             body.itemAnimation=body.itemAnimationMax=frames;
             if(item.type==121)volcano.SetValue(body,true);
             return SolvePrepared(body,item,timeline,clock,terrain,playerFrame,steps:steps,newHand:true);
         }
         internal AttackContact Solve(Player player,Item item,NpcTrajectory timeline,HostAttackClock clock,PredictionTerrain terrain,bool naturalPose=false,int steps=120)
         {return HostMeleeHitFamilyAttack.Weapon(item.type) && player.itemAnimation<=0?PreviewPrepared(player,item,timeline,clock,terrain,HostAttackPlayerFrame.Capture(player,timeline),steps):SolvePrepared(player,item,timeline,clock,terrain,HostAttackPlayerFrame.Capture(player,timeline),naturalPose,steps);}
+        internal bool OutsideEveryPose {get;private set;}
         private AttackContact SolvePrepared(Player player,Item item,NpcTrajectory timeline,HostAttackClock clock,PredictionTerrain terrain,HostAttackPlayerFrame playerFrame,bool naturalPose=false,int steps=120,bool newHand=false)
         {
-            FamilyRoot=null;
+            FamilyRoot=null;OutsideEveryPose=false;
             if(!ReferenceEquals(item,weapon) || frame.Width<=0 || frame.Height<=0 || player.itemAnimation<=0 || player.itemAnimationMax<=0)return null;
             if(HostMeleeHitFamilyAttack.Weapon(item.type))
             {
@@ -165,16 +166,26 @@ namespace JueMingR.TerrariaHost.Combat
             int first=clock.NextWorld?1:0,slot=timeline.Identity.Slot;var npc=Main.npc[slot];
             bool capsuleOnly=CapsuleOnly(player,item);
             if(!player.CanNPCBeHitByPlayerOrPlayerProjectile(npc))return null;
+            bool tested=false,outside=item.shoot<=0 && item.type!=121 && player.itemAnimation<=120 && player.itemAnimation-first<=steps;
             for(int step=first;step<player.itemAnimation && step<120 && step-first<steps;step++)
             {
                 if(step>0){PredictionStop stop;if(!PlayerMotionContinuation.Advance(ref motion,environment,terrain,out stop))return null;}
                 HostAttackPlayerFrame.ApplyPose(body,motion);body.itemAnimation=player.itemAnimation-step;
                 int receiveTick=clock.Age+step-(clock.NextWorld?1:0);if(receiveTick<0 || receiveTick>=timeline.Count)return null;
                 int elapsed=clock.LaunchDelay+step;
-                if(npc.immune[player.whoAmI]!=0 && (npc.immune[player.whoAmI]<0 || npc.immune[player.whoAmI]>elapsed-1) || player.attackCD>elapsed || player.meleeNPCHitCooldown[slot]>elapsed+(naturalPose?1:0))continue;
+                if(npc.immune[player.whoAmI]!=0 && (npc.immune[player.whoAmI]<0 || npc.immune[player.whoAmI]>elapsed-1) || player.attackCD>elapsed || player.meleeNPCHitCooldown[slot]>elapsed+(naturalPose?1:0)){outside=false;continue;}
                 if(!(naturalPose && step==0)){body.itemLocation=Pose(body,item,frame,mountOffset);body.itemRotation=Rotation(body,item);}
                 bool blocked;Rectangle box;body.ItemCheck_GetMeleeHitbox(item,frame,out blocked,out box);if(blocked)continue;
                 var target=timeline[receiveTick].ReceiveBounds;bool clear;PredictionStop failure;
+                // A missing Contact alone proves nothing. Exclude both
+                // facings only when the complete use stayed outside even
+                // the mirrored hand's conservative horizontal envelope.
+                if(outside)
+                {
+                    tested=true;float radius=Math.Max(Math.Abs(box.Left-body.Center.X),Math.Abs(box.Right-body.Center.X))+16;
+                    if(target.X<body.Center.X+radius && target.X+target.Width>body.Center.X-radius &&
+                        target.Y<box.Bottom+16 && target.Y+target.Height>box.Top-16)outside=false;
+                }
                 if(!timeline[receiveTick].NoTileCollide && (!terrain.CanHit(new MotionRect(body.position.X,body.position.Y,body.width,body.height),target,out clear,out failure) || !clear && !Lines(body,target,terrain)))continue;
                 AttackContact result;
                 if(item.type==121)
@@ -191,6 +202,7 @@ namespace JueMingR.TerrariaHost.Combat
                 else result=AttackIntercept.MeleeContact(timeline,receiveTick,box.X,box.Y,box.Width,box.Height,target.CenterX,target.CenterY);
                 if(result!=null)return result;
             }
+            OutsideEveryPose=tested && outside;
             return null;
         }
         internal static bool Lines(Player p,MotionRect target,PredictionTerrain terrain)

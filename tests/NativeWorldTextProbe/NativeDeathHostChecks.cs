@@ -6,6 +6,8 @@ using System.Threading;
 using JueMingR.Features.DeathHistory;
 using JueMingR.Features.WorldTime;
 using JueMingR.Infrastructure.Storage;
+using JueMingR.Infrastructure.DeathHistory;
+using HarmonyLib;
 using JueMingR.Platform.Hotkeys;
 using JueMingR.Platform.Settings;
 using Microsoft.Xna.Framework;
@@ -71,7 +73,73 @@ namespace NativeWorldTextProbe
             Until(() => { Call(context, "UpdateRuntime"); return (string)Get(host, "pair") != pair && history.Snapshot.Known && time.Known; });
             Require(history.Snapshot.Count == 0 && time.Total == 0 && history.Snapshot.Markers.Count == 0 && (string)Get(host, "CountText") == "0", "world change cannot expose earlier identity rows/time/markers/completeness error");
             NativeDeathMapLoopChecks.Run(context, host);
+            // A final world has a busy death root but independent time and
+            // preference work. Synchronize on the real third failed read.
+            Main.ActiveWorldFileData = new Terraria.IO.WorldFileData(Path.Combine(root, "exit.wld"), false) { UniqueId = Guid.NewGuid() };
+            string exitPair = (string)host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Map.LocalWorldIdentity")
+                .GetMethod("Observe", Flags).Invoke(null, null);
+            string data = Path.Combine(root, "JueMingRData");
+            string directory = Path.Combine(data, "records", "deaths", exitPair);
+            Directory.CreateDirectory(directory);
+            using (var held = File.Open(Path.Combine(directory, "root.json.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                Until(() => { Call(context, "UpdateRuntime"); return (string)GetOptional(host, "pair") == exitPair && time.Known && history.Snapshot.Error != null; });
+                player.dead = false;
+                NativeDeathExecutionChecks.WithIsolation(() => player.KillMe(PlayerDeathReason.ByCustomReason("exit fixture"), 1, 0));
+                Until(() => history.Snapshot.Pending == 1 && history.Snapshot.Revision == 4);
+            }
+            string eventId = (string)Get(host, "NativeEventId");
+            // Bound the exceptional warning ledger without simulating 33 real
+            // player worlds. Exercise the actual overflow and time consumer.
+            var missed = (System.Collections.Generic.HashSet<string>)Get(host, "missedPairs");
+            for (int i = 0; missed.Count < 32; i++) missed.Add(i.ToString("x64"));
+            Call(host, "MarkMissed");
+            Call(host, "ObservedTime", 120d);
+            Require(!(bool)Get(host,"SourceReady") && (bool)Get(host,"TimeReady") && time.Total == 120 && missed.Count == 32,
+                "a 33rd incomplete identity cannot shut down independent time accounting or grow the warning set");
+            var warnings = new System.Collections.Generic.List<string>();
+            Call(host, "TakeFeedback", (Action<string>)warnings.Add);
+            Require(warnings.Count(m => m.Contains("已暂停记录新的死亡")) == 1, "capacity feedback identifies the paused source");
+            int nextCount = ((DeathDisplayPreferences)Get(host, "Settings")).Count == 256 ? 512 : 256;
+            Require((bool)Call(host, "SetCount", nextCount), "last independent preference accepted");
+            ExitWithCleanupFault(host);
+            using (var files = new FileDeathArchive(directory))
+            {
+                var reopened = new DeathArchive(files, exitPair); reopened.Load();
+                Require(reopened.Count == 1 && reopened.Find(eventId)?.Reason == "exit fixture", "native exit event persisted once");
+            }
+            var reader = new WorldTimeHistory(key => new AtomicFileDocument(Path.Combine(data, "records", "playtime", key + ".json"), 65536, true), () => 0);
+            try
+            {
+                reader.BeginSession(1); reader.UsePair(exitPair); Until(() => { reader.Poll(); return reader.Known; });
+                Require(reader.Total == 120, "independent time tail reaches disk under the shared exit budget");
+            }
+            finally { Require(reader.Stop(750), "exit time reader closes"); }
+            using (var preferences = new AtomicFileDocument(Path.Combine(data, "config", "features", "death-markers.json"), 65536, true))
+                Require(new DeathDisplayCodec().Decode(preferences.Read().Contents).Count == nextCount, "last preference survives the same exit");
             Console.WriteLine("PASS: full Host native pre-admission/dead/revive/foreign-player chain, scalar rows, session re-entry, world isolation, preferences and map CPU geometry.");
+        }
+        private static Exception cleanup;
+        private static int releases;
+        private static void AfterUnpatch(Harmony __instance)
+        {
+            if (__instance.Id == "JueMingR.Map.Drawing" && ++releases == 1)
+                throw cleanup = new InvalidOperationException("isolated map cleanup");
+        }
+        private static void ExitWithCleanupFault(object host)
+        {
+            var map = Get(host, "Map");
+            var hook = new Harmony("JueMingR.Tests.Map.ExitCleanup");
+            var method = typeof(Harmony).GetMethod("Unpatch", new[] { typeof(MethodBase), typeof(HarmonyPatchType), typeof(string) });
+            releases = 0; cleanup = null;
+            hook.Patch(method, postfix: new HarmonyMethod(typeof(NativeDeathHostChecks), nameof(AfterUnpatch)));
+            try
+            {
+                Call(host, "OnExit", null, EventArgs.Empty);
+                Require(releases == 2 && cleanup != null && ReferenceEquals(GetOptional(map, "CleanupError"), cleanup),
+                    "last drawing release preserves the original fault and still releases the other method, releases=" + releases);
+            }
+            finally { hook.Unpatch(method, HarmonyPatchType.All, hook.Id); }
         }
         private static void Preferences(object context, object host, string root)
         {

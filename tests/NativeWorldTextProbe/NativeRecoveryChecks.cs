@@ -18,7 +18,10 @@ namespace NativeWorldTextProbe
             Require(settings.Ready && settings.Value.LifeMode==0 && !settings.Value.Mana,"recovery defaults off");
             var p=Main.LocalPlayer;foreach(var item in p.inventory)item.TurnToAir();p.statLifeMax2=500;p.statLife=449;p.potionDelay=0;
             p.inventory[3].SetDefaults(188);p.inventory[3].stack=4; // native 100 life
-            Save(settings,new RecoveryOptions(2));Frame(host,input,1);
+            Save(settings,new RecoveryOptions(2));
+            p.inventory[10]=new Item(Terraria.ID.ItemID.Wood){stack=7};p.inventoryChestStack[10]=true;
+            try {Frame(host,input,1);Require(p.inventory[10].stack==7 && p.inventoryChestStack[10],"heal preserves an unrelated native quick-stack lock");}
+            finally {p.inventoryChestStack[10]=false;p.inventory[10].TurnToAir();}
             Require(p.statLife==500 && p.inventory[3].stack==3 && p.potionDelay>0,"smart 51: actual native heal, one consumption and cooldown");
             p.statLife=450;p.potionDelay=0;Frame(host,input,2);Require(p.statLife==450 && p.inventory[3].stack==3,"smart strict 50 refuses");
             p.inventory[4].SetDefaults(28);p.inventory[4].stack=3;p.statLife=425;Frame(host,input,3);

@@ -50,10 +50,14 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal sealed class Actor
         {
+            internal ManualWorldHand ManualHand;
+            internal int ObservedOwnerChest = -1;
             internal ulong ResolvedDepositSlots;
             internal bool? CraftResultEvidenceUpdate;
             internal CompanionConnection ExpiredCraftConnection;
             internal bool RecallAfterItemReceipt, RetiringForOwner;
+            internal long ReceiveRound;
+            internal int FramesReceived;
             // A draining body still owns receipts and released native tails,
             // unlike Closing, but cannot originate another action.
             internal bool DrainingActions => RetiringForOwner || RecallAfterItemReceipt || Connection?.Finished == true;
@@ -87,6 +91,9 @@ namespace JueMingR.TerrariaHost.Companions
             internal Dictionary<string,TargetTile> TaskTiles;
             internal Vector2? TaskLastFeet;
             internal readonly CompanionFishingLine FishingLine = new CompanionFishingLine();
+            internal NearbyCapture Capture;
+            internal uint? LastCaptureThreat;
+            internal BorrowedTool Tool;
             internal readonly ActorEnvironment Environment = new ActorEnvironment();
             internal FurnitureRecovery Furniture;
             internal int DyeSwapCounter;
@@ -98,10 +105,6 @@ namespace JueMingR.TerrariaHost.Companions
             internal JueMingR.Platform.Combat.NpcTrajectory AimTimeline;internal PredictionTerrain.CellLease AimTerrain;internal long AimRevision;
             internal JueMingR.Platform.Combat.PredictionPlayerMotion? AimPlayer;internal uint AimPlayerTick,AimPlayerAnchor;
             internal long LastAimAttempt;
-            internal ulong LastNavigationGrant;
-#if DEBUG
-            internal uint LastNavigationRequestStep = UInt32.MaxValue;
-#endif
             internal CompanionBehaviorHost Behavior=new CompanionBehaviorHost();
             internal readonly CompanionMobilityState Mobility = new CompanionMobilityState();
             internal CompanionAutoTeleport AutoTeleport;
@@ -136,6 +139,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal readonly Dictionary<int,PredictedNpc> NpcViews=new Dictionary<int,PredictedNpc>();
         }
         private readonly CompanionProfiles profiles;
+        private readonly string zoneGameDirectory;
         private readonly CompanionSteamBridge steam=new CompanionSteamBridge();
         private readonly Dictionary<Guid,Actor> actors=new Dictionary<Guid,Actor>();
         private Actor joiningFeedback;
@@ -152,8 +156,8 @@ namespace JueMingR.TerrariaHost.Companions
         private long ownerWarpRevision;
         private Actor planningActor;
         private long planningSession;
-        private long navigationPlanningSession;
-        private uint navigationPlanningStep = UInt32.MaxValue;
+        private long tacticalPlanningSession;
+        private uint tacticalPlanningStep = UInt32.MaxValue;
         private Actor tacticalPlanningActor;
         private uint tacticalPlanningTurn;
 
@@ -180,13 +184,6 @@ namespace JueMingR.TerrariaHost.Companions
             planningActors.Clear();
         }
         private readonly List<Actor> planningActors = new List<Actor>();
-        private readonly NavigationWorld navigationWorld = new NavigationWorld();
-        private readonly NavigationBudget navigationBudget = new NavigationBudget(2600, 96, 48);
-        private ulong navigationGrant;
-        private bool navigationActive;
-#if DEBUG
-        internal NavigationBudget NavigationBudgetOverride = null;
-#endif
         private long aimAttempt;
         private uint aimSelectionStep=UInt32.MaxValue;
         private Actor aimSelected;
@@ -209,7 +206,27 @@ namespace JueMingR.TerrariaHost.Companions
             int prefix = 6;
             foreach (var other in profiles.Profiles) Disambiguate(other.Id, other.Name);
             foreach (var other in profiles.Deletions) Disambiguate(other.ProfileId, other.Name);
-            return key == null ? name : name + " · " + key.Substring(0, prefix);
+            if (key == null) return name;
+
+            // A third character may literally be named "小白 · 012abc".
+            // Reserve every matching raw length, including pending deletions,
+            // only for duplicate groups. Extending the unique GUID prefix
+            // cannot reintroduce a sibling collision. Legacy deletion records
+            // may contain even a full GUID caption, so stop at the last digit.
+            string stem = name + " · ";
+            ulong reserved = 0;
+            foreach (var other in profiles.Profiles) ReserveLiteral(other.Name);
+            foreach (var other in profiles.Deletions) ReserveLiteral(other.Name);
+            while (prefix < key.Length && (reserved & (1UL << prefix)) != 0) prefix++;
+            return stem + key.Substring(0, prefix);
+
+            void ReserveLiteral(string literal)
+            {
+                int length = literal.Length - stem.Length;
+                if (length >= prefix && length <= key.Length && literal.StartsWith(stem, StringComparison.OrdinalIgnoreCase) &&
+                    String.Compare(literal, stem.Length, key, 0, length, StringComparison.OrdinalIgnoreCase) == 0)
+                    reserved |= 1UL << length;
+            }
 
             void Disambiguate(Guid other, string otherName)
             {
@@ -232,17 +249,21 @@ namespace JueMingR.TerrariaHost.Companions
             profiles.RetryLoad();
         }
         public bool Enabled {get{return !failed;}}
+        internal F5.F5FailureReport FaultReport { get; set; }
+        internal Exception SetupError { get; private set; }
         internal HostCompanions(string gameDirectory, bool modelChatAvailable = true)
         {
             this.modelChatAvailable = modelChatAvailable;
+            zoneGameDirectory = System.IO.Path.GetFullPath(gameDirectory);
             profiles=new CompanionProfiles(new FileCompanionArchive(gameDirectory));
-            try{CompanionHooks.Install(this);CompanionProfiles.InstallSerializationHooks(CompanionHooks.Harmony);}
-            catch(Exception e){CompanionHooks.Uninstall();failed=true;Feedback="AI队友原生接口不可用："+e.GetBaseException().Message;}
+            StartupHooks.Install(
+                () => { CompanionHooks.Install(this); CompanionProfiles.InstallSerializationHooks(CompanionHooks.Harmony); },
+                e => { SetupError=e; failed=true; Feedback="AI 队友暂不可用。"; CompanionHooks.Uninstall(); });
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
         internal Player GetBody(Guid id)
         {
-            var profile=Find(id);if(profile==null || HasUnconfirmedStorageProfile(profile))return null;
+            var profile=Find(id);if(profile==null)return null;
             Actor a;if(actors.TryGetValue(id,out a))return a.Body;
             Player p;long revision;if(previews.TryGetValue(id,out p) && previewRevisions.TryGetValue(id,out revision) && revision==profile.Revision)return p;
             try{p=profiles.LoadBody(profile);previews[id]=p;previewRevisions[id]=profile.Revision;return p;}catch(Exception e){Feedback=e.Message;return null;}
@@ -250,12 +271,15 @@ namespace JueMingR.TerrariaHost.Companions
         internal string Status(Guid id)
         {
             var profile=Find(id);if(profile==null)return "";
+            if(profiles.RenameLock(id) is string renameStatus)return renameStatus;
             actors.TryGetValue(id,out var actor);
             if(profiles.SaveFailed(id))return (actor?.TerminalFailure==null?"":actor.TerminalFailure+"；")+"保存失败，请重试";
             if(actor?.RecallAfterItemReceipt==true && !actor.Closing)return RecallSettlementMessage;
-            if(HasUnconfirmedStorageProfile(profile))return FishingDepositUnconfirmedMessage;
+            if(profile.PermanentlyDead)return "已永久死亡";
             if(profile.CraftResultUnconfirmed && !profile.PermanentlyDead && (actor==null || !taskCrafts.ContainsKey(actor)))
                 return CraftUnconfirmedMessage;
+            if(actor==null && HasUnconfirmedStorageProfile(profile))return FishingDepositUnconfirmedMessage;
+            if(profiles.PathLineUnconfirmed(id))return "路径线设置未确认";
             return actor!=null?actor.Status:profile.PermanentlyDead?"已永久死亡":states.TryGetValue(id,out var state)?state:"已收回";
         }
         internal bool HasUnconfirmedStorage(Guid id) => Find(id) is CompanionProfile profile && HasUnconfirmedStorageProfile(profile);
@@ -269,8 +293,8 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal bool IsJoined(Guid id){return Find(id)!=null && actors.ContainsKey(id);}
         internal long ActivationGeneration(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a)?a.Generation:0;}
-        internal bool CanTransfer(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a) && a.Ready && !a.Closing && !a.DrainingActions && a.Body.active && !a.Body.dead && !a.Profile.PermanentlyDead && !HasUnconfirmedStorageProfile(a.Profile);}
-        private CompanionProfile Find(Guid id){return ArchiveIdentityCurrent()?profiles.Find(id):null;}
+        internal bool CanTransfer(Guid id){Actor a;return Find(id)!=null && actors.TryGetValue(id,out a) && a.Ready && !a.Closing && !a.DrainingActions && a.Body.active && !a.Body.dead && !a.Profile.PermanentlyDead;}
+        internal CompanionProfile Find(Guid id){return ArchiveIdentityCurrent()?profiles.Find(id):null;}
         private bool Result(bool value,string text){joiningFeedback=null;Feedback=text;return value;}
         private void RetireJoinFeedback(Actor actor)
         {
@@ -290,13 +314,14 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool Join(Guid id)
         {
             if(failed || !ArchiveIdentityCurrent())return Result(false,"当前不能加入队友。");
+            if(profiles.RenameLock(id) is string renameStatus)return Result(false,renameStatus);
             if(actors.ContainsKey(id))return Result(false,"该人物已加入或正在加入。");var profile=Find(id);if(profile==null)return Result(false,"人物不存在。");
-            if(profile.FishingDepositUnconfirmedSlots!=0)return Result(false,FishingDepositUnconfirmedMessage);
             if(profile.PermanentlyDead)return Result(false,"该人物已永久死亡。清空配置后可重新创建身体。");
+            if(JoinSaveBlock(profile) is string saveBlock)return Result(false,saveBlock);
             long reservation=0;
             try
             {
-                long generation;if(!profiles.TryReserve(profile,out generation))return Result(false,profiles.Error);
+                long generation;if(!profiles.TryReserve(profile,out generation))return Result(false,"该人物正在使用中，暂不能加入。");
                 reservation=generation;
                 var body=profiles.LoadBody(profile);
                 if((body.difficulty==3)!=(Main.GameMode==3)){profiles.Release(profile,generation);return Result(false,"旅行人物与当前世界模式不兼容。");}
@@ -305,7 +330,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     int slot=-1;for(int i=0;i<Main.maxPlayers;i++)if(i!=Main.myPlayer && !Main.player[i].active){slot=i;break;}
                     if(slot<0)throw new InvalidOperationException("没有空闲玩家槽位。");
-                    Attach(a,slot);Spawn(a,PlayerSpawnContext.SpawningIntoWorld);profiles.BeginPlay(body);a.Ready=true;a.Status="跟随中";
+                    Attach(a,slot);Spawn(a,PlayerSpawnContext.SpawningIntoWorld);BeginActorPlay(a);
                 }
                 else if(Main.netMode==1)
                 {
@@ -316,6 +341,20 @@ namespace JueMingR.TerrariaHost.Companions
                 Result(true,"正在加入人物。");joiningFeedback=a;return true;
             }
             catch(Exception e){Actor a;if(actors.TryGetValue(id,out a)){a.TerminalFailure=e.Message;Release(a,false);}else if(reservation!=0)profiles.Release(profile,reservation);return Result(false,e.Message);}
+        }
+        private void BeginActorPlay(Actor actor)
+        {
+            profiles.BeginPlay(actor.Body);
+            actor.Ready = true;
+            actor.Status = "跟随中";
+            // Only an exclusive activation that has actually joined may retire
+            // the previous connection's evidence. Preview, rename and a failed
+            // handshake leave it intact. Never infer a chest or replay a send.
+            ulong historical = actor.Profile.FishingDepositUnconfirmedSlots;
+            if (historical == 0) return;
+            RememberUnconfirmedSources(actor, historical);
+            actor.ResolvedDepositSlots |= historical;
+            actor.Dirty = true;
         }
         private void Attach(Actor a,int slot)
         {
@@ -350,6 +389,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal void CloseFaultedBody(Actor actor,Exception failure)
         {
+            FaultReport?.Report("companion", "body", failure, "actor-faulted");
             actor.Faulted=true;
             // Detach before vanilla's next NPC pass can select a body whose
             // update has stopped. The ordinary close keeps save retry intact.
@@ -374,7 +414,11 @@ namespace JueMingR.TerrariaHost.Companions
                 if (firstClose && a.ExpiredCraftConnection != null && ReferenceEquals(a.Connection, a.ExpiredCraftConnection))
                     a.TerminalFailure = (a.TerminalFailure == null ? "" : a.TerminalFailure + " ") + CraftUnconfirmedMessage;
                 if (firstClose && fishEvidence != 0)
-                    a.TerminalFailure = (a.TerminalFailure == null ? "" : a.TerminalFailure + " ") + "存鱼结果尚未确认，已保留涉及的背包格。";
+                {
+                    NotifyFishUnconfirmed(a);
+                    a.TerminalFailure = (a.TerminalFailure == null ? "" : a.TerminalFailure + " ") +
+                        (a.FishingLine.Storage?.ManualStack == true ? "堆叠结果尚未确认，已保留涉及的背包格。" : "存鱼结果尚未确认，已保留涉及的背包格。");
+                }
                 if(a.PermanentDeathPending){a.Profile=profiles.MarkPermanentDeath(a.Profile.Id,a.Generation);a.PermanentDeathPending=false;}
                 RetireProjectiles(a);profiles.EndPlay(a.Body);
                 CaptureActorState(a,fishingDepositUnconfirmedSlots:fishEvidence==0?(ulong?)null:fishEvidence);
@@ -385,7 +429,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // Its terminal cause remains independently visible after save.
                 return Result(true,a.TerminalFailure??"正在保存并收回人物。");
             }
-            catch(Exception e){a.Status=(a.TerminalFailure==null?"":a.TerminalFailure+"；")+"保存失败："+e.Message;return Result(false,a.Status);}
+            catch(Exception e){FaultReport?.Report("companion", "close", e, "capture-pending");a.Status=(a.TerminalFailure==null?"":a.TerminalFailure+"；")+"保存失败："+e.Message;return Result(false,a.Status);}
             finally
             {
                 // A terminal flow cannot stay alive while an archive retry is
@@ -465,6 +509,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (System.Threading.Thread.CurrentThread.ManagedThreadId != itemThread) return false;
             var profile = Find(id);
             if (profile == null) return false;
+            if (profiles.RenameLock(id) is string reason) return Result(false, reason);
             try
             {
                 if (actors.TryGetValue(id, out var fishingActor) && FishingActive(fishingActor) && behavior.Follow != fishingActor.Preferences.Follow)
@@ -489,6 +534,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         public void OnSessionStarted()
         {
+            CompanionZones.Pump(zoneGameDirectory);
             // Runtime announces the new human immediately after the old end
             // edge. Preserve the previous fields while that exact flow drains.
             if(archiveRetiring)return;
@@ -496,6 +542,8 @@ namespace JueMingR.TerrariaHost.Companions
         }
         public void OnSessionEnded()
         {
+            MaintainServices(closing:true);
+            CompanionZones.End();
             var next=Main.ActivePlayerFileData?.Player;
             if(!failed && !Main.gameMenu && world!=null && ReferenceEquals(world,Main.ActiveWorldFileData) &&
                 ownerArchivePath!=null && next?.active==true && (archiveRetiring || !ReferenceEquals(owner,next)) &&
@@ -508,27 +556,29 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal void EndNativeWorld(bool saveAndQuit = false)
         {
-            // IngameOptions sets gameMenu before calling SaveAndQuit. The
-            // explicit hook still owns the old archive and socket here.
-            bool settleCraft = saveAndQuit && Main.netMode == 1 &&
-                (ArchiveIdentityMatchesActiveFiles() || archiveRetiring && OwnerArchivePrimaryCurrent());
-            RetireArchiveIdentity(settleCraft);
+            if(saveAndQuit || Main.gameMenu)Fishing.FishingChum.Clear();
+            CompanionZones.End();
+            // The menu flag may precede either exit hook. Only an intact
+            // native client context can consume this archive's actor FIFOs.
+            bool settleItems = !failed && (CanDrainOriginalArchive() ||
+                archiveRetiring && OwnerArchivePrimaryCurrent() && CharacterIdentity.Path(out _) != null);
+            RetireArchiveIdentity(settleItems);
+            expiredChestSocket=null;expiredChestWrites=null;
             PumpDukeFishing(retiring:true);
             SetFishingPage(Guid.Empty, Guid.Empty);
-            navigationWorld.Reset();
-            navigationActive=false;
             owner=null;world=null;taskNpcWitnesses.Clear();taskTalkItems.Clear();taskTalkItemOrder.Clear();EndPasswordSession();prediction.EndWorld();CompanionThreatField.Reset();EndRetiringConnectionSession();steam.Dispose();ClearWorldSources();
         }
-        private void RetireArchiveIdentity(bool settleCraft)
+        private void RetireArchiveIdentity(bool settleItems)
         {
-            if (settleCraft) SealWorldExitCraftReceipts();
+            if (settleItems)
+                foreach (var actor in actors.Values) SealActorReceipts(actor);
             BeginArchiveRetirement();
             foreach (var actor in actors.Values.ToArray())
             {
                 if (actor.Closing) continue;
                 string failure = null;
-                try { if (settleCraft) DrainWorldExitCraftReceipt(actor); }
-                catch (Exception error) { failure = error.Message; }
+                try { if (settleItems) DrainRetiringReceipts(actor, int.MaxValue); }
+                catch (Exception error) { FaultReport?.Report("companion", "exit-receipt", error, "unconfirmed"); failure = error.Message; }
                 CloseActor(actor, failure);
             }
             FinishArchiveRetirement();
@@ -560,11 +610,29 @@ namespace JueMingR.TerrariaHost.Companions
             profiles.SetPublicationAllowed(false);
             ownerArchiveFile=null;ownerArchivePath=null;ownerArchiveCloud=false;archiveRetiring=false;
             ownerArchivePrimary=null;ownerArchiveSocket=null;
-            savingCreation=Guid.Empty;LastCreatedId=Guid.Empty;Result(true,"");
+            savingCreation=Guid.Empty;LastCreatedId=Guid.Empty;
+            if (heldChest != null) NotifyItemUnconfirmed(heldChest.Actor, "箱子交接");
+            heldChest = null;
+            openingChestSocket = null;
+            Result(true,"");
         }
-        private bool OwnerArchivePrimaryCurrent() => Main.netMode==1 && ownerArchivePrimary!=null && ownerArchiveSocket!=null &&
-            ReferenceEquals(Netplay.Connection,ownerArchivePrimary) && ReferenceEquals(Netplay.Connection.Socket,ownerArchiveSocket) &&
-            ownerArchivePrimary.IsConnected();
+        private bool SameArchivePrimary() => Main.netMode==1 && ownerArchivePrimary!=null && ownerArchiveSocket!=null &&
+            ReferenceEquals(Netplay.Connection,ownerArchivePrimary) && ReferenceEquals(ownerArchivePrimary.Socket,ownerArchiveSocket);
+        private bool OwnerArchivePrimaryCurrent() => SameArchivePrimary() && ownerArchivePrimary.IsConnected();
+
+        private bool CanDrainOriginalArchive()
+        {
+            // CharacterIdentity.Path rejects new commands when the primary
+            // leaves state 10. Its EOF does not invalidate complete messages
+            // already accepted on this body's own FIFO. This exception grants
+            // no publication, new operation, world change or socket replacement.
+            return SameArchivePrimary() && !Main.ServerSideCharacter && world != null &&
+                ReferenceEquals(world, Main.ActiveWorldFileData) && ownerArchivePath != null && owner != null &&
+                ReferenceEquals(ownerArchiveFile, Main.ActivePlayerFileData) && ReferenceEquals(owner, ownerArchiveFile?.Player) &&
+                !ownerArchiveFile.ServerSideCharacter && ownerArchiveFile.IsCloudSave == ownerArchiveCloud &&
+                String.Equals(ownerArchiveFile.Path, ownerArchivePath, StringComparison.Ordinal) &&
+                (uint)Main.myPlayer < Main.maxPlayers && ReferenceEquals(Main.LocalPlayer, owner);
+        }
 
         private void RememberArchivePrimary(string path)
         {
@@ -587,7 +655,8 @@ namespace JueMingR.TerrariaHost.Companions
             var nextFile=Main.ActivePlayerFileData;
             Player nextOwner=nextFile?.Player;
             string path=CharacterIdentity.Path(out bool cloud);
-            if (!archiveRetiring && ReferenceEquals(owner,nextOwner) && ReferenceEquals(ownerArchiveFile,nextFile) &&
+            if (!archiveRetiring && (ownerArchivePrimary==null || SameArchivePrimary()) &&
+                ReferenceEquals(owner,nextOwner) && ReferenceEquals(ownerArchiveFile,nextFile) &&
                 String.Equals(path,ownerArchivePath,StringComparison.Ordinal) && cloud==ownerArchiveCloud)
             {
                 RememberArchivePrimary(path);
@@ -597,7 +666,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 BeginArchiveRetirement();
                 bool readyToSwitch=true;
-                bool retainReceipts=path!=null && OwnerArchivePrimaryCurrent();
+                bool retainReceipts=CanDrainOriginalArchive() || path!=null && OwnerArchivePrimaryCurrent();
                 foreach(var actor in actors.Values.ToArray())
                 {
                     if(actor.Closing)continue;
@@ -605,10 +674,15 @@ namespace JueMingR.TerrariaHost.Companions
                     // old actor FIFO for crafting/fish, primary for chest slots.
                     try
                     {
-                        if(retainReceipts && (!DrainOwnerSwitchReceipts(actor) || TaskChestCanStillReply(actor)))readyToSwitch=false;
+                        if(retainReceipts)SealActorReceipts(actor);
+                        if(retainReceipts && (!DrainRetiringReceipts(actor, CompanionReceiveBudget) || TaskChestCanStillReply(actor)))readyToSwitch=false;
                         else CloseActor(actor,null);
                     }
-                    catch(Exception error){CloseActor(actor,error.Message);}
+                    catch(Exception error)
+                    {
+                        FaultReport?.Report("companion", "owner-switch", error, "actor-closing");
+                        CloseActor(actor,error.Message);
+                    }
                 }
                 if(!readyToSwitch)return;
                 FinishArchiveRetirement();
@@ -623,12 +697,16 @@ namespace JueMingR.TerrariaHost.Companions
             // Native bodies borrow Main.myPlayer in a bounded scope. Such a
             // callback is neither a new human owner nor a missing file identity.
             if(CompanionHooks.CurrentActor!=null)return;
+            receiveRound++;
+            CompanionZones.Pump(zoneGameDirectory);
             UpdateArchiveIdentity();
             F5.CompanionCreationSession.Validate(this);
             ValidateItemGesture();
+            MaintainServices();
             profiles.Pump();
             if (chatSettingWrites.Count!=0) PumpChatSettingWrites();
             if(savingCreation!=Guid.Empty && profiles.IsSaved(savingCreation)){savingCreation=Guid.Empty;if(Feedback=="正在保存新人物。")Feedback="";}
+            PumpHeldChestReceipt();
             PumpTaskChestReceipts();
             TrimExtractionDrops();
             foreach(var closing in actors.Values.Where(a=>a.Closing && a.CloseCaptured).ToArray())
@@ -643,19 +721,17 @@ namespace JueMingR.TerrariaHost.Companions
             FlushSourceRequests();RequestSharedTerrain();
             if(actors.Count==0)
             {
-                if(navigationActive){navigationWorld.Reset();navigationActive=false;}
                 ownerTrail?.BreakSegment();
                 ownerTrail=null;
                 return;
             }
             EnsureTaskSearchFrame();
-            if(navigationPlanningSession!=session || navigationPlanningStep!=Main.GameUpdateCount)
+            if(tacticalPlanningSession!=session || tacticalPlanningStep!=Main.GameUpdateCount)
             {
-                navigationPlanningStep=Main.GameUpdateCount;
-                navigationPlanningSession=session;
+                tacticalPlanningStep=Main.GameUpdateCount;
+                tacticalPlanningSession=session;
                 planningActors.Clear();
                 bool observedOwner=false;
-                Actor navigationActor = null;
                 foreach (var a in actors.Values)
                     if (a.Ready && !a.Closing && !a.Faulted && a.Body.active && !a.Body.dead)
                     {
@@ -670,19 +746,6 @@ namespace JueMingR.TerrariaHost.Companions
                             a.Behavior.OwnerTrail=ownerTrail;
                         }
                         else a.Behavior.OwnerTrail=null;
-                        var navigator = a.Behavior.Navigator;
-                        // A settled bank holder bypasses Decide's route goal.
-                        // Its old route must not consume another body's turn.
-                        bool settledFishing = a.Fishing?.Hold == true && navigator.Supported && !navigator.TemporaryControl &&
-                            !navigator.ActionCommitted;
-                        if (PlanningEligible(a) && !settledFishing && navigator.NeedsPlanning(a.Body, a.Mobility))
-                        {
-#if DEBUG
-                            a.LastNavigationRequestStep = Main.GameUpdateCount;
-#endif
-                            if (navigationActor == null || a.LastNavigationGrant < navigationActor.LastNavigationGrant)
-                                navigationActor = a;
-                        }
                     }
                 if (!observedOwner && ownerTrail!=null)
                 { ownerTrail.BreakSegment(); ownerTrail=null; }
@@ -690,21 +753,6 @@ namespace JueMingR.TerrariaHost.Companions
                 // body still stages its own controls before its one update.
                 tacticalPlanningActor = planningActors.Count == 0 ? null : planningActors[(int)(tacticalPlanningTurn++ %
                     (uint)planningActors.Count)];
-                if(navigationActor != null)
-                {
-                    navigationActive=true;
-                    var actor=navigationActor;
-                    // Eligibility can change every native step. Age belongs to
-                    // the actor so entering or leaving the set cannot steal a turn.
-                    actor.LastNavigationGrant = ++navigationGrant;
-                    var budget=navigationBudget;
-#if DEBUG
-                    if(NavigationBudgetOverride!=null)budget=NavigationBudgetOverride;
-#endif
-                    budget.Reset();
-                    try { actor.Behavior.AdvanceMovement(actor.Body,actor.Mobility,budget); }
-                    catch(Exception e) { CloseActor(actor,e.Message); }
-                }
                 planningActors.Clear();
             }
             foreach(var a in actors.Values.ToArray())
@@ -721,11 +769,15 @@ namespace JueMingR.TerrariaHost.Companions
                     UpdatePasswordAttempt(a);
                     PublishTeam(a);
                     if(a.TeamSavePending && Main.GameUpdateCount>=a.NextSave)SaveTeam(a);
-                    if(a.Ready && a.Dirty && !a.TeamSavePending && !FishingStorageAwaiting(a) && !taskCrafts.ContainsKey(a) &&
+                    if(a.Ready && a.Dirty && !a.TeamSavePending && !FishPreparingArchive(a) && !taskCrafts.ContainsKey(a) &&
                         !TaskChestPreparingArchive(a) && !profiles.SaveFailed(a.Profile.Id) && Main.GameUpdateCount>=a.NextSave)
                     {CaptureActorState(a);ItemCaptureSucceeded(a.Profile.Id);a.Dirty=false;a.NextSave=Main.GameUpdateCount+300;}
                 }
-                catch(Exception e){CloseActor(a,e.Message);}
+                catch(Exception e)
+                {
+                    FaultReport?.Report("companion", "update", e, "actor-closing");
+                    CloseActor(a,e.Message);
+                }
             }
         }
         private CompanionOwnerTrail ObserveFollowOwner()
@@ -748,7 +800,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void Exit(object sender,EventArgs args){DisposeChat(processExit:true);Dispose();}
         // CLR shutdown never reads native objects. Normal game-thread leaving
         // captures characters first; disposal only drains accepted bytes/locks.
-        public void Dispose(){AppDomain.CurrentDomain.ProcessExit-=Exit;DisposeChat();ClearRetiringConnections();steam.Dispose();profiles.Dispose();}
+        public void Dispose(){AppDomain.CurrentDomain.ProcessExit-=Exit;CompanionZones.Stop();DisposeChat();ClearRetiringConnections();steam.Dispose();profiles.Dispose();}
         internal Actor Owned(Player p){Actor a;return p!=null && bodies.TryGetValue(p,out a) && p.whoAmI>=0 && p.whoAmI<Main.maxPlayers && ReferenceEquals(Main.player[p.whoAmI],p)?a:null;}
         internal Actor OwnedSlot(int slot){Actor a;return slots.TryGetValue(slot,out a) && ReferenceEquals(Owned(a.Body),a)?a:null;}
     }

@@ -269,25 +269,12 @@ namespace NativeWorldTextProbe
                 run.Step();
                 Require(body.mount.Active == startsMounted && (!startsMounted || body.mount.Type == MountID.UFO) &&
                     NativeStanding(body, start, 2), "the original starting body stands on the known solid approach");
-                var assembly = host.GetType().Assembly;
-                var motion = NavigationType(assembly, "CompanionMotionProfile");
-                var observedBody = Get(Get(run.Actor, "Mobility"), "Observed");
-                var capabilities = motion.GetMethod("Read", ReflectionMembers)
-                    .Invoke(null, new[] { body, observedBody, (object)true });
-                var route = Make(NavigationType(assembly, "NavigationRoute"), Make(NavigationType(assembly, "NavigationWorld")));
-                var acceptance = Make(NavigationType(assembly, "NavigationAcceptance"),
-                    Enum.Parse(NavigationType(assembly, "NavigationGoalKind"), "FixedStand"), 20f, 10f);
-                Call(route, "SetAcceptance", acceptance);
-                Call(route, "Advance", body.Bottom, target, capabilities, Make(NavigationType(assembly, "NavigationBudget"), 400, 0, 0));
-                var query = Get(route, "query");
-                var planned = Get(query, "Goal");
-                var support = (Point)Get(planned, "Cell");
-                bool goalMounted = (bool)Get(planned, "Mounted");
                 bool requiresDismount = startsMounted && upperPlatform;
-                Console.WriteLine($"DEEP196 PLATFORM control={startsMounted}/{upperPlatform} graph support={support} " +
-                    $"grounded={Get(planned, "Grounded")} mounted={goalMounted} intended={target} plannedPose={GetOptional(query, "GoalPose")}");
-                bool graphCorrect = (bool)Get(planned, "Grounded") && support.Y == deck &&
-                    goalMounted == (startsMounted && !upperPlatform) && (Vector2)Get(query, "GoalPose") == target;
+                // The worker stores the requested feet, not a hypothetical mount pose.
+                // Verify the marker on the actual body after native height changes.
+                var graph = SearchNative(run.Actor, body, body.Bottom, target);
+                bool graphCorrect = (Vector2)Get(graph, "RequestGoal") == target &&
+                    ((Point)Get(graph, "Goal")).Y == deck;
                 var marker = new MarkerRecord(Guid.NewGuid().ToString("N"), target.X / 16f, target.Y / 16f, 8, "指定平台上表面");
                 var before = Get(host, "TaskMarkers");
                 Set(host, "TaskMarkers", (Func<IReadOnlyList<MarkerRecord>>)(() => new[] { marker }));
@@ -311,7 +298,7 @@ namespace NativeWorldTextProbe
                         if (state == "failed" || state == "cancelled") break;
                     }
                     Console.WriteLine($"DEEP196 PLATFORM control={startsMounted}/{upperPlatform} offered={offered} dismount={dismount} lowerContact={below} done={done} stable={stable} nativeWarps={run.NativeRelocations}");
-                    Require(graphCorrect && offered?.Y == target.Y && (!requiresDismount || dismount >= 0 && done > dismount) &&
+                    Require(graphCorrect && offered?.Y == target.Y && body.mount.Active == (startsMounted && !upperPlatform) && (!requiresDismount || dismount >= 0 && done > dismount) &&
                         done >= 0 && stable >= 12 &&
                         run.NativeRelocations == 0, "turn the preflight platform into the delivered native standing contact after a legal dismount");
                 }
@@ -371,6 +358,45 @@ namespace NativeWorldTextProbe
                 Require(oldWasAirborne && onRight >= 0 && reroute >= onRight && reroute <= onRight + 2 && receipt >= reroute &&
                     changedX <= 2 && changedY <= 2 && received && run.NativeRelocations == 0,
                     "a genuine small natural jump to the other support chooses the new side on time without a warp");
+            }
+            OwnerStaysAboveStand(context, host, profiles, human);
+        }
+
+        private static void OwnerStaysAboveStand(object context, object host, object profiles, Player human)
+        {
+            const int floor = 90, wall = 80;
+            var ownerFeet = new Vector2(wall * 16 - 14, floor * 16 - 44);
+            using (var run = new NativeFollowWorld(context, host, profiles, human, "owner-hover-stand",
+                new Vector2(wall * 16 + 28, floor * 16), ownerFeet, () =>
+                {
+                    Fill(60, 108, floor, TileID.Stone);
+                    Fill(wall, wall, floor - 1, TileID.Stone);
+                    Fill(wall, wall, floor - 2, TileID.Stone);
+                }))
+            {
+                try
+                {
+                    human.mount.SetMount(MountID.WitchBroom, human);
+                    human.Bottom = ownerFeet;
+                    run.Step();
+                    var task = SubmitDestination(host, run.Actor, human, "owner");
+                    int crossed = -1, settled = -1;
+                    bool hovering = true;
+                    for (int frame = 0; frame < 320; frame++)
+                    {
+                        run.Step();
+                        hovering &= human.mount.Active && human.Bottom.Y < floor * 16 - 20;
+                        if (crossed < 0 && run.Body.Right.X <= wall * 16) crossed = frame;
+                        string state = R5MoveState(host, run.Actor, task);
+                        if (state == "succeeded") { settled = frame; break; }
+                        if (state == "failed" || state == "cancelled") break;
+                    }
+                    Console.WriteLine($"FIXED OWNER HOVER air={hovering} cross={crossed} arrived={settled} feet={run.Body.Bottom} owner={human.Bottom}");
+                    Require(hovering && crossed >= 0 && settled >= crossed && run.NativeRelocations == 0 &&
+                        run.Body.Right.X <= wall * 16 && NativeStanding(run.Body, new Vector2(ownerFeet.X, floor * 16), 12),
+                        "a sustained native hover releases the bounded wait and receives the actual stand across the lip");
+                }
+                finally { if (human.mount.Active) human.mount.Dismount(human); }
             }
         }
     }

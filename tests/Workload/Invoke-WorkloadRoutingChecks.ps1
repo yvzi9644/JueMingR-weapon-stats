@@ -21,6 +21,9 @@ function Assert-Route {
 # Shared providers keep their prior consumer propagation. Additional task
 # leaves must invalidate on their actual providers and assertion helpers.
 $continuationProviders=@{
+    'tests/NativeWorldTextProbe/NativeProcessingFlowChecks.cs'=@('native-ProcessingCpu','native-InventoryStackingCpu');
+    'tests/NativeWorldTextProbe/NativeReforgeChecks.cs'=@('native-ProcessingCpu','native-InventoryStackingCpu');
+    'tests/NativeWorldTextProbe/NativeProcessingGestureChecks.cs'=@('native-ProcessingCpu','native-RuntimeFailureActiveCpu');
     'src/JueMingR.TerrariaHost/Tools/ToolUse.cs'=@('native-ToolsCpu','native-FishingCpu','native-AfkModeBackgroundCpu','native-InventoryStackingCpu');
     'src/JueMingR.TerrariaHost/Items/ItemSourceHooks.cs'=@('native-ToolsCpu','native-FishingCpu','native-AfkModeBackgroundCpu','native-InventoryStackingCpu');
     'src/JueMingR.TerrariaHost/CoinDeposit/HostCoinDeposit.cs'=@('native-CoinDepositCpu','native-CoinContinuationCpu','native-CoinConsumersCpu','native-RecoveryCpu');
@@ -138,10 +141,86 @@ foreach($helper in @('','Behavior','Continuous','Lifecycle','Persistence','Predi
         'Ui' { 'native-CompanionCpu|native-CompanionSessionCpu|native-CompanionVisual|native-CompanionCreationInputVisual|native-CompanionPasswordCpu' }
         'Transport' { 'native-CompanionCpu|native-CompanionNetworkCpu' }
         'Behavior' { 'native-CompanionCpu|native-CompanionNavigationCpu' }
+        'Persistence' { 'native-CompanionCpu|native-CompanionSharedRosterCpu' }
         '' { 'native-CompanionCpu|native-CompanionObservationCombatCpu' }
         default { 'native-CompanionCpu' }
     }
     Assert-Route ((@(Get-WorkloadPathChecks $companionLeaf)-join '|') -ceq $expectedCompanionLeaf) ('companion private leaf retains its real callers '+$companionLeaf)
+}
+foreach($name in @('DeathHost','DeathSource')){
+    Assert-Route ((@(Get-WorkloadPathChecks ('tests/NativeWorldTextProbe/Native'+$name+'Checks.cs')) -join '|') -ceq 'native-DeathCpu') 'death checks exercise the isolated full Host'
+}
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs') -join '|') -ceq 'native-RuntimeFailureCpu|native-JourneyCloseCpu|native-PageCompositionCpu|native-FishingCpu|native-ProcessingCpu|native-InventoryStackingCpu|native-CoinConsumersCpu|native-CoinDepositCpu|native-RecoveryCpu') 'fault report reader reaches the recorder and business consumers'
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeInformationFailureChecks.cs') -join '|') -ceq 'native-InformationCpu') 'information failures are run by the CPU fixture'
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeAnnouncementInputChecks.cs') -join '|') -ceq 'native-BrowserCpu') 'announcement input runs inside browser composition'
+Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Retry.cs') -join '|') -ceq 'native-InventoryStackingCpu') 'retry transfers run in the inventory stacking probe'
+# Test the real dispatcher and the evidence projection independently. Partial
+# class names alone cannot identify which probe actually runs a new case.
+$ownerCases=@{
+    'NativeInventoryStackingChecks.Sale'='native-InventoryStackingCpu'
+    'NativeInventoryStackingChecks.ReturnedFish'='native-CompanionSharedRosterCpu'
+    'NativeBlueprintFollowChecks'='native-BlueprintCpu'
+    'NativeCompanionZoneInputChecks'='native-BlueprintCpu'
+}
+foreach($case in $ownerCases.Keys){
+    $path='tests/NativeWorldTextProbe/'+$case+'.cs'
+    Assert-Route ((@(Get-WorkloadPathChecks $path) -join '|') -ceq $ownerCases[$case]) ('actual private body owner '+$case)
+}
+$roster='native-CompanionSharedRosterCpu'
+$localFish='native-CompanionLocalFishingCpu'
+$stabilityProviders=@{
+    'tests/NativeWorldTextProbe/NativeFaultReportChecks.cs'=@('native-CoinConsumersCpu','native-CoinDepositCpu','native-RecoveryCpu')
+    'tests/NativeWorldTextProbe/NativePlayerRenameChecks.cs'=@('native-RecoveryCpu')
+    'tests/NativeWorldTextProbe/NativeProcessingFlowChecks.cs'=@('native-CoinConsumersCpu','native-CoinDepositCpu','native-ProcessingCpu','native-InventoryStackingCpu','native-FishingAnglerContinuousCpu','native-FishingCpu')
+    'tests/NativeWorldTextProbe/NativeCoinChecks.cs'=@('native-InventoryStackingCpu','native-ProcessingCpu','native-CoinConsumersCpu','native-CoinDepositCpu','native-RecoveryCpu','native-RuntimeFailureActiveCpu','native-CompanionSuppliesCpu','native-BackgroundCpu','native-F5AutomationCpu')
+    'tests/NativeWorldTextProbe/NativeBlueprintSupplyLifecycleChecks.cs'=@('native-InventoryStackingCpu','native-BlueprintConstructionCpu','native-BlueprintWiringCpu','native-BlueprintSupplyContinuationCpu')
+    'tests/NativeWorldTextProbe/NativeInventoryStackingChecks.cs'=@('native-InventoryStackingCpu',$roster)
+    'tests/NativeWorldTextProbe/NativeCompanionCraftQuitChecks.cs'=@('native-CompanionCraftQuitCpu',$roster)
+    'tests/NativeWorldTextProbe/NativeCompanionCraftWireChecks.cs'=@('native-CompanionCraftQuitCpu',$roster)
+    'tests/NativeWorldTextProbe/NativeCompanionFishingLineChecks.cs'=@($localFish,$roster)
+    'tests/NativeWorldTextProbe/NativeToolsUiChecks.cs'=@('native-BlueprintCpu',$roster)
+    'tests/NativeWorldTextProbe/NativeTargetMotionInputChecks.cs'=@('native-BlueprintCpu','native-InformationCpu','native-BrowserCpu',$localFish)
+    'tests/NativeWorldTextProbe/NativeChestScanChecks.cs'=@('native-BrowserCpu')
+    'tests/NativeWorldTextProbe/NativeQuickItemChecks.cs'=@('native-BlueprintCpu','native-RecoveryCpu','native-CoinDepositCpu',$localFish,$roster)
+    'src/JueMingR.TerrariaHost/Recovery/NursePayment.cs'=@('native-RecoveryCpu')
+    'src/JueMingR.TerrariaHost/Recovery/TaxRecovery.cs'=@('native-RecoveryCpu')
+    'src/JueMingR.TerrariaHost/Items/ItemRetryWrites.Replacements.cs'=@('native-InventoryStackingCpu','native-CoinConsumersCpu')
+    'src/JueMingR.TerrariaHost/Items/ItemRetryWrites.cs'=@('native-InventoryStackingCpu')
+}
+foreach($case in $ownerCases.Keys){$stabilityProviders['tests/NativeWorldTextProbe/'+$case+'.cs']=@($ownerCases[$case])}
+foreach($helper in @('NativeToolExecutionChecks','NativeToolsChecks')){
+    $path='tests/NativeWorldTextProbe/'+$helper+'.cs'
+    $stabilityProviders[$path]=@('native-ToolsCpu','native-FishingCpu','native-BlueprintCpu','native-BlueprintQualificationCpu','native-CompanionNavigationCpu','native-CompanionCountedMiningCpu','native-CompanionManualModelCpu','native-CompanionLocalFishingCpu','native-InventoryStackingCpu','native-AfkModeCompletionCpu','native-AfkModeBorrowCpu','native-AfkModeBackgroundCpu','native-FishingBackgroundRecoveryCpu','native-CompanionObservationCombatCpu','native-CombatFacingCpu','native-CombatWhipSwitchCpu')
+    $before=[pscustomobject]@{inputs=@($path+':A')};$after=[pscustomobject]@{inputs=@($path+':B')}
+    Assert-Route ((Get-WorkloadCheckFingerprint $before 'native-AfkOuterBackground') -cne (Get-WorkloadCheckFingerprint $after 'native-AfkOuterBackground')) ('specialist retains shared input '+$helper)
+}
+foreach($provider in @('F5/F5Shell','F5/CompanionWindow','F5/CompanionWindowContent','Companions/HostCompanions.FishStorage','Companions/HostCompanions.FishingGear')){
+    $stabilityProviders['src/JueMingR.TerrariaHost/'+$provider+'.cs']=@($roster,$localFish)
+}
+foreach($provider in @('Platform/Items/ItemObservation','Features/Items/ItemAutomationFeature','Features/Items/ItemAcquisitionOpportunity','TerrariaHost/Items/ItemHostObservation','TerrariaHost/Items/ItemNearbyStorage')){
+    $stabilityProviders['src/JueMingR.'+$provider+'.cs']=@($roster,'native-InventoryStackingCpu')
+}
+foreach($provider in @('F5/CompanionZoneOverlay','F5/CompanionZoneToolbar','F5/CompanionZoneEditor','Companions/CompanionZones','Companions/CompanionZoneDraft','Companions/CompanionZoneMap','Companions/CompanionZoneMap.Storage')){
+    $stabilityProviders['src/JueMingR.TerrariaHost/'+$provider+'.cs']=@('native-BlueprintCpu','native-CompanionNavigationCpu')
+}
+# Check the existing dispatch table one provider at a time. Reconstructing
+# broad plans here would rehash unrelated native graphics assets per row.
+$providerScopes=Get-WorkloadNativeScopes
+foreach($path in $stabilityProviders.Keys){
+    $route=Get-WorkloadRoute @($path)
+    $before=[pscustomobject]@{inputs=@($path+':A')};$after=[pscustomobject]@{inputs=@($path+':B')}
+    foreach($consumer in $stabilityProviders[$path]){
+        $scope=$consumer.Substring(7)
+        $selected=$route.groups -ccontains ('check:'+$consumer) -or @($providerScopes[$scope] | Where-Object {$route.groups -ccontains $_}).Count -gt 0
+        Assert-Route ($route.unknown.Count -eq 0 -and $providerScopes.Contains($scope) -and $selected) ('selected provider '+$path+' -> '+$consumer)
+        Assert-Route ((Get-WorkloadCheckFingerprint $before $consumer) -cne (Get-WorkloadCheckFingerprint $after $consumer)) ('changed provider '+$path+' -> '+$consumer)
+    }
+}
+$zonePlan=@(Get-WorkloadPlan $repositoryRoot 'checks' 'architecture.exe' @() @('companion-zone-input'))
+Assert-Route ($zonePlan.Count -eq 1 -and $zonePlan[0].name -ceq 'native-BlueprintCpu') 'zone editor adds only the actual placement consumer'
+foreach($helper in @('NativeBrowserLocatorVisualChecks','NativeBrowserLifecycleChecks')){
+    $visualRoute=Get-WorkloadRoute @(('tests/NativeWorldTextProbe/'+$helper+'.cs'))
+    Assert-Route ($visualRoute.unknown.Count -eq 0 -and $visualRoute.groups -contains 'browser-host') 'browser graphical helpers keep the browser group without fabricating a GPU run'
 }
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeCompanionCoreLifecycleChecks.cs') -join '|') -ceq 'native-CompanionFontVisual|native-CompanionConfigVisual|native-CompanionCreationInputVisual|native-CompanionShowcaseVisual|native-CompanionVisual|native-CompanionNetworkCpu|native-CompanionWormholeCpu|native-CompanionPasswordCpu|native-CompanionSuppliesCpu|native-CompanionObservationCombatCpu|native-CompanionSessionCpu|native-CompanionNavigationCpu|native-CompanionCpu|native-CompanionCreationCpu|native-CompanionItemsCpu|native-CompanionExitVisual|native-CompanionSharedRosterCpu|native-CompanionCraftDeathCpu|native-CompanionCraftQuitCpu|native-CompanionCountedMiningCpu|native-CompanionManualModelCpu|native-CompanionSwitchCpu') 'native companion preparation retains each actual caller'
 Assert-Route ((@(Get-WorkloadPathChecks 'tests/NativeWorldTextProbe/NativeCompanionExitChecks.cs') -join '|') -ceq 'native-CompanionExitVisual|native-CompanionCraftQuitCpu') 'original save-and-exit body is used by restart/drawing and pending craft settlement'
@@ -220,6 +299,8 @@ foreach($consumer in @('native-NpcCaster','native-NpcWorkerFields','native-Journ
     Assert-Route ((Get-WorkloadCheckFingerprint ([pscustomobject]@{inputs=@($dispatchPath+':A')}) $consumer) -cne (Get-WorkloadCheckFingerprint ([pscustomobject]@{inputs=@($dispatchPath+':B')}) $consumer)) ('shared native dispatcher invalidates actual consumer '+$consumer)
 }
 $twoFileTools=@('scripts/build-setup-from-existing-pair.ps1','scripts/phase0s/Read-TwoFilePackageMetadata.ps1')
+$cleanupTools=@('scripts/phase0s/ManualTestBuild.Support.ps1','scripts/phase0s/PackageCleanup.Support.ps1',
+    'scripts/phase0s/TransientBuildCleanup.ps1','tests/Phase0S/Invoke-PackageCleanupChecks.ps1','tests/TwoFileDistribution/TransientBuildCleanupChecks.ps1')
 $deploymentGroups=@('core','package-tools','workload-tools')
 foreach($path in (@('src/JueMingR.Bootstrap/BundlePayload.cs','src/JueMingR.Setup/InstallService.cs','scripts/TwoFileBundle.Support.ps1','tests/TwoFileDistribution/SetupChecks.ps1','tests/TwoFileColdStart/Program.cs','tests/Phase0S/Invoke-TwoFileColdStartChecks.ps1')+$twoFileTools)){
     $route=Get-WorkloadRoute @($path)
@@ -231,7 +312,9 @@ $toolChecks=@('workload-Routing','workload-Evidence','workload-Failure','workloa
 foreach($toolInput in @(
     @{label='existing-pair Setup';paths=@($twoFileTools[0])},
     @{label='isolated metadata reader';paths=@($twoFileTools[1])},
-    @{label='combined pair tools';paths=$twoFileTools}
+    @{label='combined pair tools';paths=$twoFileTools},
+    @{label='shared cleanup lease';paths=@('scripts/workload/Workload.Cleanup.ps1')},
+    @{label='post-package cleanup';paths=$cleanupTools}
 )){
     $route=Get-WorkloadRoute $toolInput.paths
     Assert-Route ($route.unknown.Count -eq 0 -and (($route.groups|Sort-Object)-join ',') -ceq (($deploymentGroups|Sort-Object)-join ',')) ('exact deployment groups: '+$toolInput.label)
@@ -442,6 +525,9 @@ try {
         $path = 'src/JueMingR.TerrariaHost/Tools/' + $name + '.cs'
         $cases[$path] = 'tools-host'; $exactGroups[$path] = $exactGroups['src/JueMingR.TerrariaHost/Tools/AutoCapture.cs']
     }
+    $exactGroups['src/JueMingR.TerrariaHost/Tools/NetGeometry.cs'] += 'companion-host'
+    $cases['src/JueMingR.TerrariaHost/Fishing/FishingChum.cs'] = 'fishing-host'
+    $exactGroups['src/JueMingR.TerrariaHost/Fishing/FishingChum.cs'] = @('core','fishing-host','companion-host')
     foreach ($name in @('NativeCaptureWorkloadChecks','NativeToolsCacheChecks','NativeToolsWorkloadChecks','NativeCaptureChecks')) {
         $path = 'tests/NativeWorldTextProbe/' + $name + '.cs'
         $cases[$path] = 'tools-host'; $exactGroups[$path] = $exactGroups['src/JueMingR.TerrariaHost/Tools/AutoCapture.cs']
@@ -449,6 +535,8 @@ try {
     foreach ($path in @('src/JueMingR.TerrariaHost/Fishing/FishingEquipment.cs','src/JueMingR.Features/Fishing/FishFilter.cs','tests/JueMingR.ArchitectureTests/Fishing/FishingChecks.cs','tests/NativeWorldTextProbe/NativeFishingChecks.cs','tests/NativeWorldTextProbe/NativeFishingUiChecks.cs','tests/NativeWorldTextProbe/NativeFishingNetworkChecks.cs','tests/NativeWorldTextProbe/NativePlayerRenameChecks.cs','tests/NativeWorldTextProbe/NativeBackgroundAutomationChecks.cs','tests/NativeWorldTextProbe/NativeF5AutomationChecks.cs')) {
         $cases[$path] = 'fishing-host'; $exactGroups[$path] = @('core','fishing-host')
     }
+    $exactGroups['tests/NativeWorldTextProbe/NativePlayerRenameChecks.cs'] += 'check:native-RecoveryCpu'
+    $exactGroups['tests/NativeWorldTextProbe/NativeToolExecutionChecks.cs'] += @('check:native-BlueprintQualificationCpu','check:native-CompanionNavigationCpu','check:native-CompanionCountedMiningCpu','check:native-CompanionManualModelCpu')
     foreach ($path in @($exactGroups.Keys)) {
         if ($exactGroups[$path] -contains 'tools-host' -or $path -in @('src/JueMingR.Features/Text/TextEditBuffer.cs','src/JueMingR.TerrariaHost/Notes/NotesClipboard.cs')) {
             $exactGroups[$path] = @($exactGroups[$path] + 'fishing-host' | Sort-Object -Unique)
@@ -586,6 +674,9 @@ try {
     foreach ($expected in @('native-PageCompositionCpu','fixture-focus-input','fixture-hotkeys-popup','HotkeyCoreChecks')) { Assert-Route ($names -contains $expected) ('page actual consumer ' + $expected) }
     foreach ($excluded in @('native-FishingCpu','native-ToolsCpu','native-ProcessingCpu','FishingChecks')) { Assert-Route ($names -notcontains $excluded) ('page excludes unrelated execution ' + $excluded) }
     $all = @(Get-WorkloadPlan $repositoryRoot (Join-Path $fixtureRoot 'checks') 'architecture.exe' $catalog (Get-WorkloadRoute @('@full')).groups)
+    foreach($consumer in @($stabilityProviders.Values | ForEach-Object {$_} | Sort-Object -Unique)){
+        Assert-Route ($all.name -ccontains $consumer) ('Full retains actual provider consumer '+$consumer)
+    }
     $llmRoute = Get-WorkloadRoute @('src/JueMingR.Infrastructure/Llm/provider_presets.json','src/JueMingR.Platform/Llm/LlmConfiguration.cs')
     $llmPlan = @(Get-WorkloadPlan $repositoryRoot (Join-Path $fixtureRoot 'checks') 'architecture.exe' $catalog $llmRoute.groups)
     Assert-Route ($llmRoute.unknown.Count -eq 0 -and $llmRoute.groups -contains 'llm-host') 'provider data and model contracts select the actual model owner'
@@ -631,12 +722,22 @@ try {
         @('tests/NativeWorldTextProbe/NativeDeathInputChecks.cs','native-DeathCpu'),
         @('tests/NativeWorldTextProbe/NativeFootprintChecks.cs','native-FootprintsCpu'),
         @('tests/NativeWorldTextProbe/NativeMapMarkerChecks.cs','native-ExplorationCpu'),
-        @('tests/NativeWorldTextProbe/NativeCombatExperimentHotkeyChecks.cs','native-CombatExperimentsCpu'),
+        @('tests/NativeWorldTextProbe/NativeSocialEquipmentChecks.cs','native-SocialEquipmentCpu'),
+        @('tests/NativeWorldTextProbe/NativeSocialConsumers.cs','native-SocialEquipmentCpu'),
         @('tests/NativeWorldTextProbe/NativeCombatExperimentChecks.cs','native-CombatExperimentsCpu'))){
         $route=Get-WorkloadRoute @($entry[0])
         $leafPlan=@(Get-WorkloadPlan $repositoryRoot (Join-Path $fixtureRoot 'checks') 'architecture.exe' @() $route.groups)
         Assert-Route ($route.unknown.Count -eq 0 -and $leafPlan.Count -eq 1 -and $leafPlan[0].name -ceq $entry[1]) ('task leaf retains its actual consumer '+$entry[0])
     }
+    foreach($fixture in @('NativeQuickItemChecks','NativeHiddenEntryChecks','NativeCombatWorkerAssetChecks','NativeCombatLiveContextChecks')){
+        $file='tests/NativeWorldTextProbe/'+$fixture+'.cs'
+        $before=[pscustomobject]@{inputs=@($file+':A')};$after=[pscustomobject]@{inputs=@($file+':B')}
+        Assert-Route ((Get-WorkloadCheckFingerprint $before 'native-SocialEquipmentCpu') -cne (Get-WorkloadCheckFingerprint $after 'native-SocialEquipmentCpu')) ('equipment fixture binds '+$fixture)
+    }
+    $hiddenKeys=Get-WorkloadRoute @('tests/NativeWorldTextProbe/NativeCombatExperimentHotkeyChecks.cs')
+    $hiddenKeyPlan=@(Get-WorkloadPlan $repositoryRoot (Join-Path $fixtureRoot 'checks') 'architecture.exe' @() $hiddenKeys.groups)
+    Assert-Route ($hiddenKeys.unknown.Count -eq 0 -and $hiddenKeyPlan.Count -eq 2 -and $hiddenKeyPlan.name -contains 'native-CombatExperimentsCpu' -and $hiddenKeyPlan.name -contains 'native-SocialEquipmentCpu') 'hidden action registration drives both native leaves'
+    Assert-Route ($all.name -contains 'native-SocialEquipmentCpu' -and (Get-WorkloadExpectedNativeLeaf 'native-SocialEquipmentCpu') -ceq 'social-equipment') 'social equipment has exact CPU scope'
     Assert-Route ($all.name -contains 'native-CombatExperimentsCpu' -and (Get-WorkloadExpectedNativeLeaf 'native-CombatExperimentsCpu') -ceq 'combat-experiments' -and (Get-WorkloadAssertionHost 'native-CombatExperimentsCpu') -ceq 'NativeWorldTextProbe.exe') 'hidden combat native leaf retains Full dispatch, exact completion and assertion protocol'
     Assert-Route ((Get-WorkloadAssertionHost 'native-ExplorationCpu') -ceq 'NativeWorldTextProbe.exe') 'map native assertions use the declared existing business failure protocol'
     foreach($path in @('tests/NativeWorldTextProbe/NativeMapVisualChecks.cs','tests/NativeWorldTextProbe/NativeMapSecondaryNavigationChecks.cs')){

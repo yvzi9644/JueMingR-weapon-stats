@@ -32,7 +32,9 @@ namespace NativeWorldTextProbe
             var originalPreference = preference.Snapshot.Value;
             var originalWorld = Main.ActiveWorldFileData; bool originalMenu = Main.gameMenu, originalInventory = Main.playerInventory;
             bool originalDemand = (bool)Get(host, "materialViewDemand");
-            string root = Path.Combine(Terraria.Program.SavePath, "blueprint-substitution-lifecycle-" + Guid.NewGuid().ToString("N"));
+            // Leave room for the 64-character world scope and atomic writer
+            // suffixes in the probe's already nested .NET Framework save path.
+            string root = Path.Combine(Terraria.Program.SavePath, "bp-" + Guid.NewGuid().ToString("N"));
             var library = new LibraryState(new FileBlueprintLibrary(Path.Combine(root, "templates")));
             BlueprintSceneHistory history = NewHistory(root); IDisposable finite = null;
             Action step = () => { NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime"); Call(host, "Poll"); };
@@ -109,6 +111,7 @@ namespace NativeWorldTextProbe
                 Require(preview.RemovedLayerCount == 3 && objectGeometry.Contains(8, 0) && objectGeometry.Contains(8, 1) &&
                     manualGeometry.Contains(8, 0) && manualGeometry.Contains(2, 0) && !manualGeometry.Contains(8, 1) && ReferenceEquals(Get(mirrored, "Mask"), baseline),
                     "cumulative union is exactly two chair Tiles plus the independently selected wall, retaining the chair-foot wall");
+                NativeBlueprintInputRecoveryChecks.PresentWorld(host);
                 NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); Call(host, "ConfirmTrimProjection"); Call(host, "ProcessInput");
                 Require((bool)Get(host, "trimFinalizing") && ReferenceEquals(Get(mirrored, "Mask"), baseline), "real confirm accepts Freeze without synchronously publishing a mask");
                 NativeQuickItemChecks.Until(() => { step(); Call(host, "ProcessInput"); return !(bool)Get(host, "ProjectionEditing"); });
@@ -163,7 +166,14 @@ namespace NativeWorldTextProbe
                 WorldUnchanged(ordinaryWorld, mirroredWorld, retiredWorld); SameFiles(assetRoot, sourceBytes);
                 Console.WriteLine("PASS Blueprint substitution lifecycle: actual 9x2 Capture with complete directional chair/sloped platform/two walls/sentinel; normal+mirrored manual replacement proofs; separate same-template manual retirement; cumulative real trim expands only chair Tile members and keeps independent same-cell wall/source bbox/sibling/source bytes; two-record atomic scene/new owner real menu reentry rebuilds off/on current Match without concrete selection or retired-instance resurrection. Manual native writers only; automatic consumption/GPU/OS/multiplayer/FPS/owner acceptance are separate evidence.");
             }
-            catch (Exception error) { primary = error; throw; }
+            catch (Exception error)
+            {
+                // This runtime can report only the rethrow site to the outer
+                // runner. Keep the original failing phase and consumer stack.
+                primary = error;
+                Console.Error.WriteLine("SUBSTITUTION LIFECYCLE primary: " + error);
+                throw;
+            }
             finally
             {
                 Exception cleanupError = null;

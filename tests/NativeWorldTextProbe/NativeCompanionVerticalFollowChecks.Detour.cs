@@ -51,14 +51,9 @@ namespace NativeWorldTextProbe
 
         private static void HardCappedDetour(object context, object host, object profiles, Player human)
         {
-            var query = NavigationType(host.GetType().Assembly, "NavigationQuery");
-            var cap = query.GetField("LabelLimitOverride", ReflectionMembers);
-            if (cap == null) return;
-            var hard = query.GetField("HardLabelLimitOverride", ReflectionMembers);
-            cap.SetValue(null, 42);
-            hard.SetValue(null, 70);
-            try { LongAutonomousDetour(context, host, profiles, human, hardCapped: true); }
-            finally { cap.SetValue(null, 0); hard.SetValue(null, 0); }
+            // The worker bounds the entire search by the captured grid, with no
+            // labels to page out. Retain the false branch and both real bodies.
+            LongAutonomousDetour(context, host, profiles, human, hardCapped: true);
         }
 
         private static void LongAutonomousDetour(object context, object host, object profiles, Player human, bool hardCapped = false)
@@ -89,8 +84,6 @@ namespace NativeWorldTextProbe
                 object peerActor = run.PeerActor;
                 var first = new DetourObservation(run.Body, run.Actor);
                 var second = new DetourObservation(peer, peerActor);
-                bool debugWork = GetOptional(first.Navigation, "ExpansionWork") != null;
-                int previousWork = debugWork ? (int)Get(first.Navigation, "ExpansionWork") + (int)Get(second.Navigation, "ExpansionWork") : 0;
                 int teamWork = 0, ownerMoved = 0, steps = 0;
                 int firstFalseBranch = -1;
                 int nextLipTrace = 0, nextPeerTrace = 0;
@@ -102,21 +95,16 @@ namespace NativeWorldTextProbe
                     int target = steps >= ownerReversal ? secondGoal : steps >= 520 ? firstGoal : firstGoal + (steps / 80 % 2 == 0 ? 24 : -24);
                     if (steps == ownerReversal) first.Stable = second.Stable = 0;
                     Vector2 beforeOwner = human.position, beforeFirst = run.Body.position, beforePeer = peer.position;
-                    int firstSlice = (int)(GetOptional(first.Navigation, "PlannerSlices") ?? 0), secondSlice = (int)(GetOptional(second.Navigation, "PlannerSlices") ?? 0);
+                    int firstSlice = (int)Get(first.Navigation, "revision"), secondSlice = (int)Get(second.Navigation, "revision");
                     long sample = run.Step(NativeAxisTo(human, target));
                     if (hardCapped && firstFalseBranch < 0 &&
                         (EnteredDeadEnd(run.Body) || EnteredDeadEnd(peer))) firstFalseBranch = steps;
                     if (Vector2.DistanceSquared(beforeOwner, human.position) > .25f) ownerMoved++;
                     Measure(sample, ref elapsed, ref peak);
                     if (steps < 400) Measure(sample, ref pairedElapsed, ref pairedPeak);
-                    first.Observe(steps, beforeFirst, human, upper, lower, lip, ownerReversal, (int)(GetOptional(first.Navigation, "PlannerSlices") ?? 0) != firstSlice);
-                    second.Observe(steps, beforePeer, human, upper, lower, lip, ownerReversal, (int)(GetOptional(second.Navigation, "PlannerSlices") ?? 0) != secondSlice);
-                    if (debugWork)
-                    {
-                        int work = (int)Get(first.Navigation, "ExpansionWork") + (int)Get(second.Navigation, "ExpansionWork");
-                        teamWork = Math.Max(teamWork, work - previousWork);
-                        previousWork = work;
-                    }
+                    first.Observe(steps, beforeFirst, human, upper, lower, lip, ownerReversal, (int)Get(first.Navigation, "revision") != firstSlice);
+                    second.Observe(steps, beforePeer, human, upper, lower, lip, ownerReversal, (int)Get(second.Navigation, "revision") != secondSlice);
+                    teamWork = Math.Max(teamWork, CapturedCells(run.Actor));
                     if (steps == 99 || steps == 249 || steps == 499 || steps == ownerReversal || steps == updateLimit - 1)
                         Console.WriteLine($"DETOUR checkpoint tick={steps} owner={human.Bottom} first={run.Body.Bottom}/{RouteStep(run.Actor)} {first.SearchState()} second={peer.Bottom}/{RouteStep(peerActor)} {second.SearchState()}");
                     if (run.Body.Bottom.X < (lip + 4) * 16 && steps >= nextLipTrace && first.Exit < 0)
@@ -141,18 +129,12 @@ namespace NativeWorldTextProbe
                     "the native owner walks the original lower floor and reaches its scheduled second destination independently");
                 Require(first.Result(upper, lower, ownerReversal) && second.Result(upper, lower, ownerReversal),
                     "two autonomous native bodies retreat along the upper floor, take the far exit, descend, settle below, and follow the owner's next movement");
-                Require(!debugWork || first.WithoutGrant > 30 && second.WithoutGrant > 30 && teamWork > 0 && teamWork <= 96,
-                    "both bodies execute real movement while the other actor owns the shared planning slice");
+                Require(first.WithoutGrant > 30 && second.WithoutGrant > 30 && teamWork > 0 && teamWork <= 96 * 64,
+                    "both bodies keep moving between requests and share one bounded capture per update");
                 if (hardCapped)
                 {
-                    int firstCap = (int)Get(Get(first.Navigation, "route"), "SearchLabelPages");
-                    int secondCap = (int)Get(Get(second.Navigation, "route"), "SearchLabelPages");
-                    int reclaimed = (int)Get(Get(first.Navigation, "route"), "ReclaimedLabels") +
-                        (int)Get(Get(second.Navigation, "route"), "ReclaimedLabels");
-                    int handoffs = (int)Get(Get(first.Navigation, "route"), "SearchCapacityHandoffs") +
-                        (int)Get(Get(second.Navigation, "route"), "SearchCapacityHandoffs");
-                    Console.WriteLine($"R4 labelPage=42 hardLimit=70 actualPages={firstCap}/{secondCap} reclaimed={reclaimed} handoffs={handoffs} badBranch={firstFalseBranch} crossed={first.Exit}/{second.Exit} received={first.Landing}/{second.Landing}");
-                    Require(firstCap + secondCap > 0 && (reclaimed > 0 || handoffs > 0) && firstFalseBranch < 0,
+                    Console.WriteLine($"R4 bounded cells={teamWork} badBranch={firstFalseBranch} crossed={first.Exit}/{second.Exit} received={first.Landing}/{second.Landing}");
+                    Require(firstFalseBranch < 0,
                         "hard capacity leaves the dead branch unentered and keeps the west path available");
                 }
             }
@@ -209,13 +191,7 @@ namespace NativeWorldTextProbe
             internal string SearchState() => PlanStatus(Navigation);
             internal string ActionState()
             {
-                var refinement = Get(Navigation, "refine");
-                var edge = Get(refinement, "Edge");
-                var route = GetOptional(Navigation, "route");
-                return $"status={Get(actor, "Status")} tick={Main.GameUpdateCount} {RouteTrace(Navigation)} " +
-                    $"terminal={(route == null ? null : GetOptional(route, "corridorTerminal"))} " +
-                    $"refinement={Get(refinement, "Active")}/{Get(Get(refinement, "Witness"), "Valid")} {Get(edge, "Kind")}:{Get(edge, "From")}→{Get(edge, "To")} " +
-                    $"irreversible={Get(edge, "Irreversible")} ticks={Get(refinement, "ticks")}";
+                return $"status={Get(actor, "Status")} tick={Main.GameUpdateCount} {RouteTrace(Navigation)} {RefinementTrace(Navigation)}";
             }
         }
 

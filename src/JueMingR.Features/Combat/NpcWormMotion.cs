@@ -17,7 +17,18 @@ namespace JueMingR.Features.Combat
             {n.Direction=(int)target.X+(int)target.Width/2<n.X+n.Width/2?-1:1;n.DirectionY=(int)target.Y+(int)target.Height/2<n.Y+n.Height/2?-1:1;}
             if(confused)n.Direction=-n.Direction;
         }
-        internal static bool Head(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,int oldTarget,bool confused,out PredictionStop stop)
+        internal static bool NearPlayer(ref NpcMotionState n,ref PredictionEnvironment e,bool advanceTarget)
+        {
+            int count=e.Players==null?1:e.Players.Count;
+            for(int i=0;i<count;i++)
+            {
+                var p=e.Players==null || advanceTarget && e.Players.SlotAt(i)==e.PlayerIndex
+                    ?new MotionRect(e.PlayerX-e.PlayerWidth/2,e.PlayerY-e.PlayerHeight/2,e.PlayerWidth,e.PlayerHeight):e.Players[i];
+                if((int)n.X<(int)p.X+1000 && (int)n.X+n.Width>(int)p.X-1000 && (int)n.Y<(int)p.Y+1000 && (int)n.Y+n.Height>(int)p.Y-1000)return true;
+            }
+            return false;
+        }
+        internal static bool Head(ref NpcMotionState n,PredictionEnvironment e,IPredictionTerrain terrain,int oldTarget,bool confused,out PredictionStop stop,bool advanceTarget=false)
         {
             stop=PredictionStop.None;int type=n.Identity.Type;
             bool destroyer=n.Style==37;
@@ -26,8 +37,12 @@ namespace JueMingR.Features.Combat
             bool earth=e.SkyblockLowTiles && type==13;
             // Worm terrain sensing deliberately uses whole tile squares,
             // including liquid >64. It differs from body/triangle collision.
-            for(int x=Math.Max(0,(int)(n.X/16)-1);x<Math.Min(e.WorldWidth,(int)((n.X+n.Width)/16)+2) && !earth;x++)
-            for(int y=Math.Max(0,(int)(n.Y/16)-1);y<(e.WorldHeight>0?Math.Min(e.WorldHeight,(int)((n.Y+n.Height)/16)+2):(int)((n.Y+n.Height)/16)+2);y++)
+            // A display head consumes only the positive-overlap predicate.
+            // No surrounding effect tiles enter that lease. Preserve the
+            // existing combat reader's full native neighborhood.
+            int border=advanceTarget?0:1;
+            for(int x=Math.Max(0,(int)(n.X/16)-border);x<Math.Min(e.WorldWidth,(int)((n.X+n.Width)/16)+1+border) && !earth;x++)
+            for(int y=Math.Max(0,(int)(n.Y/16)-border);y<(e.WorldHeight>0?Math.Min(e.WorldHeight,(int)((n.Y+n.Height)/16)+1+border):(int)((n.Y+n.Height)/16)+1+border);y++)
             {
                 PredictionTile tile;if(!terrain.Tile(x,y,out tile,out stop))return false;
                 if((tile.Active && (tile.Solid || tile.SolidTop && tile.SurfacePlatform) || tile.Liquid>64) && n.X<x*16+16 && n.X+n.Width>x*16 && n.Y<y*16+16 && n.Y+n.Height>y*16){earth=true;break;}
@@ -35,10 +50,7 @@ namespace JueMingR.Features.Combat
             if(destroyer)n.L1=earth?0:1;
             if(!earth && (!destroyer || n.Y>e.PlayerY-e.PlayerHeight/2))
             {
-                bool close=false;int count=e.Players==null?1:e.Players.Count;
-                for(int i=0;i<count;i++)
-                {var p=e.Players==null?new MotionRect(e.PlayerX-e.PlayerWidth/2,e.PlayerY-e.PlayerHeight/2,e.PlayerWidth,e.PlayerHeight):e.Players[i];if((int)n.X<(int)p.X+1000 && (int)n.X+n.Width>(int)p.X-1000 && (int)n.Y<(int)p.Y+1000 && (int)n.Y+n.Height>(int)p.Y-1000){close=true;break;}}
-                earth=!close;
+                earth=!NearPlayer(ref n,ref e,advanceTarget);
             }
             float speed=destroyer?16:type==10?6:type==13?(e.Expert?12:10):type==95?5.5f:type==98?8:9;
             float acceleration=type==10?.05f:type==13?(e.Expert?.15f:.07f):type==95?.045f:type==98?.07f:.1f,additional=.15f;

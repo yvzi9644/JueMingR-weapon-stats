@@ -140,6 +140,10 @@ namespace JueMingR.TerrariaHost.F5
             hint=CoinPanel?.Hint(x,y,out rect);
             return hint??AfkRow?.Hint(x,y,out rect);
         }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeLeft = ConsumeRight = leftTail = rightTail = false;
+        }
         internal void Suspend(){AfkRow?.Suspend();armed=null;ready=false;OwnsPointer=false;renderer.Dispose();}
     }
 }

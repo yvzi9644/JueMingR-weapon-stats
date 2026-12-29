@@ -86,28 +86,100 @@ namespace JueMingR.TerrariaHost.Combat
             if(inputs.Count==0)inputs.Add(direct);
             var targets=probe!=null && HostAmmoSteeringAttack.Handles(probe.type)?HostProjectileTargets.Capture(probe,path.Identity.Session):null;
             Vector2 best=inputs[0];float bestError=float.MaxValue;bool blocked=false,unknown=false;
-            for(int i=0;i<inputs.Count;i++)
+            HostAttackSolution contact=default(HostAttackSolution);
+            float margin=-1;int comparisons=0;
+            try
             {
-                CombatPredictionWork.Check();var aim=inputs[i];var p=birth(aim);if(p==null){unknown=true;continue;}
-                // Displaced muzzles are still controlled by the same input.
-                // One bounded correction inverses from the REAL birth point,
-                // rather than paying for an entire angular/world replay.
-                if(i<proposals.Length && Vector2.DistanceSquared(p.Center,origin)>1)
+                for(int i=0;i<inputs.Count;i++)
                 {
-                    var adjusted=HostMotionAttackInputs.Generate(p.Center,ProposalMotion(p,terrain,motion.WithSpeed(p.velocity.Length())),path,first-1);
-                    if(adjusted.Length>0)
+                    // Only a graze needs more work. Two further candidates share
+                    // the existing budget, terrain and horizon. A stopped replay
+                    // cannot revoke an already verified firing solution.
+                    if(contact.HasPoint && (++comparisons>2 || !CombatPredictionWork.TryContinue()))break;
+                    CombatPredictionWork.Check();var aim=inputs[i];var p=birth(aim);if(p==null){unknown=true;continue;}
+                    // Displaced muzzles are still controlled by the same input.
+                    // One bounded correction inverses from the REAL birth point,
+                    // rather than paying for an entire angular/world replay.
+                    if(i<proposals.Length && Vector2.DistanceSquared(p.Center,origin)>1)
                     {
-                        var actual=p.velocity.SafeNormalize(Vector2.UnitX);int closest=0;float dot=-2;
-                        for(int n=0;n<adjusted.Length;n++){float value=Vector2.Dot(actual,adjusted[n]);if(value>dot){dot=value;closest=n;}}
-                        aim=origin+adjusted[closest]*10000;p=birth(aim);if(p==null){unknown=true;continue;}
+                        var adjusted=HostMotionAttackInputs.Generate(p.Center,ProposalMotion(p,terrain,motion.WithSpeed(p.velocity.Length())),path,first-1);
+                        if(adjusted.Length>0)
+                        {
+                            var actual=p.velocity.SafeNormalize(Vector2.UnitX);int closest=0;float dot=-2;
+                            for(int n=0;n<adjusted.Length;n++){float value=Vector2.Dot(actual,adjusted[n]);if(value>dot){dot=value;closest=n;}}
+                            aim=origin+adjusted[closest]*10000;p=birth(aim);if(p==null){unknown=true;continue;}
+                        }
                     }
+                    float error;int receive,hitStep;var result=Replay(player,p,path,first,terrain,motion,out receive,out error,out hitStep,targets);
+                    if(error<bestError){bestError=error;best=aim;}
+                    if(result==HostAttackReachability.Reachable)
+                    {
+                        var candidate=new HostAttackSolution(path,aim,true,result,receive);
+                        if(!StraightContact(p,motion))return contact.HasPoint?contact:candidate;
+                        // Commit the proven first contact BEFORE any optional
+                        // terrain work. A deeper sample changes only the score,
+                        // never the tick, input, or reachability of this ray.
+                        float clearance=LateralClearance(p,path[receive].ProjectileReceiveBounds);
+                        if(clearance>margin){margin=clearance;contact=candidate;}
+                        if(margin<4)
+                        {
+                            clearance=ContactClearance(p,path,first,receive,hitStep,terrain,motion,targets,clearance);
+                            if(clearance>margin){margin=clearance;contact=candidate;}
+                        }
+                        if(margin>=4)break;
+                    }
+                    blocked|=result==HostAttackReachability.Blocked;unknown|=result==HostAttackReachability.Unknown;
                 }
-                float error;int receive;var result=Replay(player,p,path,first,terrain,motion,out receive,out error,targets);
-                if(error<bestError){bestError=error;best=aim;}
-                if(result==HostAttackReachability.Reachable)return new HostAttackSolution(path,aim,true,result,receive);
-                blocked|=result==HostAttackReachability.Blocked;unknown|=result==HostAttackReachability.Unknown;
             }
-            return new HostAttackSolution(path,best,proposals.Length>0,blocked && !unknown?HostAttackReachability.Blocked:HostAttackReachability.Unknown);
+            catch(CombatPredictionBudgetExceededException) when(contact.HasPoint){return contact;}
+            return contact.HasPoint?contact:new HostAttackSolution(path,best,proposals.Length>0,blocked && !unknown?HostAttackReachability.Blocked:HostAttackReachability.Unknown);
+        }
+        private static bool StraightContact(Projectile p,AttackMotion motion)
+        {
+            return p.active && p.aiStyle==1 && motion.Gravity==0 && motion.Acceleration==1 &&
+                p.type!=343 && (p.type<1107 || p.type>1109) &&
+                p.type!=207 && p.type!=661 && p.type!=932 && p.type!=706 && !HostSpecialArrowAttack.Handles(p.type) &&
+                (!HostAmmoSteeringAttack.Handles(p.type) || p.ai[1]==0 && (p.type!=36 || p.penetrate>=p.maxPenetrate));
+        }
+        // A diagonal ray can enter by one pixel and then cross the middle.
+        // Follow only the private, still-overlapping flight for up to two
+        // further subupdates, as if a slight offset missed that first edge.
+        // No Damage/OnHit or native state is advanced. Score one actual box
+        // on BOTH sides; never combine opposite edges from different times.
+        private static float ContactClearance(Projectile p,NpcTrajectory path,int first,int receive,int step,
+            PredictionTerrain terrain,AttackMotion motion,HostProjectileTargets targets,float best)
+        {
+            if(first+motion.OuterAtSubupdate(step)-1!=receive)return best;
+            var velocity=p.velocity;
+            for(int i=0;i<2 && best<4 && step<motion.Lifetime && p.timeLeft>1;i++)
+            {
+                // A changed update rate cannot borrow the next receiver frame
+                // from the original motion clock.
+                if(p.extraUpdates+1>motion.Updates)break;
+                int tick=first+motion.OuterAtSubupdate(++step)-1;
+                if(tick>=path.Count || !path[tick].CanReceive || !CombatPredictionWork.TryContinue())break;
+                p.timeLeft--;
+                bool killed,skipped;
+                if(!StepOrdinary(p,targets,path,tick,terrain,motion,step,out killed,out skipped) ||
+                    killed || skipped || p.velocity!=velocity || !StraightContact(p,motion))break;
+                var box=path[tick].ProjectileReceiveBounds;
+                if(!p.Hitbox.Intersects(new Rectangle((int)box.X,(int)box.Y,(int)box.Width,(int)box.Height)))break;
+                best=Math.Max(best,LateralClearance(p,box));
+            }
+            return best;
+        }
+        // Distance in pixels to losing strict overlap along either normal.
+        // Terrain has already been replayed for this ray. This is a receiver
+        // margin, not a claim that neighbouring rays also clear the terrain.
+        private static float LateralClearance(Projectile shot,MotionRect box)
+        {
+            var hit=shot.Hitbox;
+            var body=new Rectangle((int)box.X,(int)box.Y,(int)box.Width,(int)box.Height);
+            var axis=shot.velocity.SafeNormalize(Vector2.UnitX);
+            float x=Math.Abs(axis.Y),y=Math.Abs(axis.X);
+            float acrossX=x==0?float.MaxValue:Math.Min(hit.Right-body.Left,body.Right-hit.Left)/x;
+            float acrossY=y==0?float.MaxValue:Math.Min(hit.Bottom-body.Top,body.Bottom-hit.Top)/y;
+            return Math.Min(acrossX,acrossY);
         }
         private static AttackMotion ProposalMotion(Projectile birth,PredictionTerrain terrain,AttackMotion motion)
         {
@@ -223,9 +295,24 @@ namespace JueMingR.TerrariaHost.Combat
             }
             return result.WithSemantics(AttackPointSemantics.Direction);
         }
-        internal static HostAttackReachability Replay(Player player,Projectile p,NpcTrajectory path,int first,PredictionTerrain terrain,AttackMotion motion,out int receive,out float nearest,HostProjectileTargets targets=null)
+        private static bool StepOrdinary(Projectile p,HostProjectileTargets targets,NpcTrajectory path,int tick,
+            PredictionTerrain terrain,AttackMotion motion,int substep,out bool killed,out bool skipped)
         {
-            receive=-1;nearest=float.MaxValue;bool wet;byte kind;
+            if(HostAmmoSteeringAttack.Handles(p.type))return HostAmmoSteeringAttack.Step(p,targets,path,tick,terrain,out killed,out skipped);
+            if(p.type==661)return HostOnyxBlastAttack.Step(p,terrain,out killed,out skipped);
+            if(HostArrowFamilyAttack.Family(p.type) || HostAmmoImpactAttack.Family(p.type))return HostArrowFamilyAttack.Step(p,terrain,out killed,out skipped);
+            return StepGeneric(p,terrain,motion,substep,out killed,out skipped);
+        }
+        // Keep this capturing motor out of the per-subupdate path for the
+        // ordinary arrow and ammo families, including optional contact samples.
+        private static bool StepGeneric(Projectile p,PredictionTerrain terrain,AttackMotion motion,int substep,out bool killed,out bool skipped)
+        {
+            return HostArrowFamilyAttack.StepMotor(p,terrain,out killed,out skipped,q=>
+            {float x=0,y=0,vx=q.velocity.X,vy=q.velocity.Y;motion.Advance(ref x,ref y,ref vx,ref vy,substep);q.velocity=new Vector2(vx,vy);return 0;});
+        }
+        internal static HostAttackReachability Replay(Player player,Projectile p,NpcTrajectory path,int first,PredictionTerrain terrain,AttackMotion motion,out int receive,out float nearest,out int hitStep,HostProjectileTargets targets=null)
+        {
+            receive=-1;hitStep=0;nearest=float.MaxValue;bool wet;byte kind;
             if(!terrain.ProjectileWet(p.Center.X,p.Center.Y,p.width,p.height,out wet,out kind,true))return HostAttackReachability.Unknown;
             p.wet=wet && !p.ignoreWater;p.honeyWet=wet && kind==2;p.shimmerWet=wet && kind==3;
             var special=new HostSpecialArrowAttack.State(p);var phoenix=p.type==706?HostPhoenixAttack.Bind(p,player.setApprenticeT3):null;
@@ -246,11 +333,7 @@ namespace JueMingR.TerrariaHost.Combat
                     else
                     {
                         bool killed,skipped;
-                        if(HostAmmoSteeringAttack.Handles(p.type))known=HostAmmoSteeringAttack.Step(p,targets,path,tick,terrain,out killed,out skipped);
-                        else if(p.type==661)known=HostOnyxBlastAttack.Step(p,terrain,out killed,out skipped);
-                        else if(HostArrowFamilyAttack.Family(p.type) || HostAmmoImpactAttack.Family(p.type))known=HostArrowFamilyAttack.Step(p,terrain,out killed,out skipped);
-                        else known=HostArrowFamilyAttack.StepMotor(p,terrain,out killed,out skipped,q=>
-                        {float x=0,y=0,vx=q.velocity.X,vy=q.velocity.Y;motion.Advance(ref x,ref y,ref vx,ref vy,substep);q.velocity=new Vector2(vx,vy);return 0;});
+                        known=StepOrdinary(p,targets,path,tick,terrain,motion,substep,out killed,out skipped);
                         if(skipped)continue;
                         if(killed){blocked=true;burst=p.type==661?HostOnyxBlastAttack.PrepareKillBurst(p):HostAmmoImpactAttack.PrepareKillBurst(p);p.active=false;}
                     }
@@ -258,7 +341,7 @@ namespace JueMingR.TerrariaHost.Combat
                     var box=path[tick].ProjectileReceiveBounds;float dx=Math.Max(box.X-p.Center.X,Math.Max(0,p.Center.X-box.X-box.Width)),dy=Math.Max(box.Y-p.Center.Y,Math.Max(0,p.Center.Y-box.Y-box.Height));nearest=Math.Min(nearest,dx*dx+dy*dy);
                     bool colliderKnown=true;bool hitBox=p.type==932?HostHomingEffectAttack.EventideCollides(p,box):p.type==661?HostOnyxBlastAttack.Collides(p,box,terrain,out colliderKnown):p.Hitbox.Intersects(new Rectangle((int)box.X,(int)box.Y,(int)box.Width,(int)box.Height));
                     if(!colliderKnown)return HostAttackReachability.Unknown;
-                    if(path[tick].CanReceive && (p.active || burst || phoenix!=null && phoenix.Burst) && hitBox){receive=tick;return HostAttackReachability.Reachable;}
+                    if(path[tick].CanReceive && (p.active || burst || phoenix!=null && phoenix.Burst) && hitBox){receive=tick;hitStep=substep;return HostAttackReachability.Reachable;}
                     if(blocked || !p.active)return HostAttackReachability.Blocked;
                     if(phoenix!=null)HostPhoenixAttack.Finish(phoenix);else if(--p.timeLeft<=0)p.active=false;
                 }

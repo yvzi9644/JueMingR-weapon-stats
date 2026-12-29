@@ -29,7 +29,8 @@ namespace NativeWorldTextProbe
         internal static void Run(string output)
         {
             Main.dedServ = true; try { System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(CaptureManager).TypeHandle); } finally { Main.dedServ = false; }
-            string root = Path.Combine(Terraria.Program.SavePath, "map-composition"); Directory.CreateDirectory(root);
+            // The coexistence case writes the same two-hash death page paths as DeathCpu.
+            string root = Path.Combine(Terraria.Program.SavePath, "m"); Directory.CreateDirectory(root);
             string config = Program.ProductionConfiguration;
             var assembly = Assembly.LoadFrom(Path.Combine(Program.Repository, "artifacts/build/" + config + "/work/bin/JueMingR.TerrariaHost/x86/" + config + "/net472/JueMingR.TerrariaHost.dll"));
             Require((typeof(ExplorationCounter).GetField("CellReads", Flags) == null) == (config == "Release"), "cost probe production Features configuration matches Host");
@@ -49,6 +50,11 @@ namespace NativeWorldTextProbe
                 Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(host, "ControlsEnabled") && library.Loaded && GetOptional(host, "Counter") != null; });
                 Require(GetOptional(context, "DeathRecords") != null && GetOptional(context, "Guidance") != null && GetOptional(context, "WorldObjects") != null && GetOptional(context, "items") != null && GetOptional(context, "notes") != null, "complete map profile retains accepted feature chain");
                 Require(!(bool)Get(host, "MarkersEnabled") && !(bool)Get(host, "DynamicEnabled"), "both ordinary defaults off");
+                NativeLandmarkChecks.Run(host, root);
+                TerrainChecks.Run();
+                // The landmark lifecycle check actually ends and re-enters
+                // the map feature. Re-establish the same readiness as above.
+                Until(() => { Call(context, "UpdateRuntime"); return library.Loaded && GetOptional(host, "Counter") != null; });
                 var bindings = (JueMingR.Platform.Hotkeys.HotkeyBindings)Get(Get(Get(context, "Shell"), "hotkeys"), "Bindings"); Until(() => { bindings.Poll(); return bindings.Loaded; }); Require(bindings.Get("map-markers.toggle") == null, "common marker hotkey initially unbound");
                 Geometry(assembly);
                 NativeMapDrawOracle.Run(host);
@@ -119,7 +125,12 @@ namespace NativeWorldTextProbe
                 Call(input, "BeginUpdate"); Call(shell, "BeforeInput");
                 PlayerInput.MouseX = x; PlayerInput.MouseY = y; PlayerInput.MouseInfo = new MouseState(x, y, 0, left ? ButtonState.Pressed : ButtonState.Released, ButtonState.Released, right ? ButtonState.Pressed : ButtonState.Released, ButtonState.Released, ButtonState.Released);
                 PlayerInput.Triggers.Reset(); PlayerInput.Triggers.Current.MouseLeft = left; PlayerInput.Triggers.Current.MouseRight = right;
-                if (request != null) PlayerInput.Triggers.Current.KeyStatus[request] = true;
+                if (request != null)
+                {
+                    PlayerInput.Triggers.Current.KeyStatus[request] = true;
+                    PlayerInput.Triggers.Current.LatestInputMode[request] = InputMode.Keyboard;
+                }
+                if (Main.keyState.IsKeyDown(Keys.W)) PlayerInput.Triggers.Current.Up = true;
                 PlayerInput.Triggers.Update(); Main.mouseLeft = left; Main.mouseRight = right; Main.mouseX = x; Main.mouseY = y; FocusHelper.IsSelectedApplication = focused;
                 Call(input, "AfterMapping"); Main.keyState = heldW
                     ? key == Keys.None ? new KeyboardState(Keys.W) : new KeyboardState(Keys.W, key)
@@ -139,9 +150,20 @@ namespace NativeWorldTextProbe
                 pick(); frame(451, 301, false, false, Keys.F6, null);
                 Require(!(bool)Get(host, "MarkersEnabled") && !(bool)Get(layer, "Picking"), "actual full-map common hotkey disables marker picker"); neutral();
                 var hotkeys = (JueMingR.Platform.Hotkeys.HotkeyInput)Get(input, "Hotkeys");
-                pick(); heldW = true; frame(451, 301, false, false, Keys.Escape, "Inventory"); PlayerInput.Triggers.Current.CopyInto(Main.LocalPlayer);
-                Require(!(bool)Get(layer, "Picking") && !Main.LocalPlayer.controlInv && Main.mapFullscreen && !hotkeys.IsSuppressed((int)Keys.W),
-                    "picker Esc cancels only picker, consumes Inventory and leaves held W unclaimed");
+                pick(); heldW = true; frame(451, 301, false, false, Keys.None, null);
+                // Mapping consumes the previous keyboard sample. The fresh
+                // Esc below cannot already have produced Inventory.
+                frame(451, 301, false, false, Keys.Escape, null); PlayerInput.Triggers.Current.CopyInto(Main.LocalPlayer);
+                Require(!(bool)Get(layer, "Picking") && !Main.LocalPlayer.controlInv && Main.mapFullscreen &&
+                    Main.LocalPlayer.controlUp && !hotkeys.IsSuppressed((int)Keys.W),
+                    "picker Esc cancels only picker and leaves held W unclaimed");
+                Require(Main.keyState.IsKeyUp(Keys.Escape), "the next mapping cannot reopen Inventory from this Esc");
+                heldW = false; neutral();
+                pick(); frame(451,301,false,false,Keys.U,null);
+                frame(451,301,false,false,Keys.Escape,"Inventory");
+                PlayerInput.Triggers.Current.CopyInto(Main.LocalPlayer);
+                Require(!(bool)Get(layer,"Picking") && Main.LocalPlayer.controlInv && Main.keyState.IsKeyUp(Keys.Escape),
+                    "the picker's new Esc cannot cancel a separately mapped Inventory from U");
                 heldW = false; neutral();
                 pick(); heldW = true; frame(451, 301, false, true, Keys.None, null); frame(451, 301, false, false, Keys.None, null);
                 Require(!(bool)Get(layer, "Picking") && !hotkeys.IsSuppressed((int)Keys.W), "picker native right-click cancellation cannot claim held W");
@@ -168,6 +190,9 @@ namespace NativeWorldTextProbe
                 Require(Main.mapFullscreen && Main.mapFullscreenScale == 2.5f && Main.mapFullscreenPos == new Vector2(113.5f, 54.5f), "locate uses native default for invalid zoom and never snaps the marker");
                 Require(Main.LocalPlayer.position == new Vector2(1600, 800), "locate never moves the player");
                 Require((string)Get(host, "TaskSelectedMarker") == record.Id, "confirmed native Locate makes the current saved marker available to a companion task");
+                neutral();
+                NativeMapInteractionChecks.Run(context, host);
+                Require((string)Get(host, "TaskSelectedMarker") == record.Id, "search never replaces the companion marker");
                 var worldBefore = Main.ActiveWorldFileData;
                 try
                 {

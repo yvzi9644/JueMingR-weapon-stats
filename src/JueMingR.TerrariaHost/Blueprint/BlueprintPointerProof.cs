@@ -23,6 +23,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         private Vector2 raw, screen, scale;
         private Matrix uiMatrix, zoom;
         private float gravity;
+        private Microsoft.Xna.Framework.Input.KeyboardState keyboard;
         internal bool HasPoint { get; private set; }
         internal int CellX { get { return x; } }
         internal int CellY { get { return y; } }
@@ -58,13 +59,16 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             if (!host.WorldPointerActive) return;
             if (pending && mapping == host.Input.Mapping) return;
-            pending = true; completed = inPass = drawn = false; mapping = host.Input.Mapping; confirmationOnly = onlyTrimConfirmation;
+            pending = true; completed = inPass = drawn = ui = false; mapping = host.Input.Mapping; confirmationOnly = onlyTrimConfirmation;
             raw = new Vector2(PlayerInput.MouseInfo.X, PlayerInput.MouseInfo.Y); screen = PlayerInput.OriginalScreenSize; scale = PlayerInput.RawMouseScale;
             uiMatrix = Main.UIScaleMatrix; zoom = Main.GameViewMatrix.ZoomMatrix; gravity = Main.LocalPlayer.gravDir;
             HasPoint = false;
             if (!Finite(zoom.M11) || !Finite(zoom.M22) || zoom.M11 <= 0 || zoom.M22 <= 0 || Main.screenWidth <= 0 || Main.screenHeight <= 0 ||
                 !Finite(Main.screenPosition.X) || !Finite(Main.screenPosition.Y) || Main.maxTilesX <= 0 || Main.maxTilesY <= 0) {
                 Cancel(); host.State.Interrupt(); return; }
+            // Mouse proof is consumed one mapping later. Neutral must describe
+            // this exact sample, even when the next mapping changes a key.
+            keyboard = host.Input.KeyboardSample;
             left = host.Input.RawMouseLeft; right = host.Input.RawMouseRight;
             freshLeft = left && !lastLeft && mapping == lastMapping + 1;
             lastLeft = left; lastMapping = mapping;
@@ -90,20 +94,31 @@ namespace JueMingR.TerrariaHost.Blueprint
             // F5's one-command lease certifies only the admitted confirmation.
             // Rejection, missing Draw and right-click cannot become a world
             // drag, selection or cancellation through this narrow channel.
-            if (confirmationOnly) { host.ConsumeTrimConfirm(mapping, trusted && !right); return; }
-            if (right && trusted)
+            bool presented = trusted && host.World.Presented(mapping);
+            if (confirmationOnly) { host.ConsumeTrimConfirm(mapping, presented && !right); return; }
+            // A fresh right edge cancels without a coordinate. A right hold
+            // cannot certify a simultaneous fresh left edge on an unseen target.
+            if (right && trusted && (!presented || host.CanCancelProjectionPointer))
             {
                 host.ConsumeTrimConfirm(mapping, false);
-                host.AcceptProjectionPointer(true, left, right, x, y, width, height, subX, subY); return;
+                host.CancelWithoutWorldPoint(left);
+                return;
             }
-            if (host.ConsumeTrimConfirm(mapping, trusted)) return;
+            if (host.ConsumeTrimConfirm(mapping, presented && !right)) return;
+            if (presented && freshLeft && !host.DisplayedPress(x, y, subX, subY))
+            { host.MissedProjectionDraw(true, left, right); return; }
             // The Host owns suspension when world editing is unavailable. Do
             // not let an older rejected world sample erase a different confirm
             // that public dispatch has just admitted in the current mapping.
             if (!canEdit) return;
-            if (valid && !drawn && (!host.WorldEditorDragging || left)) return;
-            if (trusted && left && !host.WorldEditorDragging && !freshLeft) return;
-            host.AcceptProjectionPointer(trusted, left, right, x, y, width, height, subX, subY);
+            if (valid && (!drawn || trusted && !presented) && (!host.WorldEditorDragging || left))
+            { host.MissedProjectionDraw(freshLeft, left, right); return; }
+            if (trusted && !presented) trusted = false;
+            if (valid && drawn && !certified && !ui && freshLeft && !Main.LocalPlayer.mouseInterface &&
+                !Main.mouseText && !host.Toolbar.HitCurrent())
+                host.MissedProjectionDraw(true, left, right);
+            if (trusted && left && !host.WorldEditorDragging && !freshLeft && !host.WaitingForPlacementRelease) return;
+            host.AcceptProjectionPointer(trusted, left, right, x, y, width, height, subX, subY, keyboard);
         }
         internal void Cancel() {
             pending = completed = inPass = HasPoint = false; lastMapping = -1; lastLeft = true; }

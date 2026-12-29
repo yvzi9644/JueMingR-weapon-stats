@@ -68,6 +68,9 @@ namespace JueMingR.ArchitectureTests
             var near = DirectionProjection.Circle(0, 0, 8, 0, 46);
             Require(near.X + 10 * near.Scale <= 8, "entire 20px arrow tip, not only its center, stays before near target");
             Require(DirectionProjection.Tiles(0, 0, 8, 0) == 1, "half tile rounds away from zero");
+            Require(!DirectionProjection.ShowArrow(0, 0, 79.99, 0) && DirectionProjection.Tiles(0, 0, 79.99, 0) == 5 &&
+                DirectionProjection.ShowArrow(0, 0, 48, 64) && DirectionProjection.ShowArrow(0, 0, 0, -80.01),
+                "five world tiles inclusively enable arrows, independent of rounded text");
         }
         private static void Equipment()
         {
@@ -127,8 +130,21 @@ namespace JueMingR.ArchitectureTests
         private static void Preferences()
         {
             Require(GuidancePreferences.Default.Mask == 0, "all displays default closed");
-            var codec = new GuidancePreferenceCodec(); var value = new GuidancePreferences(7);
-            Require(codec.Decode(codec.Encode(value)).Equals(value), "three independent switches roundtrip");
+            var codec = new GuidancePreferenceCodec(); var value = new GuidancePreferences(15)
+                .WithStyle(GuidanceKind.Treasure,new GuidanceStyle(0x123456,100));
+            Require(codec.Decode(codec.Encode(value)).Equals(value), "four independent switches and arrow colour roundtrip");
+            foreach(double angle in new[]{-.001,0,.001,.239,Math.PI-.001,-Math.PI+.001})
+            foreach(double distance in new[]{.001,1,22,1600})
+            foreach(double aspect in new[]{1,1.25,2})
+            {
+                double x=distance*Math.Cos(angle),y=distance*Math.Sin(angle);
+                var inner=DirectionProjection.Circle(0,0,x,y,46);
+                var outer=DirectionProjection.Treasure(0,0,x,y,aspect);
+                Require(outer.Visible && Math.Abs(outer.Angle-angle)<1e-8 && outer.Radius-inner.Radius>20*Math.Sqrt(2)*aspect,
+                    "continuous direction clears the rotated inner sprite at arbitrary distance");
+            }
+            Require(!DirectionProjection.Treasure(0,0,0,0,1).Visible && !DirectionProjection.Treasure(0,0,double.NaN,1,1).Visible,
+                "no invented bearing at invalid or zero distance");
         }
     }
 }

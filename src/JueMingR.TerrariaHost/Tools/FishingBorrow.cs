@@ -74,7 +74,7 @@ namespace JueMingR.TerrariaHost.Tools
             if(Expired){End(FishingBorrowPhase.Expired);return;}
             // The loan outlives ToolUse. Actual UI/ownership conflicts retire
             // its recast permission; focus alone is not an automatic boundary.
-            if(!host.CanRetainFishingUse(player,false) || !IntentValid()){End(FishingBorrowPhase.Cancelled);return;}
+            if(!host.RetainCapture(player,true) || !IntentValid()){End(FishingBorrowPhase.Cancelled);return;}
         }
         private bool IntentValid()
         {
@@ -84,7 +84,7 @@ namespace JueMingR.TerrariaHost.Tools
         }
         internal ToolIntent Choose(Player p)
         {
-            if(Phase!=FishingBorrowPhase.Returning || Expired || host.Tick-returned<1 || !IntentValid() || !host.Admit(p,false) || p.selectedItem!=slot || p.selectedItemState.HasBufferedChange)return null;
+            if(Phase!=FishingBorrowPhase.Returning || Expired || host.Tick-returned<1 || !IntentValid() || !host.AdmitCapture(p) || p.selectedItem!=slot || p.selectedItemState.HasBufferedChange)return null;
             // Any local bobber (including a newer one not in our snapshot)
             // prevents use: vanilla would pull it instead of making a new cast.
             for(int i=0;i<Main.maxProjectiles;i++)if(Bobber(Main.projectile[i],p)){End(FishingBorrowPhase.Completed);return null;}

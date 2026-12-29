@@ -132,7 +132,7 @@ namespace JueMingR.TerrariaHost.Items
             { owner.LoseIdentity("material-preparation-before-death-unknown", false); return; }
             // DropItems is the accepted native death boundary (KillMe can
             // return without dying). Give up only THIS known return promise
-            // before inventory changes. Do not replay swaps or clear Unknown.
+            // before inventory changes. Do not replay swaps or overwrite a pending handoff.
             owner.LoseIdentity("material-preparation-death", true);
         }
         internal static void LeaveDeathCall(DeathScope scope)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace JueMingR.Features.Blueprint
@@ -62,6 +62,18 @@ namespace JueMingR.Features.Blueprint
             foreach (CaptureCell cell in cells) bytes = checked(bytes + cell.Payload.EstimatedBytes);
             foreach (CaptureObject obj in objects) bytes = checked(bytes + (long)((obj.Reason ?? "").Length + (obj.MissingPayload ?? "").Length) * 2);
             EstimatedBytes = checked(bytes + (sourceWindow?.EstimatedBytes ?? 0));
+        }
+        // Only after a bounded validation of an unchanged ordinary
+        // source. Keep the raw identity for member consumers and charge
+        // the new descriptor without duplicating immutable payload arrays.
+        internal BlueprintProjectionWindow(BlueprintProjectionWindow source, BlueprintProjectionView view)
+        {
+            Identity = source.Identity; WindowGeneration = source.WindowGeneration;
+            Summary = LibraryState.Copy(source.Summary); Bounds = source.Bounds;
+            AppliedMask = view.Mask; View = view; SourceWindow = source;
+            ProvenDoorContext = source.ProvenDoorContext; CellsInSourceOrder = true;
+            Cells = source.Cells; Objects = source.Objects;
+            EstimatedBytes = checked(source.EstimatedBytes + 256L);
         }
         public BlueprintProjectionIdentity Identity { get; }
         public long WindowGeneration { get; }

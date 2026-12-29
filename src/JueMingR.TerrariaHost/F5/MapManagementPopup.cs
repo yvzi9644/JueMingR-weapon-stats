@@ -53,6 +53,10 @@ namespace JueMingR.TerrariaHost.F5
         internal void Open(bool exploration)
         { mode = exploration ? 2 : 1; session = host.Session; scroll = 0; dirty = true; }
         internal void BeforeInput(bool active) { TextInput.BeforeSample(active && Visible && mode == 1); }
+        internal void RetireFailedPointer()
+        {
+            OwnsPointer = ConsumeWheel = false;
+        }
         internal void Suspend()
         { TextInput.Release(false); host.Workspace.Suspend(); mode = 0; Pressed = Hovered = -1; OwnsPointer = false; dirty = true; Hint.Clear(); }
         internal bool TryLeave(Action continuation)
@@ -79,7 +83,7 @@ namespace JueMingR.TerrariaHost.F5
             if (!active || !input.SampleFocused) { if (Visible) Suspend(); previousLeft = left; return; }
             if (!Visible) { previousLeft = left; return; }
             bool inside = ContainsPointer(x, y);
-            bool ownsSample = OwnsPointer = inside || Pressed >= 0 || TextInput.Owned;
+            OwnsPointer = inside || Pressed >= 0 || TextInput.Owned;
             Hovered = geometryCurrent ? Hit(x, y) : -1;
             if (input.Hotkeys.IsNew((int)Keys.Escape) && !wasEditing)
             {
@@ -98,7 +102,8 @@ namespace JueMingR.TerrariaHost.F5
             { ConsumeWheel = true; scroll = Math.Max(0, Math.Min(maximumScroll, scroll + (wheel > 0 ? -1 : 1))); dirty = true; Pressed = -1; }
             // The click belongs to this sample, even if SafeAction closes the
             // view now or completes later via a save receipt.
-            if (ownsSample) input.ConsumeHotkeyActions(); previousLeft = left;
+            if (TextInput.Owned) input.ConsumeHotkeyActions();
+            previousLeft = left;
         }
         private int Hit(float x, float y)
         { for (int i = 0; i < Buttons.Count; i++) if (Enabled[i] && Buttons[i].Rect.Offset(Panel.X, Panel.Y).Contains(x, y)) return i; return -1; }

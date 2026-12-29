@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Reflection;
 using HarmonyLib;
+using JueMingR.Features.Processing;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using Terraria;
@@ -15,6 +16,7 @@ namespace NativeWorldTextProbe
         private const BindingFlags Flags=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
         private static int mode,placements,drops;
         private static bool changed;
+        private static ProcessingSettings extraction;
         internal static void Run(object context,object host,object input)
         {
             var p=Main.LocalPlayer;var audit=new Harmony("JueMingR.Tests.ExtractionBoundary");
@@ -23,7 +25,8 @@ namespace NativeWorldTextProbe
             audit.Patch(typeof(Player).GetMethod("DropItemFromExtractinator",Flags),prefix:new HarmonyMethod(typeof(NativeExtractionBoundaryChecks),nameof(Drop)));
             try
             {
-                for(mode=0;mode<4;mode++)
+                extraction=((ProcessingSettings[])Get(host,"Settings"))[1];
+                for(mode=0;mode<5;mode++)
                 {
                     foreach(var item in p.inventory)item.TurnToAir();p.inventory[10].SetDefaults(424);p.inventory[10].stack=5;
                     p.position=new Vector2(640,640);p.itemTime=p.itemAnimation=0;p.selectedItemState.Select(0);p.selectedItemState.Update();
@@ -41,7 +44,8 @@ namespace NativeWorldTextProbe
                     for(int y=40;y<43;y++)for(int x=42;x<45;x++)if(Main.tile[x,y]==null)Main.tile[x,y]=new Tile();
                 }
             }
-            finally{foreach(var method in audit.GetPatchedMethods())audit.Unpatch(method,HarmonyPatchType.All,audit.Id);}
+            finally{foreach(var method in audit.GetPatchedMethods())audit.Unpatch(method,HarmonyPatchType.All,audit.Id);extraction=null;}
+            NativeProcessingUiChecks.Save(((ProcessingSettings[])Get(host,"Settings"))[1],new ProcessingOptions());
             p.position=new Vector2(640,640);NativeExtractionChecks.Machine(42,40,642);Enable(host,true);
             for(int frame=0;frame<120 && !p.inventory[10].IsAir && p.inventory[10].stack>0;frame++)NativeExtractionChecks.Frame(context,input);
             Require(p.inventory[10].IsAir || p.inventory[10].stack==0,"repaired/replaced machine resumes real consumption");
@@ -61,6 +65,7 @@ namespace NativeWorldTextProbe
             if(mode==1)Main.tile[x,y].frameX++;
             if(mode==2)Main.tile[x,y]=null;
             if(mode==3)Main.LocalPlayer.position=new Vector2(1100,1100);
+            if(mode==4)NativeProcessingUiChecks.Save(extraction,new ProcessingOptions(true,materials:0xfe));
         }
         private static void Placement(){placements++;}
         private static void Drop(){drops++;}

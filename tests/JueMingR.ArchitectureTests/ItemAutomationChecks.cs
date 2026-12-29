@@ -46,9 +46,12 @@ namespace JueMingR.ArchitectureTests
                 port.Next = new ItemOperationResult(ItemOperationState.Unconfirmed);
                 port.Set(true, Slot(5, 9, 4)); Acquire(feature, port, 113); feature.Update(113); feature.Update(119);
                 Require(port.Calls.Count == 4 && port.Calls[3] == "sell:5:4", "unknown sale must not become a retry or discard of unchanged source");
-                port.Set(true, Slot(5, 9, 4), Slot(6, 10, 17)); feature.Update(125);
+                // Host now reports the affected physical Item as unavailable
+                // for automation only. No slot lease survives the native call.
+                Require(!port.Ownership.AnyProtected, "unknown sale must release its execution range");
+                port.Set(true, Slot(5, 9, 4, true), Slot(6, 10, 17)); feature.Update(125);
                 feature.Configure(settings.WithEnabled(ItemActionKind.Sell, false)); feature.Update(126);
-                Require(port.Calls.Count == 4, "unrelated inventory revision or disabling sale cannot release unknown resource ownership");
+                Require(port.Calls.Count == 4, "unrelated inventory revision or disabling sale cannot bypass the affected Item observation");
                 feature.Configure(settings.WithEnabled(ItemActionKind.Sell, false).WithEnabled(ItemActionKind.Discard, false));
                 Acquire(feature, port, 127);
                 ItemInventoryObservation oldSession = port.Observation;

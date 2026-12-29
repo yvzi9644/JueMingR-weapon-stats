@@ -50,21 +50,21 @@ namespace JueMingR.TerrariaHost.WorldObjectText
         internal bool ControlsEnabled { get { return !stopping && !failed && Preferences.IsLoaded && runtime.IsSessionActive && LayersReady; } }
         public bool Enabled { get { return Preferences.Value.AnyEnabled; } }
         internal void PollPreferences() { if (!Preferences.IsLoaded && startup.ElapsedMilliseconds >= 2000) preferences.AbandonSlowLoad(); }
-        private bool Change(WorldObjectSettings value) { return !stopping && preferences.Set(value); }
+        private bool Change(WorldObjectSettings value) { if (stopping || !preferences.Set(value)) return false; World.Recover(); return true; }
         internal bool SetMode(WorldObjectKind kind, WorldObjectMode mode) { return Change(Preferences.Value.WithMode(kind, mode)); }
         internal bool Toggle(WorldObjectKind kind) { return Change(Preferences.Value.Toggle(kind)); }
         internal bool SetColor(WorldObjectKind kind, int rgb) { return Change(Preferences.Value.With(Preferences.Value.Style(kind).WithColor(rgb))); }
         internal bool ResetColor(WorldObjectKind kind) { return SetColor(kind, WorldObjectSettings.Default.Style(kind).Rgb); }
         internal bool SetSize(WorldObjectKind kind, int size) { return Change(Preferences.Value.With(Preferences.Value.Style(kind).WithSize(size))); }
         internal bool SetLimits(WorldObjectKind kind, int lines, int characters) { return Change(Preferences.Value.With(Preferences.Value.Style(kind).WithLimits(lines, characters))); }
-        public void OnSessionStarted() { source.EndSession(); Discovery.Clear(); World.Clear(); observer.Start(); feedback = null; }
+        public void OnSessionStarted() { World.Recover(); source.EndSession(); Discovery.Clear(); World.Clear(); observer.Start(); feedback = null; }
         public void OnSessionEnded() { observer.End(); source.EndSession(); Discovery.Clear(); World.Clear(); }
         public void Update(ulong tick)
         {
             if (stopping) return;
             // Record observation is independent of preferences and all display
             // modes. A text/layout failure must not silently disable that owner.
-            if (observerFailure == null) try { observer.Update(Preferences.IsLoaded && Preferences.Value.Style(WorldObjectKind.Chest).Mode == WorldObjectMode.Opened); } catch (Exception e) { observerFailure = "opened-observer-" + e.GetType().Name; }
+            if (observerFailure == null) try { observer.Update(Preferences.IsLoaded && Preferences.Value.Style(WorldObjectKind.Chest).Mode == WorldObjectMode.Opened); } catch (Exception e) { observerFailure = "opened-observer-" + e.GetType().Name; World.Report?.Invoke("opened", e); }
             if (failed || World.Failure != null) { Discovery.Clear(); return; }
             Discovery.Update(Preferences.IsLoaded ? Preferences.Value : WorldObjectSettings.Default, History);
             World.Prepare(Preferences.Value);

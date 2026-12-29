@@ -40,6 +40,7 @@ namespace JueMingR.TerrariaHost.Tools
         // Pure drawing failure cannot retire the vein or its finite falling
         // witnesses. Coverage still accelerates candidate discovery; real hits
         // continue to pass MiningEligibility independently of these colours.
+        internal bool DisplaySuspended => displayFailed && ReferenceEquals(failedPixel,TextureAssets.MagicPixel) && ReferenceEquals(failedBatch,Main.spriteBatch);
         internal void DisplayFailed(){displayFailed=true;failedPixel=TextureAssets.MagicPixel;failedBatch=Main.spriteBatch;}
         private void RecoverDisplay(){displayFailed=false;failedPixel=failedBatch=null;}
 #if DEBUG
@@ -200,7 +201,7 @@ namespace JueMingR.TerrariaHost.Tools
         }
         internal void Draw()
         {
-            if(displayFailed){if(ReferenceEquals(failedPixel,TextureAssets.MagicPixel) && ReferenceEquals(failedBatch,Main.spriteBatch))return;RecoverDisplay();}
+            if(displayFailed){if(DisplaySuspended)return;RecoverDisplay();}
             if(drawn==0 || host.Mode(2)==0 || !WorldPresentation.CanDraw || Main.spriteBatch==null)return;
             Matrix zoom=Main.GameViewMatrix.ZoomMatrix;
             for(int i=0;i<drawn;i++)

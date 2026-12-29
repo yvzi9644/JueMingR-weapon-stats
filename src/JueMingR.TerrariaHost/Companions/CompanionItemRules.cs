@@ -28,6 +28,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal static bool ValidSlot(Player body, CompanionInventoryArea area, int slot)
         {
             if (body == null || slot < 0) return false;
+            if (area == CompanionInventoryArea.Trash) return slot == 0;
             var items = CompanionResources.Items(body, area);
             return items != null && slot < items.Length && (area != CompanionInventoryArea.Inventory || slot < 58);
         }
@@ -39,7 +40,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal static int Capacity(CompanionInventoryArea area, Item item)
-        { return area == CompanionInventoryArea.Inventory || CompanionResources.IsBank(area) ? item.maxStack : 1; }
+        { return area == CompanionInventoryArea.Inventory || area == CompanionInventoryArea.Trash || CompanionResources.IsBank(area) ? item.maxStack : 1; }
 
         internal static bool Accepts(Player body, CompanionInventoryArea area, int slot, Item item,
             Func<CompanionInventoryArea, int, Item> read)
@@ -58,6 +59,7 @@ namespace JueMingR.TerrariaHost.Companions
                     return !item.favorited || item.type != ItemID.MoneyTrough;
                 case CompanionInventoryArea.VoidVault:
                     return !item.favorited || item.type != ItemID.VoidLens && item.type != ItemID.ClosedVoidBag;
+                case CompanionInventoryArea.Trash:
                 case CompanionInventoryArea.Safe:
                 case CompanionInventoryArea.DefenderForge:
                     return true;
@@ -153,6 +155,8 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal static int SlotContext(CompanionInventoryArea area, int slot)
         {
+            if (area == CompanionInventoryArea.Trash) return 6;
+            if (area == CompanionItemDraft.WorldChest) return 3;
             if (area == CompanionInventoryArea.Inventory)
                 return slot < 50 ? ItemSlot.Context.InventoryItem : slot < 54 ? ItemSlot.Context.InventoryCoin : ItemSlot.Context.InventoryAmmo;
             if (CompanionResources.IsBank(area))

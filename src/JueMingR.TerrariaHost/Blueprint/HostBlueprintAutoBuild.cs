@@ -100,7 +100,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private bool CanRetainBuildIntent(Player p, bool forPreparation, bool ownedPreparationIntent = false)
         {
-            return AutoBuildEnabled && ControlsEnabled && buildTools != null && buildTools.Available && HasSession &&
+            return Shell?.EditingZones != true && AutoBuildEnabled && ControlsEnabled && buildTools != null && buildTools.Available && HasSession &&
                 ReferenceEquals(p, player) && !State.Active && !HasActiveCaptureWork && !ProjectionEditing && pendingProjection == null && !deletePending &&
                 (ownedPreparationIntent ? buildTools.CanRetainBuildPreparationIntent(p) : buildTools.CanRetainUse(p, false)) &&
                 (forPreparation || !buildTools.ManualLeft) && !buildTools.ManualRight && !p.ghost && !p.noBuilding;
@@ -893,8 +893,10 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (materials != null && materials.EligibilityRetryOrdinal == flight.Target.Ordinal) materials.EligibilityRetry = false;
             if (!IsUnconfirmedTarget(flight.Target)) buildUnconfirmed.Add(new BuildUnconfirmed { Left = flight.Target.Bounds.Left, Top = flight.Target.Bounds.Top,
                 Right = flight.Target.Bounds.Right, Bottom = flight.Target.Bounds.Bottom, Kind = flight.Target.Placement?.Kind ?? BlueprintPlacementKind.Tile, Layers = BuildTargetLayers(flight.Target) });
-            buildTools.HoldUnknown(flight.DependencySlots | (1UL << flight.Source.Slot));
-            projectionFeedback = "一次施工结果未确认，相关材料已受保护；其他可建部分继续。";
+            // The world target above prevents replay even with a replacement
+            // stack. Once debit settlement has ended, other targets may use
+            // the same tool. Active 109/110 receipts keep their own guards.
+            projectionFeedback = "一次施工结果未确认，已跳过该位置，其他可建部分继续。";
 #if DEBUG
             BuildUnknownResults++;
 #endif

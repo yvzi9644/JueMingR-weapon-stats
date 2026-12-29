@@ -86,7 +86,7 @@ namespace JueMingR.Features.Exploration
                     } else { failures++; due = clock() + 1000; } sent = null;
                 }
                 protectedFile |= result.IsProtected || result.CommitUnconfirmed; CommitUnconfirmed |= result.CommitUnconfirmed;
-                current.Failed = !result.Success; current.Unknown |= result.CommitUnconfirmed; current.Error = Error = identityFailed ? "exploration-identity-changed" : result.Error;
+                current.Failed = !result.Success && !result.InitialReadUnavailable; current.Unknown |= result.CommitUnconfirmed; current.Error = Error = identityFailed ? "exploration-identity-changed" : result.Error;
             }
             if (Loaded && !protectedFile && failures < 3 && latest != null && sent == null && !ReferenceEquals(latest, confirmed) && clock() >= due)
                 if (current.Worker.TrySubmit(++command, latest)) {
@@ -127,7 +127,14 @@ namespace JueMingR.Features.Exploration
             for (int i = retired.Count - 1; i >= 0; i--)
             {
                 var old = retired[i]; if (old.Worker == null || !old.Worker.IsFinished) continue;
-                DocumentResult<ExplorationSummary> result; if (old.Worker.TryTake(out result)) { old.Failed = !result.Success; old.Unknown |= result.CommitUnconfirmed; old.Error = result.Error; }
+                DocumentResult<ExplorationSummary> result;
+                if (old.Worker.TryTake(out result))
+                {
+                    // A failed first read prevents the stop callback itself.
+                    // Report the unsaved summary without poisoning the next scan.
+                    old.Failed = !result.Success && !result.InitialReadUnavailable; old.Unknown |= result.CommitUnconfirmed; old.Error = result.Error;
+                    if (result.InitialReadUnavailable) BackgroundError = result.Error;
+                }
                 if (old.Failed || old.IdentityFailed)
                 { var failure = new Failure { Error = old.IdentityFailed ? "exploration-identity-changed" : old.Error ?? "exploration-retired-save-failed", Unknown = old.Unknown }; failedPairs[old.Pair] = failure; BackgroundError = failure.Error; }
                 retired.RemoveAt(i);

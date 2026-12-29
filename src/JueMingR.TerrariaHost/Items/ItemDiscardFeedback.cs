@@ -11,6 +11,7 @@ namespace JueMingR.TerrariaHost.Items
     {
         private readonly Func<bool> enabled;
         internal Action<Player, string> Present { get; set; }
+        internal F5.F5FailureReport BusinessReport {get;set;}
         internal ItemDiscardFeedback(Func<bool> enabled)
         { this.enabled = enabled ?? throw new ArgumentNullException(nameof(enabled)); }
 
@@ -21,7 +22,7 @@ namespace JueMingR.TerrariaHost.Items
                 if (!enabled() || !Main.showItemText || Main.netMode == 2) return null;
                 return original.AffixName();
             }
-            catch { return null; }
+            catch (Exception error) { BusinessReport?.Report("items","discard-name",error,"name-skipped"); return null; }
         }
 
         internal void Complete(Player player, string name, int quantity)
@@ -36,7 +37,7 @@ namespace JueMingR.TerrariaHost.Items
                 PopupText popup; int slot; string token;
                 Feedback.NativePopupText.TryCreate(text, Color.White, 60, new Vector2(0, -7), player.Center, out popup, out slot, out token);
             }
-            catch { }
+            catch (Exception error) { BusinessReport?.Report("items","discard-feedback",error,"completed"); }
         }
     }
 }

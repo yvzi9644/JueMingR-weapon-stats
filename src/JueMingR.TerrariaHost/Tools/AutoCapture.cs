@@ -71,7 +71,7 @@ namespace JueMingR.TerrariaHost.Tools
         private bool Find(Player p,out NPC target,out int bestSlot,out int bestIndex)
         {
             target=null;bestSlot=bestIndex=-1;
-            int mode=host.Mode(0);if(mode==0 || host.Fishing.Active || !host.Admit(p,mode==2))return false;
+            int mode=host.Mode(0);if(mode==0 || host.Fishing.Active || !host.AdmitCapture(p))return false;
             slots[0]=slots[1]=slots[2]=-1;
             for(int i=0;i<50;i++)
             {

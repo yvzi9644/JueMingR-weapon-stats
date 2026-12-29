@@ -77,7 +77,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 confirmedTrimRemovedCount: trimFinalizing ? trimConfirmedRemoved : 0);
             // Admission is O(1). Failure retains this suffix in place; success
             // transfers the old container and only then installs a new suffix.
-            if (!Library.RequestProjectionCommit(request)) return;
+            if (!AdmitProjection(request)) return;
             trimFlight = request;
             if (!trimFinalizing) trimPendingGeometry = new BlueprintTrimGeometry();
         }
@@ -154,6 +154,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (trimReadyMapping >= 0)
             {
                 bool current = trimReadyMapping == Input.Mapping && trimCanceledMapping != Input.Mapping &&
+                    World.Presented(Input.Mapping - 1) && World.DisplayedTarget(editorTarget) &&
                     trimReadyRevision == trimPreviewRevision && trimReadyScene == projectionSceneRevision && trimReadyTransaction == projectionTransaction &&
                     Input.CanStartActions && CanRetainWorldInput && CanInvokeConfirmTrim;
                 // Public/certified bindings retain their original narrow gate;

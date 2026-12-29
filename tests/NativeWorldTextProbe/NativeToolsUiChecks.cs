@@ -106,9 +106,8 @@ namespace NativeWorldTextProbe
         {
             object host=Get(context,"Tools"),shell=Get(context,"Shell"),state=Get(shell,"State"),input=Get(context,"Input"),mining=Get(shell,"MiningUi"),popup=Get(shell,"HotkeyPopup");
             var bindings=(HotkeyBindings)Get(Get(shell,"hotkeys"),"Bindings");
-            var names=Lang.prefix.Skip(1).Select(p=>p.Value).Where(s=>!string.IsNullOrEmpty(s)).Distinct().ToArray();
             var reforge=((ProcessingSettings[])Get(Get(context,"Processing"),"Settings"))[2];
-            NativeProcessingUiChecks.Save(reforge,new ProcessingOptions(false,names));
+            NativeProcessingUiChecks.Save(reforge,new ProcessingOptions(false,null,Enumerable.Range(1,97)));
             NativeToolsChecks.SetMode(host,2,1);Call(shell,"CloseAndSubmitPosition");
             foreach(var size in new[]{new[]{960,760,100},new[]{960,440,100},new[]{1440,900,150}})
             {
@@ -116,7 +115,7 @@ namespace NativeWorldTextProbe
                 Require(Math.Abs(Main.UIScale-size[2]/100f)<0.001f && Main.UIScaleMatrix.M11==Main.UIScale,"requested native UI scale is actually active");
                 UiFrame(context,Vector2.Zero,false);UiFrame(context,Vector2.Zero,false,Keys.F5);UiFrame(context,Vector2.Zero,false);
                 Require((bool)Get(state,"Visible"),"real F5 opens complete G09 shell");
-                Nav(context,1);var layout=Get(state,"Layout");if(size[1]==440)Require((float)Get(layout,"MaxScroll")>0,"short populated Reforge produces genuine misc scrolling");
+                Nav(context,1);var layout=Get(state,"Layout");if(size[1]==440)Require((float)Get(layout,"MaxScroll")>0,"short misc viewport still scrolls with the compact reforge row");
                 var view=Get(layout,"Viewport");var inside=(Point(view)+new Vector2((float)Get(state,"X"),(float)Get(state,"Y")))*Main.UIScale;
                 for(int n=0;n<80 && (!ExactMiningBindings(Controls(mining)) || (float)Get(state,"Scroll")==0 && (float)Get(layout,"MaxScroll")>0);n++)
                 {UiFrame(context,inside,false,new Keys[0],-120);}
@@ -168,13 +167,13 @@ namespace NativeWorldTextProbe
                 Require((float)Get(Get(state,"Layout"),"ContentHeight")> (float)Get(mining,"Height"),"page return preserves all blocks after Mining and the merchant footer");
                 Call(shell,"CloseAndSubmitPosition");UiFrame(context,Vector2.Zero,false);
             }
-            NativeProcessingUiChecks.Save(reforge,new ProcessingOptions(false,new string[0]));
+            NativeProcessingUiChecks.Save(reforge,new ProcessingOptions());
             Main.screenWidth=960;Main.screenHeight=760;Main.UIScale=1;PlayerInput.CacheOriginalScreenDimensions();
             UiFrame(context,Vector2.Zero,false,Keys.F5);UiFrame(context,Vector2.Zero,false);Nav(context,1);
-            Require((float)Get(state,"Scroll")<=(float)Get(Get(state,"Layout"),"MaxScroll") && ExactMiningBindings(Controls(mining)),"removing Reforge cards clamps scroll and leaves both exact bindings reachable");
+            Require((float)Get(state,"Scroll")<=(float)Get(Get(state,"Layout"),"MaxScroll") && ExactMiningBindings(Controls(mining)),"clearing the reforge selection leaves both exact bindings reachable and scroll in bounds");
             Call(shell,"CloseAndSubmitPosition");UiFrame(context,Vector2.Zero,false);
             DispatchBindings(context);
-            Console.WriteLine("PASS G09 full F5: populated Reforge scroll, adjacent action binding box and independent toggle, real double-click/Record/save paths, short and actual 150% windows, font replacement, Off hint clearing, stable cache, page return, reopen and content shrink.");
+            Console.WriteLine("PASS G09 full F5: compact Reforge and misc scroll, adjacent action binding box and independent toggle, real double-click/Record/save paths, short and actual 150% windows, font replacement, Off hint clearing, stable cache, page return, reopen and clearing prefix selection.");
         }
         internal static void DispatchBindings(object context)
         {

@@ -31,11 +31,12 @@ namespace JueMingR.TerrariaHost.DeathHistory
         private object activeToken, pendingToken;
         private readonly List<Tuple<DeathFact, DateTime>> pendingDeaths = new List<Tuple<DeathFact, DateTime>>();
         private double pendingTime;
-        private bool stopping, failed;
+        private bool stopping, failed, missedCapacity;
         private object missedToken;
         private readonly HashSet<string> missedPairs = new HashSet<string>(StringComparer.Ordinal);
         private bool MissedHere { get { return pair != null && missedPairs.Contains(pair) || missedToken != null && ReferenceEquals(missedToken, CurrentToken()); } }
         private string pair, localError, reportedError, reportedPreferenceError;
+        private string reportedHistory, reportedTime, reportedOldHistory, reportedOldTime;
         private long pageOffset = -1;
         private string selected;
         private long shownCount = -1, shownDays = -1;
@@ -64,7 +65,7 @@ namespace JueMingR.TerrariaHost.DeathHistory
         internal DateTime NativeStamp { get; private set; }
         internal float NativeX { get; private set; }
         internal float NativeY { get; private set; }
-        internal bool SourceReady { get { return deathHooks.Ready && !failed; } }
+        internal bool SourceReady { get { return deathHooks.Ready && !failed && !missedCapacity; } }
         internal bool TimeReady { get { return timeHooks.Ready && !failed; } }
         private object CurrentToken()
         {
@@ -72,7 +73,7 @@ namespace JueMingR.TerrariaHost.DeathHistory
             return probe.SessionIdentity;
         }
         private object DeathToken(Player player)
-        { return ReferenceEquals(player, probe.OwnerPlayer) ? CurrentToken() : null; }
+        { return !missedCapacity && ReferenceEquals(player, probe.OwnerPlayer) ? CurrentToken() : null; }
         private void Pending(object token)
         {
             if (ReferenceEquals(pendingToken, token)) return;
@@ -106,14 +107,25 @@ namespace JueMingR.TerrariaHost.DeathHistory
             missedToken = CurrentToken(); if (pair == null || missedPairs.Contains(pair)) return;
             // A failed pair's completeness warning cannot leak into another
             // character/world. Keep this exceptional process state bounded.
-            if (missedPairs.Count == 32) { FailClosed(); return; }
+            // Beyond this point we cannot attest completeness on re-entry.
+            // Stop only the death source. Keep the time owner and any facts
+            // that the ledger already accepted alive through normal retirement.
+            if (missedPairs.Count == 32) { missedCapacity = true; return; }
             missedPairs.Add(pair);
         }
         public void OnSessionStarted()
         {
             activeToken = CurrentToken(); pair = null; pageOffset = -1; selected = null;
+            reportedError = reportedHistory = reportedTime = null;
             if (!ReferenceEquals(activeToken, missedToken)) localError = null;
             History.BeginSession(runtime.Generation); Time.BeginSession(runtime.Generation);
+            if (Time.Error != null && activeToken != null)
+            {
+                // At the capacity fence, try to identify an existing owner
+                // before passing on the short pre-Update time contribution.
+                ObserveIdentity();
+                if (pair != null) Time.UsePair(pair);
+            }
             if (ReferenceEquals(activeToken, pendingToken))
             { Time.Advance(pendingTime); foreach (var death in pendingDeaths) Admit(death.Item1, death.Item2); }
             pendingToken = null; pendingTime = 0; pendingDeaths.Clear();
@@ -156,22 +168,36 @@ namespace JueMingR.TerrariaHost.DeathHistory
         }
         public void TakeFeedback(Action<string> display)
         {
-            string error = localError ?? History.Error ?? History.Snapshot.Error ?? History.BackgroundError ?? Time.Error ?? Time.BackgroundError ?? deathHooks.Failure ?? timeHooks.Failure ?? Map.Failure;
-            if (error != null && error != reportedError)
-            {
-                display(MissedHere ? "有死亡未能记录；次数和详情可能不完整，已有记录已保留。" : "死亡记录或世界天数遇到读取、记录或保存问题；现有文件已保留，请查看对应信息。");
-                reportedError = error;
-            }
+            // A retired writer's warning must not hide the current world's
+            // independent error. A healthy interval rearms the same message.
+            var history = History.Snapshot;
+            Notify(display, ref reportedError, missedCapacity ? "death-missed-capacity" : localError ?? deathHooks.Failure ?? Map.Failure,
+                missedCapacity ? "有死亡未能记录，已暂停记录新的死亡。世界天数不受影响。" :
+                MissedHere ? "有死亡未能记录，次数和详情可能不完整。" : "死亡记录暂不可用，已有记录已保留。");
+            Notify(display, ref reportedHistory, History.Error ?? history.Error,
+                history.CommitUnconfirmed ? "无法确认死亡记录是否已保存，已停止重复写入。" :
+                history.Pending > 0 ? "有死亡记录尚未保存，已保留待处理记录。" : "死亡记录读取或处理失败，已有记录已保留。");
+            Notify(display, ref reportedTime, Time.Error ?? timeHooks.Failure,
+                Time.Error == "world-time-pending-capacity" ? "待保存的世界记录已满，已暂停记录新的世界天数。" :
+                Time.CommitUnconfirmed ? "无法确认世界天数是否已保存，已停止重复写入。" : "世界天数读取或保存失败，已有记录已保留。");
+            Notify(display, ref reportedOldHistory, History.BackgroundError, "之前的死亡记录未能完整处理，请重新打开核对。");
+            Notify(display, ref reportedOldTime, Time.BackgroundError, "之前的世界天数未能确认保存，请重新打开核对。");
             // Quantity has no resident status slot. Preserve the preference's
             // concrete persistence consequence in its own delivered-error slot,
             // even when a ledger/time error is also present. A failed display
             // never acknowledges either message before it was actually sent.
             string preferenceError = Preferences.IsLoaded ? PreferenceMessage : null;
-            if (preferenceError != null && preferenceError != reportedPreferenceError)
+            if (preferenceError == null) reportedPreferenceError = null;
+            else if (preferenceError != reportedPreferenceError)
             {
                 display("死亡点设置：" + preferenceError);
                 reportedPreferenceError = preferenceError;
             }
+        }
+        private static void Notify(Action<string> display, ref string previous, string error, string message)
+        {
+            if (error != null && error != previous) display(message);
+            previous = error;
         }
         public string CountText
         { get { var value = History.Snapshot; if (!SourceReady) return "暂不可用"; if (!value.Known) return value.Error != null || History.Error != null ? "读取失败" : "正在读取…";

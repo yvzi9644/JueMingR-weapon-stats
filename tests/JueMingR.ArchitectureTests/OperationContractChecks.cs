@@ -148,6 +148,7 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Platform.Companions.CompanionHealthRecoveryMode",
                 "JueMingR.Platform.Companions.CompanionSetting",
                 "JueMingR.Platform.Companions.CompanionOwnerArchive",
+                "JueMingR.Platform.Companions.CompanionRenameResult",
                 "JueMingR.Platform.Companions.CompanionDeletion",
                 "JueMingR.Platform.Companions.CompanionTaskIdentity",
                 "JueMingR.Platform.Companions.CompanionTaskCondition",

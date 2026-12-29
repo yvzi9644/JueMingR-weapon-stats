@@ -107,8 +107,8 @@ namespace NativeWorldTextProbe
                 prepare(longValue, true, 320, 37);
                 Require(!(bool)Get(layout, "HoldingPending") && (float)Get(layout, "Height") == stableHeight, "the same committed rows recover from Pending without replacing their scroll geometry");
                 var partial = new BlueprintMaterialSnapshot(2, BlueprintMaterialStatus.Unresolved, new[] { new BlueprintMaterialRow(2, 7) }, false, "这一目标暂不能确定材料");
-                Require(((string)type.GetMethod("Summary", F).Invoke(null, new object[] { partial, true })).Contains("—") &&
-                    ((string)type.GetMethod("Summary", F).Invoke(null, new object[] { BlueprintMaterialSnapshot.Empty, true })).Contains("0"),
+                Require((string)type.GetMethod("Summary", F).Invoke(null, new object[] { partial, true }) == "剩余材料已确认 1 种 · 数量 7" &&
+                    (string)type.GetMethod("Summary", F).Invoke(null, new object[] { BlueprintMaterialSnapshot.Empty, true }) == "剩余材料 0 种 · 还需 0",
                     "unresolved known rows and exact zero retain distinct public summaries");
                 var incomplete = new BlueprintMaterialSnapshot(20, BlueprintMaterialStatus.Unresolved, new[] { new BlueprintMaterialRow(2, 50, 80, true) }, true);
                 prepare(incomplete, true, 522, 0); var incompleteGlyphs = Objects(Get(Objects(Get(layout, "cells"))[0], "Glyphs"));
@@ -120,9 +120,16 @@ namespace NativeWorldTextProbe
                 Require(Objects(Get(Objects(Get(layout, "cells"))[0], "Glyphs")).Any(g => (string)Get(Get(g, "Element"), "Text") == "0"),
                     "completing the same row scope replaces the unknown missing slot with exact zero");
                 var noInventory = new BlueprintMaterialSnapshot(22, BlueprintMaterialStatus.Exact, new[] { new BlueprintMaterialRow(2, 50) });
-                Require(((string)type.GetMethod("Summary", F).Invoke(null, new object[] { noInventory, true })).Contains("—") &&
-                    !((string)type.GetMethod("Summary", F).Invoke(null, new object[] { noInventory, false })).Contains("—"),
+                Require((string)type.GetMethod("Summary", F).Invoke(null, new object[] { noInventory, true }) == "剩余材料正在核对" &&
+                    (string)type.GetMethod("Summary", F).Invoke(null, new object[] { noInventory, false }) == "材料 1 种 · 总计 50",
                     "inventory failure prevents complete dynamic totals while the independent static requirement remains exact");
+                prepare(noInventory, true, 522, 0);
+                Require(Objects(Get(Objects(Get(layout,"cells"))[0],"Glyphs")).Count(g => (string)Get(Get(g,"Element"),"Text")=="—")==2,
+                    "inventory unavailability withdraws both held and missing quantities");
+                prepare(complete, true, 522, 0);
+                Require((string)type.GetMethod("Summary", F).Invoke(null, new object[] { complete, true }) == "剩余材料 1 种 · 还需 50" &&
+                    Objects(Get(Objects(Get(layout,"cells"))[0],"Glyphs")).Any(g => (string)Get(Get(g,"Element"),"Text")=="0"),
+                    "restored inventory recovers exact requirement and zero deficit");
                 var rows = Enumerable.Range(1, 700).Select(i => new BlueprintMaterialRow(i, 1)).ToArray();
                 var many = new BlueprintMaterialSnapshot(3, BlueprintMaterialStatus.Exact, rows);
                 prepare(many, false, 320, 0); Call(layout, "Project", 0f, 0f, clip(0, 90));

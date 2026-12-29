@@ -10,6 +10,8 @@ namespace JueMingR.TerrariaHost.Companions
     internal sealed partial class HostCompanions
     {
         private readonly Dictionary<Actor, TaskChestTransfer> taskChestTransfers = new Dictionary<Actor, TaskChestTransfer>();
+        private ISocket expiredChestSocket;
+        private Dictionary<(int Chest, int Slot, int Type, int Prefix, int Stack), WeakReference<CompanionConnection>> expiredChestWrites;
 
         private sealed class TaskChestTransfer
         {
@@ -20,7 +22,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal RemoteServer Primary;
             internal ISocket PrimarySocket;
             internal int ActorSlot;
-            internal long Fence, ReceiptActivation;
+            internal long Fence, ReceiptActivation, PrimaryBarrier;
             internal uint Deadline;
             internal bool Opened, FenceSeen, Cancelled, Released, Sent, Deposit, WaitingForRevival;
             internal Item[] Snapshot;
@@ -64,7 +66,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (Main.GameUpdateCount >= pending.Deadline)
                 return TaskOutcome(pending.Sent ? "unconfirmed" : pending.Completed > 0 ? "partial" : "failed",
                     pending.Sent ? TaskChestPendingDetail(pending) : "等待箱子内容、打开资格或物品保存超时。", pending.Completed);
-            if (pending.Sent || !pending.Opened) return TaskOutcome("waiting", "正在等待原版箱子结果。", pending.Completed);
+            if (pending.Sent || !pending.Opened || pending.PrimaryBarrier > primarySource.Completed)
+                return TaskOutcome("waiting", "正在等待原版箱子结果。", pending.Completed);
             if (pending.Expected != null) return SendTaskChestSlot(pending);
             if (pending.Completed >= execution.Number("amount"))
             {
@@ -143,6 +146,25 @@ namespace JueMingR.TerrariaHost.Companions
                 return TaskOutcome("failed", "队友背包与箱子的待移动槽位已变化。", pending.Completed);
             if (pending.Deposit && changes.Any(change => TaskChestDropsOnDeath(actor.Body, change.Before)))
                 return TaskOutcome("failed", "这些物品可能在原版死亡时掉落，无法安全等待服务器收存。", pending.Completed);
+            var result = projected[slot];
+            var key = (pending.Chest.index, slot, result.type, (int)result.prefix, result.stack);
+            if (ReferenceEquals(expiredChestSocket, pending.PrimarySocket) && expiredChestWrites != null &&
+                expiredChestWrites.TryGetValue(key, out var writer))
+            {
+                // Only an identical 32 can credit this write. The same actor's
+                // ordered 154/31 and complete open snapshot follow its old
+                // write on the server. A *subsequent* primary 154 response
+                // drains any resulting broadcast before a new 32 is sent.
+                if (!writer.TryGetTarget(out var connection) || !ReferenceEquals(connection, pending.Connection))
+                    return TaskOutcome("failed", "这个箱格上次存取未确认，请核对物品并换一个箱格。", pending.Completed);
+                if (pending.PrimaryBarrier == 0)
+                {
+                    pending.PrimaryBarrier = primarySource.Sent + 1;
+                    primarySource.Requested = true;
+                    return TaskOutcome("waiting", "正在核对上一次箱子操作的回传顺序。", pending.Completed);
+                }
+                expiredChestWrites.Remove(key);
+            }
 
             pending.Slot = slot;
             pending.Expected = projected[slot];
@@ -155,9 +177,8 @@ namespace JueMingR.TerrariaHost.Companions
                 held[change.Slot] = true;
                 pending.HeldSlots |= 1UL << change.Slot;
             }
-            // A crash after the world is credited must not reopen a saved
-            // copy of those same items. The existing storage quarantine is
-            // durable before the actor connection can send a deposit.
+            // Persist exact sources before sending. Recovery retains local
+            // inventory without guessing the contents of a remote chest.
             if (pending.Deposit)
             {
                 CaptureActorState(actor, fishingDepositUnconfirmedSlots: pending.HeldSlots);
@@ -263,7 +284,7 @@ namespace JueMingR.TerrariaHost.Companions
             var actor = flow.Execution.Actor;
             if (!TaskChestBackpackCurrent(flow))
             {
-                EndUnconfirmedTaskChest(flow, "服务器已更新箱子，但队友背包的预留槽位已变化，未结算背包。");
+                EndUnconfirmedTaskChest(flow, "服务器已更新箱子，但队友背包的预留槽位已变化，未结算背包。", receiptSeen: true);
                 return;
             }
             flow.Snapshot[flow.Slot] = expected;
@@ -272,7 +293,7 @@ namespace JueMingR.TerrariaHost.Companions
             flow.Deadline = Main.GameUpdateCount + 300;
             var changes = flow.Changes;
             foreach (var change in changes) change.Apply();
-            ReleaseTaskChestBackpack(flow, clearDeposit: true);
+            ReleaseTaskChestBackpack(flow);
             FinishItemCommit(actor, changes, "");
             bool complete = flow.Completed == flow.Execution.Number("amount");
             // Recall stops future chest slots, not this original primary 32.
@@ -316,28 +337,52 @@ namespace JueMingR.TerrariaHost.Companions
         private bool TaskChestPreparingArchive(Actor actor) => taskChestTransfers.TryGetValue(actor, out var flow) &&
             flow.Deposit && !flow.Sent && flow.ProtectedRevision != null && flow.HeldSlots != 0;
 
-        private static void ReleaseTaskChestBackpack(TaskChestTransfer flow, bool clearDeposit)
+        private static void ReleaseTaskChestBackpack(TaskChestTransfer flow)
         {
             if (flow.HeldSlots == 0) return;
             var actor = flow.Execution.Actor;
             var held = flow.Body.inventoryChestStack;
             ulong mask = flow.HeldSlots;
             flow.HeldSlots = 0; flow.Changes = null; flow.Before = null; flow.ProtectedRevision = null;
-            // Keep only an unconfirmed deposit's held slots inaccessible.
-            // Withdrawals never credit a bag until the real receipt.
-            if (flow.Deposit && !clearDeposit || !ReferenceEquals(actor.Body, flow.Body) ||
-                actor.Profile.DataEpoch != flow.Execution.Job.Identity.DataEpoch) return;
+            var identity = flow.Execution.Job.Identity;
+            if (!ReferenceEquals(actor.Body, flow.Body) || actor.Profile.Id != identity.ProfileId ||
+                actor.Profile.OwnerId != identity.OwnerId || actor.Profile.DataEpoch != identity.DataEpoch) return;
             for (int i = 0; i < held.Length; i++)
                 if ((mask & (1UL << i)) != 0) held[i] = false;
             if (flow.Deposit) actor.ResolvedDepositSlots |= actor.Profile.FishingDepositUnconfirmedSlots & mask;
         }
 
         private static string TaskChestPendingDetail(TaskChestTransfer flow) => flow.Deposit ?
-            "服务器尚未确认世界箱存入，背包物品已保留并锁定。" : "服务器尚未确认世界箱取出，队友背包未增加物品。";
+            "世界箱存入未确认，已保留背包物品。请核对箱子。" : "世界箱取出未确认，队友背包未增加物品。";
 
-        private void EndUnconfirmedTaskChest(TaskChestTransfer flow, string reason)
+        private void EndUnconfirmedTaskChest(TaskChestTransfer flow, string reason, bool receiptSeen = false)
         {
-            ReleaseTaskChestBackpack(flow, clearDeposit: false);
+            // Primary 32 has no actor or request id. Remember only the exact
+            // unobserved result, without retaining a disconnected actor.
+            var actor = flow.Execution.Actor;
+            if (flow.Sent && !receiptSeen && flow.PrimarySocket != null && ReferenceEquals(flow.PrimarySocket, Netplay.Connection?.Socket) &&
+                ReferenceEquals(world, Main.ActiveWorldFileData) && flow.Execution.Job.Identity.WorldSession == session)
+            {
+                if (!ReferenceEquals(expiredChestSocket, flow.PrimarySocket))
+                {
+                    expiredChestSocket = flow.PrimarySocket;
+                    expiredChestWrites = new Dictionary<(int, int, int, int, int), WeakReference<CompanionConnection>>();
+                }
+                var item = flow.Expected;
+                expiredChestWrites[(flow.Chest.index, flow.Slot, item.type, item.prefix, item.stack)] =
+                    new WeakReference<CompanionConnection>(flow.Connection);
+            }
+            if (!actor.Closing && ReferenceEquals(actor.Body, flow.Body) &&
+                profiles.OwnsActivation(actor.Profile.Id, actor.Generation))
+            {
+                if (flow.Deposit)
+                {
+                    for (int i = 0; i < flow.Changes.Count; i++)
+                        RememberUnconfirmedSource(actor, flow.Changes[i].Before, flow.Before[i].type);
+                    actor.Dirty = true;
+                }
+                ReleaseTaskChestBackpack(flow);
+            }
             CloseTaskChest(flow);
             flow.Execution.Settle(TaskOutcome("unconfirmed", reason, flow.Completed));
         }
@@ -354,7 +399,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void CloseUnsentTaskChest(TaskChestTransfer flow)
         {
-            ReleaseTaskChestBackpack(flow, clearDeposit: true);
+            ReleaseTaskChestBackpack(flow);
             CloseTaskChest(flow);
             var actor = flow.Execution.Actor;
             if (actor.ResolvedDepositSlots != 0) CaptureActorState(actor);

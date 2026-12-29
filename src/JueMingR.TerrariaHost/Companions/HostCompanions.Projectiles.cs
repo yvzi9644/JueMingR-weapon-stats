@@ -18,7 +18,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal CompanionConnection Sender;
             internal SourceFlow SenderFlow;
-            internal long Activation, StopBarrier;
+            internal long Activation, StopBarrier, SubmittedActivation;
+            internal Player SubmittedBody;
             internal Dictionary<SourceFlow, (CompanionConnection Connection, long Marker)> Prefixes;
         }
 
@@ -61,6 +62,10 @@ namespace JueMingR.TerrariaHost.Companions
                 !ReferenceEquals(lease.Sender, actor.Connection) || !ReferenceEquals(lease.SenderFlow, actor.WorldSource)) return;
             lease.Prefixes = null;
             lease.StopBarrier = RequestSourcePrefix(actor.WorldSource);
+            // A successful 29 freezes this body's outgoing order. Death can
+            // renew the activation before 154, but never this wire identity.
+            lease.SubmittedActivation=actor.Generation;
+            lease.SubmittedBody=actor.Body;
         }
 
         private void RetireFishingEchoReceiver(Actor actor, CompanionConnection endpoint)
@@ -73,6 +78,7 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     lease.Sender = null;
                     lease.SenderFlow = null;
+                    lease.SubmittedBody=null;
                 }
                 if (lease.Prefixes != null && lease.Prefixes.TryGetValue(actor.WorldSource, out var prefix) &&
                     ReferenceEquals(prefix.Connection, endpoint)) lease.Prefixes.Remove(actor.WorldSource);
@@ -88,7 +94,8 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var lease = pair.Value;
                 if (lease.Prefixes == null && source != null && ReferenceEquals(lease.Sender, source.Connection) &&
-                    ReferenceEquals(lease.SenderFlow, source.WorldSource) && lease.Activation == source.Generation &&
+                    ReferenceEquals(lease.SenderFlow, source.WorldSource) && ReferenceEquals(lease.SubmittedBody,source.Body) &&
+                    lease.Activation==lease.SubmittedActivation &&
                     lease.StopBarrier != 0 && marker >= lease.StopBarrier)
                 {
                     // The originating FIFO has actually consumed 29. Only

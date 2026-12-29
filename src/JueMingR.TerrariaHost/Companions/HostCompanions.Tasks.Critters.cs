@@ -35,7 +35,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!TaskCritterCurrent(work.Target,work.Generation))
                 return TaskOutcome("failed","未接近原来观察到的活体目标。");
             if (actor.TaskWorldHand != null) return TaskOutcome("waiting","正在等队友结束上一件原版用物。");
-            execution.WorksiteReached = CompanionMotionAction.Near(body.Center,work.Target.Center,36f,32f);
+            execution.WorksiteReached = Math.Abs(body.Center.X-work.Target.Center.X)<=36f &&
+                Math.Abs(body.Center.Y-work.Target.Center.Y)<=32f;
             if (!execution.WorksiteReached)
             {
                 var tile=work.Target.Bottom.ToTileCoordinates();
@@ -104,7 +105,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             if (!hand.CritterContact && !hand.SentToWorld && !hand.Cancelled && FreeHand(actor.Body) &&
                 TaskCritterCurrent(hand.Critter,hand.CritterGeneration) &&
-                !CompanionMotionAction.Near(actor.Body.Center,hand.Critter.Center,36f,32f))
+                !(Math.Abs(actor.Body.Center.X-hand.Critter.Center.X)<=36f &&
+                  Math.Abs(actor.Body.Center.Y-hand.Critter.Center.Y)<=32f))
             {
                 ReleaseWorldHand(actor,hand);
                 ((TaskCritter)hand.Execution.State).Site=null;

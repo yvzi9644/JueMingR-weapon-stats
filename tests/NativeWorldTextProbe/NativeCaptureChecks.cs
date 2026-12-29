@@ -87,9 +87,18 @@ namespace NativeWorldTextProbe
                 foreach(var item in p.inventory)item.TurnToAir();p.inventory[12].SetDefaults(id);p.selectedItemState.Select(0);p.selectedItemState.Update();p.direction=1;p.position=new Vector2(640,640);p.itemAnimation=p.itemTime=0;
                 var n=Main.npc[0];n.SetDefaults(46);n.whoAmI=0;n.position=new Vector2(677,642);n.active=true;n.life=n.lifeMax;
                 Call(Get(host,"Npcs"),"BeginTick");NativeToolsChecks.SetMode(host,0,1);
-                for(int f=0;f<90 && n.active;f++)NativeToolsChecks.Frame(context,input);
-                Require(!n.active,"real native ItemCheck/CatchCritters captured bunny with net="+id+" error="+GetOptional(host,"Error"));
-                for(int f=0;f<40;f++)NativeToolsChecks.Frame(context,input);Require(p.selectedItem==0,"capture returns native selection after actual use");
+                bool open=Main.playerInventory,hover=p.mouseInterface;
+                try
+                {
+                    Main.playerInventory=id!=1991;
+                    p.mouseInterface=p.delayUseItem=id==4821;
+                    int x=Main.mouseX,y=Main.mouseY;
+                    for(int f=0;f<90 && n.active;f++)NativeToolsChecks.Frame(context,input);
+                    Require(!n.active,"real native ItemCheck/CatchCritters captured bunny with net="+id+" error="+GetOptional(host,"Error"));
+                    for(int f=0;f<40;f++)NativeToolsChecks.Frame(context,input);Require(p.selectedItem==0,"capture returns native selection after actual use");
+                    Require(Main.playerInventory==(id!=1991) && Main.mouseX==x && Main.mouseY==y,"capture leaves UI and cursor untouched");
+                }
+                finally {Main.playerInventory=open;p.mouseInterface=hover;}
             }
             NativeToolsChecks.SetMode(host,0,0);p.inventory[0].SetDefaults(1991);p.selectedItemState.Select(0);p.selectedItemState.Update();
             var target=Main.npc[0];target.SetDefaults(46);target.whoAmI=0;target.position=new Vector2(677,642);target.active=true;

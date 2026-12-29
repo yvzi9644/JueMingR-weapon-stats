@@ -41,6 +41,8 @@ namespace JueMingR.TerrariaHost.Tools
             Patch(typeof(Player),"ToggleInv",Type.EmptyTypes,nameof(InventoryToggle));
             Patch(typeof(Player),"OpenInventory",new[]{typeof(bool)},nameof(InventoryOpen));
             Patch(typeof(Main),"DrawInterface",new[]{typeof(Microsoft.Xna.Framework.GameTime)},nameof(InterfaceBefore),nameof(InterfaceAfter),nameof(InterfaceFinal));
+            Patch(typeof(Terraria.UI.ItemSlot),"Draw",new[]{typeof(Microsoft.Xna.Framework.Graphics.SpriteBatch),typeof(Item[]),
+                typeof(int),typeof(int),typeof(Microsoft.Xna.Framework.Vector2),typeof(Microsoft.Xna.Framework.Color)},nameof(RecordSlot));
             Patch(typeof(Main),"get_MouseDisplayItem",Type.EmptyTypes,null,nameof(MouseDisplay));
             harmony.Patch(AccessTools.Method(typeof(Main),"GUIHotbarDrawInner"),
                 transpiler:new HarmonyMethod(typeof(ToolHooks),nameof(ConstructionHotbarPresentation)));
@@ -89,7 +91,7 @@ namespace JueMingR.TerrariaHost.Tools
         {
             var m=type.GetMethod(name,BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic,null,args,null);
             if(m==null || m.GetMethodBody()==null)throw new MissingMethodException("tools-abi:"+name);
-            harmony.Patch(m,Hook(prefix),Hook(postfix),null,Hook(finalizer));
+            StartupHooks.Patch(harmony,m,Hook(prefix),Hook(postfix),null,Hook(finalizer));
         }
         private static HarmonyMethod Hook(string name){return name==null?null:new HarmonyMethod(typeof(ToolHooks).GetMethod(name,BindingFlags.Static|BindingFlags.NonPublic));}
         private static IEnumerable<CodeInstruction> ProjectileBirthOutlet(IEnumerable<CodeInstruction> instructions)
@@ -211,11 +213,17 @@ namespace JueMingR.TerrariaHost.Tools
         private static bool InventoryToggle(Player __instance){return Items.ItemMaterialPreparation.BeforeNativeInventoryToggle(__instance);}
         private static void InventoryOpen(){Items.ItemMaterialPreparation.BeforeNativeInventoryOpen();}
         private static void InterfaceBefore(out Items.ItemMaterialPreparation.PresentationScope __state)
-        { Items.ItemMaterialPreparation.BeginHiddenPresentation(out __state); }
+        { host?.Input.BeginSlots();Items.ItemMaterialPreparation.BeginHiddenPresentation(out __state); }
+        private static void RecordSlot(Microsoft.Xna.Framework.Vector2 __4)
+        {
+            if(host?.Input.RecordingSlots!=true)return;
+            var back=Terraria.GameContent.TextureAssets.InventoryBack?.Value;
+            if(back!=null)host.Input.RecordSlot(__4,back.Width*Main.inventoryScale,back.Height*Main.inventoryScale);
+        }
         private static void InterfaceAfter(Items.ItemMaterialPreparation.PresentationScope __state)
         { Items.ItemMaterialPreparation.EndHiddenPresentation(__state); }
         private static Exception InterfaceFinal(Items.ItemMaterialPreparation.PresentationScope __state,Exception __exception)
-        { Items.ItemMaterialPreparation.EndHiddenPresentation(__state);return __exception; }
+        { host?.Input.EndSlots(__exception==null);Items.ItemMaterialPreparation.EndHiddenPresentation(__state);return __exception; }
         private static void MouseDisplay(ref Item __result)
         { __result=Items.ItemMaterialPreparation.PresentMouseItem(__result); }
         private static IEnumerable<CodeInstruction> ConstructionHotbarPresentation(IEnumerable<CodeInstruction> instructions)
@@ -418,7 +426,16 @@ namespace JueMingR.TerrariaHost.Tools
         private static bool PreparationSelection {get{return Items.ItemMaterialPreparation.Current?.HasWork==true;}}
         private static bool SelectionPlayer(Player p)
         { return host != null && (ReferenceEquals(p, host.Player) || Items.ItemMaterialPreparation.Current?.ObservesRetainedSelection(host, p) == true); }
-        private static void Select(Player ___player,int __0){if(host!=null && (host.Enabled || host.Combat?.Enabled==true || host.Afk?.Running==true || PreparationSelection) && SelectionPlayer(___player) && !host.Use.Returning && !host.Items.ReturningSelection && !(host.Combat?.Use.Selecting??false) && !(host.Combat?.WhipSwitch.Selecting??false)){manualBuffered=true;host.Afk?.ManualSelection(__0);host.ManualSelection();}}
+        private static void Select(Player ___player,int __0)
+        {
+            if(host==null)return;
+            bool tools=host.Enabled || host.Combat?.Enabled==true || host.Afk?.Running==true || PreparationSelection;
+            if(!tools && !host.Input.UseGesture.Enabled || !SelectionPlayer(___player) || host.Use.Returning ||
+                host.Items.ReturningSelection || host.Combat?.Use.Selecting==true || host.Combat?.WhipSwitch.Selecting==true)return;
+            manualBuffered=true;
+            host.Input.ManualSelectionFrame=host.Input.Frame;
+            if(tools){host.Afk?.ManualSelection(__0);host.ManualSelection();}
+        }
         private static void SelectionUpdate(Player ___player)
         {
             host?.Afk?.BeforeSelection(___player);
@@ -429,12 +446,16 @@ namespace JueMingR.TerrariaHost.Tools
             // A retained player only needs buffer handoff bookkeeping; never
             // resume NPC action epochs or ordinary selectors for that branch.
             bool enabled=ReferenceEquals(___player,host.Player) && host.Enabled;
-            if(!enabled && !PreparationSelection)return;
+            if(!enabled && !PreparationSelection && !host.Input.UseGesture.Enabled)return;
             if(enabled)host.Npcs.BeginActions(host.Input.Frame);
             // Only a genuine Select owns a buffered manual handoff. Another
             // automatic owner returning its lease is not a new player intent.
             if(!___player.selectedItemState.HasBufferedChange)manualBuffered=false;
-            else if(manualBuffered)host.ManualSelectionFrame=host.Input.Frame;
+            else if(manualBuffered)
+            {
+                host.Input.ManualSelectionFrame=host.Input.Frame;
+                if(enabled || PreparationSelection)host.ManualSelectionFrame=host.Input.Frame;
+            }
         }
         private static void SelectionAfter(Player ___player){host?.Combat?.Handoff.AfterSelection(___player);host?.Combat?.WhipSwitch.SelectionApplied(___player);}
         // Pets and other projectile consumers also call Player.PickTile. Only

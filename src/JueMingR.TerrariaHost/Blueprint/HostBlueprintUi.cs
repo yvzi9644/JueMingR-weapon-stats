@@ -38,16 +38,14 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             if(!Input.CanStartActions || Shell?.BlueprintMaterialsUi==null)return;
             var origin=Shell.State.Visible?BlueprintMaterialsSource.F5:BlueprintMaterialsSource.World;
-            if(!CanOpenMaterials && !Shell.BlueprintMaterialsUi.SameWorld(origin))return;
+            if(!Shell.BlueprintMaterialsUi.SameWorld(origin) && !Shell.CanCreateMaterials)return;
             if (gesture != null) Input.ConsumeUiCommand(gesture.MainKey);
-            else Input.ConsumeHotkeyActions();
             Pointer.Cancel(); Toolbar.Cancel(); State.Interrupt();
             Shell.OpenBlueprintMaterials(origin, Shell.BlueprintMaterialsAnchor());
         }
         internal void OpenMaterialsFromToolbar(F5Rect anchor)
         {
-            if (!Input.CanStartActions || Shell?.BlueprintMaterialsUi == null || !CanOpenMaterials && !Shell.BlueprintMaterialsUi.SameWorld(BlueprintMaterialsSource.Toolbar)) return;
-            Input.ConsumeHotkeyActions();
+            if (!Input.CanStartActions || Shell?.BlueprintMaterialsUi == null || !Shell.BlueprintMaterialsUi.SameWorld(BlueprintMaterialsSource.Toolbar) && !Shell.CanCreateMaterials) return;
             Pointer.Cancel(); Toolbar.Cancel(); State.Interrupt();
             Shell.OpenBlueprintMaterials(BlueprintMaterialsSource.Toolbar, anchor);
         }

@@ -110,13 +110,25 @@ namespace JueMingR.ArchitectureTests
             foreach(int feature in Enumerable.Range(0,6))Require(options.Toggle(feature).AnglerContinuous,"old toggles preserve continuous turn-ins");
             Require(!new FishingOptions().AnglerContinuous && options.State(10)==1 && !options.Toggle(10).AnglerContinuous && options.Toggle(10).Toggle(10).AnglerContinuous,"continuous feature defaults off and toggles independently");
             Require(options.Change(10,0).Auto && options.Change(10,0).Loadout && options.Change(10,0).StoreMode==2,"continuous command retains other settings");
-            Reject(()=>options.Change(10,2));Reject(()=>options.Change(10,-1));Reject(()=>options.Change(11,0));
+            Reject(()=>options.Change(10,2));Reject(()=>options.Change(10,-1));Reject(()=>options.Change(12,0));Reject(()=>options.Change(11,2));Reject(()=>options.Change(11,-1));
             var codec=new FishingCodec();
             Require(codec.Encode(codec.Decode(codec.Encode(options))).SequenceEqual(codec.Encode(options)),"v2 roundtrip retains enabled switch and every scoped list/preset");
             string v2=Encoding.UTF8.GetString(codec.Encode(options.Change(10,0)));
             Require(v2.Contains("\"version\":2") && v2.Contains("\"anglerContinuous\":false"),"writer emits explicit v2 boolean");
             string legacy=v2.Replace("\"version\":2","\"version\":1").Replace(",\"anglerContinuous\":false","");
             var read=codec.Decode(Encoding.UTF8.GetBytes(legacy));
+            Require(!read.Chum && !codec.Decode(Encoding.UTF8.GetBytes(v2)).Chum && !new FishingOptions().Chum,
+                "legacy v1/v2 and new fishing defaults do not spend chum");
+            var chum=options.Toggle(11).WithList(1,0,options.List(1,0)).SavePreset(1,0).Change(10,0).Toggle(0);
+            string v3=Encoding.UTF8.GetString(codec.Encode(chum));
+            var restored=codec.Decode(Encoding.UTF8.GetBytes(v3));
+            Require(restored.State(11)==1 && !restored.Auto && !restored.AnglerContinuous &&
+                restored.Presets.Count==chum.Presets.Count && restored.Toggle(11).State(11)==0 &&
+                v3.Contains("\"version\":3") && v3.Contains("\"chum\":true"),"chum survives scoped edits, other switches and reload");
+            foreach(string invalid in new[]{v3.Replace(",\"chum\":true",""),v3.Replace("\"chum\":true","\"chum\":1"),
+                v3.Replace("\"version\":3","\"version\":4"),v3.Replace("\"chum\":true","\"chum\":true,\"chum\":false"),
+                v3.Replace("\"version\":3","\"version\":2")})
+            {try{codec.Decode(Encoding.UTF8.GetBytes(invalid));throw new InvalidOperationException("Malformed chum settings accepted.");}catch(PreferenceFormatException){}}
             Require(!read.AnglerContinuous && codec.Encode(read).SequenceEqual(codec.Encode(options.Change(10,0))),"strict v1 migration retains all switches, modes, four lists and scoped presets");
             foreach(string invalid in new[]{legacy.Replace("\"version\":1","\"version\":2"),legacy.Replace("\"auto\":true","\"auto\":true,\"anglerContinuous\":false"),
                 legacy.Replace("\"auto\":true","\"auto\":true,\"future\":false"),legacy.Replace("\"auto\":true","\"auto\":true,\"auto\":false"),
@@ -169,11 +181,13 @@ namespace JueMingR.ArchitectureTests
                     using(var settings=new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes)))
                     {Until(()=>{settings.Poll();return settings.Loaded;});Require(settings.Protected && !settings.Set(options) && File.ReadAllBytes(path).SequenceEqual(protectedBytes),"future, incomplete, mistyped or unknown v2 file protected without rewriting");}
                 }
+                Recovery(Path.Combine(directory,"recover.json"));
                 foreach(bool unknown in new[]{false,true})using(var settings=new FishingSettings(new FailingStorage(unknown)))
                 {
                     Until(()=>{settings.Poll();return settings.Loaded;});Require(settings.Set(options),"failure candidate accepted");
                     Until(()=>{settings.Poll();return !settings.Busy;});
                     Require(!settings.CompletionSucceeded && !settings.Value.AnglerContinuous && settings.Requested==null && settings.Value.List(1,0).Exact.Count==0 && settings.Protected==unknown && settings.Message!=null,"failed or unknown receipt never publishes candidate");
+                    Require(!unknown || settings.Message.Contains("无法确认") && !settings.Reload(),"unknown outcome cannot offer reload or replay");
                     Require(settings.Set(options)!=unknown,"only known not-committed failure permits explicit retry");
                 }
                 foreach(bool unknown in new[]{false,true})using(var settings=new FishingSettings(new FailingStorage(unknown,options)))
@@ -190,6 +204,64 @@ namespace JueMingR.ArchitectureTests
                 if(!full.StartsWith(temp,StringComparison.OrdinalIgnoreCase) || !Path.GetFileName(full).StartsWith("JueMingR-fishing-",StringComparison.Ordinal))throw new InvalidOperationException("Unsafe cleanup");
                 Directory.Delete(full,true);
             }
+        }
+        private static void Recovery(string path)
+        {
+            var codec=new FishingCodec();
+            var original=codec.Encode(new FishingOptions());
+            File.WriteAllBytes(path,original);
+            Func<IPreferenceStorage> open=()=>new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true,true);
+            Func<FishingSettings> create=()=>new FishingSettings(new AtomicFileDocument(path,FishingCodec.MaximumBytes,false,true,false),open);
+            Action<FishingSettings> drain=s=>Until(()=>{s.Poll();return s.Loaded && !s.Busy;});
+            using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            using (var writeOnly = new AtomicFileDocument(path, FishingCodec.MaximumBytes, true, classifyWriteIo:true))
+                Require(writeOnly.Read().Error == "document-read-io-failure", "write-only diagnostics keep their existing read contract");
+            foreach (string target in new[] { path + ".lock", path })
+            using(var lease=File.Open(target,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            using(var settings=create())
+            {
+                drain(settings);
+                Require(!settings.Ready && settings.Message.Contains("读取") && settings.Message.Contains("占用"),"exclusive access blocks initial read of " + Path.GetFileName(target));
+                int notices=0;
+                for(int i=0;i<120;i++){settings.Poll();settings.TakeFeedback(_=>notices++);}
+                Require(notices==1 && settings.CanReload,"idle failure reports once without automatic retry");
+                lease.Dispose();
+                Require(settings.Reload() && !settings.Reload(),"one manual reread with an idle lock file");
+                drain(settings);
+                Require(settings.Ready && !settings.Value.Auto && settings.Message==null && File.ReadAllBytes(path).SequenceEqual(original),
+                    "new worker reacquired lease and read old bytes");
+                if (target != path) continue;
+                using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None))
+                {
+                    Require(settings.Set(settings.Value.Change(0,1)),"save when primary is busy");drain(settings);
+                    Require(settings.CanReload && settings.Message.Contains("未保存") && settings.Message.Contains("占用") &&
+                        !settings.Value.Auto && !File.Exists(path+".tmp"),"precommit busy is distinct from read failure");
+                }
+                Require(settings.Reload(),"explicit reload");drain(settings);
+                Require(settings.Ready && !settings.Value.Auto && File.ReadAllBytes(path).SequenceEqual(original),"read does not replay toggle");
+                Require(settings.Set(settings.Value.Change(0,1)),"fresh manual change");drain(settings);
+                Require(settings.Ready && settings.Value.Auto,"actual reliable save after reacquisition");
+            }
+            using(var settings=create())
+            {
+                drain(settings);Require(settings.Value.Auto,"restart sees confirmed value");
+                using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None))
+                {Require(settings.Set(settings.Value.Change(0,0)),"busy before external change");drain(settings);}
+                File.WriteAllBytes(path,original);
+                Require(settings.Reload(),"recheck file");drain(settings);
+                Require(!settings.Ready && settings.Value.Auto && !settings.Reload() && settings.Message.Contains("外部") &&
+                    File.ReadAllBytes(path).SequenceEqual(original),"replacement cannot impersonate an accepted revision");
+            }
+            File.WriteAllText(path+".tmp","candidate");
+            using(var settings=create())
+            {
+                drain(settings);Require(settings.Ready && settings.Set(settings.Value.Change(0,1)),"existing temporary blocks write, not ordinary startup");
+                drain(settings);Require(settings.Protected && !settings.Reload() && settings.Message.Contains("临时文件") &&
+                    File.ReadAllText(path+".tmp")=="candidate" && File.ReadAllBytes(path).SequenceEqual(original),"preserve unknown scratch and primary");
+            }
+            File.WriteAllText(path,"{");
+            using(var settings=create())
+            {drain(settings);Require(settings.Protected && settings.Message.Contains("格式") && !settings.Reload() && File.ReadAllText(path)=="{","bad format remains protected");}
         }
         private sealed class FailingStorage : IPreferenceStorage
         {

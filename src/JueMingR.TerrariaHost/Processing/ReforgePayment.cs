@@ -4,31 +4,32 @@ using Terraria;
 
 namespace JueMingR.TerrariaHost.Processing
 {
-    // Reforge owns this snapshot and lease; it never borrows a nurse operation
-    // or its bypass. Vanilla normal-currency payment touches coins and change.
+    // Accumulate the uncapped balance during the existing change-slot pass.
+    // Only a throwing BuyItem needs a second read. It never authorizes a roll.
     internal sealed class ReforgePayment
     {
         private readonly HostProcessing host;
-        private readonly Item[][] arrays=new Item[5][],refs=new Item[5][];
-        private readonly int[][] types=new int[5][],stacks=new int[5][];
+        private long balance;
+        internal bool Debited(Player p,long cost)
+        {
+            return cost>0 && ReferenceEquals(p,host.Player) && RecoverySource.TryCoinBalance(p,out long after) && balance-after==cost;
+        }
         internal readonly ulong[] Slots=new ulong[5];
-        internal ReforgePayment(HostProcessing host){this.host=host;for(int a=0;a<5;a++){int n=a==0?54:40;refs[a]=new Item[n];types[a]=new int[n];stacks[a]=new int[n];}}
-        internal bool Balance(Player p,out long total) => RecoverySource.TryCoinBalance(p,out total);
+        internal ReforgePayment(HostProcessing host){this.host=host;}
         internal bool Capture(Player p)
         {
-            Array.Clear(Slots,0,5);
+            Array.Clear(Slots,0,5);balance=0;
             for(int a=0;a<5;a++)
             {
-                var array=arrays[a]=RecoverySource.AccountItems(p,a);
-                for(int i=0;i<refs[a].Length;i++)
+                var array=RecoverySource.AccountItems(p,a);
+                for(int i=0;i<(a==0?54:40);i++)
                 {
-                    Item item=array[i];refs[a][i]=item;types[a][i]=item.type;stacks[a][i]=item.stack;
+                    Item item=array[i];
+                    if(JueMingR.Features.CoinDeposit.CoinRules.TryValue(item.type,item.stack,out long value))balance+=value;
                     if(item.IsAir || item.IsACoin){if(host.Items.Ownership.IsProtected(a,i) || host.Items.World.ManualMaterials.Contains(item) || a==0 && (i==host.Items.World.ManualSlot || p.inventoryChestStack[i]))return false;Slots[a]|=1UL<<i;}
                 }
             }
             return true;
         }
-        internal bool Unchanged(Player p)
-        {for(int a=0;a<5;a++){var array=RecoverySource.AccountItems(p,a);if(!ReferenceEquals(array,arrays[a]))return false;for(int i=0;i<refs[a].Length;i++)if(!ReferenceEquals(array[i],refs[a][i]) || array[i].type!=types[a][i] || array[i].stack!=stacks[a][i])return false;}return true;}
     }
 }

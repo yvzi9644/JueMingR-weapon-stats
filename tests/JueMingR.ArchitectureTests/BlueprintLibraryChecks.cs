@@ -179,9 +179,22 @@ namespace JueMingR.ArchitectureTests
         private static void Locks(string path)
         {
             Directory.CreateDirectory(path);
-            using (var occupied = new FileStream(Path.Combine(path, ".library.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            Guid prior, next;
+            using (var seed = new LibraryState(new FileBlueprintLibrary(path))) prior = SaveOne(seed);
             using (var state = new LibraryState(new FileBlueprintLibrary(path)))
-            { LibraryReceipt result = Command(state, state.TryList(1, 0)); Require(result.Status == LibraryStatus.Protected && result.Page == null, "real writer lease failure is distinct from empty library"); }
+            {
+                using (var occupied = new FileStream(Path.Combine(path, ".library.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    LibraryReceipt result = Command(state, state.TryList(1, 0));
+                    Require(result.Status == LibraryStatus.Protected && result.Page == null, "real writer lease failure is distinct from empty library");
+                }
+                Require(Command(state, state.TryList(2, 0)).Status == LibraryStatus.Protected, "background reads cannot reopen a failed lease");
+                var opened = Command(state, state.TryList(3, 0, explicitOpen: true));
+                Require(opened.Status == LibraryStatus.Completed && opened.Page.Entries.Single().AssetId == prior, "a new opening recovers the prior template");
+                next = SaveOne(state, "恢复后");
+            }
+            using (var check = new LibraryState(new FileBlueprintLibrary(path)))
+                Require(new HashSet<Guid>(List(check).Entries.Select(e => e.AssetId)).SetEquals(new[] { prior, next }), "restart reads exactly the original and new templates");
             string failing = Path.Combine(path, "fail-write");
             using (var files = new CountedFiles(failing) { FailBlock = true }) using (var state = new LibraryState(files))
             {

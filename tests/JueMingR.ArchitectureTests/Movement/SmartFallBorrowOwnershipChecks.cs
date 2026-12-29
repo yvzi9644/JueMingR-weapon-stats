@@ -30,9 +30,11 @@ namespace JueMingR.ArchitectureTests
                 owner.EndFallEquipment(10,token);
                 long use=owner.NewUseToken();Require(owner.TryBeginUse(10,17,use),"finite tool owns a planning source");
                 Require(owner.OnlyUseProtects(10,use,17) && !owner.OnlyUseProtects(10,use+1,17) && !owner.OnlyUseProtects(9,use,17),"handoff planning requires exact owner and generation");
-                owner.HoldInterruptedSource(10,1UL<<17);
-                Require(!owner.OnlyUseProtects(10,use,17),"unknown native debt cannot be hidden by a current use source");
+                Require(!owner.TryBeginStore(10,1UL<<17),"a native transfer cannot enter the current use range");
                 owner.EndUse(10,use);
+                Require(owner.TryBeginStore(10,1UL<<17) && !owner.OnlyUseProtects(10,use,17),"the returned slot admits an independent transfer, never an old use");
+                owner.FinishStore(10,new ItemOperationResult(ItemOperationState.Unconfirmed));
+                Require(!owner.IsProtected(17),"an ended local transfer cannot strand the held slot");
                 Require(!owner.OwnsFallEquipment(10,token,true,4),"retired native equipment token cannot grant use");
                 Require(!owner.TryBeginFallEquipment(10,1UL<<50,0,0,owner.NewUseToken()) && !owner.TryBeginFallEquipment(10,0,1U<<20,0,owner.NewUseToken()) && !owner.TryBeginFallEquipment(10,0,0,1U<<5,owner.NewUseToken()),"no bank, invalid inventory, armor or misc endpoints admitted");
             }

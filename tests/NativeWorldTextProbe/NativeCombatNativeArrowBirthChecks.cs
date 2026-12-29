@@ -60,8 +60,16 @@ namespace NativeWorldTextProbe
         private static object Root(Player p,object ammo,NpcTrajectory path){return Activator.CreateInstance(host.GetType("JueMingR.TerrariaHost.Combat.HostAttackObstacles",true),Flags,null,new object[]{p,ContentSamples.ProjectilesByType[(int)Get(ammo,"Projectile")],path,0,true,false},null);}
         private static object Clock(NpcTrajectory path){return Activator.CreateInstance(host.GetType("JueMingR.TerrariaHost.Combat.HostAttackClock",true),Flags,null,new object[]{path,Enum.Parse(host.GetType("JueMingR.TerrariaHost.Combat.HostAttackPhase",true),"BeforeNpc")},null);}
         private static object Capture(Player p){return Static("AttackAmmoSnapshot","Capture",p,p.HeldItem);}
+        // These birth checks consume the point only. Bind the two-argument
+        // adapter explicitly, alongside its direction-dependence overload.
+        private static Vector2 LaunchOrigin(Player player)
+        {
+            var model=host.GetType("JueMingR.TerrariaHost.Combat.HostAttackModels",true);
+            return (Vector2)model.GetMethod("LaunchOrigin",Flags,null,new[]{typeof(Player),typeof(Item)},null)
+                .Invoke(null,new object[]{player,player.HeldItem});
+        }
         private static Projectile[] Births(Player p,object ammo,Vector2 aim,int stage)
-        {depth++;try{return (Projectile[])Static("HostNativeArrowBirthAttack","Births",p,ammo,Static("HostAttackModels","LaunchOrigin",p,p.HeldItem),aim,stage,Terrain());}finally{depth--;}}
+        {depth++;try{return (Projectile[])Static("HostNativeArrowBirthAttack","Births",p,ammo,LaunchOrigin(p),aim,stage,Terrain());}finally{depth--;}}
         private static void Shoot(Player p,Vector2 aim,bool representative)
         {Main.mouseX=(int)(aim.X-Main.screenPosition.X);Main.mouseY=(int)(p.gravDir==-1 && !(bool)Static("HostSkyAttack","RawCursor",p.HeldItem.type)?Main.screenHeight-(aim.Y-Main.screenPosition.Y):aim.Y-Main.screenPosition.Y);lottery=representative;try{typeof(Player).GetMethod("ItemCheck_Shoot",Flags).Invoke(p,new object[]{p.whoAmI,p.HeldItem,p.GetWeaponDamage(p.HeldItem),false});}finally{lottery=false;}}
         private static void Advance(Player p,int limit)
@@ -118,12 +126,12 @@ namespace NativeWorldTextProbe
         }
         private static void SkySteeringCheckpoint(object attack,Player player)
         {
-            NativeCombatAimChecks.SolutionCheckpoint(context,attack,"native-sky-steering");var solution=NativeCombatAimChecks.ReadSolution(attack);var ammo=Get(attack,"ammo");var origin=(Vector2)Static("HostAttackModels","LaunchOrigin",player,player.HeldItem);
+            NativeCombatAimChecks.SolutionCheckpoint(context,attack,"native-sky-steering");var solution=NativeCombatAimChecks.ReadSolution(attack);var ammo=Get(attack,"ammo");var origin=LaunchOrigin(player);
             var births=Births(player,ammo,solution.Point,0);var shot=births[0];var targets=Static("HostProjectileTargets","Capture",shot,solution.Timeline.Identity.Session);
             var args=new object[]{ammo,default(AttackMotion)};var representative=host.GetType("JueMingR.TerrariaHost.Combat.HostRepresentativeAttack",true);
             Require((bool)representative.GetMethods(Flags).Single(m=>m.Name=="TryMotion" && m.GetParameters().Length==2).Invoke(null,args),"sky steering regression has the actual resolved motion");
-            var replay=representative.GetMethod("Replay",Flags);var absent=new object[]{player,shot,solution.Timeline,solution.FirstTick,Terrain(),args[1],0,0f,null};var without=replay.Invoke(null,absent);
-            var present=new object[]{player,Births(player,ammo,solution.Point,0)[0],solution.Timeline,solution.FirstTick,Terrain(),args[1],0,0f,targets};var with=replay.Invoke(null,present);
+            var replay=representative.GetMethod("Replay",Flags);var absent=new object[]{player,shot,solution.Timeline,solution.FirstTick,Terrain(),args[1],0,0f,0,null};var without=replay.Invoke(null,absent);
+            var present=new object[]{player,Births(player,ammo,solution.Point,0)[0],solution.Timeline,solution.FirstTick,Terrain(),args[1],0,0f,0,targets};var with=replay.Invoke(null,present);
             Console.WriteLine("NATIVE SKY STEERING current="+solution.Reachability+" targets="+Get(targets,"Count")+" omitted="+without+" captured="+with+" receive="+present[6]+" rawPoint="+solution.Point+" origin="+origin);
             Require((int)Get(targets,"Count")>0 && without.ToString()=="Unknown" && with.ToString()=="Reachable","same legal native sky birth needs its captured steering targets, not an unknown-target exemption");
         }
@@ -239,7 +247,7 @@ namespace NativeWorldTextProbe
             int count=0;foreach(int weapon in new[]{3029,4953})foreach(int delay in new[]{0,5})foreach(bool advanced in new[]{false,true})
             {
                 var p=Scene(weapon,1235);p.velocity=new Vector2(3,0);p.controlRight=true;var n=Target(new Vector2(1150,1000));var path=Path(n);var terrain=Terrain();var frame=Static("HostAttackPlayerFrame","Capture",p,path);var prefix=Activator.CreateInstance(host.GetType("JueMingR.TerrariaHost.Combat.HostAttackPlayerPrefix",true),Flags,null,new object[]{frame,terrain,121},null);var args=new object[]{delay+1,null};Require((bool)Call(prefix,"TryRead",args),"future launch motion exists");
-                var future=(Player)typeof(object).GetMethod("MemberwiseClone",Flags).Invoke(p,null);Static("HostAttackPlayerFrame","ApplyPose",future,args[1]);var oldOrigin=(Vector2)Static("HostAttackModels","LaunchOrigin",p,p.HeldItem);var newOrigin=(Vector2)Static("HostAttackModels","LaunchOrigin",future,future.HeldItem);var ammo=Capture(p);var root=Root(p,ammo,path);var clock=Activator.CreateInstance(host.GetType("JueMingR.TerrariaHost.Combat.HostAttackClock",true),Flags,null,new object[]{path,Enum.Parse(host.GetType("JueMingR.TerrariaHost.Combat.HostAttackPhase",true),"CompletedWorld"),delay},null);
+                var future=(Player)typeof(object).GetMethod("MemberwiseClone",Flags).Invoke(p,null);Static("HostAttackPlayerFrame","ApplyPose",future,args[1]);var oldOrigin=LaunchOrigin(p);var newOrigin=LaunchOrigin(future);var ammo=Capture(p);var root=Root(p,ammo,path);var clock=Activator.CreateInstance(host.GetType("JueMingR.TerrariaHost.Combat.HostAttackClock",true),Flags,null,new object[]{path,Enum.Parse(host.GetType("JueMingR.TerrariaHost.Combat.HostAttackPhase",true),"CompletedWorld"),delay},null);
                 watchBirth=true;preparedBirth=null;depth++;try{using(new CombatPredictionWork(1000).Enter(Main.GameUpdateCount))Static("HostNativeArrowBirthAttack","Solve",p,ammo,path,advanced?newOrigin:oldOrigin,clock,terrain,root,advanced);}finally{depth--;watchBirth=false;}
                 Require(preparedBirth!=null && preparedBirth.Length==1 && Vector2.Distance(preparedOrigin,newOrigin)<.001f && preparedPose.gravDir==future.gravDir && preparedPose.position==future.position,"CW current/next and delayed preview read one main birth, apply future pose and advance launch exactly once weapon="+weapon+" delay="+delay+" advanced="+advanced);
                 // The public adapter owns only ordinal zero here. Independently
@@ -251,7 +259,7 @@ namespace NativeWorldTextProbe
                 var originalPosition=p.position;var originalVelocity=p.velocity;int originalAnimation=p.itemAnimation;
                 try
                 {
-                    Static("HostAttackPlayerFrame","ApplyPose",p,args[1]);p.itemAnimation=Math.Max(0,p.itemAnimation-delay-1);Shoot(p,preparedAim,true);var actual=Main.projectile.Where(q=>q.active).OrderBy(q=>q.whoAmI).ToArray();Console.WriteLine("NATIVE ARROW prefix actual weapon="+weapon+" delay="+delay+" advanced="+advanced+" publicMainBirths="+preparedBirth.Length+" sealedBirths="+sealedBatch.Length+" nativeBirths="+actual.Length+" stage="+preparedStage+" origin="+preparedOrigin+" actualOrigin="+Static("HostAttackModels","LaunchOrigin",p,p.HeldItem));Require(actual.Length==sealedBatch.Length,"future pose native count retained");
+                    Static("HostAttackPlayerFrame","ApplyPose",p,args[1]);p.itemAnimation=Math.Max(0,p.itemAnimation-delay-1);Shoot(p,preparedAim,true);var actual=Main.projectile.Where(q=>q.active).OrderBy(q=>q.whoAmI).ToArray();Console.WriteLine("NATIVE ARROW prefix actual weapon="+weapon+" delay="+delay+" advanced="+advanced+" publicMainBirths="+preparedBirth.Length+" sealedBirths="+sealedBatch.Length+" nativeBirths="+actual.Length+" stage="+preparedStage+" origin="+preparedOrigin+" actualOrigin="+LaunchOrigin(p));Require(actual.Length==sealedBatch.Length,"future pose native count retained");
                     for(int i=0;i<actual.Length;i++){var a=actual[i];var b=sealedBatch[i];Require(a.type==b.type && a.owner==b.owner && a.damage==b.damage && a.knockBack==b.knockBack && a.ai[0]==b.ai[0] && a.ai[1]==b.ai[1] && a.extraUpdates==b.extraUpdates && a.noDropItem==b.noDropItem && Vector2.Distance(a.Center,b.Center)<.002f && Vector2.Distance(a.velocity,b.velocity)<.002f,"sealed future pose actual native ordinal and scalar formula weapon="+weapon+" delay="+delay+" advanced="+advanced+" ordinal="+i+" native=["+Tuple(a)+"] model=["+Tuple(b)+"] origin="+preparedOrigin+" futurePosition="+future.position+" aim="+preparedAim);}
                 }
                 finally{p.position=originalPosition;p.velocity=originalVelocity;p.itemAnimation=originalAnimation;}
@@ -310,7 +318,7 @@ namespace NativeWorldTextProbe
         }
         private static void SourceGeometry()
         {
-            var p=Scene(3029,1235);var n=Target(p.Center+new Vector2(920,-350));var ammo=Capture(p);var origin=(Vector2)Static("HostAttackModels","LaunchOrigin",p,p.HeldItem);var position=p.position;var velocity=p.velocity;int direction=p.direction,animation=p.itemAnimation,time=p.itemTime,stack=p.inventory[54].stack,mx=Main.mouseX,my=Main.mouseY;var random=Main.rand;int hint;
+            var p=Scene(3029,1235);var n=Target(p.Center+new Vector2(920,-350));var ammo=Capture(p);var origin=LaunchOrigin(p);var position=p.position;var velocity=p.velocity;int direction=p.direction,animation=p.itemAnimation,time=p.itemTime,stack=p.inventory[54].stack,mx=Main.mouseX,my=Main.mouseY;var random=Main.rand;int hint;
             depth++;try{hint=(int)Static("HostNativeArrowBirthAttack","PreferredRange",p,p.HeldItem,ammo,n);}finally{depth--;}
             Require(p.position==position && p.velocity==velocity && p.direction==direction && p.itemAnimation==animation && p.itemTime==time && p.inventory[54].stack==stack && Main.mouseX==mx && Main.mouseY==my && ReferenceEquals(random,Main.rand) && !Main.projectile.Any(q=>q.active),"actual-born desired source hint is read-only and allocates no native actor");
             var aim=n.Center+n.netOffset;var expected=Births(p,ammo,aim,0);Shoot(p,aim,true);var actual=Main.projectile.Where(q=>q.active).OrderBy(q=>q.whoAmI).ToArray();Require(actual.Length==3 && Vector2.Distance(actual[0].Center,expected[0].Center)<.002f,"source geometry is checked against original ItemCheck_Shoot birth formula");

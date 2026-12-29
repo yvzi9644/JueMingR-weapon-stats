@@ -22,6 +22,7 @@ namespace NativeWorldTextProbe
         {
             object shell = Get(context, "Shell"), input = Get(context, "Input"), state = Get(shell, "State"), renderer = Get(shell, "renderer");
             Set(input, "gameWindow", (Func<IntPtr>)(() => new IntPtr(1))); Set(input, "foregroundWindow", (Func<IntPtr>)(() => new IntPtr(1)));
+            Set(input,"ReadOnlyKeyboardSource",(Func<KeyboardState>)(()=>Main.keyState));
             typeof(Main).GetField("_uiScaleMatrix", Flags).SetValue(null, Matrix.Identity);
             typeof(PlayerInput).GetField("_originalScreenWidth", Flags).SetValue(null, 960); typeof(PlayerInput).GetField("_originalScreenHeight", Flags).SetValue(null, 640);
             typeof(PlayerInput).GetField("RawMouseScale", Flags).SetValue(null, Vector2.One);
@@ -50,7 +51,14 @@ namespace NativeWorldTextProbe
                 Require(Get(state,"Command").ToString()==command,"same-element release dispatches "+command);
             };
             var bindings=(HotkeyBindings)Get(Get(shell,"hotkeys"),"Bindings"); NativeGuidanceChecks.Until(()=> {bindings.Poll();return bindings.Loaded;});
-            foreach(string id in new[]{"rare-direction.toggle","merchant-direction.toggle","equipment-warning.toggle"}) Require(bindings.Get(id)==null,"new hotkeys default unbound");
+            string[] ids={"rare-direction.toggle","merchant-direction.toggle","equipment-warning.toggle","treasure-direction.toggle"};
+            foreach(string id in ids) Require(bindings.Get(id)==null,"new hotkeys default unbound");
+            click(2,"EnableTreasure");
+            Require(((PreferenceSnapshot<GuidancePreferences>)Get(host,"Preferences")).Value.Mask==8,"treasure button exclusively controls the new bit");
+            string[] order=((IEnumerable)Get(Get(state,"Layout"),"Elements")).Cast<object>().Select(e=>Get(e,"Command").ToString())
+                .Where(action=>action=="EnableRare" || action=="EnableTreasure" || action=="EnableMerchant").ToArray();
+            Require(order.SequenceEqual(new[]{"EnableRare","EnableTreasure","EnableMerchant"}),"map rows follow the explicit display order");
+            click(2,"DisableTreasure");
             click(2,"EnableRare"); click(2,"EnableMerchant"); click(8,"EnableEquipment");
             Require(((PreferenceSnapshot<GuidancePreferences>)Get(host,"Preferences")).Value.Mask==7,"all three actual page buttons reach sole preference owner");
             click(2,"DisableMerchant");
@@ -92,15 +100,17 @@ namespace NativeWorldTextProbe
             for(int i=0;i<100;i++)Call(renderer,"Prepare",state,960f,640f,1f);
             Require((int)Get(pageLayout,"Generation")==generation&&(int)Get(pageLayout,"MeasurementCount")==measurements,"stable Misc page does not rebuild/remeasure");
             Call(state,"Close"); frame(940,620,false,none); frame(940,620,false,none);
-            string[] ids={"rare-direction.toggle","merchant-direction.toggle","equipment-warning.toggle"};
-            for(int i=0;i<3;i++)
+            for(int i=0;i<ids.Length;i++)
             {
-                HotkeyChord chord; string reason; long commandId; var key=(Keys)((int)Keys.F2+i);
+                HotkeyChord chord; string reason; long commandId; var key=i==3?Keys.F8:(Keys)((int)Keys.F2+i);
                 Require(HotkeyChord.TryParse(key.ToString(),out chord,out reason),"test chord parses");
                 Require(bindings.TrySet(ids[i],chord,null,out commandId,out reason),"new toggle uses normal binding save");
                 NativeGuidanceChecks.Until(()=> {bindings.Poll();return !bindings.Busy;});
                 var kind=(GuidanceKind)i; bool before=(bool)Call(host,"IsEnabled",kind); frame(940,620,false,new[]{key});
-                Require((bool)Call(host,"IsEnabled",kind)!=before,"saved physical shortcut reaches same owner: "+ids[i]); frame(940,620,false,none);
+                Require((bool)Call(host,"IsEnabled",kind)!=before,"saved physical shortcut reaches same owner: "+ids[i]);
+                if(kind==GuidanceKind.Treasure)
+                    Require(NativeShortFeedbackChecks.Has(Get(context,"ShortFeedback"),"宝藏方向 已开启"),"actual treasure shortcut emits the applied state");
+                frame(940,620,false,none);
             }
             var saved=HotkeyDocument.Decode(File.ReadAllBytes(Path.Combine(root,"JueMingRData","config","hotkeys.json")));
             Require(saved.Entries.Any(e=>e.Key=="future.unknown"&&e.Value=="Z") && old.All(id=>saved.Entries.Any(e=>e.Key==id)),"normal binding save retains prior and future entries");

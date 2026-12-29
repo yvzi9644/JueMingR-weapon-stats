@@ -395,18 +395,20 @@ namespace NativeWorldTextProbe
             }
             private void CancellationDispatch()
             {
-                // Use the existing registered query action and actual Shell
+                // Use the existing registered declaration action and actual Shell
                 // admission/dispatch, not the new cancellation helper: the same
                 // test must reach a behavioral failure on the previous product.
                 var bindings=(HotkeyBindings)Get(Get(shell,"hotkeys"),"Bindings");
-                var original=bindings.Get("item-browser.query");var browser=Get(context,"Browser");var targets=Get(browser,"Targets");
+                var original=bindings.Get("announcement.send");var browser=Get(context,"Browser");var targets=Get(browser,"Targets");
+                var announcements=Get(browser,"Announcements");bool enabled=(bool)Get(announcements,"Enabled");
+                Require((bool)Call(announcements,"SetEnabled",true),"enable isolated announcement dispatch");
                 var hotkeys=(HotkeyInput)Get(input,"Hotkeys");
                 var chat=typeof(Main).GetMethod("DoUpdate_Enter_ToggleChat",Flags);
-                Require(chat!=null && (bool)Get(targets,"Ready"),"actual native chat outlet and registered query consumer are available");
+                Require(chat!=null && (bool)Get(targets,"Ready"),"actual native chat outlet and registered declaration consumer are available");
                 bool oldChat=Main.drawingPlayerChat,oldChatRelease=Main.chatRelease;
                 try
                 {
-                    NativeQuickGestureChecks.Bind(bindings,"item-browser.query","LeftControl+LeftShift+NumPad8");
+                    NativeQuickGestureChecks.Bind(bindings,"announcement.send","LeftControl+LeftShift+NumPad8");
                     var chord=new[]{Keys.LeftControl,Keys.LeftShift,Keys.NumPad8};
                     foreach(int owner in new[]{0,1,2})
                     {
@@ -417,7 +419,7 @@ namespace NativeWorldTextProbe
                         bool closed=owner<2?!(bool)Get(page,"Selecting"):!(bool)Get(Get(Get(shell,"RecoveryUi"),"PotionPopup"),"Visible");
                         bool pending=(bool)Get(targets,"Busy");
                         Console.WriteLine("PICKER CANCEL "+label+" closed="+closed+" queryPending="+pending+" nativeInventory="+PlayerInput.Triggers.Current.Inventory+" nativeEnter="+Main.keyState.IsKeyDown(Keys.Enter)+" heldA="+hotkeys.IsDown((int)Keys.A)+" suppressedA="+hotkeys.IsSuppressed((int)Keys.A));
-                        Check(closed && !pending,"accepted "+label+" Escape blocks the same frame's actual registered query dispatch");
+                        Check(closed && !pending,"accepted "+label+" Escape blocks the same frame's actual registered declaration dispatch");
                         Check(!PlayerInput.Triggers.Current.Inventory && !Main.keyState.IsKeyDown(Keys.Enter),label+" cancellation consumes already-mapped inventory and native Enter");
                         chat.Invoke(null,null);Check(!Main.drawingPlayerChat,label+" cancellation cannot open chat through the original Enter consumer");
                         Check(hotkeys.IsDown((int)Keys.A) && !hotkeys.IsSuppressed((int)Keys.A) && hotkeys.IsSuppressed((int)Keys.Escape),label+" cancellation owns only Escape's physical tail");
@@ -426,9 +428,9 @@ namespace NativeWorldTextProbe
                         if(pending)Call(targets,"Cancel",new object[]{null});
                         Frame(label+"-cancel-release-cache",Movement);Frame(label+"-cancel-release-held",Movement,inspect:true);
                         Check(!hotkeys.IsSuppressed((int)Keys.Escape),label+" Escape release retires while movement stays held");
-                        Require((bool)Call(browser,"CanQuery"),"fresh query admission is available after "+label+" cancellation");
+                        Require((bool)Call(browser,"CanAnnounce"),"fresh declaration admission is available after "+label+" cancellation");
                         Frame(label+"-fresh-query-after-cancel",Movement.Concat(chord).ToArray());
-                        Check((bool)Get(targets,"Busy"),"fresh registered query works after "+label+" cancellation without releasing movement");
+                        Check((bool)Get(targets,"Busy"),"fresh registered declaration works after "+label+" cancellation without releasing movement");
                         Call(targets,"Cancel",new object[]{null});Call(shell,"CloseAndSubmitPosition");Frame(label+"-cancel-neutral",new Keys[0]);
                     }
                 }
@@ -436,9 +438,10 @@ namespace NativeWorldTextProbe
                 {
                     Call(targets,"Cancel",new object[]{null});Call(shell,"CloseAndSubmitPosition");
                     long command;string reason;
-                    Require(bindings.TrySet("item-browser.query",original,null,out command,out reason),"restore original query binding: "+reason);
+                    Require(bindings.TrySet("announcement.send",original,null,out command,out reason),"restore original declaration binding: "+reason);
                     NativeQuickUseMatrix.Until(()=>{bindings.Poll();return !bindings.Busy;});
-                    Require(bindings.CompletionSucceeded,"original query binding restoration persisted");
+                    Require(bindings.CompletionSucceeded,"original declaration binding restoration persisted");
+                    Call(announcements,"SetEnabled",enabled);
                     Main.drawingPlayerChat=oldChat;Main.chatRelease=oldChatRelease;
                 }
             }

@@ -101,8 +101,8 @@ namespace NativeWorldTextProbe
             Require(Main.tile[lateX,43].wall==WallID.Wood && Main.tile[firstX-1,37].wall==WallID.Wood,"both separated wall endpoints have legal native supports");
             long classificationsBefore=(long)Get(host,"NearBuildClassifications");
             SetAutomatic(host,input,true);
-            int updates=0,maxNear=0,maxForward=0,maxSources=0,boundsChanges=0,nativeBoundsChanges=0;bool right=true;
-            object priorBounds=null;float startX=p.position.X,minX=startX,maxX=startX;bool moved=false;
+            int updates=0,maxNear=0,maxForward=0,maxSources=0,boundsChanges=0,nativeBoundsChanges=0,domainChanges=0;bool right=true;
+            object priorBounds=null,priorDomain=null;float startX=p.position.X,minX=startX,maxX=startX;bool moved=false;
             Rectangle? priorNativeBounds=null;
             var preferredWalks = new Dictionary<object, PreferredWalkObservation>();
             bool preferredPending = false, preferredResumed = false; int maxPreferred = 0;
@@ -175,6 +175,9 @@ namespace NativeWorldTextProbe
                     int cursor=(int)Get(state,"Cursor");maxNear=Math.Max(maxNear,cursor);
                     maxForward=checked((int)((long)Get(host,"NearBuildClassifications")-classificationsBefore));
                     var bounds=Get(state,"Bounds");if(priorBounds!=null && !priorBounds.Equals(bounds))boundsChanges++;priorBounds=bounds;
+                    var domain=Get(state,"LastNear");
+                    if(priorDomain!=null && !priorDomain.Equals(domain))domainChanges++;
+                    priorDomain=domain;
                     var covered=Get(state,"Covered");
                     Require(!(bool)Get(state,"Complete") ||
                         (int)Get(covered,"Right")>(int)Get(covered,"Left") && (int)Get(covered,"Bottom")>(int)Get(covered,"Top"),
@@ -183,7 +186,9 @@ namespace NativeWorldTextProbe
                 NativeToolExecutionChecks.Outer(context,input,1+updates%2);
                 return Main.tile[firstX,37].wall==WallID.Wood && Main.tile[lateX,42].wall==WallID.Wood && Main.tile[stoneX,42].active() &&
                     (denseEdge || ProgressDormant(host,instance)) && !(bool)Get(Get(tools,"Use"),"Active") &&
-                    (denseEdge?maxPreferred>128 && nativeBoundsChanges>0:maxNear>128 && maxForward>0 && (!moving || boundsChanges>0));
+                    // A retained source can stay inside the same clipped planner
+                    // bounds even as the real player's reach moves.
+                    (denseEdge?maxPreferred>128 && nativeBoundsChanges>0 && boundsChanges>0 && domainChanges>0:maxNear>128 && maxForward>0 && (!moving || nativeBoundsChanges>0));
             });}
             catch
             {
@@ -202,10 +207,10 @@ namespace NativeWorldTextProbe
             }
             Console.WriteLine("BlueprintExecutionSearch completion moving="+moving+" denseEdge="+denseEdge+" sourceX="+sourceX+" updates="+updates+" stocks="+p.inventory[12].stack+"/"+stoneSource.stack+
                 " near="+maxNear+" forward="+maxForward+" sources="+maxSources+" preferred="+maxPreferred+" pending="+preferredPending+" resumed="+preferredResumed+
-                " boundsChanges="+boundsChanges+" nativeBoundsChanges="+nativeBoundsChanges+" order="+string.Join(",",actualOrder));
+                " boundsChanges="+boundsChanges+" nearDomainChanges="+domainChanges+" nativeBoundsChanges="+nativeBoundsChanges+" order="+string.Join(",",actualOrder));
             Require(p.inventory[12].stack==2 && stoneSource.stack==1 && (denseEdge || maxNear>128 && maxForward>0) && maxSources>=2 &&
                 preferredPending && preferredResumed && maxPreferred>128 &&
-                (!moving || moved && (denseEdge?nativeBoundsChanges>0:boundsChanges>0)),
+                (!moving || moved && nativeBoundsChanges>0),
                 "the preferred tail resumes across real Updates without cursor rewind, while both wall endpoints and another source really consume under stationary/continuous movement");
             p.controlLeft=p.controlRight=false;
             PlayerInput.Triggers.Current.Left=PlayerInput.Triggers.Current.Right=false;

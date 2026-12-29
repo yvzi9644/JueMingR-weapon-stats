@@ -16,15 +16,27 @@ namespace NativeWorldTextProbe
         private static readonly List<byte[]> buildPackets = new List<byte[]>();
         private static void RecordBuildPacket(int __0)
         {
-            if (Main.netMode != 1 || __0 != 17 && __0 != 34 && __0 != 79) return;
+            if (Main.netMode != 1 || __0 != 17 && __0 != 34 && __0 != 79 && __0 != 69) return;
             var bytes = NetMessage.buffer[256].writeBuffer; int length = BitConverter.ToUInt16(bytes, 0);
             Require(length >= 3 && length <= bytes.Length && bytes[2] == __0, "original client packet serialized before the fixture's final socket block");
             buildPackets.Add(bytes.Take(length).ToArray());
         }
+        private static bool ReplyToNameRequest(int index,int x,int y)
+        {
+            var request=buildPackets.FirstOrDefault(b=>b[2]==69 && BitConverter.ToInt16(b,3)==index &&
+                BitConverter.ToInt16(b,5)==x && BitConverter.ToInt16(b,7)==y);
+            if(request==null)return false;
+            buildPackets.Remove(request);
+            NativeChestLocatorChecks.Receive(new MessageBuffer { whoAmI=256 },69,writer=>
+            {
+                writer.Write((short)index);writer.Write((short)x);writer.Write((short)y);writer.Write("");
+            });
+            return true;
+        }
         private static void NetworkProgress(object context, object host, object tools, object input)
         {
             int mode = Main.netMode; var connection = Netplay.Connection; var sections = Main.sectionManager;
-            var client = Main.clientPlayer; var buffer = NetMessage.buffer[256]; int acceptedIndex = -1;
+            var client = Main.clientPlayer; var buffer = NetMessage.buffer[256]; int acceptedIndex = -1, sourceIndex = -1;
             var patch = new Harmony("JueMingR.Tests.BlueprintBuildPackets");
             var send = typeof(NetMessage).GetMethod("SendData", F);
             patch.Patch(send, postfix: new HarmonyMethod(typeof(NativeBlueprintBuildChecks), nameof(RecordBuildPacket)));
@@ -48,10 +60,18 @@ namespace NativeWorldTextProbe
 
                 p = Reset(context, host, tools, input); p.inventory[12].SetDefaults(ItemID.Chest); p.inventory[12].stack = 2;
                 var data = TileObjectData.GetTileData(p.inventory[12].createTile, p.inventory[12].placeStyle);
-                Require(WorldGen.PlaceObject(60, 42, p.inventory[12].createTile, true, p.inventory[12].placeStyle), "independent source chest uses original complete object placement");
+                // On the client, tile data alone gives neither a registry slot
+                // nor a known name. Deliver the real 34 payload and answer only
+                // a serialized request 69 through the original native decoder.
+                sourceIndex=Enumerable.Range(0,Main.chest.Length).First(i=>Main.chest[i]==null);
+                ReceiveBuildReply(0,60,42,p.inventory[12].placeStyle,sourceIndex);
+                Require(Chest.FindChest(60,41)==sourceIndex,"original receiver registers the source chest");
+                bool named=false;
                 var library = (LibraryState)Get(host, "Library");
-                entry = NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context, host, input, library, () => Step(context, input),
+                entry = NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context, host, input, library, () =>
+                    { Step(context,input); named |= ReplyToNameRequest(sourceIndex,60,41); },
                     60 - data.Origin.X, 42 - data.Origin.Y, data.Width, data.Height, "真实容器回执");
+                Require(named,"the source name was actually requested and received");
                 Place(context, host, input, entry, 44, 41); buildPackets.Clear(); SetAutomatic(host, input, true);
                 Until(context, input, () => GetOptional(host, "buildContainer") != null && (bool)Get(Get(host, "buildContainer"), "Sent"));
                 var first = Get(host, "buildContainer"); long uses = (long)Get(host, "BuildUsesStarted");
@@ -83,7 +103,7 @@ namespace NativeWorldTextProbe
                 Require(!ReferenceEquals(first, second) && ReferenceEquals(second, Get(host, "buildContainer")), "a delayed callback retains its old receipt and cannot release the successor");
                 acceptedIndex = Enumerable.Range(0, Main.chest.Length).First(i => Main.chest[i] == null);
                 ReceiveBuildReply((int)Get(second, "Action"), (int)Get(second, "X"), (int)Get(second, "Y"), (int)Get(second, "Style"), acceptedIndex);
-                Until(context, input, () => Scene(host).Length == 0);
+                Until(context,input,()=>{ ReplyToNameRequest(acceptedIndex,44,41); return Scene(host).Length==0; });
                 Require(Main.tile[44, 41].active() && Main.chest[acceptedIndex] != null && p.inventory[12].IsAir && GetOptional(host, "buildContainer") == null,
                     "actual accepted original reply initializes the chest before full current Match retires the exact diagram");
                 Console.WriteLine("PASS BlueprintBuild .8 client packet17/79/34 serialization, real packet34 rejection/acceptance receiver, precise pending retirement and delayed receipt isolation; server execution/socket/friend-host-client NOT_RUN.");
@@ -92,6 +112,7 @@ namespace NativeWorldTextProbe
             {
                 NativeQuickItemChecks.Sample(input, Array.Empty<Microsoft.Xna.Framework.Input.Keys>()); Call(host, "SetAutoBuild", false); Call(host, "ClearProjection");
                 if (acceptedIndex >= 0 && Main.chest[acceptedIndex] != null) Chest.DestroyChestDirect(44, 41, acceptedIndex);
+                if (sourceIndex >= 0 && Main.chest[sourceIndex] != null) Chest.DestroyChestDirect(60, 41, sourceIndex);
                 Main.netMode = mode; Netplay.Connection = connection; Main.sectionManager = sections; Main.clientPlayer = client; NetMessage.buffer[256] = buffer;
                 patch.Unpatch(send, HarmonyPatchType.All, patch.Id); Call(context, "UpdateRuntime");
             }

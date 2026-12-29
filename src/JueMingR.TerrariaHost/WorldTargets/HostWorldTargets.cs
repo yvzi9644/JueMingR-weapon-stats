@@ -54,7 +54,7 @@ namespace JueMingR.TerrariaHost.WorldTargets
             if (!Preferences.IsLoaded && startup.ElapsedMilliseconds >= 2000) preferences.AbandonSlowLoad();
             var snapshot = Preferences;
             if (snapshot.IsLoaded && snapshot.Revision != appliedRevision)
-            { appliedRevision = snapshot.Revision; Feature.Configure(snapshot.Value); if (!snapshot.Value.AnyEnabled) World.Clear(); }
+            { appliedRevision = snapshot.Revision; Feature.Configure(snapshot.Value); World.Recover(); if (!snapshot.Value.AnyEnabled) World.Clear(); }
         }
         private bool Change(WorldTargetSettings value)
         { if (stopping || !preferences.Set(value)) return false; PollPreferences(); return true; }
@@ -62,9 +62,9 @@ namespace JueMingR.TerrariaHost.WorldTargets
         internal bool Toggle(WorldTargetKind kind) { return Change(Preferences.Value.Toggle(kind)); }
         internal bool SetColor(WorldTargetKind kind, int rgb) { return Change(Preferences.Value.WithColor(kind, rgb)); }
         internal bool ResetColor(WorldTargetKind kind) { return Change(Preferences.Value.ResetColor(kind)); }
-        public void OnSessionStarted() { source.EndSession(); World.Clear(); Feature.OnSessionStarted(); }
+        public void OnSessionStarted() { World.Recover(); source.EndSession(); World.Clear(); Feature.OnSessionStarted(); }
         public void OnSessionEnded() { Feature.OnSessionEnded(); source.EndSession(); World.Clear(); }
-        public void Update(ulong tick) { if (World.Failure != null) Feature.FailClosed(); Feature.Update(tick); }
+        public void Update(ulong tick) { if (World.Failure == null) Feature.Update(tick); }
         public void FailClosed() { Feature.FailClosed(); source.EndSession(); World.Clear(); }
         internal string PreferenceMessage
         {

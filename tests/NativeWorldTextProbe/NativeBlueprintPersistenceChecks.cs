@@ -128,12 +128,44 @@ namespace NativeWorldTextProbe
                 var retry = ((IReadOnlyList<BlueprintMaterialInstance>)Get(host, "PlacedInstances")).Single(item => item.Template.AssetId == mixed.AssetId);
                 Require(Scene(host).Length == 3 && history.Protected && (string)Call(host, "PlacedRecoveryReason", retry.ProjectionGeneration) != null,
                     "an actual changed template root is quarantined while its independent scene siblings stay visible");
+                // Hold the same history owner through a second failure. A cache
+                // can restore the siblings but cannot authorize writes while
+                // the current lease has not verified the underlying bytes.
+                menu();
+                using (var held = File.Open(pathA + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    enter();
+                    Require(history.Protected && history.CanRecoverRecord && Scene(host).Length == 3,
+                        "occupied scene keeps record-level recovery and live siblings");
+                }
+                retry = ((IReadOnlyList<BlueprintMaterialInstance>)Get(host, "PlacedInstances")).Single(item => item.Template.AssetId == mixed.AssetId);
                 File.WriteAllBytes(mixedRoot, goodTemplate);
+                using (var held = File.Open(pathA + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    Require((bool)Call(host, "RemoveFailedPlacedInstance", retry.SessionGeneration, retry.ProjectionGeneration), "attempt removal while occupied");
+                    NativeQuickItemChecks.Until(() => { step(); return GetOptional(host, "repairingSceneRecord") == null; });
+                    Require(history.CanRecoverRecord && history.Protected && File.ReadAllBytes(pathA).SequenceEqual(beforeDelete),
+                        "busy repair read leaves the row eligible without replaying removal");
+                }
                 Require((bool)Call(host, "RetryPlacedInstance", retry.SessionGeneration, retry.ProjectionGeneration), "the restored exact template can be rechecked from its failed row");
                 NativeQuickItemChecks.Until(() => { step(); return GetOptional(host, "repairingSceneRecord") == null; });
                 Require(Scene(host).Length == 4 && !history.Protected && File.ReadAllBytes(pathA).SequenceEqual(beforeDelete) &&
                     Scene(host).Select(item => (long)Get(item, "CommitOrder")).SequenceEqual(document.Records.Select(record => record.Order)),
                     "actual restore retry reinstates the correct identity and original order without writing the verified archive");
+                File.WriteAllBytes(mixedRoot, corruptTemplate);
+                menu(); enter();
+                Require(history.Protected && Scene(host).Length == 3, "same asset can fail again");
+                File.WriteAllBytes(mixedRoot, goodTemplate);
+                menu();
+                using (var held = File.Open(pathA + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    enter();
+                    Require(Scene(host).Length == 4 && history.Protected && !history.Offer(Array.Empty<BlueprintSceneRecord>()),
+                        "all cached templates resolve but an unverified lease cannot be released");
+                }
+                menu(); enter();
+                Require(!history.Protected && Scene(host).Length == 4 && File.ReadAllBytes(pathA).SequenceEqual(beforeDelete),
+                    "the next verified read releases protection and never replays the busy removal");
                 menu(); Main.ActiveWorldFileData = worldB; enter();
                 Require((bool)Call(host, "DeleteAsset", mixed), "another world reliably deletes a template still referenced by A's archive");
                 NativeQuickItemChecks.Until(() => { step(); return !library.Snapshot.Busy; });
@@ -171,9 +203,17 @@ namespace NativeWorldTextProbe
                 Require(Scene(host).Length == 3 && !history.Protected && ((IReadOnlyList<BlueprintMaterialInstance>)Get(host, "PlacedInstances")).Count == 3 &&
                     Scene(host).Any(item => ((BlueprintProjectionIdentity)Get(item, "Identity")).AssetId == display.AssetId) && Scene(host).All(item => (int)Get(item, "OriginX") != 330),
                     "same-process recovery reads the confirmed full archive, removes only the chosen failed row and forgets the two session-only edits");
+                Place(host, input, one, 340, 40, step);
+                NativeQuickItemChecks.Until(() => { step(); return history.Saved; });
+                var appended = BlueprintSceneCodec.Decode(File.ReadAllBytes(pathA), scopeA, 512, 160);
+                Require(appended.Revision == changed.Revision + 1 && appended.Records.Count == 4 &&
+                    appended.Records.Last().OriginX == 340 && appended.Records.Last().Template.AssetId == one.AssetId &&
+                    BlueprintSceneCodec.Encode(new BlueprintSceneDocument(scopeA, 512, 160, changed.Revision,
+                        appended.Records.Take(3).ToArray())).SequenceEqual(afterRemoval),
+                    "first fresh placement after recovery commits once without altering surviving records");
                 menu(); Require(history.Stop(3000), "repaired owner ends before cold reopen");
                 history = create(); Set(host, "projectionHistory", history); enter();
-                Require(Scene(host).Length == 3 && !history.Protected, "cold reopen has the same three healthy rows");
+                Require(Scene(host).Length == 4 && !history.Protected && Scene(host).Count(item => (int)Get(item, "OriginX") == 340) == 1, "cold reopen has surviving rows and one fresh placement");
                 OwnerFailures(Path.Combine(root, "mechanical"), document);
                 Console.WriteLine("PASS BlueprintPersistence production Host commits/new-owner atomic-file recovery: order/origin/permanent raw and whole-object masks, >64KiB scene, last committed move, removal/completion/display, current Match and independent worlds; delayed read/write retirement and failure protect original. Real process/gameplay exit, OS input, multiplayer and FPS NOT_RUN.");
             }
@@ -286,9 +326,43 @@ namespace NativeWorldTextProbe
             RepairFailure(Path.Combine(root, "before-write"), scope, source, false);
             RepairFailure(Path.Combine(root, "unknown-write"), scope, source, true);
             RepairExternalConflict(Path.Combine(root, "external"), scope, source);
+            RetireBusyRead(Path.Combine(root, "retired"), scope, source);
             LegacyRepair(Path.Combine(root, "v1"), scope, source, 1);
             LegacyRepair(Path.Combine(root, "v2"), scope, source, 2);
         }
+        private static void RetireBusyRead(string root, string scope, BlueprintSceneDocument source)
+        {
+            string path = ScenePath(root, scope); Directory.CreateDirectory(Path.GetDirectoryName(path));
+            var bytes = BlueprintSceneCodec.Encode(new BlueprintSceneDocument(scope, source.Width, source.Height, 1, source.Records));
+            File.WriteAllBytes(path, bytes);
+            int reads = 0;
+            var owner = new BlueprintSceneHistory(_ => new ControlledStorage(new AtomicFileDocument(path, Int32.MaxValue, true),
+                null, null, null, null, null, false) { ReadCompleted = read =>
+                {
+                    if (read.Status == PreferenceReadStatus.Busy) Interlocked.Increment(ref reads);
+                } });
+            try
+            {
+                owner.BeginSession(1, source.Width, source.Height); owner.UseScope(scope);
+                NativeQuickItemChecks.Until(() => { owner.Poll(); return owner.Loaded; });
+                owner.ProtectRecord("fixture-missing-template");
+                owner.BeginSession(2, source.Width, source.Height);
+                using (var held = File.Open(path + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    // Bind without collecting the result. Reap alone owns it.
+                    NativeQuickItemChecks.Until(() => { owner.UseScope(scope); return Volatile.Read(ref reads) == 1; });
+                    owner.EndSession();
+                }
+                owner.BeginSession(3, source.Width, source.Height); owner.UseScope(scope);
+                NativeQuickItemChecks.Until(() => { owner.Poll(); return owner.Loaded; });
+                Require(owner.CanRecoverRecord && owner.Confirmed.Records.Count == source.Records.Count && owner.Error == "fixture-missing-template",
+                    "an uncollected busy read preserves exact single-row eligibility");
+                owner.CompleteRecordRecovery();
+                Require(!owner.Protected && File.ReadAllBytes(path).SequenceEqual(bytes), "a new lease revalidates without writing");
+            }
+            finally { Require(owner.Stop(3000), "retired busy reader stopped"); }
+        }
+
         private static void RepairExternalConflict(string root, string scope, BlueprintSceneDocument source)
         {
             string path = ScenePath(root, scope); Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -410,7 +484,12 @@ namespace NativeWorldTextProbe
             private readonly ManualResetEvent readGate, readEntered, writeGate, writeEntered; private readonly bool failWrite, unknownWrite;
             internal ControlledStorage(IPreferenceStorage inner, Action disposed, ManualResetEvent readGate, ManualResetEvent readEntered, ManualResetEvent writeGate, ManualResetEvent writeEntered, bool failWrite, bool unknownWrite = false)
             { this.inner = inner; this.disposed = disposed; this.readGate = readGate; this.readEntered = readEntered; this.writeGate = writeGate; this.writeEntered = writeEntered; this.failWrite = failWrite; this.unknownWrite = unknownWrite; }
-            public PreferenceReadResult Read() { readEntered?.Set(); readGate?.WaitOne(); return inner.Read(); }
+            internal Action<PreferenceReadResult> ReadCompleted;
+            public PreferenceReadResult Read()
+            {
+                readEntered?.Set(); readGate?.WaitOne();
+                var read = inner.Read(); ReadCompleted?.Invoke(read); return read;
+            }
             public PreferenceWriteResult Write(string identity, byte[] bytes)
             { writeEntered?.Set(); writeGate?.WaitOne(); return failWrite ? new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, null, "injected-commit-boundary", unknownWrite, true) : inner.Write(identity, bytes); }
             public void Dispose() { inner.Dispose(); disposed?.Invoke(); }

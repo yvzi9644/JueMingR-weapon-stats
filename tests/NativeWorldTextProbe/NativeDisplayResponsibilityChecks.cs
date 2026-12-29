@@ -20,13 +20,13 @@ namespace NativeWorldTextProbe
         private static void RetryState(object host,object world,object marker,string phase)
         {
             var settings=(ObservationSettings)Get(host,"Settings");
-            Console.WriteLine("DISPLAY RETRY phase="+phase+" optionsPath="+settings.Value.Path+" optionsMarker="+settings.Value.Marker+" loaded="+settings.Loaded+" busy="+settings.Busy+" ready="+settings.Ready+" canRun="+settings.CanRun+" accepted="+settings.AcceptedCommandId+" completed="+settings.CompletedCommandId+" succeeded="+settings.CompletionSucceeded+" pathAccess="+Get(host,"PathAccess")+" path="+Get(host,"Path")+" worldFailed="+Get(world,"Failed")+" markerFailed="+Get(marker,"Failed")+" selectionFailed="+Get(host,"selectionFailed")+" layer="+Get(host,"LayerStatus")+" canConfigure="+Get(host,"CanConfigure"));
+            Console.WriteLine("DISPLAY RETRY phase="+phase+" optionsPath="+settings.Value.Path+" optionsMarker="+settings.Value.Marker+" loaded="+settings.Loaded+" busy="+settings.Busy+" ready="+settings.Ready+" canRun="+settings.CanRun+" accepted="+settings.AcceptedCommandId+" completed="+settings.CompletedCommandId+" succeeded="+settings.CompletionSucceeded+" path="+Get(host,"Path")+" worldFailed="+Get(world,"Failed")+" markerFailed="+Get(marker,"Failed")+" selectionFailed="+Get(host,"selectionFailed")+" layer="+Get(host,"LayerStatus")+" canConfigure="+Get(host,"CanConfigure"));
         }
         internal static void Run(object context)
         {
             var host=Get(context,"CombatObservation");var world=Get(host,"World");var marker=Get(world,"Marker");
             var cache=(NpcPredictionCache)Get(Get(host,"Prediction"),"Cache");var input=Get(context,"Input");
-            if(!(bool)Get(host,"PathAccess"))NativeHiddenEntryChecks.RevealForComposition(context);
+
             foreach(var n in Main.npc)n.active=false;
             var target=Main.npc[2];target.SetDefaults(2);target.whoAmI=2;target.active=true;target.target=0;target.position=new Vector2(800,650);
             NativeCombatObservationChecks.Save(host,new ObservationOptions(path:true,marker:true));NativeCombatObservationChecks.Fresh(context,host);
@@ -79,9 +79,10 @@ namespace NativeWorldTextProbe
             var guidance=Get(context,"Guidance");var guidanceWorld=Get(guidance,"World");
             Call(guidance,"SetEnabled",GuidanceKind.Rare,true);
             var guidancePrepare=guidanceWorld.GetType().GetMethod("PrepareCore",Flags);harmony.Patch(guidancePrepare,prefix:new HarmonyMethod(typeof(NativeDisplayResponsibilityChecks).GetMethod(nameof(Fault),Flags)));
-            try{Call(context,"UpdateShell");Require((int)Get(guidanceWorld,"Failures")==7,"Shared optional guidance preparation fault stays local.");}
+            // Rare, merchant, equipment and treasure now have four independent failure bits.
+            try{Call(context,"UpdateShell");Require((int)Get(guidanceWorld,"Failures")==15,"Shared optional guidance preparation fault stays local.");}
             finally{harmony.Unpatch(guidancePrepare,HarmonyPatchType.All,harmony.Id);}
-            Call(guidanceWorld,"Clear");Require((int)Get(guidanceWorld,"Failures")==7,"Clearing guidance paint retains failure lifetime.");
+            Call(guidanceWorld,"Clear");Require((int)Get(guidanceWorld,"Failures")==15,"Clearing guidance paint retains failure lifetime.");
             Call(guidance,"Update",Main.GameUpdateCount);Require(!(bool)Get(Get(guidance,"Rare"),"Visible"),"Failed guidance has no discovery consumer.");
             Call(guidance,"SetEnabled",GuidanceKind.Rare,true);Require(((int)Get(guidanceWorld,"Failures")&1)==0,"Guidance explicit retry clears only its content failure.");
             Call(guidanceWorld,"ResourcesChanged",Terraria.Localization.LanguageManager.Instance);Call(guidanceWorld,"Prepare");

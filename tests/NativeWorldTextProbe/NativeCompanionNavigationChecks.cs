@@ -37,7 +37,7 @@ namespace NativeWorldTextProbe
         }
         private static void TileAt(int x,int y,int type,int slope=0,bool half=false)
         { var tile=new Tile();tile.active(true);tile.type=(ushort)type;tile.slope((byte)slope);tile.halfBrick(half);Main.tile[x,y]=tile; }
-        internal static void Run(object context, bool plannedOnly = false, bool facilityOnly = false)
+        internal static void Run(object context, string focus = null)
         {
             new Harmony("JueMingR.Tests.QuickItemOutlets").Unpatch(AccessTools.Method(typeof(Player),"Spawn"),HarmonyPatchType.Prefix,"JueMingR.Tests.QuickItemOutlets");
             Main.spawnTileX=60;Main.spawnTileY=58;Main.leftWorld=Main.topWorld=0;Main.rightWorld=Main.maxTilesX*16;Main.bottomWorld=Main.maxTilesY*16;
@@ -63,14 +63,24 @@ namespace NativeWorldTextProbe
                 Main.maxTilesX=160;Main.maxTilesY=160;Main.tile=new Tile[160,160];
                 for(int x=0;x<160;x++)for(int y=0;y<160;y++)Main.tile[x,y]=new Tile();
                 Main.worldSurface=40;Main.bottomWorld=160*16;Main.rightWorld=160*16;
-                if (plannedOnly)
+                if (focus == "planned")
                 {
                     NativeCompanionPlannedMovementChecks.Run(host, actor, body, human);
                     return;
                 }
-                if (facilityOnly)
+                if (focus == "doors")
                 {
-                    NativeCompanionFacilityFollowChecks.Run(host, actor, body, human);
+                    NativeCompanionDoorFollowChecks.Run(host, actor, body, human);
+                    return;
+                }
+                if (focus == "tail" || focus == "hooks" || focus == "wired")
+                {
+                    NativeCompanionFacilityFollowChecks.Run(host, actor, body, human, focus);
+                    return;
+                }
+                if (focus == "dynamic")
+                {
+                    DynamicNavigation(host, actor, body, human);
                     return;
                 }
                 CommonMotionSample(host, body, human);
@@ -132,10 +142,7 @@ namespace NativeWorldTextProbe
                 body = (Player)Call(host,"GetBody",id);
                 actor = Call(host,"Owned",body);
                 Require(body.active && !body.dead, "the new real body is alive before measuring dynamic inputs");
-                NativeCompanionDynamicFollowChecks.Run(host, actor, body, human, comparison: false);
-                NativeMovingCombat(host, actor, body, human);
-                NativeClosedRoom(host, actor, body, human);
-                NativePaladinShare(host,body,human);
+                DynamicNavigation(host, actor, body, human);
                 Console.WriteLine("PASS companion navigation: native slope/halfbrick/platform contact, continuous uphill, cliff/drop, scratch/tile identity, bounded dependency cache and actual update landing-direction retirement. No historical exact terrain/Steam/FPS claim.");
             }
             finally
@@ -192,28 +199,39 @@ namespace NativeWorldTextProbe
 
         private static void NativeDetour(object host, object actor, Player body, Player human)
         {
-            // The wall immediately toward the owner exceeds the ordinary jump.
-            // The reachable stair starts left of the body, behind the target.
+            // Player.Update applies the space multiplier around rows 47–62.
+            // Keep that real shortcut control, then repeat the same geometry
+            // in ordinary gravity, where the west stair is required.
+            NativeDetour(host, actor, body, human, 0);
+            NativeDetour(host, actor, body, human, 32);
+        }
+
+        private static void NativeDetour(object host, object actor, Player body, Player human, int shift)
+        {
             var area = new Dictionary<Point, Tile>();
             var profile = (CompanionProfile)Get(actor, "Profile");
             var originalPotion = body.inventory[44];
             var originalOwnerVelocity = human.velocity;
             const int origin = 43; // Beyond Player.BordersMovement's 40-tile inset.
             for (int x = 14 + origin; x <= 55 + origin; x++)
-                for (int y = 35; y <= 66; y++)
+                for (int y = 35 + shift; y <= 66 + shift; y++)
                 { area[new Point(x, y)] = Main.tile[x, y]; Main.tile[x, y] = new Tile(); }
             try
             {
-                for (int x = 14 + origin; x <= 55 + origin; x++) TileAt(x, 62, TileID.Stone);
+                for (int x = 14 + origin; x <= 55 + origin; x++) TileAt(x, 62 + shift, TileID.Stone);
                 for (int x = 34 + origin; x <= 53 + origin; x++)
-                    for (int y = 47; y < 62; y++) TileAt(x, y, TileID.Stone);
-                for (int x = 18 + origin; x <= 22 + origin; x++) TileAt(x, 58, TileID.Platforms);
-                for (int x = 20 + origin; x <= 25 + origin; x++) TileAt(x, 54, TileID.Platforms);
-                for (int x = 24 + origin; x <= 29 + origin; x++) TileAt(x, 50, TileID.Platforms);
-                for (int x = 27 + origin; x <= 34 + origin; x++) TileAt(x, 47, TileID.Platforms);
-                body.position = new Vector2((30 + origin) * 16, 62 * 16 - body.height);
+                    for (int y = 47 + shift; y < 62 + shift; y++) TileAt(x, y, TileID.Stone);
+                for (int x = 18 + origin; x <= 22 + origin; x++) TileAt(x, 58 + shift, TileID.Platforms);
+                for (int x = 20 + origin; x <= 25 + origin; x++) TileAt(x, 54 + shift, TileID.Platforms);
+                for (int x = 24 + origin; x <= 29 + origin; x++) TileAt(x, 50 + shift, TileID.Platforms);
+                for (int x = 27 + origin; x <= 34 + origin; x++) TileAt(x, 47 + shift, TileID.Platforms);
+                body.position = new Vector2((30 + origin) * 16, (62 + shift) * 16 - body.height);
                 body.velocity = Vector2.Zero;
-                human.position = new Vector2((39 + origin) * 16, 47 * 16 - human.height);
+                body.jump = 0;
+                body.releaseJump = true;
+                body.ResetFallDamage();
+                Call(Get(Get(actor, "Behavior"), "Navigator"), "ResetPosition");
+                human.position = new Vector2((39 + origin) * 16, (47 + shift) * 16 - human.height);
                 var auto = NativeCompanionAutoTeleportChecks.Preferences();
                 auto.AutoTeleportBlockedSeconds = 2;
                 Require((bool)Call(host, "SetBehavior", profile.Id, auto), "enable the blocked-only policy for the actual backtrack");
@@ -222,33 +240,35 @@ namespace NativeWorldTextProbe
                 var initial = body.position;
                 long elapsed = 0, maximum = 0;
                 int ticks = 0, firstAway = -1, largestSlice = 0;
+                float weakest = float.MaxValue;
                 object movement = Get(Get(actor, "Behavior"), "Navigator");
-                bool hasDebugWork = GetOptional(movement, "ExpansionWork") != null;
-                int work = (int)(GetOptional(movement, "ExpansionWork") ?? 0), previousWork = work;
+                int work = 0, previousWork = 0;
                 for (; ticks < 1200 && Vector2.DistanceSquared(body.Center, human.Center) > 55 * 55; ticks++)
                 {
                     human.velocity.X = ticks % 80 < 40 ? .35f : -.35f;
                     human.position.X += human.velocity.X;
                     long step = TimedNativeStep(host, body);
                     elapsed += step; maximum = Math.Max(maximum, step);
-                    int nextWork = (int)(GetOptional(movement, "ExpansionWork") ?? 0);
+                    weakest = Math.Min(weakest, body.gravity);
+                    int nextWork = previousWork + NativeCompanionVerticalFollowChecks.CapturedCells(actor);
                     largestSlice = Math.Max(largestSlice, nextWork - previousWork);
                     previousWork = nextWork;
                     if (firstAway < 0 && body.position.X < initial.X - 12) firstAway = ticks;
                     if (ticks % 90 == 0 || ticks >= 104 && ticks <= 130)
-                        Console.WriteLine($"NAV DETOUR phase={ticks} body={body.Bottom}/{body.velocity} action={Get(movement,"ActionKind")}/{Get(movement,"ActionOutcome")} " +
-                            $"query={Get(movement,"QueryStatus")}/{Get(movement,"QueryGeneration")} status={Get(actor,"Status")} " +
+                        Console.WriteLine($"NAV DETOUR phase={ticks} body={body.Bottom}/{body.velocity} {NativeCompanionVerticalFollowChecks.PlanStatus(movement)} " +
+                            $"query={Get(movement,"QueryStatus")}/{Get(movement,"revision")} status={Get(actor,"Status")} " +
                             $"{NativeCompanionVerticalFollowChecks.RefinementTrace(movement)} {NativeCompanionVerticalFollowChecks.RouteTrace(movement)}");
                 }
-                Console.WriteLine("NAV_ROUTE detourTicks=" + ticks + " firstAway=" + firstAway + " totalWork=" + (previousWork - work) +
+                Console.WriteLine("NAV_ROUTE offset=" + shift + " gravity=" + weakest + " detourTicks=" + ticks + " firstAway=" + firstAway + " totalWork=" + (previousWork - work) +
                     " maxSlice=" + largestSlice + FormattableString.Invariant($" nativeStepMs={Milliseconds(elapsed):F2} nativeMaxMs={Milliseconds(maximum):F2}") +
                     " actual=" + body.position + " goal=" + human.position + " status=" + Get(actor, "Status"));
-                Require(firstAway >= 0 && ticks < 1200 && !(bool)Get(actor, "Faulted"),
-                    "real body backtracks to the platforms, reaches the upper owner region, and stays valid");
+                Require(ticks < 1200 && !(bool)Get(actor, "Faulted") &&
+                    (shift == 0 ? weakest < .2f : weakest >= .39f && firstAway >= 0),
+                    "the upper owner is reached in space and the ordinary-gravity body must first backtrack to the stairs");
                 Require(body.inventory[44].type == ItemID.WormholePotion && body.inventory[44].stack == 1 &&
                     (int)(GetOptional(host, "AutoTeleportAdmissions") ?? 0) == initialAdmissions,
                     "native backtracking, jumping and platform traversal toward a moving owner never need a paid fallback");
-                Require(!hasDebugWork || largestSlice <= 96 && previousWork > work, "detour consumes incremental work inside its selected world-step bound");
+                Require(largestSlice <= 96 * 64 && previousWork > work, "detour consumes bounded snapshots inside its selected world-step limit");
             }
             finally
             {
@@ -257,6 +277,26 @@ namespace NativeWorldTextProbe
                 human.velocity = originalOwnerVelocity;
                 Call(host, "SetBehavior", profile.Id, profile.Behavior);
             }
+        }
+
+        // This group already requires a fresh actor after facility use. A
+        // diagnostic may run it directly when the earlier group fails.
+        private static void DynamicNavigation(object host, object actor, Player body, Player human)
+        {
+            // This fixture restores equipment, tile map and profile in its
+            // finally. Keep the original verdict while checking the independent
+            // combat and enclosed-room behavior after it.
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo movementFailure = null;
+            try { NativeCompanionDynamicFollowChecks.Run(host, actor, body, human, comparison: false); }
+            catch (Exception error) when (NativeCompanionVerticalFollowChecks.CaseFailure(error))
+            {
+                Console.WriteLine("NAV DYNAMIC FAILED: " + error);
+                movementFailure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+            }
+            NativeMovingCombat(host, actor, body, human);
+            NativeClosedRoom(host, actor, body, human);
+            NativePaladinShare(host, body, human);
+            movementFailure?.Throw();
         }
 
         private static void NativeMovingCombat(object host, object actor, Player body, Player human)
@@ -351,20 +391,20 @@ namespace NativeWorldTextProbe
                 human.position=new Vector2(80*16,89*16-human.height);
                 for(int i=0;i<280;i++) NativeStep(host,body);
                 string enclosed = Get(navigationPlan, "QueryStatus").ToString();
-                bool hasDebugWork = GetOptional(navigationPlan, "ExpansionWork") != null;
-                int starts = (int)Get(navigationPlan,"QueryGeneration"), work = (int)(GetOptional(navigationPlan,"ExpansionWork") ?? 0);
-                for (int i = 0; i < 240; i++) NativeStep(host, body);
-                int newStarts = (int)Get(navigationPlan, "QueryGeneration") - starts;
-                int newWork = (int)(GetOptional(navigationPlan, "ExpansionWork") ?? 0) - work;
+                int starts = (int)Get(navigationPlan, "revision"), newWork = 0;
+                for (int i = 0; i < 240; i++) { NativeStep(host, body); newWork += NativeCompanionVerticalFollowChecks.CapturedCells(actor); }
+                int newStarts = (int)Get(navigationPlan, "revision") - starts;
+                int replacementWork = 0;
                 Require(body.Right.X <= 65 * 16 && !body.dead && newStarts <= 8,
                     "an enclosed real body remains safe and does not continually restart its search");
                 var mobility = Get(actor,"Mobility");
                 float oldJump = (float)Get(Get(mobility,"Observed"),"JumpSpeed");
                 body.armor[3] = new Item(ItemID.FrogLeg);
-                for(int i=0;i<75;i++) NativeStep(host,body);
+                for(int i=0;i<75;i++) { NativeStep(host,body); replacementWork += NativeCompanionVerticalFollowChecks.CapturedCells(actor); }
                 float strongerJump = (float)Get(Get(mobility,"Observed"),"JumpSpeed");
-                int replacementWork = (int)(GetOptional(navigationPlan,"ExpansionWork") ?? 0)-work;
-                bool rechecked = hasDebugWork ? replacementWork > 0 : (int)Get(navigationPlan, "QueryGeneration") > starts;
+                bool rechecked = replacementWork > 0;
+                Console.WriteLine($"FOLLOW CLOSED ROOM enclosed={enclosed} waitingStarts={newStarts} waitingWork={newWork} " +
+                    $"newJump={oldJump:F2}/{strongerJump:F2} newWork={replacementWork} body={body.position}");
                 Require(strongerJump > oldJump && rechecked && body.position.X < 65*16,
                     "an actual native jump equipment improvement wakes the settled closed proof with unchanged room and goal");
                 for(int y=84;y<89;y++) Main.tile[65,y]=new Tile();
@@ -403,9 +443,8 @@ namespace NativeWorldTextProbe
                     if (tick <= 25 || tick % 10 == 0 || tick == takeoff || tick == cleared)
                         Console.WriteLine($"NAV WALL TRACE tick={tick} body={body.Bottom}/{body.velocity} " +
                             $"keys={body.controlLeft}/{body.controlRight}/{body.controlJump} released={body.releaseJump} " +
-                            $"action={Get(navigation, "ActionKind")}/{Get(navigation, "ActionId")}/{Get(navigation, "ActionOutcome")} " +
-                            $"direct={Get(Get(navigation, "action"), "Direct")} support={Get(navigation, "Supported")} " +
-                            $"goal={Get(navigation, "Target")} {NativeCompanionVerticalFollowChecks.RefinementTrace(navigation)} {NativeCompanionVerticalFollowChecks.RouteTrace(navigation)}");
+                            $"support={Get(navigation, "Supported")} goal={Get(navigation, "lastGoal")} " +
+                            $"{NativeCompanionVerticalFollowChecks.RefinementTrace(navigation)} {NativeCompanionVerticalFollowChecks.RouteTrace(navigation)}");
                 }
                 Console.WriteLine($"NAV WALL takeoff={takeoff} cleared={cleared} body={body.position}/{body.velocity}");
                 Require(takeoff>=0 && cleared>takeoff && !(bool)Get(actor,"Faulted"),
@@ -452,8 +491,7 @@ namespace NativeWorldTextProbe
                 airborne|=body.position.Y<start.Y-2 && body.velocity.Y<0;
                 if (tick % 20 == 0)
                     Console.WriteLine($"NAV LANDING second tick={tick} feet={body.Bottom}/{body.velocity} target={human.Bottom} " +
-                        $"jump={body.controlJump}/{body.releaseJump} action={Get(movementState, "ActionId")}/{Get(movementState, "ActionKind")}/{Get(movementState, "ActionOutcome")} " +
-                        $"query={Get(movementState, "QueryStatus")}/{Get(movementState, "QueryGeneration")}");
+                        $"jump={body.controlJump}/{body.releaseJump} {NativeCompanionVerticalFollowChecks.PlanStatus(movementState)}");
                 if(airborne && body.velocity.Y>=0 && Support(body) && Math.Abs(body.Bottom.Y - 63 * 16) <= 2)
                 { landed=true; break; }
             }
@@ -465,7 +503,7 @@ namespace NativeWorldTextProbe
             if (!body.controlLeft || body.controlRight)
             {
                 var movement = Get(Get(actor,"Behavior"),"Navigator");
-                Console.WriteLine($"NAV LANDING landed={landedPose}/{landedVelocity} oldStair={carriedStairs} after={body.position}/{body.velocity} stair={body.stairFall} owner={human.position} expectedLeft={body.controlLeft}/{body.controlRight} action={Get(movement,"ActionKind")}/{Get(movement,"ActionOutcome")} status={Get(actor,"Status")}");
+                Console.WriteLine($"NAV LANDING landed={landedPose}/{landedVelocity} oldStair={carriedStairs} after={body.position}/{body.velocity} stair={body.stairFall} owner={human.position} expectedLeft={body.controlLeft}/{body.controlRight} {NativeCompanionVerticalFollowChecks.PlanStatus(movement)} status={Get(actor,"Status")}");
             }
             Require(body.controlLeft && !body.controlRight && !(bool)Get(actor,"Faulted"),"after genuine slope landing old jump direction retires and new owner direction enters Player.Update");
             var at=body.position;body.Update(body.whoAmI);Require(body.position==at,"same world-step duplicate native body update remains suppressed");
@@ -570,8 +608,8 @@ namespace NativeWorldTextProbe
                         object nav = Get(Get(actor, "Behavior"), "Navigator");
                         Console.WriteLine($"NAV MELEE tick={tick} target={openTarget.Center}/{openTarget.life} body={body.Bottom}/{body.velocity} " +
                             $"keys={body.controlLeft}/{body.controlRight}/{body.controlUseItem} slot={body.selectedItem} aim={Get(actor, "Aim")} " +
-                            $"action={Get(nav, "ActionId")}/{Get(nav, "ActionKind")}/{Get(nav, "ActionOutcome")} " +
-                            $"goal={Get(nav, "Target")} {NativeCompanionVerticalFollowChecks.RefinementTrace(nav)} {NativeCompanionVerticalFollowChecks.RouteTrace(nav)}");
+                            $"{NativeCompanionVerticalFollowChecks.PlanStatus(nav)} " +
+                            $"goal={Get(nav, "lastGoal")} {NativeCompanionVerticalFollowChecks.RefinementTrace(nav)} {NativeCompanionVerticalFollowChecks.RouteTrace(nav)}");
                     }
                 }
                 Require(body.position.X>initial+36 && openTarget.life<health,"ordinary usable melee plan closes real distance and strikes using the native body");
@@ -649,7 +687,7 @@ namespace NativeWorldTextProbe
                 Require(body.inventory[54].stack<20 && peak<start.Y-9 &&
                     Main.projectile.Any(p=>p.active && p.owner==body.whoAmI && p.type==ProjectileID.WoodenArrowFriendly),
                     "the only target cannot spend ammo until a real local takeoff opens a native shot: position="+body.position+" peak="+peak+" start="+start+" status="+Get(actor,"Status")+
-                    " action=" + Get(movement, "ActionKind") + " query=" + Get(movement, "QueryStatus"));
+                    " " + NativeCompanionVerticalFollowChecks.PlanStatus(movement));
                 for (int tick = 0; tick < 82 && target.life == untouched; tick++) NativeCombatStep(host, body);
                 Require(target.life < untouched && ReferenceEquals(Main.npc[target.whoAmI], target),
                     "after changing stand, the owned native arrow damages the very same receiver that the reference arrow could not hit");
@@ -761,7 +799,7 @@ namespace NativeWorldTextProbe
                 tookOff=landed && body.controlJump && body.velocity.Y<0;
                 if (tick % 20 == 0 || tookOff)
                     Console.WriteLine($"NAV AIR escape tick={tick} feet={body.Bottom}/{body.velocity} breath={body.breath} landed={landed} " +
-                        $"jump={body.controlJump}/{body.releaseJump} target={Get(navigator, "Target")} action={Get(navigator, "ActionKind")}/{Get(navigator, "ActionOutcome")}");
+                        $"jump={body.controlJump}/{body.releaseJump} target={Get(navigator, "lastGoal")} {NativeCompanionVerticalFollowChecks.PlanStatus(navigator)}");
             }
             Require(tookOff && body.wet && !(bool)Get(actor,"Faulted"),
                 "after a real pool-bottom collision the same ordinary body can make a native jump: position="+body.position+" velocity="+body.velocity+" status="+Get(actor,"Status"));

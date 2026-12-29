@@ -69,6 +69,7 @@ namespace NativeWorldTextProbe
         internal static void Lifecycle(object context)
         {
             var network=Network();int actions=0,orphan=0,births=0;outlets.Clear();
+            var sections=Main.sectionManager;
             try
             {
                 foreach(int type in Heads)
@@ -122,10 +123,22 @@ namespace NativeWorldTextProbe
                         // Snapshot from this actual death. Client's original
                         // AI skips its guard; server consumes the inactive raw
                         // value, without requiring a fictitious active owner.
-                        Main.netMode=mode;observed=Capture(context);selected=Index(observed,child);terrain.Reset();
+                        Main.netMode=mode;
+                        if(mode==1)Main.sectionManager=new WorldSections((Main.maxTilesX+Main.sectionWidth-1)/Main.sectionWidth,(Main.maxTilesY+Main.sectionHeight-1)/Main.sectionHeight);
+                        observed=Capture(context);selected=Index(observed,child);terrain.Reset();
                         object[] args={observed[selected],EnvironmentFor(child),terrain,0,PredictionStop.None,observed,observed.Length,child.confused};
                         bool valid=(bool)Model.GetMethod("Step",Flags).Invoke(null,args);
-                        if(mode==1){Require(valid,"Client raw orphan keeps its native constraint action.");var expected=(NpcMotionState)args[0];child.AI();Compare(expected,child,"client orphan");}
+                        if(mode==1)
+                        {
+                            // This synthetic flight world has real Tile objects but
+                            // no section receipt. Prove the unknown case first.
+                            if(type==117 || type==510 || type==513)
+                                Require(!valid && (PredictionStop)args[4]==PredictionStop.TerrainUnavailable,"Unacknowledged terrain cannot prove an orphan action type="+type+" stop="+args[4]);
+                            Main.sectionManager.SetAllSectionsLoaded();terrain.Reset();
+                            args[0]=observed[selected];
+                            Require((bool)Model.GetMethod("Step",Flags).Invoke(null,args),"Client raw orphan keeps its native constraint action type="+type+" stop="+args[4]);
+                            var expected=(NpcMotionState)args[0];child.AI();Compare(expected,child,"client orphan");
+                        }
                         else {Require(!valid && (PredictionStop)args[4]==PredictionStop.Despawn,"Server known orphan has exact native retirement.");child.AI();Require(!child.active,"Original server retires the orphan.");orphan++;break;}
                     }
                     Main.netMode=0;
@@ -133,7 +146,37 @@ namespace NativeWorldTextProbe
                 Require(births>0 && orphan==6 && outlets.Count>0,"All six real births and receiving/orphan network consumers were retained.");
                 Console.WriteLine("PASS SegmentedWorm original lifecycle actions="+actions+" parts="+births+" orphans="+orphan+" outlets="+outlets.Count);
             }
-            finally{Main.netMode=0;rawHealthSlot=-1;network.UnpatchAll(network.Id);}
+            finally{Main.netMode=0;Main.sectionManager=sections;rawHealthSlot=-1;network.UnpatchAll(network.Id);}
+        }
+        // Independent combat-reader demand on the actual selected actor.
+        // Display consumes a different publication keyed to its worm head.
+        private static NpcTrajectory ReadSelected(object host,NpcPredictionCache cache)
+        {
+            var selection=Get(host,"Selection");if(!(bool)Get(selection,"HasTarget"))return null;
+            var id=(NpcIdentity)Get(selection,"Target");
+            Require(id.Session>=0,"The active file must own the simulated player.");
+            cache.Demand(2,1,NpcPredictionCache.Horizon);
+            Call(Get(host,"Prediction"),"Prepare",id,(long)Main.GameUpdateCount);
+            var path=cache.Read(2);
+            Require(path==null || path.Identity.Equals(id) && path.CaptureTick==Main.GameUpdateCount,"Selected part reader needs its own fresh identity.");
+            return path;
+        }
+        private static bool CheckDisplay(object host,NPC head,long changedTick)
+        {
+            var routes=Get(host,"Routes");
+            var prepared=GetOptional(Get(host,"World"),"preparedPath") as NpcTrajectory;
+            bool found=false,shown=false;
+            for(int i=0;i<(int)Get(routes,"Count");i++)
+            {
+                var route=(NpcTrajectory)Get(Call(routes,"Read",i),"Path");
+                if(ReferenceEquals(prepared,route))found=true;
+                if(!SameChain((NPC)route.Identity.Token,head))continue;
+                Require(ReferenceEquals(route.Identity.Token,head),"The display must never trade the head for an attack body.");
+                Require(route.CaptureTick>changedTick,"Prepared display cannot retain a pre-hit chain path.");
+                shown=true;
+            }
+            Require(prepared==null || found,"Prepared display belongs to this update's published routes.");
+            return shown;
         }
         private sealed class Frozen{internal readonly NpcTrajectory Path;internal Frozen(NpcTrajectory path){Path=path;}}
         internal static void Continuous(object context,NpcPredictionCache cache,Action step,string output)
@@ -155,7 +198,7 @@ namespace NativeWorldTextProbe
                     SpawnChain(head);int pieces=Count(head.type);Require(pieces>=4,"Actual native chain is complete before its first publication.");
                     NativeCombatObservationChecks.Save(host,new ObservationOptions(path:true,mouseCenter:true,clearLine:false,radius:50));
                     var frozen=new List<Frozen>();NpcMotionState predicted=default(NpcMotionState);NPC observedActor=null;bool valid=false;PredictionStop stop=PredictionStop.None;
-                    int actions=0,bodyActions=0,receiving=0,matched=0,longMatches=0,fresh=0,restored=0;long hitTick=-1;bool hit=false;NpcTrajectory previous=null;double maximum=0;
+                    int actions=0,bodyActions=0,receiving=0,matched=0,longMatches=0,fresh=0,restored=0,shown=0,bodyMatches=0;long hitTick=-1;bool hit=false;NpcTrajectory previous=null,bodyPath=null;double maximum=0;
                     before=n=>
                     {
                         observedActor=null;if(!n.active || !SameChain(n,head))return;observedActor=n;var group=Capture(context);int index=Index(group,n);terrain.Reset();predicted=group[index];
@@ -172,14 +215,25 @@ namespace NativeWorldTextProbe
                     {
                         if(frame==180)
                         {
-                            previous=cache.Read(0);int life=head.life;head.StrikeNPCNoInteraction(head.defense+15,0,0);
+                            previous=cache.Read(2);bodyPath=null;int life=head.life;head.StrikeNPCNoInteraction(head.defense+15,0,0);
                             Require(head.life<life && head.life>0,"Actual selected chain positive receiving keeps the owner alive.");hit=true;hitTick=(long)Main.GameUpdateCount;frozen.Clear();
                         }
                         NativeCombatModeledImpactChecks.SampleMouse(context,head.Center);step();if(!head.active)break;
-                        var path=cache.Read(0);if(hit && Main.GameUpdateCount>hitTick)
+                        if(bodyPath!=null)
+                        {
+                            var part=(NPC)bodyPath.Identity.Token;var next=bodyPath[1];
+                            Require(bodyPath.CaptureTick+1==Main.GameUpdateCount && part.active &&
+                                Vector2.Distance(new Vector2(next.Bounds.X,next.Bounds.Y),part.position)<=.08 &&
+                                Math.Abs(next.Vx-part.velocity.X)<=.0001 && Math.Abs(next.Vy-part.velocity.Y)<=.0001 &&
+                                next.CanReceive==(!part.dontTakeDamage && !part.immortal && !part.friendly),"The independent reader must follow the selected body, including its receive state.");
+                            bodyMatches++;
+                        }
+                        var path=ReadSelected(host,cache);
+                        bodyPath=path!=null && !ReferenceEquals(path.Identity.Token,head) && SameChain((NPC)path.Identity.Token,head)?path:null;
+                        if(hit && Main.GameUpdateCount>hitTick)
                         {
                             Require(path==null || !ReferenceEquals(path,previous),"Real shared-life receive withdraws the preceding production publication.");
-                            var prepared=GetOptional(Get(host,"World"),"preparedPath") as NpcTrajectory;Require(prepared==null || ReferenceEquals(prepared,path),"Prepared display cannot retain a pre-hit chain path.");
+                            if(CheckDisplay(host,head,hitTick))shown++;
                         }
                         if(path!=null && ReferenceEquals(path.Identity.Token,head) && (frozen.Count==0 || !ReferenceEquals(frozen[frozen.Count-1].Path,path)))
                         {frozen.Add(new Frozen(path));if(hit && path.CaptureTick>hitTick)fresh++;}
@@ -192,12 +246,14 @@ namespace NativeWorldTextProbe
                         }
                         csv.Add(string.Join(",",scene,frame,head.type,pieces,actions,matched,longMatches,bodyActions,receiving,hit,fresh,restored,maximum.ToString("R",CultureInfo.InvariantCulture)));
                     }
+                    Require(shown>0 && (scene!=2 || bodyMatches>0),"Natural body selection and head display must survive independently. scene="+scene+" shown="+shown+" bodyMatches="+bodyMatches);
+                    Console.WriteLine("SEGMENTED independent scene="+scene+" shown="+shown+" bodyMatches="+bodyMatches);
                     Require(bodyActions>0 && receiving>30 && matched>=30 && longMatches>=30 && hit && fresh>0 && restored>=30,"Complete real chain has receiving futures, full body actions, hit invalidation and useful recovery.");
                     total+=matched;Console.WriteLine("PASS SegmentedWorm natural scene="+scene+" head="+head.type+" parts="+pieces+" actions="+actions+" body="+bodyActions+" matched="+matched+" long="+longMatches+" fresh="+fresh+" restored="+restored+" max="+maximum.ToString("R",CultureInfo.InvariantCulture));before=after=null;
                 }
                 Console.WriteLine("PASS SegmentedWorm totalMatched="+total);
             }
-            finally{before=after=null;audit.UnpatchAll(audit.Id);network.UnpatchAll(network.Id);NativeCombatObservationChecks.Save(host,new ObservationOptions());Directory.CreateDirectory(output);File.WriteAllLines(Path.Combine(output,"segmented-worm-scenes.csv"),csv);}
+            finally{cache.Release(2);before=after=null;audit.UnpatchAll(audit.Id);network.UnpatchAll(network.Id);NativeCombatObservationChecks.Save(host,new ObservationOptions());Directory.CreateDirectory(output);File.WriteAllLines(Path.Combine(output,"segmented-worm-scenes.csv"),csv);}
             if(leaf<0)WallLeech(context,cache,step,output);
         }
         private static void WallLeech(object context,NpcPredictionCache cache,Action step,string output)
@@ -206,6 +262,7 @@ namespace NativeWorldTextProbe
             // Keep its real ai1 clock and NewNPC birth; no early Leech or AI
             // rewrite substitutes for the lower-slot consumer of this global.
             typeof(NativeCombatWallBossChecks).GetMethod("Setup",Flags).Invoke(null,new object[]{context,0});
+            Main.ActivePlayerFileData.Player=Main.LocalPlayer;
             var host=Get(context,"CombatObservation");var source=Get(host,"Prediction");var terrain=Terrain(context);
             var readPlayer=source.GetType().GetMethod("ReadPlayer",Flags);var bind=source.GetType().GetMethod("TryBindPlayerWall",Flags);
             var body=Main.npc[NPC.NewNPC(NPC.GetSpawnSourceForNaturalSpawn(),800,4200,113,Start:16,Target:255)];rawHealthSlot=body.whoAmI;
@@ -224,11 +281,15 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("SEGMENTED-WALL actualBirth frames="+birthFrames+" ownerSlot="+body.whoAmI+" headSlot="+head.whoAmI+" clock="+body.ai[1]+"/"+body.ai[2]+" parts="+Count(117));
                 var frozen=new List<NpcTrajectory>();NPC pending=null;NpcMotionState predicted=default(NpcMotionState);bool valid=false;PredictionStop stop=PredictionStop.None;
                 PredictionPlayerMotion pc=default(PredictionPlayerMotion);bool pcValid=false,pcHit=false;PredictionStop pcStop=PredictionStop.None;
-                bool changed=false,awaitPublication=false;long changedTick=-1;NpcTrajectory oldPublication=null;
+                bool changed=false,awaitPublication=false;long changedTick=-1,previousDisplayTick=-1;NpcTrajectory oldPublication=null;
                 Action invalidate=()=>
                 {
                     foreach(var old in frozen)Require((old.Assumptions&PredictionAssumption.NoNewHits)!=0,"Old composite paths explicitly retain the receiving premise.");
-                    expired+=frozen.Count;frozen.Clear();oldPublication=cache.Read(0);changedTick=(long)Main.GameUpdateCount;changed=awaitPublication=true;latestRecovery=0;
+                    expired+=frozen.Count;frozen.Clear();changedTick=(long)Main.GameUpdateCount;changed=awaitPublication=true;latestRecovery=0;
+                    // Hurt may precede this same tick's completed-world sample.
+                    // The prior display is the last actual publication at the
+                    // hit, including the same-tick one for an external Strike.
+                    previousDisplayTick=Math.Max(changedTick-1,(long)Get(Get(host,"Routes"),"Tick"));
                 };
                 before=n=>
                 {
@@ -280,11 +341,12 @@ namespace NativeWorldTextProbe
                         Require(body.life>0 && body.life<life && (double)body.life<body.lifeMax*.5,"Real Wall receiving crosses Leech's dynamic raw-owner speed threshold.");invalidate();
                     }
                     NativeCombatModeledImpactChecks.SampleMouse(context,head.Center);step();if(!head.active || !body.active)break;
-                    var path=cache.Read(0);if(changed && Main.GameUpdateCount>changedTick)
+                    var path=ReadSelected(host,cache);if(changed && Main.GameUpdateCount>changedTick)
                     {
                         Require(path==null || !ReferenceEquals(path,oldPublication),"Actual composite receiving withdraws its preceding production publication.");
-                        var prepared=GetOptional(Get(host,"World"),"preparedPath") as NpcTrajectory;Require(prepared==null || ReferenceEquals(prepared,path),"The actual prepared path cannot retain the old composite receiving premise.");
+                        CheckDisplay(host,head,previousDisplayTick);
                     }
+                    oldPublication=path;
                     if(path!=null && ReferenceEquals(path.Identity.Token,head) && !frozen.Contains(path))
                     {
                         Require(path.WallSources!=null && path.WallSources.Count==path.Count,"Production Leech closure carries the true Wall player-source timeline.");
@@ -303,7 +365,7 @@ namespace NativeWorldTextProbe
                 Require(wallActions>=480 && eyeActions>30 && hungryActions>30 && chainActions>30 && pcActions>30 && tongue>0 && bindings>0 && longMatches>=30 && changed && expired>0 && !awaitPublication && latestRecovery>0 && fresh>0 && restored>=30,"Real lower-slot Leech/Wall closure keeps its480-action prefix, actual Tongue consumers and bounded latest receiving recovery.");
                 Console.WriteLine("PASS SegmentedWorm natural scene=6 head117 wall113 birthFrames="+birthFrames+" wall="+wallActions+" eyes="+eyeActions+" hungry="+hungryActions+" chain="+chainActions+" pc="+pcActions+" tongue="+tongue+" bindings="+bindings+" matched="+matched+" long="+longMatches+" expired="+expired+" fresh="+fresh+" restored="+restored+" receiving="+receiving+" max="+maximum.ToString("R",CultureInfo.InvariantCulture));
             }
-            finally{before=after=null;playerBefore=playerAfter=null;hurtAfter=null;rawHealthSlot=-1;hooks.UnpatchAll(hooks.Id);network.UnpatchAll(network.Id);NativeCombatObservationChecks.Save(host,new ObservationOptions());Directory.CreateDirectory(output);File.WriteAllLines(Path.Combine(output,"segmented-wall-leech-scene6.csv"),csv);}
+            finally{cache.Release(2);before=after=null;playerBefore=playerAfter=null;hurtAfter=null;rawHealthSlot=-1;hooks.UnpatchAll(hooks.Id);network.UnpatchAll(network.Id);NativeCombatObservationChecks.Save(host,new ObservationOptions());Directory.CreateDirectory(output);File.WriteAllLines(Path.Combine(output,"segmented-wall-leech-scene6.csv"),csv);}
         }
         private static void Compare(NpcMotionState expected,NPC actual,string label)
         {
@@ -401,6 +463,9 @@ namespace NativeWorldTextProbe
             for(int i=0;i<2;i++){NativeQuickItemChecks.BeginWorldStep();Main.EverLastingTicker++;NPC.UpdateProtectedSpawnSlots();}
             for(int i=0;i<255;i++)Main.player[i].active=false;
             var p=Main.player[Main.myPlayer]=new Player{whoAmI=Main.myPlayer,active=true,isControlledByFilm=true,releaseJump=true};p.position=new Vector2(1750,2400-p.height);p.ResetFallDamage();p.statLife=p.statLifeMax=p.statLifeMax2=5000;p.immune=true;p.immuneTime=1000000;for(int i=0;i<p.hurtCooldowns.Length;i++)p.hurtCooldowns[i]=1000000;
+            // ItemSessionProbe follows the active file owner. Replacing the
+            // player array alone leaves this scene outside any real session.
+            Main.ActivePlayerFileData.Player=p;
             NativeCombatObservationChecks.Save(Get(context,"CombatObservation"),new ObservationOptions());
         }
     }

@@ -231,7 +231,8 @@ namespace JueMingR.TerrariaHost.Combat
                     if(item.type==4953 && player.itemAnimation>delay+(phase==HostAttackPhase.CompletedWorld?1:0))
                     {body.itemAnimation=player.itemAnimation;body.itemAnimationMax=player.itemAnimationMax;}
                 }
-                plan.Solution=SolveBalancedHand(body,item,captured,timeline,HostAttackModels.LaunchOrigin(body,item),new HostAttackClock(timeline,phase,delay),plan.Terrain,out plan.Obstacles,advance>0,player,new HostAttackPlayerFrame(motion,frame.Environment));
+                plan.LaunchOrigin=HostAttackModels.LaunchOrigin(body,item);
+                plan.Solution=SolveBalancedHand(body,item,captured,timeline,plan.LaunchOrigin,new HostAttackClock(timeline,phase,delay),plan.Terrain,out plan.Obstacles,advance>0,player,new HostAttackPlayerFrame(motion,frame.Environment));
             }
             plan.Balanced=true;plan.Contact=plan.Solution.Contact;return true;
         }

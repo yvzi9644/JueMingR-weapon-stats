@@ -94,7 +94,9 @@ namespace JueMingR.Features.MapMarkers
             }
             if (result.Success) Saved = result.Value;
             CommitUnconfirmed |= result.CommitUnconfirmed; Protected |= result.IsProtected || result.CommitUnconfirmed;
-            Error = identityFailed ? "marker-identity-changed" : result.Error; current.Failed = !result.Success; current.Unknown |= result.CommitUnconfirmed; current.Error = Error;
+            // Keep this session read-only. A lease that never obtained bytes
+            // has no disputed write to quarantine across later sessions.
+            Error = identityFailed ? "marker-identity-changed" : result.Error; current.Failed = !result.Success && !result.InitialReadUnavailable; current.Unknown |= result.CommitUnconfirmed; current.Error = Error;
         }
         public void EndSession()
         {
@@ -108,7 +110,11 @@ namespace JueMingR.Features.MapMarkers
             {
                 var old = retired[i]; if (!old.Worker.IsFinished) continue;
                 DocumentResult<MarkerDocument> result;
-                if (old.Worker.TryTake(out result)) { old.Failed = !result.Success; old.Unknown |= result.CommitUnconfirmed; old.Error = result.Error; }
+                if (old.Worker.TryTake(out result))
+                {
+                    old.Failed = !result.Success && !result.InitialReadUnavailable; old.Unknown |= result.CommitUnconfirmed; old.Error = result.Error;
+                    if (result.InitialReadUnavailable) BackgroundError = result.Error;
+                }
                 if (old.Failed || old.IdentityFailed) { var failure = new Failure { Error = old.IdentityFailed ? "marker-identity-changed" : old.Error ?? "marker-retired-save-failed", Unknown = old.Unknown }; protectedPairs[old.Pair] = failure; BackgroundError = failure.Error; }
                 retired.RemoveAt(i);
             }

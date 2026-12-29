@@ -151,7 +151,10 @@ namespace JueMingR.Setup
             text.AppendLine("操作：" + OperationName(result.operation) + " [" + result.operation + "]");
             text.AppendLine("结果：" + result.status + " · 退出码 " + result.exitCode);
             text.AppendLine(result.message);
-            if (!string.IsNullOrEmpty(result.failedStep)) text.AppendLine("失败步骤：" + Step(result.failedStep));
+            // Both readbacks share the existing JSON step ID. Only a completed
+            // first readback proves that a later failure belongs to the final check.
+            if (!string.IsNullOrEmpty(result.failedStep))
+                text.AppendLine("失败步骤：" + Step(result.failedStep, result.completed.Contains(result.failedStep)));
             if (result.completed.Count != 0) { text.AppendLine("已完成："); foreach (string step in result.completed) text.AppendLine("• " + Step(step)); }
             if (result.retained.Count != 0) { text.AppendLine("已保留："); foreach (string item in result.retained) text.AppendLine("• " + item); }
             if (!string.IsNullOrEmpty(result.dllSha256)) text.AppendLine("DLL SHA-256：" + result.dllSha256);
@@ -159,8 +162,9 @@ namespace JueMingR.Setup
             return text.ToString().TrimEnd();
         }
 
-        private static string Step(string step)
+        private static string Step(string step, bool previouslyCompleted = false)
         {
+            if (step.StartsWith("旧组件 ", StringComparison.Ordinal)) return step;
             string name;
             switch (step)
             {
@@ -169,7 +173,7 @@ namespace JueMingR.Setup
                 case "prepare-new-files": name = "准备新文件"; break;
                 case "replace-dll": name = "替换程序文件"; break;
                 case "replace-config": name = "替换加载配置"; break;
-                case "verify-installed-pair": name = "核验安装后的两文件"; break;
+                case "verify-installed-pair": name = previouslyCompleted ? "最终复核已安装的两个文件" : "首次核验已安装的两个文件"; break;
                 case "write-receipt": name = "记录安装结果"; break;
                 default: name = step.StartsWith("clear:", StringComparison.Ordinal) ? "清除配置文件" : step.StartsWith("remove-", StringComparison.Ordinal) ? "移除自有文件或入口" : "处理步骤"; break;
             }

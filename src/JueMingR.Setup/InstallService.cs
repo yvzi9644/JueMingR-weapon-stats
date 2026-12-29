@@ -64,7 +64,9 @@ namespace JueMingR.Setup
                     dllStage = Prepare(root, payload.Dll, payload.DllHash);
                     configStage = Prepare(root, payload.Config, payload.ConfigHash);
                     // These are two independent single-file commits. A later failure never promises rollback.
-                    Step(result, "replace-dll"); Commit(dllStage, dll); dllStage = null; result.completed.Add("replace-dll");
+                    Step(result, "replace-dll");
+                    var previous = RuntimeCleanup.Capture(root, payload, result);
+                    Commit(dllStage, dll); dllStage = null; result.completed.Add("replace-dll");
                     Step(result, "replace-config"); Commit(configStage, config); configStage = null; result.completed.Add("replace-config");
                     result.failedStep = "verify-installed-pair";
                     if (SetupPayload.FileHash(dll) != payload.DllHash || SetupPayload.FileHash(config) != payload.ConfigHash) throw new IOException("安装后文件校验失败。");
@@ -80,6 +82,9 @@ namespace JueMingR.Setup
                     }
                     else result.retained.Add("JueMingR.install.json：已有未知记录，已保留；可通过当前程序管理安装。");
                     OwnedFiles.RemoveConfirmed(cleanup, result);
+                    // Only a completed install may retire the previous expansion.
+                    // No optional cleanup error can undo or downgrade the verified pair.
+                    RuntimeCleanup.Run(root, previous, payload, result, beforeStep);
                     result.status = "success"; result.exitCode = 0;
                     result.message = "安装完成，可以照常从 Steam 或原游戏入口启动 Terraria。";
                 }

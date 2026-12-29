@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory=$true)][string] $PayloadBuildRecord,
     [Parameter(Mandatory=$true)][string] $StandardDirectory,
-    [Parameter(Mandatory=$true)][string] $OutputDirectory
+    [Parameter(Mandatory=$true)][string] $OutputDirectory,
+    [switch] $SkipCleanup
 )
 $ErrorActionPreference='Stop'
 $repositoryRoot=(& git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
@@ -11,6 +12,7 @@ $source=(& git -C $repositoryRoot rev-parse HEAD).Trim()
 # Only the installer is rebuilt. An unrelated preserved workspace asset does not become
 # installer source; uncommitted installer/build-entry changes must not be labelled as HEAD.
 $owned=@('src/JueMingR.Setup','scripts/build-setup-from-existing-pair.ps1','scripts/phase0s/PackageVerification.Support.ps1','scripts/phase0s/Read-TwoFilePackageMetadata.ps1','Directory.Build.props','global.json')
+$owned+=@('scripts/phase0s/PackageCleanup.Support.ps1','scripts/phase0s/TransientBuildCleanup.ps1','scripts/workload/Workload.Cleanup.ps1')
 & git -C $repositoryRoot diff --quiet HEAD -- @owned
 if($LASTEXITCODE -ne 0){throw 'Commit the installer and its build entry before delivery.'}
 $untracked=@(& git -C $repositoryRoot ls-files --others --exclude-standard -- @owned)
@@ -49,6 +51,13 @@ $record | Add-Member -NotePropertyName installerSource -NotePropertyValue $sourc
 $record | Add-Member -NotePropertyName payloadSource -NotePropertyValue $record.sourceCommit -Force
 $updatedRecord=Join-Path $OutputDirectory 'payload-package-record.json'
 $record | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $updatedRecord -Encoding UTF8
+$cleanupPlan=$null
+if (!$SkipCleanup) {
+    try {
+        . (Join-Path $PSScriptRoot 'phase0s/TransientBuildCleanup.ps1')
+        $cleanupPlan=New-JmrPackageCleanupPlan $repositoryRoot $OutputDirectory $OutputDirectory $record $null
+    } catch { Write-Host "Package cleanup skipped: $($_.Exception.Message)" }
+} else { Write-Host 'Package cleanup disabled (-SkipCleanup).' }
 $samePair=@(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $reader -StandardDirectory $StandardDirectory -BuildRecordPath $updatedRecord -SetupPath $setupPath)
 if($LASTEXITCODE -ne 0){throw 'New Setup differs from the frozen pair.'}
 $samePair | Set-Content -LiteralPath (Join-Path $OutputDirectory 'embedded-pair-verification.json') -Encoding UTF8
@@ -60,4 +69,8 @@ $result=[ordered]@{
     gameStarted=$false;installed=$false
 }
 $result | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'setup-rebuild-record.json') -Encoding UTF8
+if ($cleanupPlan) {
+    try { $null = Invoke-JmrPackageCleanup $cleanupPlan }
+    catch { Write-Host "Package cleanup incomplete: $($_.Exception.Message)" }
+}
 $result | ConvertTo-Json -Depth 20

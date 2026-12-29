@@ -61,7 +61,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         { return session == generation && HasSession && projectionScene.Exists(value => value.Identity.SessionGeneration == session && value.Identity.ProjectionGeneration == instance); }
         internal bool OpenPlacedInstanceMaterials(long session, long instance, F5Rect anchor)
         {
-            if (!CanOpenMaterials || !Input.CanStartActions || !PlacedInstanceExists(session, instance)) return false;
+            if (!CanOpenMaterials || !Input.CanStartActions || Shell?.CanCreateMaterials != true || !PlacedInstanceExists(session, instance)) return false;
             Pointer.Cancel(); Toolbar.Cancel(); State.Interrupt();
             return Shell?.OpenBlueprintPlacedMaterials(session, instance, anchor) == true;
         }

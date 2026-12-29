@@ -21,7 +21,6 @@ namespace NativeWorldTextProbe
             var input = new List<MixedFrame>();
             var activeTimes = new List<long>();
             int settledSamples = 0;
-            int sampledChunks = 0;
             Action terrain = () =>
                 {
                     PlaceFixtureStrip(62, 68, initial, TileID.Platforms);
@@ -61,7 +60,6 @@ namespace NativeWorldTextProbe
                 float ropeEntryY = 0, pulleyTravel = 0;
                 bool gate = false;
                 object navigation = Navigator(run.Actor);
-                int lastRouteWork = (int)(GetOptional(navigation, "ExpansionWork") ?? 0);
                 // Keep the original deadline for committing the exit. Once
                 // actually airborne, measure the landing and approach in
                 // their own bounded native phases.
@@ -106,14 +104,10 @@ namespace NativeWorldTextProbe
                     bool up = ownerPhase == 2 || ownerPhase == 3;
                     activeTimes.Add(run.Step(direction, jump, up: up));
                     input.Add(new MixedFrame(direction, edit, jump, up, human.Bottom));
-                    if (tick % 32 == 0) sampledChunks = Math.Max(sampledChunks, (int)Get(Get(host, "navigationWorld"), "ChunkCount"));
-                    long currentAction = (long)Get(navigation, "ActionId");
+                    long currentAction = (long)Get(navigation, "actionId");
                     if (firstAction == 0) firstAction = currentAction;
                     lastAction = Math.Max(lastAction, currentAction);
-                    int routeWork = (int)(GetOptional(navigation, "ExpansionWork") ?? 0);
-                    maxRouteWork = Math.Max(maxRouteWork, routeWork - lastRouteWork);
-                    lastRouteWork = routeWork;
-                    string kind = ObservedActionKind(navigation);
+                    maxRouteWork = Math.Max(maxRouteWork, CapturedCells(run.Actor));
                     if (down < 0 && body.controlDown) down = tick;
                     if (dropped < 0 && down >= 0 && OnFloor(body, lower)) dropped = tick;
                     if (doorOpen < 0 && Main.tile[door, lower - 2].type == TileID.OpenDoor) doorOpen = tick;
@@ -131,7 +125,7 @@ namespace NativeWorldTextProbe
                         ropeTrace.Enqueue($"tick={tick} rope={body.pulley} up={body.controlUp} jump={body.controlJump} " +
                             $"body={body.Bottom}/{body.velocity} {PlanStatus(navigation)} {RouteTrace(navigation)} {RefinementTrace(navigation)}");
                     }
-                    if (hoik < 0 && upperStand >= 0 && kind == "Hoik") hoik = tick;
+                    if (hoik < 0 && upperStand >= 0 && body.controlRight && body.position.X - before.X > 7 && body.velocity.X < 1) hoik = tick;
                     if (upperStand >= 0 && body.position.X - before.X > 7 && body.velocity.X < 1) impulses++;
                     if (hoik >= 0 && hoikExit < 0 && hoikTraceRows < 20 &&
                         (currentAction != hoikTraceAction || impulses != hoikTraceImpulses))
@@ -160,7 +154,7 @@ namespace NativeWorldTextProbe
                     ropeOn > half && ropeRise > ropeOn && ropeJump > ropeRise && upperStand > ropeJump && hoik > upperStand &&
                     impulses >= 2 && hoikExit > hoik && startWait >= hoikExit && obstructionCleared > startWait && resumed >= obstructionCleared &&
                     departed >= resumed && lowerExit > departed && stable >= 24 &&
-                    firstAction > 0 && lastAction > firstAction && maxRouteWork <= 96,
+                    firstAction > 0 && lastAction > firstAction && maxRouteWork <= 96 * 64,
                     "the same actor naturally drops the platform, walks the half-brick door, ascends and exits the rope, crosses the original Hoik and resumes after the temporary obstruction");
             }
 
@@ -180,7 +174,6 @@ namespace NativeWorldTextProbe
                 int finalStart = activeTimes.Count - settledSamples;
                 Console.WriteLine($"MIXED settled samples={settledSamples} activeCompanion {NativeStepTiming(activeTimes.GetRange(finalStart, settledSamples))} recalled {NativeStepTiming(idleTimes.GetRange(finalStart, settledSamples))}");
                 Console.WriteLine($"MIXED timing samples={input.Count} ownerReplayMaxPixels={largestOwnerDelta:F2} activeCompanion {NativeStepTiming(activeTimes)} recalled {NativeStepTiming(idleTimes)}");
-                Console.WriteLine($"MIXED storage sampledEveryUpdates=32 chunks={sampledChunks}");
             }
         }
 
@@ -240,30 +233,21 @@ namespace NativeWorldTextProbe
             {
                 var body = run.Body;
                 object navigator = Navigator(run.Actor);
-                var assembly = navigator.GetType().Assembly;
-                var budgetType = NavigationType(assembly, "NavigationBudget");
-                var transitionType = NavigationType(assembly, "NavigationTransition");
-                var capabilities = Make(NavigationType(assembly, "NavigationCapabilities"), 20, 42, 1, 80f, 112f,
-                    0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
-                var route = Make(NavigationType(assembly, "NavigationRoute"), Make(NavigationType(assembly, "NavigationWorld")));
                 Require(!Collision.SolidCollision(body.position, body.width, body.height) &&
                     !Collision.SolidCollision(human.position, human.width, human.height), "both near-half placements are native-clear");
                 var blocked = Collision.TileCollision(body.position, new Vector2(6f, 0f), body.width, body.height);
                 Require(blocked.X < 5f, "native collision clips rightward motion at the half-brick stack");
-                int emptyReady = 0;
-                string firstGraph = "none";
-                for (int i = 0; i < 140; i++)
-                {
-                    Call(route, "Advance", bodyStart, ownerStart, capabilities, Make(budgetType, 256, 24, 24));
-                    var selection = new[] { (object)bodyStart, Activator.CreateInstance(transitionType) };
-                    if (Get(route, "Status").ToString() != "ReadyPrefix") continue;
-                    if (!(bool)Call(route, "TrySelect", selection)) emptyReady++;
-                    else
-                    {
-                        firstGraph = $"{Get(selection[1], "Kind")}:{Get(selection[1], "From")}→{Get(selection[1], "To")}";
-                        break;
-                    }
-                }
+                var route = SearchNative(run.Actor, body, bodyStart, ownerStart);
+                var nodes = (Point[])Get(route, "Nodes");
+                var moves = (Array)Get(route, "Moves");
+                // A newly joined body has not had a Player.Update yet. Retain
+                // the cold result and reject any false delivery. Also query
+                // this exact pose using the first native mobility sample.
+                string coldStatus = Get(route, "Status").ToString();
+                bool emptyReady = coldStatus == "Reached" && (nodes == null || nodes.Length == 0 || moves.Length != nodes.Length);
+                var observed = Get(Get(run.Actor, "Mobility"), "Observed");
+                Console.WriteLine($"NEAR HALF cold status={coldStatus} expanded={Get(route, "Expanded")} speed={Get(observed, "JumpSpeed")} hold={Get(observed, "JumpHeight")}");
+                string firstGraph = nodes != null && nodes.Length > 0 && moves.Length == nodes.Length ? $"{moves.GetValue(0)}:{nodes[0]}" : "none";
 
                 int retreat = -1, above = -1, crossed = -1, near = 0, longestNear = 0, moved = 0;
                 int direction = 1;
@@ -276,6 +260,16 @@ namespace NativeWorldTextProbe
                         direction = -direction;
                     var before = human.Bottom;
                     run.Step(tick < 12 ? 0 : direction);
+                    if (tick == 0)
+                    {
+                        route = SearchNative(run.Actor, body, bodyStart, ownerStart);
+                        nodes = (Point[])Get(route, "Nodes");
+                        moves = (Array)Get(route, "Moves");
+                        observed = Get(Get(run.Actor, "Mobility"), "Observed");
+                        Console.WriteLine($"NEAR HALF active speed={Get(observed, "JumpSpeed")} hold={Get(observed, "JumpHeight")}");
+                        if (nodes != null && nodes.Length != 0 && moves.Length == nodes.Length)
+                            firstGraph = $"{moves.GetValue(0)}:{nodes[0]}";
+                    }
                     if (Vector2.DistanceSquared(before, human.Bottom) > .25f) moved++;
                     if (retreat < 0 && body.Bottom.X <= bodyStart.X - 14f) retreat = tick;
                     if (above < 0 && body.Bottom.Y <= (roof + 1) * 16 - 2 && retreat >= 0) above = tick;
@@ -289,11 +283,11 @@ namespace NativeWorldTextProbe
                         recent.Enqueue(RoomTrace(run, human, navigator, tick, direction));
                     }
                 }
-                Console.WriteLine($"NEAR HALF emptyReady={emptyReady} firstGraph={firstGraph} retreat={retreat} above={above} crossed={crossed} " +
+                Console.WriteLine($"NEAR HALF status={Get(route, "Status")} expanded={Get(route, "Expanded")} emptyReady={emptyReady} firstGraph={firstGraph} retreat={retreat} above={above} crossed={crossed} " +
                     $"nearMoving={longestNear} ownerMoving={moved} relocations={run.NativeRelocations} body={body.Bottom} owner={human.Bottom}");
                 if (crossed < 0 || longestNear < 20)
                     foreach (string trace in recent) Console.WriteLine("NEAR HALF " + trace);
-                Require(emptyReady == 0 && firstGraph != "none", "a half-brick near neighbor cannot publish an empty Ready prefix or lose its outlet");
+                Require(!emptyReady && Get(route, "Status").ToString() == "Reached" && nodes.Length > 0 && firstGraph != "none", "a half-brick near neighbor cannot publish an empty Ready prefix or lose its outlet");
                 Require(retreat >= 0 && above > retreat && crossed > above && longestNear >= 20 && moved >= 500 &&
                     run.NativeRelocations == 0 && !body.dead, "the body backs away, passes over the real half-brick partition and follows a moving owner");
             }
@@ -373,15 +367,7 @@ namespace NativeWorldTextProbe
             };
             for (int i = 0; i < samples.Length; i++) PlaceFixtureSlope(first + i * 3, row, i + 1);
             PlaceFixtureTile(platform, row, TileID.Platforms);
-            var caps = Make(NavigationType(assembly, "NavigationCapabilities"), 4, 4, 1, 80f, 112f,
-                0, 0, 0f, 0f, Enum.ToObject(NavigationType(assembly, "NavigationModes"), 0), true, false);
-            var traversal = Make(NavigationType(assembly, "NavigationTraversal"), Make(NavigationType(assembly, "NavigationWorld")));
-            var budget = Make(NavigationType(assembly, "NavigationBudget"), 1024, 96, 96);
-            var mount = Enum.ToObject(NavigationType(assembly, "NavigationTraversalDetail"), 0);
-            var choice = Activator.CreateInstance(NavigationType(assembly, "CompanionMountChoice"));
-            Call(traversal, "Begin", caps, budget, null);
-            bool Clear(Vector2 from, Vector2 to, bool release = false) =>
-                (bool)Call(traversal, "KnownClear", from, to, 1, mount, 0, choice, release);
+            var classify = NavigationType(assembly, "CompanionRouteGrid").GetMethod("Classify", ReflectionMembers);
             for (int i = 0; i < samples.Length; i++)
             {
                 int x = first + i * 3;
@@ -394,12 +380,20 @@ namespace NativeWorldTextProbe
                     Vector4 result = Collision.SlopeCollision(position, Vector2.Zero, 4, 4);
                     return Math.Abs(result.Y - position.Y) > .125f;
                 }
-                Require(!NativeSlopeAdjusts(open) && NativeSlopeAdjusts(blocked) && Clear(open, open) && !Clear(blocked, blocked),
+                // The planner keeps both halves conservative. Native slope contact,
+                // not a second tile shape model, separates the two body positions.
+                byte coarse = (byte)classify.Invoke(null, new object[] { x, row });
+                Require(!NativeSlopeAdjusts(open) && NativeSlopeAdjusts(blocked) && (coarse & 2) != 0,
                     $"slope {i + 1} preserves its original empty and occupied half inside one coarse cell");
             }
 
             var top = new Vector2(RoomX(platform), row * 16 - 5);
             var below = top + new Vector2(0, 10);
+            bool Clear(Vector2 from, Vector2 to, bool release = false)
+            {
+                var displacement = to - from;
+                return Collision.TileCollision(from - new Vector2(2, 4), displacement, 4, 4, release, release) == displacement;
+            }
             Require(Clear(below, top) && !Clear(top, below) && Clear(top, below, release: true),
                 "one-way support permits ascent and qualified release while blocking an ordinary downward sweep");
             Console.WriteLine("PASS native slope occupancy and directional platform clearance.");

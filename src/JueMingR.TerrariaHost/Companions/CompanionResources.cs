@@ -37,6 +37,7 @@ namespace JueMingR.TerrariaHost.Companions
                 case CompanionInventoryArea.Safe: return body.bank2.item;
                 case CompanionInventoryArea.DefenderForge: return body.bank3.item;
                 case CompanionInventoryArea.VoidVault: return body.bank4.item;
+                case CompanionInventoryArea.Trash: return null; // Player.trashItem is never inventory[58].
                 default: throw new ArgumentOutOfRangeException(nameof(area));
             }
         }

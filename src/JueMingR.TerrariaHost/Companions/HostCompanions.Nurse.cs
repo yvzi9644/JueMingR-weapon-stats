@@ -117,6 +117,16 @@ namespace JueMingR.TerrariaHost.Companions
 
         private CompanionNurseOutcome TryCompanionNurse(Actor actor) => RunCompanionNurse(actor, null, null, null);
 
+        private void ObservePaidNurseRecovery(Actor actor)
+        {
+            // A manual heal or passive recovery can end the paid visit while
+            // automatic healing is disabled. No NPC search or payment here.
+            if (pendingNurse.Count != 0 && nurseSession == session &&
+                pendingNurse.TryGetValue(actor.Profile.Id, out long epoch) && epoch == actor.Profile.DataEpoch &&
+                SupplyActorReceiptReady(actor) && !NurseNeedsService(actor.Body))
+                pendingNurse.Remove(actor.Profile.Id);
+        }
+
         private bool AutomaticNurseReserved(Actor actor)
         {
             var body = actor.Body;
@@ -151,6 +161,10 @@ namespace JueMingR.TerrariaHost.Companions
                     Netplay.Connection == null || !Netplay.Connection.IsConnected())) return CompanionNurseOutcome.NotRun;
             if (!NurseNeedsService(body))
             {
+                // A failed paid visit must not be repeated while that need
+                // persists, even after a save retry or ordinary recall. Once
+                // well, a later wound is a new visit with a new native quote.
+                ObservePaidNurseRecovery(actor);
                 if (actor.Supplies.NurseOrderRefusal.Npc != null) actor.Supplies.NurseOrderRefusal = default;
                 return CompanionNurseOutcome.NotRun;
             }
@@ -374,11 +388,10 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 finally
                 {
-                    if (Committed && !Paid)
-                        for (int account = 0; account < held.Length; account++)
-                            Actor.Supplies.Unconfirmed[account] |= held[account];
+                    // No asynchronous writer remains. The visit guard owns
+                    // non-replay, never these coin or change slots.
                     Array.Clear(held, 0, held.Length);
-                    if (token != 0) lease.EndRecovery(ownerSession, PayerWallet.Slots, token, Committed && !Paid);
+                    if (token != 0) lease.EndRecovery(ownerSession, PayerWallet.Slots, token);
                 }
             }
         }

@@ -117,6 +117,8 @@ function Get-ManualTestPackageInputs([string] $Root, [string] $Commit) {
     $packageInputs += @(foreach ($name in @('THIRD-PARTY-NOTICES.md', 'external/Harmony/LICENSE',
         'eng/Harmony.baseline.json', 'eng/TerrariaReferences.baseline.json',
         'scripts/build-phase0s-validation-package.ps1', 'scripts/phase0s/ManualTestBuild.Support.ps1',
+        'scripts/phase0s/PackageCleanup.Support.ps1', 'scripts/phase0s/TransientBuildCleanup.ps1',
+        'scripts/workload/Workload.Cleanup.ps1',
         'scripts/TwoFileBundle.Support.ps1', 'scripts/verify-existing-package.ps1',
         'scripts/phase0s/PackageVerification.Support.ps1', 'scripts/phase0s/Phase0S.ScriptSupport.ps1')) {
         $name + ':' + (Get-WorkloadFileHash -LiteralPath (Join-Path $Root $name)).Hash
@@ -145,6 +147,8 @@ function Get-ManualTestRelease([string] $Root, [string] $Commit, $Inputs, [bool]
     $cache = Join-Path $Root ('artifacts/build/ManualTest/' + $Inputs.compileFingerprint.Substring(0, 24))
     if (-not $Rebuild -and $Inputs.canReuseRuntime -and [IO.Directory]::Exists($cache)) {
         foreach ($directory in (Get-ChildItem -LiteralPath $cache -Directory | Sort-Object Name -Descending)) {
+            # Retired payloads retain only their receipt for provenance.
+            if (![IO.Directory]::Exists([IO.Path]::Combine($directory.FullName,'bin'))) { continue }
             $recordPath = Join-Path $directory.FullName 'build-record.json'
             $record = Read-WorkloadJson $recordPath
             if ($null -eq $record) { continue }

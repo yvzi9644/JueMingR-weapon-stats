@@ -10,6 +10,10 @@ namespace JueMingR.Infrastructure.Storage
     {
         private readonly int MaximumBytes;
         private readonly bool protectRecovery;
+        private readonly bool classifyWriteIo;
+        private readonly bool classifyReadIo;
+        private bool reportPrimaryBusy;
+        private readonly bool requireClearTemporary;
         private const string MissingIdentity = "missing";
         private readonly string path;
         private FileStream writerLease;
@@ -30,8 +34,23 @@ namespace JueMingR.Infrastructure.Storage
 
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery = false)
             : this(fullDocumentPath, maximumBytes, protectRecovery, null) { }
+        // Opt in only when the caller can translate the extra codes. Preserve
+        // the original status, recovery policy and error contract elsewhere.
+        public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, bool classifyWriteIo)
+            : this(fullDocumentPath, maximumBytes, protectRecovery)
+        { this.classifyWriteIo = classifyWriteIo; }
+        // Callers handling manual recovery can identify a busy primary on
+        // both initial read and reopen. Existing write-only callers cannot.
+        public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, bool classifyDocumentIo, bool requireClearTemporary)
+            : this(fullDocumentPath, maximumBytes, protectRecovery, classifyDocumentIo)
+        { classifyReadIo = classifyDocumentIo; this.requireClearTemporary = requireClearTemporary; }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix)
             : this(fullDocumentPath, maximumBytes, protectRecovery, retainedSourceSuffix, null) { }
+        // A reopened migration-aware setting must check the temporary file
+        // before decoding, while retaining the original source archive policy.
+        public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix, bool requireClearTemporary)
+            : this(fullDocumentPath, maximumBytes, protectRecovery, retainedSourceSuffix)
+        { this.requireClearTemporary = requireClearTemporary; }
         public AtomicFileDocument(string fullDocumentPath, int maximumBytes, bool protectRecovery, string retainedSourceSuffix, string[] additionalRetainedSourceSuffixes)
         {
             if (String.IsNullOrWhiteSpace(fullDocumentPath) || !Path.IsPathRooted(fullDocumentPath))
@@ -51,6 +70,16 @@ namespace JueMingR.Infrastructure.Storage
             // depend on a working directory/drive and are not host-resolved data roots.
             if (!String.Equals(Path.GetPathRoot(fullDocumentPath), Path.GetPathRoot(path), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("A fully qualified document path is required.", nameof(fullDocumentPath));
+        }
+
+        // Archive readers that can reopen and revalidate a baseline may
+        // handle an occupied primary like an occupied lease. This opt-in
+        // changes no write, backup, migration or temporary-file policy.
+        public static AtomicFileDocument ForArchiveRead(string path, int maximumBytes,
+            string retainedSourceSuffix = null, string[] additionalRetainedSourceSuffixes = null)
+        {
+            return new AtomicFileDocument(path, maximumBytes, true, retainedSourceSuffix, additionalRetainedSourceSuffixes)
+            { reportPrimaryBusy = true };
         }
 
         public PreferenceReadResult Read()
@@ -75,6 +104,17 @@ namespace JueMingR.Infrastructure.Storage
             catch (UnauthorizedAccessException) { return RememberIoFailure("data-root-access-denied"); }
             catch (SecurityException) { return RememberIoFailure("data-root-access-denied"); }
 
+            // An explicit reopen after a precommit failure must not claim
+            // recovery if a candidate survived. Ordinary first reads and
+            // backup policies are unchanged. Never open or delete the candidate.
+            if (requireClearTemporary)
+            {
+                try { File.GetAttributes(path + ".tmp"); return RememberIoFailure("document-temporary-exists"); }
+                catch (FileNotFoundException) { }
+                catch (IOException) { return RememberIoFailure("temporary-check-failed"); }
+                catch (UnauthorizedAccessException) { return RememberIoFailure("temporary-check-failed"); }
+                catch (SecurityException) { return RememberIoFailure("temporary-check-failed"); }
+            }
             try
             {
                 using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -95,7 +135,13 @@ namespace JueMingR.Infrastructure.Storage
                 acceptedIdentity = MissingIdentity;
                 initialRead = new PreferenceReadResult(PreferenceReadStatus.Missing, null, acceptedIdentity, null);
             }
-            catch (IOException) { return RememberIoFailure("document-read-io-failure"); }
+            catch (IOException error)
+            {
+                if (reportPrimaryBusy && IsSharingViolation(error))
+                    return RememberFailure(PreferenceReadStatus.Busy, PreferenceWriteStatus.Busy, "document-read-busy");
+                return RememberIoFailure(classifyReadIo && IsSharingViolation(error)
+                    ? "document-read-busy" : "document-read-io-failure");
+            }
             catch (UnauthorizedAccessException) { return RememberIoFailure("document-read-access-denied"); }
             catch (SecurityException) { return RememberIoFailure("document-read-access-denied"); }
             return initialRead;
@@ -295,7 +341,11 @@ namespace JueMingR.Infrastructure.Storage
             {
                 return Protect(PreferenceWriteStatus.Conflict, "document-disappeared", commitAttempted);
             }
-            catch (IOException) { return WriteIoFailure(commitAttempted, ownsTemporary, "document-write-io-failure"); }
+            catch (IOException error)
+            {
+                return WriteIoFailure(commitAttempted, ownsTemporary, classifyWriteIo
+                    ? WriteIoReason(error, ownsTemporary) : "document-write-io-failure");
+            }
             catch (UnauthorizedAccessException) { return WriteIoFailure(commitAttempted, ownsTemporary, "document-write-access-denied"); }
             catch (SecurityException) { return WriteIoFailure(commitAttempted, ownsTemporary, "document-write-access-denied"); }
             finally
@@ -362,6 +412,19 @@ namespace JueMingR.Infrastructure.Storage
             }
             using (var archive = new FileStream(retainedSourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 return String.Equals(Identity(ReadBounded(archive)), expectedIdentity, StringComparison.Ordinal);
+        }
+
+        private static string WriteIoReason(IOException error, bool ownsTemporary)
+        {
+            // Only classify known Windows errors. Never propagate file names
+            // or exception messages to the worker receipt.
+            if (IsSharingViolation(error)) return "document-write-busy";
+            if (error is DirectoryNotFoundException) return "document-directory-missing";
+            if (error is PathTooLongException) return "document-path-too-long";
+            int code = error.HResult & 0xffff;
+            if (code == 39 || code == 112) return "document-disk-full";
+            if (!ownsTemporary && (code == 80 || code == 183)) return "document-temporary-exists";
+            return "document-write-io-failure";
         }
 
         private PreferenceWriteResult WriteIoFailure(bool commitAttempted, bool ownsTemporary, string error)

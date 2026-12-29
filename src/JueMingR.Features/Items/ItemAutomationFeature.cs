@@ -15,7 +15,7 @@ namespace JueMingR.Features.Items
         private readonly Dictionary<ItemIdentity,ItemAcquisitionOpportunity> fishingAcquisitions=new Dictionary<ItemIdentity,ItemAcquisitionOpportunity>();
         private long fishingToken;
         private int fishingMode,questType;
-        private bool fishingAdmitted;
+        private bool fishingAdmitted, fishingUnavailable;
         private readonly Func<bool> canStartActions;
         private readonly Func<ulong> fishingClock;
         private readonly HashSet<int> sellTypes = new HashSet<int>(), discardTypes = new HashSet<int>();
@@ -27,8 +27,8 @@ namespace JueMingR.Features.Items
         private int nextSlot;
         public bool HasFailed { get; private set; }
         public bool OrdinaryEnabled {get{return !HasFailed && (settings.StackEnabled || settings.SellEnabled || settings.DiscardEnabled);}}
-        public bool Enabled { get { return !HasFailed && (OrdinaryEnabled || fishingMode!=0); } }
-        public bool FishingStorageEnabled {get{return !HasFailed && active && fishingMode!=0;}}
+        public bool Enabled { get { return OrdinaryEnabled || FishingStorageEnabled; } }
+        public bool FishingStorageEnabled {get{return !HasFailed && active && !fishingUnavailable && fishingMode!=0;}}
         public ItemAutomationFeature(IItemObservationSource source, IItemOperationPort operations, Func<bool> canStartActions = null,Func<ulong> fishingClock=null)
         {
             this.source = source ?? throw new ArgumentNullException(nameof(source));
@@ -65,7 +65,17 @@ namespace JueMingR.Features.Items
         public void DiscardPendingAcquisitions()
         { acquisitions.Clear();fishingAcquisitions.Clear(); ResetAttempts(); hasTick = false; immediate = true; }
         public void FailClosed() { HasFailed = true; active = false; acquisitions.Clear();ClearFishing(); }
-        private void ClearFishing(){fishingAcquisitions.Clear();fishingToken=0;fishingMode=questType=0;fishingAdmitted=false;}
+        private void ClearFishing(){fishingAcquisitions.Clear();fishingToken=0;fishingMode=questType=0;fishingAdmitted=fishingUnavailable=false;}
+        // A failed read revokes capture as well as dispatch. Keep the last
+        // tuple only for change detection: a recovered read of that same
+        // tuple must not revive attempts for unrelated inventory slots.
+        // Sent requests and their receipts belong to the operation port.
+        public void InvalidateFishingStorage()
+        {
+            fishingUnavailable=true;
+            fishingAdmitted=false;
+            fishingAcquisitions.Clear();
+        }
         // Retained session intent and momentary action admission are distinct.
         // Pausing input/persistence must not renew or consume finite products.
         public void SetFishingStorage(long ownerSession,long token,int mode,int currentQuestType,bool admitted)
@@ -76,23 +86,24 @@ namespace JueMingR.Features.Items
             {fishingAcquisitions.Clear();ResetAttempts();immediate=true;}
             else if(!fishingAdmitted && admitted)immediate=true;
             fishingToken=token;fishingMode=mode;questType=currentQuestType;fishingAdmitted=admitted;
+            fishingUnavailable=false;
         }
         public void RegisterFishingAcquisitions(long token,IEnumerable<ItemIdentity> identities,ItemInventoryObservation inventory,ulong tick)
         {
             if(identities==null)throw new ArgumentNullException(nameof(identities));
-            if(!active || HasFailed || fishingMode!=1 || token!=fishingToken || inventory==null || inventory.Session!=session)return;
+            if(!FishingStorageEnabled || fishingMode!=1 || token!=fishingToken || inventory==null || inventory.Session!=session)return;
             tick=FishingTime(tick);
             Prune(fishingAcquisitions,null,tick);
             var types=new HashSet<int>();foreach(var identity in identities)if(identity.Type>0 && !ItemAutomationSettings.IsCoin(identity.Type))types.Add(identity.Type);
             var captured=new HashSet<ItemIdentity>();
             foreach(var slot in inventory.Slots)
             {
-                if(!slot.IsCandidate || !types.Contains(slot.Identity.Type) || !captured.Add(slot.Identity))continue;
+                if(!slot.IsCandidate || slot.FishingStorageBlocked || !types.Contains(slot.Identity.Type) || !captured.Add(slot.Identity))continue;
                 ItemAcquisitionOpportunity opportunity;
                 if(!fishingAcquisitions.TryGetValue(slot.Identity,out opportunity))
-                {opportunity=new ItemAcquisitionOpportunity(tick);fishingAcquisitions.Add(slot.Identity,opportunity);}
+                {opportunity=new ItemAcquisitionOpportunity(tick, fishing:true);fishingAcquisitions.Add(slot.Identity,opportunity);}
                 opportunity.Capture(slot.Identity,inventory);
-                foreach(var member in inventory.Slots)if(member.Identity.Equals(slot.Identity))attemptedRevision[member.Slot]=Int64.MinValue;
+                foreach(var member in inventory.Slots)if(!member.FishingStorageBlocked && member.Identity.Equals(slot.Identity))attemptedRevision[member.Slot]=Int64.MinValue;
             }
             Prune(fishingAcquisitions,inventory,tick);immediate=true;
         }
@@ -174,7 +185,7 @@ namespace JueMingR.Features.Items
                     if (operations.Ownership.DiscardBlocked) continue;
                     result = operations.Execute(new DiscardItemRequest(session, slot));
                 }
-                bool fishStore=fishingDemand && (fishingMode==2?slot.Identity.Type==questType:fishOpportunity!=null && fishOpportunity.Contains(slot));
+                bool fishStore=fishingDemand && FishingMember(slot,fishOpportunity);
                 if ((result == null || result.State == ItemOperationState.NotApplicable) &&
                     (fishStore || settings.StackEnabled && slot.MaximumStack > 1 && opportunity != null && opportunity.Contains(slot)))
                 {
@@ -182,7 +193,7 @@ namespace JueMingR.Features.Items
                     var group = new List<ItemSlotObservation>();ulong fishSlots=0;
                     foreach (ItemSlotObservation candidate in inventory.Slots)
                     {
-                        bool fishMember=fishingDemand && (fishingMode==2?candidate.Identity.Type==questType:fishOpportunity!=null && fishOpportunity.Contains(candidate));
+                        bool fishMember=fishingDemand && FishingMember(candidate,fishOpportunity);
                         bool ordinaryMember=settings.StackEnabled && candidate.MaximumStack>1 && opportunity!=null && opportunity.Contains(candidate);
                         if (candidate.IsCandidate && !operations.Ownership.IsProtected(candidate.Slot) &&
                             candidate.Identity.Equals(slot.Identity) && (fishMember || ordinaryMember))
@@ -202,8 +213,9 @@ namespace JueMingR.Features.Items
                     }
                 }
                 // Sale/trash may consume a storage member, but later withdrawals
-                // must never inherit its storage permission. Unknown results keep
-                // their independent resource ownership for every action.
+                // must never inherit its storage permission. The host excludes
+                // interrupted stacks from automatic retries without reserving
+                // their slots. Only actual pending writes retain ownership.
                 if (opportunity != null)
                 {
                     if (result == null || result.State != ItemOperationState.Rejected) opportunity.Retire(slot);
@@ -219,6 +231,9 @@ namespace JueMingR.Features.Items
                 return; // One admitted attempt per observation; no stale batch walks.
             }
         }
+        private bool FishingMember(ItemSlotObservation slot, ItemAcquisitionOpportunity opportunity) =>
+            !slot.FishingStorageBlocked && (fishingMode==2 ? slot.Identity.Type==questType : opportunity!=null && opportunity.Contains(slot));
+
         // Storage proves the exact local movement; existing opportunities alone
         // decide whether its resulting stacks retain storage permission. No new
         // origin, first-age, settings epoch or fishing token is manufactured.

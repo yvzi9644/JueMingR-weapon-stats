@@ -275,7 +275,14 @@ namespace NativeWorldTextProbe
                     " feet=" + actor.Bottom + " velocity=" + actor.velocity + " target=" + Get(relocated, "FeetGoal") +
                     " supported=" + Get(Get(Get(role, "Behavior"), "Navigator"), "Supported") + " hold=" + Get(relocated, "Hold") +
                     " rightBoundary=" + Main.rightWorld + " wet=" + atLanding?.Center);
-                VerifyStandingReturn(Step, role, actor, relocated);
+                VerifyStandingReturn(Step, role, actor, relocated, "narrow", sustained: false);
+                VerifyStandingReturn(Step, role, actor, relocated, "narrow", sustained: true);
+                // Extend only the escape side. The request, pool and native
+                // body carry through all four encounters without a reset.
+                for (int x = 72; x < 87; x++) NativeToolsChecks.Tile(x, 48, TileID.Stone);
+                VerifyStandingReturn(Step, role, actor, relocated, "open", sustained: false);
+                VerifyStandingReturn(Step, role, actor, relocated, "open", sustained: true);
+                for (int x = 72; x < 87; x++) Main.tile[x, 48].ClearEverything();
                 VerifyStandingDefense(Step, host, role, profile, actor, other, relocated);
 
                 settings = ((CompanionProfile)Get(role, "Profile")).Behavior;
@@ -288,6 +295,31 @@ namespace NativeWorldTextProbe
                     "second ordinary recall stops fishing and resumes owner follow with the potion still untouched");
                 Console.WriteLine("PASS AI fishing both ordinary recall arrivals, new landing request and stop-to-follow.");
 
+                // Cancel during a real airborne return. Keep a reachable
+                // follow target well outside the old fishing tolerance.
+                for (int x = 72; x < 87; x++) NativeToolsChecks.Tile(x, 48, TileID.Stone);
+                Require(Toggle(profile.OwnerId, profile.Id, true), "start another standing activity for manual stop");
+                for (int i = 0; i < 360 && NativeCompanionFishingLineChecks.WetBobber(actor) == null; i++) Step();
+                var stopped = Get(role, "Fishing");
+                Vector2 bank = owner.Bottom;
+                DisplaceStanding(Step, role, actor, stopped, "manual stop", sustained: false);
+                Step();
+                Require(actor.controlRight && actor.Bottom.Y < bank.Y && !(bool)Get(stopped, "Hold"),
+                    "the real body has begun steering back before manual stop");
+                owner.Bottom -= new Vector2(160, 0);
+                Require(Toggle(profile.OwnerId, profile.Id, false), "manual stop admitted mid-return");
+                bool followed = false;
+                for (int i = 0; i < 240; i++)
+                {
+                    Step();
+                    Require(GetOptional(role, "Fishing") == null, "the interrupted request must stay retired");
+                    if (NativeCompanionFishingLineChecks.OwnedBobber(actor) == null && actor.controlLeft) followed = true;
+                }
+                Require(followed && NativeCompanionFishingLineChecks.OwnedBobber(actor) == null &&
+                    actor.Bottom.Y == bank.Y && Math.Abs(actor.Bottom.X - owner.Bottom.X) <= 48,
+                    $"manual stop retires the native line and returns to owner follow: {actor.Bottom} owner={owner.Bottom}");
+                Console.WriteLine($"PASS standing fishing stop during return: bank={bank} feet={actor.Bottom} owner={owner.Bottom}");
+                owner.Bottom = bank;
                 Require(Toggle(profile.OwnerId, profile.Id, true), "start another ordinary standing activity for the death boundary");
                 Projectile beforeDeath = null;
                 for (int frame = 0; frame < 360 && beforeDeath == null; frame++)
@@ -319,35 +351,80 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static void VerifyStandingReturn(Action step, object role, Player actor, object activity)
+        private static void DisplaceStanding(Action step, object role, Player actor, object activity, string scenario, bool sustained)
         {
             Vector2 feet = actor.Bottom;
-            Vector2 center = (Vector2)Get(Get(activity, "Water"), "Center");
+            var navigator = Get(Get(role, "Behavior"), "Navigator");
+            Require((bool)Get(activity, "Hold") && NativeCompanionFishingLineChecks.WetBobber(actor) != null,
+                "standing with a live wet line before " + scenario);
             const int slot = 115;
             var previous = Main.npc[slot];
-            bool moved = false;
+            bool moved = false, evaded = false;
             try
             {
-                Main.npc[slot] = new NPC { whoAmI = slot, active = true, position = actor.position + new Vector2(7, 0),
+                var enemy = Main.npc[slot] = new NPC { whoAmI = slot, active = true, position = actor.position + new Vector2(7, 0),
                     width = 28, height = 42, damage = 1, life = 20, lifeMax = 20 };
-                for (int frame = 0; frame < 24 && !moved; frame++)
+                for (int frame = 0; frame < 24 && (!moved || sustained && frame < 12); frame++)
                 {
+                    if (sustained) enemy.position = actor.position + new Vector2(7, 0);
                     step();
-                    moved = Vector2.DistanceSquared(actor.Bottom, feet) > 8 * 8;
+                    moved |= Vector2.DistanceSquared(actor.Bottom, feet) > 8 * 8;
+                    bool avoiding = (bool)Get(navigator, "TemporaryControl") && actor.controlLeft;
+                    evaded |= avoiding;
+                    if (sustained) Require(avoiding, $"danger retains movement during {scenario} at {frame}: {actor.Bottom}");
                 }
             }
             finally { Main.npc[slot] = previous; }
-            Require(moved && ReferenceEquals(Get(role, "Fishing"), activity), "real nearby danger can displace a standing fishing body without cancelling the request");
+            Require(moved && evaded && ReferenceEquals(Get(role, "Fishing"), activity),
+                "real nearby danger displaces a standing body with active evasion and retains the request: " + scenario);
+        }
+
+        private static void VerifyStandingReturn(Action step, object role, Player actor, object activity, string bank, bool sustained)
+        {
+            Vector2 feet = actor.Bottom;
+            Vector2 center = (Vector2)Get(Get(activity, "Water"), "Center");
+            Vector2 request = (Vector2)Get(activity, "RequestedFeet");
+            var navigator = Get(Get(role, "Behavior"), "Navigator");
+            var line = Get(role, "FishingLine");
+            string scenario = bank + (sustained ? " pursuit" : " contact");
+            DisplaceStanding(step, role, actor, activity, scenario, sustained);
+            Vector2 displaced = actor.Bottom;
+            var selector = navigator.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionStepSelector", true);
+            const System.Reflection.BindingFlags counters = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var peak = selector.GetProperty("WorstStepsPerTick", counters);
+            if (peak != null) selector.GetMethod("ResetWorst", counters).Invoke(null, null);
+            bool returning = false;
+            var pool = new Rectangle(96 * 16, 51 * 16, 8 * 16, 14 * 16);
             for (int frame = 0; frame < 240; frame++)
             {
                 step();
+                returning |= actor.controlRight && !(bool)Get(navigator, "TemporaryControl");
                 var bobber = NativeCompanionFishingLineChecks.WetBobber(actor);
-                if ((bool)Get(activity, "Hold") && bobber != null && bobber.Center.X >= 96 * 16) break;
+                // A replacement projectile can reach water on the update
+                // immediately before the actor observes its new wet key.
+                if ((bool)Get(activity, "Hold") && bobber != null && bobber.Center.X >= 96 * 16 && (bool)Get(line, "Confirmed") &&
+                    (string)Get(role, "Status") == "正在钓鱼") break;
             }
-            Require(ReferenceEquals(Get(role, "Fishing"), activity) && (bool)Get(activity, "Hold") &&
-                (Vector2)Get(Get(activity, "Water"), "Center") == center && NativeCompanionFishingLineChecks.WetBobber(actor) != null,
-                "the standing body returns to its fixed area and resumes a real line once danger clears");
-            Console.WriteLine("PASS standing fishing body's danger avoidance and return to the fixed circle.");
+            // Debug exposes the shared two-body peak. Keep the ordinary
+            // selector budget, with no counter claim for Release.
+            if (peak != null)
+            {
+                int steps = (int)peak.GetValue(null);
+                Require(steps > 0 && steps <= 1200, $"bounded return forecast for {scenario}: {steps}");
+                Console.WriteLine($"WORKLOAD standing fishing {scenario} peakForecastSteps={steps}");
+            }
+            var wet = NativeCompanionFishingLineChecks.WetBobber(actor);
+            Require(returning && ReferenceEquals(Get(role, "Fishing"), activity) && (bool)Get(activity, "Hold") &&
+                (Vector2)Get(activity, "FeetGoal") == request && (Vector2)Get(activity, "RequestedFeet") == request &&
+                (bool)Get(navigator, "Supported") && actor.Bottom.Y == request.Y && Math.Abs(actor.Bottom.X - request.X) <= 14 &&
+                (Vector2)Get(Get(activity, "Water"), "Center") == center && wet != null && wet.Hitbox.Intersects(pool) &&
+                ReferenceEquals(Get(line, "CastActivity"), activity) && (bool)Get(line, "Confirmed") && (string)Get(role, "Status") == "正在钓鱼",
+                "the standing body returns to its fixed area and resumes a real line once danger clears: " + scenario +
+                $" feet={feet}->{displaced}->{actor.Bottom}, returning={returning} goal={Get(activity, "FeetGoal")}, status={Get(role, "Status")}, " +
+                $"supported={Get(navigator, "Supported")} confirmed={Get(line, "Confirmed")} " +
+                $"held={Get(activity, "Hold")}, water={center}->{Get(Get(activity, "Water"), "Center")}, " +
+                $"wet={NativeCompanionFishingLineChecks.WetBobber(actor)?.Center}, velocity={actor.velocity}");
+            Console.WriteLine($"PASS standing fishing {scenario} feet={feet}->{displaced}->{actor.Bottom} wet={wet.Center} status={Get(role, "Status")}");
         }
 
         private static void VerifyStandingDefense(Action step, object host, object role, CompanionProfile profile,
@@ -391,6 +468,9 @@ namespace NativeWorldTextProbe
             for (int y = 38; y < 48; y++) NativeToolsChecks.Tile(wallX, y, TileID.Stone);
             var priorNear = Main.npc[nearSlot];
             var priorDistant = Main.npc[distantSlot];
+            var priorBunny = Main.npc[117];
+            var priorNet = actor.inventory[18];
+            var priorTexture = Terraria.GameContent.TextureAssets.Item[ItemID.BugNet];
             var nearby = Main.npc[nearSlot] = new NPC();
             var distant = Main.npc[distantSlot] = new NPC();
             int ammo = actor.inventory[arrowSlot].stack;
@@ -498,6 +578,15 @@ namespace NativeWorldTextProbe
                 bool shotInDaily = false;
                 Func<Projectile, bool> actorArrow = p => p.active && p.owner == actor.whoAmI && p.type == ProjectileID.WoodenArrowFriendly;
                 nearby.velocity = new Vector2(8, 0);
+                settings.AutoCaptureEnabled = true;
+                Require((bool)Call(host,"SetBehavior",profile.Id,settings),"enable capture during the enemy opening");
+                actor.inventory[18] = new Item(ItemID.BugNet);
+                Terraria.GameContent.TextureAssets.Item[ItemID.BugNet] = NativeTargetMotionInputChecks.CpuTexture(24,24);
+                // The same opportunity as the successful passive net test,
+                // except the immediate enemy can now reach the companion.
+                var bunny = Main.npc[117] = new NPC { whoAmI=117, active=true, life=5, lifeMax=5, friendly=true,
+                    type=NPCID.Bunny, width=28, height=28, catchItem=ItemID.Bunny };
+                bunny.Center = actor.Center + new Vector2(14,-10);
                 bytes = allocated?.Invoke() ?? 0;
                 started = Stopwatch.GetTimestamp();
                 int attackFrames = 0;
@@ -505,6 +594,7 @@ namespace NativeWorldTextProbe
                 {
                     step();
                     RecordGroup();
+                    Require(actor.HeldItem.type != ItemID.BugNet && bunny.active, "actual self-defense never yields to the net");
                     if (Main.projectile.Any(actorArrow))
                         shotInDaily |= actor.CurrentLoadoutIndex == daily && ReferenceEquals(actor.armor[0], dailyArmor);
                 }
@@ -515,6 +605,7 @@ namespace NativeWorldTextProbe
                     actor.inventory[arrowSlot].stack < ammo && other.CurrentLoadoutIndex == peerLoadout,
                     "opening commits the actor's real bow, daily native armor, arrow debit and nearby NPC hit only: " + Trace());
 
+                bunny.active = false;
                 nearby.active = false;
                 for (int frame = 0; frame < 320; frame++)
                 {
@@ -553,6 +644,9 @@ namespace NativeWorldTextProbe
             {
                 Main.npc[nearSlot] = priorNear;
                 Main.npc[distantSlot] = priorDistant;
+                Main.npc[117] = priorBunny;
+                actor.inventory[18] = priorNet;
+                Terraria.GameContent.TextureAssets.Item[ItemID.BugNet] = priorTexture;
                 Require((bool)Call(host, "SetBehavior", profile.Id, oldSettings), "restore the neighboring stop and death scenarios' settings");
             }
         }

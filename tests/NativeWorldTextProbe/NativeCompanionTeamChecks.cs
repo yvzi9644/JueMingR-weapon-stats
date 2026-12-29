@@ -19,7 +19,7 @@ namespace NativeWorldTextProbe
     // Three loopback TCP links, the product's real AI byte transport, and
     // original server/client MessageBuffer consumers. Pre-admitted role slots
     // isolate team/inventory semantics; this is not a full game/Steam handshake.
-    internal static class NativeCompanionTeamChecks
+    internal static partial class NativeCompanionTeamChecks
     {
         private const BindingFlags Flags=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
         private static Player captureTarget;
@@ -129,8 +129,10 @@ namespace NativeWorldTextProbe
                 Put(human.inventory,40,ItemID.Wood,7);Put(actorBody.inventory,42,ItemID.DirtBlock,5);human.trashItem=new Item(ItemID.StoneBlock){stack=3};
                 actorBody.trashItem=new Item(ItemID.Gel){stack=9};var aiTrash=actorBody.trashItem;
                 Require((bool)Call(host,"QuickTrashGesture",id,true,CompanionInventoryArea.Inventory,40) && human.trashItem.type==ItemID.Wood && human.trashItem.stack==7,"owner source commits to the real owner scalar trash");
-                Require((bool)Call(host,"QuickTrashGesture",id,false,CompanionInventoryArea.Inventory,42) && actorBody.inventory[42].IsAir && human.trashItem.type==ItemID.DirtBlock && human.trashItem.stack==5 && ReferenceEquals(aiTrash,actorBody.trashItem),"AI source commits to the same owner trash without changing AI trash");
-                var primaryFrames=ReadKinds(ownerWire.Peer.GetStream(),3,0);var actorFrames=ReadKinds(aiPeer.GetStream(),1,2);
+                Require((bool)Call(host,"QuickTrashGesture",id,false,CompanionInventoryArea.Inventory,42) && actorBody.inventory[42].IsAir && actorBody.trashItem.type==ItemID.DirtBlock && actorBody.trashItem.stack==5 &&
+                    !ReferenceEquals(aiTrash,actorBody.trashItem) && human.trashItem.type==ItemID.Wood && human.trashItem.stack==7,
+                    "AI source replaces only the companion's trash");
+                var primaryFrames=ReadKinds(ownerWire.Peer.GetStream(),2,0);var actorFrames=ReadKinds(aiPeer.GetStream(),2,2);
                 var teams=actorFrames.Where(p=>p[2]==45).ToArray();
                 Require(teams.Select(p=>(int)p[4]).SequenceEqual(new[]{2,5}) && teams.All(p=>p[3]==actorSlot),"native AI TCP FIFO carries its own team slot and two latest values");
                 Require(primaryFrames.Where(p=>p[2]==5).All(p=>p[3]==humanSlot) && actorFrames.Where(p=>p[2]==5).All(p=>p[3]==actorSlot),"actual source streams preserve the two inventory send identities");
@@ -139,6 +141,7 @@ namespace NativeWorldTextProbe
                 foreach(var table in new[]{server,observer})
                 {
                     table[humanSlot]=Replica(human);table[actorSlot]=Replica(actorBody);table[otherSlot]=Replica(other);table[observerSlot]=new Player{active=true,whoAmI=observerSlot};
+                    table[actorSlot].trashItem = new Item(ItemID.Gel) { stack = 9 };
                     table[actorSlot].team=0;Put(table[humanSlot].inventory,40,ItemID.Wood,7);Put(table[actorSlot].inventory,42,ItemID.DirtBlock,5);table[humanSlot].trashItem=new Item(ItemID.StoneBlock){stack=3};
                 }
                 // The original server broadcast loop also reads State on idle
@@ -152,15 +155,19 @@ namespace NativeWorldTextProbe
                 Main.netMode=2;Main.dedServ=true;Main.myPlayer=255;Main.player=server;
                 foreach(var packet in primaryFrames.Where(p=>p[2]==5))Apply(packet,humanSlot);
                 foreach(var packet in actorFrames.Where(p=>p[2]==5 || p[2]==45))Apply(packet,actorSlot);
-                Require(server[actorSlot].team==5 && server[humanSlot].team==humanTeam && server[otherSlot].team==otherTeam && server[humanSlot].inventory[40].IsAir && server[actorSlot].inventory[42].IsAir && server[humanSlot].trashItem.type==ItemID.DirtBlock && server[humanSlot].trashItem.stack==5,"actual server native consumers converge to both debits, human trash and latest AI team");
+                Require(server[actorSlot].team==5 && server[humanSlot].team==humanTeam && server[otherSlot].team==otherTeam && server[humanSlot].inventory[40].IsAir && server[actorSlot].inventory[42].IsAir && server[humanSlot].trashItem.type==ItemID.Wood && server[humanSlot].trashItem.stack==7 &&
+                    server[actorSlot].trashItem.type==ItemID.DirtBlock && server[actorSlot].trashItem.stack==5,
+                    "actual server native consumers converge to both debits, separate trash and latest AI team");
                 Require(!PlayerItemSlotID.CanRelay[PlayerItemSlotID.TrashItem],"native trash protocol slot is private and is not fabricated as a broadcast");
                 var observed=ReadKinds(observerWire.Client.GetStream(),2,2);
                 Main.netMode=1;Main.dedServ=false;Main.myPlayer=observerSlot;Main.player=observer;
                 foreach(var packet in observed.Where(p=>p[2]==5 || p[2]==45))Apply(packet,256);
-                Require(observer[actorSlot].team==5 && observer[otherSlot].team==otherTeam && observer[humanSlot].team==humanTeam && observer[humanSlot].inventory[40].IsAir && observer[actorSlot].inventory[42].IsAir && observer[humanSlot].trashItem.type==ItemID.StoneBlock,"separate actual observer TCP/native consumer gets relay items/team while private trash remains private");
+                Require(observer[actorSlot].team==5 && observer[otherSlot].team==otherTeam && observer[humanSlot].team==humanTeam && observer[humanSlot].inventory[40].IsAir && observer[actorSlot].inventory[42].IsAir && observer[humanSlot].trashItem.type==ItemID.StoneBlock &&
+                    observer[actorSlot].trashItem.type==ItemID.Gel,"separate actual observer TCP/native consumer gets relay items/team while private trash remains private");
                 Main.player=sourcePlayers;Main.myPlayer=myPlayer;
                 var echo=ReadKinds(ownerWire.Client.GetStream(),0,1).First(p=>p[2]==45);Apply(echo,256);
                 Require(actorBody.team==5 && human.team==humanTeam && other.team==otherTeam,"late old primary team echo cannot revert current owned intent or affect another role");
+                HeldChestWire(host, id, actor, actorBody, human, server, ownerWire, aiPeer);
                 Healing(host, actor, actorBody, other, human, observerSlot, sourcePlayers, server, ownerWire.Client, aiPeer);
                 var originalSections = Main.sectionManager;
                 try
@@ -190,7 +197,7 @@ namespace NativeWorldTextProbe
                         DeathThenRecall(host, ordinaryId, ordinaryActor, other, sourcePlayers, server, ordinaryPeer, false);
                     }
                 }
-                Console.WriteLine("PASS actual loopback TCP owner+AI source streams -> native server(5/45) -> separate observer native(5/45); rapid teams 2->5/old echo, human private trash and both source debits, capture retry and disconnected/changed-connection intent. Pre-admitted component topology, not full server startup/Steam/gameplay/FPS.");
+                Console.WriteLine("PASS actual loopback TCP owner+AI source streams -> native server(5/45) -> separate observer native(5/45); rapid teams 2->5/old echo, independent private trash and both source debits, capture retry and disconnected/changed-connection intent. Pre-admitted component topology, not full server startup/Steam/gameplay/FPS.");
             }
             finally
             {
@@ -236,7 +243,7 @@ namespace NativeWorldTextProbe
                         projectile.ai[0] = slot;
                         projectile.ai[1] = 7;
                         projectile.active = true;
-                        using ((IDisposable)enter.Invoke(null, new object[] { actor, projectile.Center, false })) projectile.AI();
+                        using ((IDisposable)enter.Invoke(null, new object[] { actor, projectile.Center, false, false })) projectile.AI();
                         var frame = ReadKind(secondary.GetStream(), 66);
                         Require(frame[3] == slot && BitConverter.ToInt16(frame, 4) == 7 && recipient.statLife == 20,
                             "native MP shot emits on its own secondary connection and leaves shared HP to the primary packet");
@@ -314,7 +321,7 @@ namespace NativeWorldTextProbe
                 if (mediumcore)
                 {
                     body.inventory[39].stack = 22;
-                    using ((IDisposable)enter.Invoke(null, new object[] { actor, body.Center, false }))
+                    using ((IDisposable)enter.Invoke(null, new object[] { actor, body.Center, false, false }))
                         NetMessage.SendData(5, -1, -1, null, slot, 39);
                     body.inventory[39].stack = 19;
                 }

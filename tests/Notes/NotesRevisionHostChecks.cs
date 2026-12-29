@@ -11,6 +11,18 @@ namespace Terraria
     {
         internal static void Run(NotesRenderer renderer)
         {
+            NotesHostChecks.WithWorkspace(workspace =>
+            {
+                var pins = new NotesPins(workspace, renderer, workspace.Request);
+                var screen = new Vector2(1920, 1080);
+                var inset = new Vector2(12, 32);
+                Check(pins.TryPlaceNew(new F5Rect(432, 58, 736, 780), inset, screen, out var right) && right.X == 1180,
+                    "recipe pin prefers the right side");
+                Check(pins.TryPlaceNew(new F5Rect(1032, 58, 756, 780), inset, screen, out var left) && left.Right <= 1020,
+                    "recipe pin falls back to the left using actual pin metrics");
+                Check(pins.TryPlaceNew(new F5Rect(22, 1018, 1876, 62), inset, screen, out var clamped) &&
+                    clamped.X >= 0 && clamped.Right <= 1920 && clamped.Bottom <= 1080, "recipe pin stays on screen");
+            }, Notebook.Empty);
             CheckCompactControls(renderer);
             CheckFooterReading(renderer);
             CheckSaveButton(renderer);

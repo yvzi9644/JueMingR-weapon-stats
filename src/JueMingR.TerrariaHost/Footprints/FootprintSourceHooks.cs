@@ -66,7 +66,16 @@ namespace JueMingR.TerrariaHost.Footprints
             owner.host.BreakContinuity();
         }
         private void Fault(Exception e) { Error = e.GetType().Name; Ready = false; host.BreakContinuity(); }
+        internal Exception CleanupError { get; private set; }
         public void Dispose()
-        { Ready = false; if (ReferenceEquals(current, this)) current = null; foreach (var method in methods) harmony.Unpatch(method, HarmonyPatchType.All, Owner); methods.Clear(); }
+        {
+            Ready = false;
+            if (ReferenceEquals(current, this)) current = null;
+            // Keep the map release and later exit subscribers reachable.
+            foreach (var method in methods)
+                try { harmony.Unpatch(method, HarmonyPatchType.All, Owner); }
+                catch (Exception error) { CleanupError = CleanupError ?? error; }
+            methods.Clear();
+        }
     }
 }

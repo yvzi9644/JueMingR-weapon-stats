@@ -14,7 +14,7 @@ namespace JueMingR.Platform.Runtime
         void FailClosed();
     }
 
-    // Optional return-only work after the shared Runtime has withdrawn all new
+    // Optional return-only work after the Runtime has withdrawn the owner's new
     // action/session admission. The owner must already hold the responsibility,
     // validate the original native identity, and never start a new operation.
     public interface IRuntimeFailureCleanup

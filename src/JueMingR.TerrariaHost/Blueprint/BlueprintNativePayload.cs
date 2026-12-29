@@ -125,7 +125,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             // A missing new payload ABI disables these new observations, not
             // the established ordinary-Tile world change hooks or Blueprint.
             harmony = payloadHarmony;
-            try
+            StartupHooks.Install(() =>
             {
             if (entityItem?.FieldType != typeof(int) || dollPose?.FieldType != typeof(byte)) throw new MissingMemberException("blueprint-payload-abi");
             InstallLeashedObservation(harmony);
@@ -138,12 +138,10 @@ namespace JueMingR.TerrariaHost.Blueprint
             harmony.Patch(typeof(Terraria.UI.ChestUI).GetMethod("RenameChestSubmit", F), postfix: new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(nameof(NameSubmitted), F)));
             harmony.Patch(typeof(TileEntity).GetMethod("Remove", F), prefix: new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(nameof(EntityRemoving), F)), postfix: new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(nameof(EntityRemoved), F)));
             var get = typeof(MessageBuffer).GetMethod("GetData", F);
-            harmony.Patch(get, new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(nameof(BeforeReceive), F)), new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(nameof(AfterReceive), F)));
+            StartupHooks.Patch(harmony, get, new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(nameof(BeforeReceive), F)), new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(nameof(AfterReceive), F)));
             harmony.Patch(typeof(NetMessage).GetMethod("ReceiveBytes",F),prefix:new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(nameof(CurrentReadSource),F)));
             harmony.Patch(typeof(NetMessage).GetMethod("SendData",F),prefix:new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(nameof(ContainerRequest),F)));
-            Ready = true;
-            }
-            catch { harmony.UnpatchAll(harmony.Id); Ready = false; }
+            }, error => { harmony.UnpatchAll(harmony.Id); Ready = false; }, () => Ready = true);
         }
         private static void Patch(Harmony harmony, Type type, string name, string after)
         { harmony.Patch(type.GetMethod(name, F), postfix: new HarmonyMethod(typeof(BlueprintNativePayload).GetMethod(after, F))); }

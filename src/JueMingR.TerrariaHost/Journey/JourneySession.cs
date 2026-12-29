@@ -19,6 +19,7 @@ namespace JueMingR.TerrariaHost.Journey
         private JourneyResearch research;
         private bool ready;
         internal Exception SetupError { get; private set; }
+        internal F5.F5FailureReport FaultReport { get; set; }
         public string LastFailure { get; private set; }
         public bool Enabled { get { return state.Active; } }
         public bool IsActive { get { return state.Active && MatchesCurrent(); } }
@@ -86,11 +87,13 @@ namespace JueMingR.TerrariaHost.Journey
                 }
                 LastFailure = null; return true;
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 // A failed restoration is the remaining user-visible duty;
                 // do not replace it with the less specific opening failure.
-                if (Stop(true)) LastFailure = "旅行菜单未能开启。";
+                bool restored = Stop(true);
+                if (restored) LastFailure = "旅行菜单未能开启。";
+                FaultReport?.Report("journey", "enable", error, restored ? "inactive" : "restore-unconfirmed");
                 return false;
             }
         }
@@ -105,7 +108,14 @@ namespace JueMingR.TerrariaHost.Journey
                 if (!IsMenuOpen) { LastFailure = "原版旅行菜单未能打开。"; return false; }
                 LastFailure = null; return true;
             }
-            catch (Exception) { LastFailure = "原版旅行菜单未能打开。"; return false; }
+            catch (Exception error)
+            {
+                LastFailure = "原版旅行菜单未能打开。";
+                // Open also serves an already active session. Restoration is
+                // the caller's decision and can fail independently.
+                FaultReport?.Report("journey", "open", error, "open-unconfirmed");
+                return false;
+            }
         }
         public bool CloseMenu()
         {
@@ -116,7 +126,12 @@ namespace JueMingR.TerrariaHost.Journey
                 if (Main.CreativeMenu.Enabled) Main.CreativeMenu.ToggleMenu();
                 return !Main.CreativeMenu.Enabled;
             }
-            catch (Exception) { LastFailure = "旅行菜单未能收起。"; return false; }
+            catch (Exception error)
+            {
+                LastFailure = "旅行菜单未能收起。";
+                FaultReport?.Report("journey", "close", error, "close-unconfirmed");
+                return false;
+            }
         }
         private bool Stop(bool restore)
         {
@@ -148,11 +163,13 @@ namespace JueMingR.TerrariaHost.Journey
                 Volatile.Write(ref baseline, null);
                 LastFailure = null; return true;
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 // Keep the baseline if restoration failed. Saving remains
                 // protected, but new enable attempts must stay unavailable.
-                state.Fail(); LastFailure = "旅行能力未能完全恢复，已停止继续开启。"; return false;
+                state.Fail(); LastFailure = "旅行能力未能完全恢复，已停止继续开启。";
+                FaultReport?.Report("journey", "restore", error, "baseline-retained");
+                return false;
             }
         }
         private bool MatchesCurrent()

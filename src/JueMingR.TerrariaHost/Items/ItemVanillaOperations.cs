@@ -34,7 +34,8 @@ namespace JueMingR.TerrariaHost.Items
                 player.tileEntityAnchor.IsInValidUseTileEntity() || !world.Matches(request.Source)) return Result(ItemOperationState.Rejected, "sale-source-or-range-busy");
             Chest shop; NPC npc;
             if (!world.TryShop(out shop, out npc)) return Result(ItemOperationState.NotApplicable, "shop-closed");
-            Item original = player.inventory[request.Source.Slot].Clone();
+            Item source = player.inventory[request.Source.Slot];
+            Item original = source.Clone();
             long selling, buying;
             player.GetItemExpectedPrice(original, out selling, out buying);
             int boughtBack = Math.Min(Main.shopSellbackHelper.GetAmount(original), original.stack);
@@ -45,21 +46,26 @@ namespace JueMingR.TerrariaHost.Items
             int expectedBuyback = BuybackCapacity(shop, original, Math.Max(0, original.stack - boughtBack));
             if (!Ownership.TryBeginSale(request.Session)) return Result(ItemOperationState.Rejected, "sale-range-busy");
             ItemOperationResult result;
+            Exception invocation=null,verification=null;
             try
             {
-                Invoke(player, request.Source.Slot, 10);
+                // Native feedback may throw after the last business write.
+                // Always verify the actual source, income and buyback first.
+                bool returned = TryInvoke(player, request.Source.Slot, 10,out invocation);
                 long money = Copper(player) - beforeMoney;
                 int buyback = BuybackQuantity(shop, original) - beforeBuyback;
                 Item after = player.inventory[request.Source.Slot];
                 if (after.IsAir && money == expectedMoney && buyback == expectedBuyback)
                     result = new ItemOperationResult(ItemOperationState.Completed, original.stack, money, money == 0 ? "accepted-without-income" : null);
-                else if (!after.IsNetStateDifferent(original) && money == 0 && buyback == 0)
+                else if (returned && !after.IsNetStateDifferent(original) && money == 0 && buyback == 0)
                     result = Result(ItemOperationState.Rejected, "vanilla-sale-not-accepted");
                 else result = Result(ItemOperationState.Unconfirmed, "sale-side-effects-not-confirmed");
             }
-            catch { result = Result(ItemOperationState.Unconfirmed, "sale-interrupted-after-admission"); }
+            catch (Exception error) { verification=error; result = Result(ItemOperationState.Unconfirmed, "sale-interrupted-after-admission"); }
             Ownership.FinishSale(request.Session, result);
+            if (result.State == ItemOperationState.Unconfirmed) HoldSource(source, original, player.inventory[request.Source.Slot]);
             if (result.State == ItemOperationState.Rejected) world.AcceptRejectedSaleRestoration();
+            ReportFailure("sell",result,invocation,verification);
             return result;
         }
         public ItemOperationResult Execute(DiscardItemRequest request)
@@ -67,22 +73,26 @@ namespace JueMingR.TerrariaHost.Items
             Player player = world.Player;
             if (request.Session != world.SessionGeneration || player == null || player.tileEntityAnchor.IsInValidUseTileEntity() || !world.Matches(request.Source))
                 return Result(ItemOperationState.Rejected, "discard-source-busy");
-            Item original = player.inventory[request.Source.Slot].Clone();
+            Item source = player.inventory[request.Source.Slot];
+            Item original = source.Clone();
             if (!Ownership.TryBeginDiscard(request.Session, request.Source.Slot)) return Result(ItemOperationState.Rejected, "trash-or-source-busy");
             // Keep the actual localized name before the native source becomes
             // Air. The opt-out path does not look up or format item names.
             string displayName = DiscardFeedback == null ? null : DiscardFeedback.CaptureName(original);
             ItemOperationResult result;
+            Exception invocation=null,verification=null;
             try
             {
                 // This original path may research the old trash first in Journey.
                 // Its replacement is intentional; never emulate it with world drops.
-                Invoke(player, request.Source.Slot, 6);
+                TryInvoke(player, request.Source.Slot, 6,out invocation);
                 result = player.inventory[request.Source.Slot].IsAir && player.trashItem != null && !player.trashItem.IsNetStateDifferent(original) ?
                     new ItemOperationResult(ItemOperationState.Completed, original.stack) : Result(ItemOperationState.Unconfirmed, "trash-replacement-not-confirmed");
             }
-            catch { result = Result(ItemOperationState.Unconfirmed, "trash-interrupted-after-admission"); }
+            catch (Exception error) { verification=error; result = Result(ItemOperationState.Unconfirmed, "trash-interrupted-after-admission"); }
             Ownership.FinishDiscard(request.Session, result);
+            if (result.State == ItemOperationState.Unconfirmed) HoldSource(source, original, player.inventory[request.Source.Slot]);
+            ReportFailure("discard",result,invocation,verification);
             // Commit the business result first. Presentation failure must never
             // turn a completed deletion into an unknown operation or a retry.
             if (result.State == ItemOperationState.Completed && DiscardFeedback != null)
@@ -91,8 +101,21 @@ namespace JueMingR.TerrariaHost.Items
         }
         public ItemOperationResult Execute(StoreItemsRequest request)
         { return Store == null ? Result(ItemOperationState.Rejected, "storage-capability-unavailable") : Store(request); }
-        private void Invoke(Player player, int slot, int cursor)
+        private void HoldSource(Item source, Item original, Item current)
         {
+            if (source.type == original.type && source.prefix == original.prefix) world.Interrupted.Hold(source);
+            if (current != null && !current.IsNetStateDifferent(original)) world.Interrupted.Hold(current);
+            world.InvalidateObservation();
+        }
+        private void ReportFailure(string phase, ItemOperationResult result, Exception invocation, Exception verification)
+        {
+            if(invocation==null && verification==null)return;
+            world.BusinessReport?.Report("items",phase,invocation??verification,
+                result.State==ItemOperationState.Completed?"completed":"unconfirmed",cleanup:invocation!=null?verification:null);
+        }
+        private bool TryInvoke(Player player, int slot, int cursor, out Exception failure)
+        {
+            failure=null;
             int previousCursor = Main.cursorOverride;
             world.AutomaticOperation = true;
             try
@@ -100,8 +123,9 @@ namespace JueMingR.TerrariaHost.Items
                 // A scoped branch selector for the verified original operation,
                 // not an input event: no mouse button, release or shop is fabricated.
                 Main.cursorOverride = cursor;
-                if (!slotOverride(player.inventory, slot >= 54 ? 2 : 0, slot)) throw new InvalidOperationException("vanilla-operation-not-entered");
+                return slotOverride(player.inventory, slot >= 54 ? 2 : 0, slot);
             }
+            catch (Exception error) { failure=error;return false; }
             finally { Main.cursorOverride = previousCursor; world.AutomaticOperation = false; }
         }
         private static long Copper(Player player)

@@ -110,30 +110,75 @@ namespace JueMingR.ArchitectureTests
                 var archive = new FootprintArchive(seed, pair, 100, 100); archive.Load();
                 for (int n = 0; n < 66; n++) { var batch = new FootprintSample[256]; for (int i = 0; i < batch.Length; i++) batch[i] = Sample(n * 256 + i + 1); archive.Append(batch, batch.Length); }
             }
-            var files = new FaultFiles(new FileFootprintArchive(path, pair)); var worker = new FootprintStore(() => files, pair, 100, 100);
-            Until(() => worker.Snapshot.Loaded, "query load"); files.FailRead = true; worker.RequestQuery(0);
+            var files = new FaultFiles(new FileFootprintArchive(path, pair)); int opens = 0;
+            var worker = new FootprintStore(() => ++opens == 1 ? files : (IFootprintArchiveFiles)new FileFootprintArchive(path, pair), pair, 100, 100);
+            Until(() => worker.Snapshot.Loaded, "query load");
+            var state = worker.Snapshot;
+            var recorder = new FootprintRecorder(state.Count, state.End, state.Segment, worker.Offer, () => 0);
+            FootprintCoreChecks.Require(recorder.Observe(4, 5, FootprintPosition.Valid, true) && recorder.Dirty, "front end holds sequence 16897");
+            files.FailRead = true; worker.RequestQuery(0);
             Until(() => worker.Snapshot.Error != null, "query read failure surfaced");
             FootprintCoreChecks.Require(worker.Snapshot.Protected && !worker.Snapshot.RetryableSave && !worker.RetrySave() && !worker.Offer(new[] { Sample(16897) }, 1), "historical read failure cannot be dismissed as a save retry");
+            FootprintCoreChecks.Require(!worker.FlushRetired(recorder) && recorder.Dirty && !worker.HasUnsavedFacts, "failed handoff retains the original recorder");
+            Until(() => worker.FlushRetired(recorder) && worker.Snapshot.Count == 16897, "retirement rechecks history then drains the recorder without reopening the UI");
+            FootprintCoreChecks.Require(opens == 2 && !recorder.Dirty && worker.Snapshot.Count == 16897 && !worker.HasUnsavedFacts, "validated history accepts original tail once");
             worker.Dispose(); Until(() => worker.Finished, "query failure cleanup");
+            using (var check = new FileFootprintArchive(path, pair))
+            {
+                var archive = new FootprintArchive(check, pair, 100, 100); archive.Load();
+                FootprintCoreChecks.Require(archive.Count == 16897 && archive.Generation == state.Generation &&
+                    archive.SnapshotTail()[0].Sequence == 16897 && archive.Segment == state.Segment + 1, "independent reader sees the exact new segment once");
+            }
             worker.CancelOverview(); // Late UI retirement must not signal a disposed wake handle.
             var corrupt = new FaultFiles(new FileFootprintArchive(path, pair)); var damaged = new FootprintStore(() => corrupt, pair, 100, 100);
             Until(() => damaged.Snapshot.Loaded, "format failure load"); corrupt.FailFormatRead = true;
             damaged.RequestOverview(new FootprintOverviewRequest(damaged.Snapshot.Generation, 1, 0, 0, 100, 100, 1, Int64.MaxValue));
             Until(() => damaged.Snapshot.Error != null, "format corruption reaches protected worker state");
             FootprintCoreChecks.Require(damaged.Snapshot.Protected && !damaged.RetrySave() && !damaged.Finished, "InvalidDataException from source is protected instead of escaping the worker");
+            FootprintCoreChecks.Require(damaged.FlushRetired(null), "no outstanding tail needs no additional read at retirement");
             damaged.Dispose(); Until(() => damaged.Finished, "format failure cleanup"); damaged.CancelOverview();
+
+            // A later read may succeed against different bytes, or verify the
+            // final block while the first damaged block is still unreadable.
+            opens = 0;
+            var changed = new FootprintStore(() => new FaultFiles(new FileFootprintArchive(path, pair))
+                { DifferentRoot = ++opens == 2, FailFirstBlock = opens == 1 || opens == 3 }, pair, 100, 100);
+            try
+            {
+                Until(() => changed.Snapshot.Loaded, "recheck negative load");
+                var source = changed.Snapshot;
+                var tail = new FootprintRecorder(source.Count,source.End,source.Segment,changed.Offer,() => 0);
+                FootprintCoreChecks.Require(tail.Observe(7,9,FootprintPosition.Valid,true), "retired source holds the next observation");
+                changed.RequestQuery(0);
+                Until(() => changed.Snapshot.Error == "injected-first-block", "fault is in cold history");
+                FootprintCoreChecks.Require(!changed.FlushRetired(tail), "tail held while validating");
+                Until(() => changed.Snapshot.Error == "footprint-recheck-root-changed", "changed root is never accepted");
+                for (int i=0; i<100; i++) FootprintCoreChecks.Require(!changed.FlushRetired(tail) && tail.Dirty, "retirement does not poll disk");
+                FootprintCoreChecks.Require(opens == 2 && changed.RecheckHistory(), "explicit retry after changed root");
+                Until(() => changed.Snapshot.Error == "injected-first-block", "the original historical block is checked despite a healthy last block");
+                FootprintCoreChecks.Require(changed.Snapshot.Count == 16897 && tail.Dirty && changed.RecheckHistory(), "a damaged block cannot release or overwrite the tail");
+                Until(() => changed.FlushRetired(tail) && changed.Snapshot.Count == 16898, "original baseline restored");
+                FootprintCoreChecks.Require(opens == 4 && !tail.Dirty, "exactly one attempt per explicit recovery");
+            }
+            finally { changed.Dispose(); Until(() => changed.Finished, "negative recheck close"); }
         }
         private sealed class FaultFiles : IFootprintArchiveFiles
         {
             private readonly IFootprintArchiveFiles inner;
             internal volatile bool FailWrites, Unknown, FailOpen, ScanForever, FailCatalog, FailRead, FailFormatRead;
+            internal bool DifferentRoot, FailFirstBlock;
             internal volatile int Writes, Scans, LargestBudget;
             internal FaultFiles(IFootprintArchiveFiles inner) { this.inner = inner; }
             public PreferenceReadResult ReadCatalog() { return inner.ReadCatalog(); }
             public PreferenceWriteResult WriteCatalog(string i, byte[] b) { return FailCatalog ? new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, i, "injected-intent-write") : inner.WriteCatalog(i, b); }
-            public PreferenceReadResult OpenRoot(string g) { if (FailOpen) throw new IOException("injected-new-root-open"); return inner.OpenRoot(g); }
+            public PreferenceReadResult OpenRoot(string g)
+            {
+                if (FailOpen) throw new IOException("injected-new-root-open");
+                var root = inner.OpenRoot(g);
+                return DifferentRoot ? new PreferenceReadResult(root.Status,root.Contents,"different-root",root.Error) : root;
+            }
             public PreferenceWriteResult WriteRoot(string i, byte[] b) { Writes++; return FailWrites || Unknown ? new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, i, "injected-root-write", Unknown) : inner.WriteRoot(i, b); }
-            public byte[] ReadBlock(long n) { if (FailRead) throw new IOException("injected-history-read"); if (FailFormatRead) throw new InvalidDataException("injected-history-corruption"); return inner.ReadBlock(n); }
+            public byte[] ReadBlock(long n) { if (FailFirstBlock && n == 0) throw new IOException("injected-first-block"); if (FailRead) throw new IOException("injected-history-read"); if (FailFormatRead) throw new InvalidDataException("injected-history-corruption"); return inner.ReadBlock(n); }
             public void CreateBlock(long n, byte[] b) { inner.CreateBlock(n, b); }
             public bool ValidateBlockNamesStep(long n, int budget) { Scans++; LargestBudget = Math.Max(LargestBudget, budget); if (ScanForever) { Thread.Sleep(1); return false; } return inner.ValidateBlockNamesStep(n, budget); }
             public bool DeleteGenerationStep(string g, int n) { return inner.DeleteGenerationStep(g, n); }

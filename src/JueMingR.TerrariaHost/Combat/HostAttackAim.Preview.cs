@@ -385,7 +385,18 @@ namespace JueMingR.TerrariaHost.Combat
             }
             int age=clock.Age+delay;Vector2 start=HostAttackModels.LaunchOrigin(body,item);
             if(HostSwingAttack.Handles(item))
-            {plan.Contact=AttackIntercept.WithLaunchDelay(swing.PreviewPrepared(body,item,timeline,new HostAttackClock(timeline,phase,delay),plan.Terrain,new HostAttackPlayerFrame(motion,playerWorld)),delay);plan.Obstacles=swing.FamilyRoot;return plan.Contact;}
+            {
+                // A new pure hand turns to the selected section at StartedHand.
+                // Simulate that facing only for these private same-chain plans.
+                // An ongoing animation retains its sealed native direction.
+                if(body.itemAnimation<=0 && (plan==wormNearest || plan==wormProbe))
+                {
+                    if(ReferenceEquals(body,player))body=(Player)previewCopy.Invoke(player,null);
+                    float dx=receiver.Center.X+receiver.netOffset.X-body.MountedCenter.X;
+                    if(dx!=0)body.direction=dx>0?1:-1;
+                }
+                plan.Contact=AttackIntercept.WithLaunchDelay(swing.PreviewPrepared(body,item,timeline,new HostAttackClock(timeline,phase,delay),plan.Terrain,new HostAttackPlayerFrame(motion,playerWorld)),delay);plan.Obstacles=swing.FamilyRoot;plan.SwingOutOfReach=swing.OutsideEveryPose;return plan.Contact;
+            }
             if(phase==HostAttackPhase.CompletedWorld && !HostMeleeAttack.Handles(sample))
             {
                 PredictionStop stop;
@@ -441,6 +452,9 @@ namespace JueMingR.TerrariaHost.Combat
             internal readonly PredictionTerrain Terrain=new PredictionTerrain();
             internal AttackContact Contact;internal NpcTrajectory Timeline;internal AttackAmmoSnapshot Ammo;
             internal HostAttackSolution Solution;internal bool Balanced;
+            internal Vector2 LaunchOrigin;
+            internal bool SwingOutOfReach;
+            internal Vector2 ReceiverOffset,ReceiverVelocity;
             internal HostProjectileEnvironment Environment;internal HostProjectileEnvironment.State EnvironmentState;internal HostAttackObstacles Obstacles;
             internal HostHarpyAttack.State HarpyState;
             internal FlightPreview Flight;
@@ -486,7 +500,7 @@ namespace JueMingR.TerrariaHost.Combat
                 birthRotation=source.birthRotation;birthGravity=source.birthGravity;birthScreen=source.birthScreen;birthHeight=source.birthHeight;
                 Phase=source.Phase;Immune=source.Immune;AttackCooldown=source.AttackCooldown;MeleeCooldown=source.MeleeCooldown;
             }
-            internal void Clear(){GuidedWindow=default(HostGuidedWindow);Contact=null;Solution=default(HostAttackSolution);Balanced=false;Timeline=null;MotionTerrain=null;MotionSource=null;Ammo=null;Environment=null;Obstacles=null;HarpyState=null;Flight=PreparedFlight=null;ControlDependencies=null;WhipOwner=null;item=null;HandOwner=null;Prepared=Controlled=ControlledPrefixComplete=HadFlight=false;}
+            internal void Clear(){SwingOutOfReach=false;GuidedWindow=default(HostGuidedWindow);Contact=null;Solution=default(HostAttackSolution);Balanced=false;Timeline=null;MotionTerrain=null;MotionSource=null;Ammo=null;Environment=null;Obstacles=null;HarpyState=null;Flight=PreparedFlight=null;ControlDependencies=null;WhipOwner=null;item=null;HandOwner=null;Prepared=Controlled=ControlledPrefixComplete=HadFlight=false;}
         }
     }
 }

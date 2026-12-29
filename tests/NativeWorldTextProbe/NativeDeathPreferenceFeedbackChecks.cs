@@ -48,7 +48,7 @@ namespace NativeWorldTextProbe
                         Call(host,"TakeFeedback",display);
                         string preference=messages.Single(m=>m.StartsWith("死亡点设置：",StringComparison.Ordinal));
                         if(unknown)
-                            Require(messages.Count==2 && messages.Any(m=>m.Contains("死亡记录或世界天数")) && preference.Contains("无法确认") && preference.Contains("本次仍可使用") && preference.Contains("原文件已保护"),"ledger error and unknown preference persistence both retain their distinct consequences");
+                            Require(messages.Count==2 && messages.Contains("死亡记录暂不可用，已有记录已保留。") && preference.Contains("无法确认") && preference.Contains("本次仍可使用") && preference.Contains("原文件已保护"),"ledger error and unknown preference persistence both retain their distinct consequences");
                         else Require(messages.Count==1 && preference.Contains("读取或保存失败") && preference.Contains("当前选择仅本次有效") && preference.Contains("原文件已保留"),"failed preference save reaches the real consumer with concrete session-only/original-file consequence");
                         foreach(string message in messages)Console.WriteLine("DEATH PREFERENCE FEEDBACK "+message);
                         int count=messages.Count;Call(host,"TakeFeedback",display);Require(messages.Count==count,"unchanged failures are delivered only once per actual error channel");
@@ -57,6 +57,13 @@ namespace NativeWorldTextProbe
                         catch(TargetInvocationException error){Require(error.InnerException is InvalidOperationException,"actual failed display is preserved");}
                         Require(GetOptional(host,"reportedPreferenceError")==null,"failed display cannot acknowledge the preference warning");
                         Call(host,"TakeFeedback",display);Require(messages.Count==count+1,"a warning whose display failed remains deliverable");
+                        if (unknown)
+                        {
+                            Set(host,"localError",null); Call(host,"TakeFeedback",display);
+                            Set(host,"localError","isolated-ledger-error"); Call(host,"TakeFeedback",display);
+                            Require(messages.Count == count+2 && messages.Last().Contains("死亡记录暂不可用"),
+                                "the same failure after a healthy interval can notify again");
+                        }
                         Require((bool)Call(host,"SetCount",1024) && document.Snapshot.Value.Count==1024 && document.Snapshot.CommitUnconfirmed==unknown,"protected/failed persistence still permits this-session quantity choice without lying about save outcome");
                         Require(initial.SequenceEqual((byte[])Get(storage,"bytes")),"controlled failed storage port preserves its original bytes");
                         Set(host,"preferences",original);

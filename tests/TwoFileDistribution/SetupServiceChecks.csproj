@@ -5,6 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="SetupServiceChecks.cs" />
+    <Compile Include="RuntimeCleanupChecks.cs" />
+    <Compile Include="../../src/JueMingR.Setup/RuntimeCleanup.cs" Link="RuntimeCleanup.cs" />
     <Compile Include="SetupFormChecks.cs" />
     <Compile Include="CompatibilityAdmissionChecks.cs" />
     <Compile Include="../../src/JueMingR.Setup/SetupPresentation.cs" Link="SetupPresentation.cs" />

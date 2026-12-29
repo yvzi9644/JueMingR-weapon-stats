@@ -44,7 +44,8 @@ namespace NativeWorldTextProbe
             {
                 Set(gesture, "CanPick", (Func<bool>)(() => true));
                 HotkeyChord chord; string reason; HotkeyChord.TryParse("K", out chord, out reason);
-                Set(gesture, "QueryBinding", (Func<HotkeyChord>)(() => chord));
+                Set(gesture, "CanAnnounce", (Func<bool>)(() => true));
+                Set(gesture, "AnnouncementBinding", (Func<HotkeyChord>)(() => chord));
                 int delivered = 0; object target = null;
                 Set(gesture, "Picked", Adapt(type.GetProperty("Picked", Flags).PropertyType, value => { delivered++; target = value; }));
                 Pass(gesture); Call(gesture, "Request", 1);
@@ -174,7 +175,7 @@ namespace NativeWorldTextProbe
                 foreach (var pair in points) { if (pair.Value == null) Terraria.UI.Gamepad.UILinkPointNavigator.Points.Remove(pair.Key); else Terraria.UI.Gamepad.UILinkPointNavigator.Points[pair.Key] = pair.Value; }
             }
         }
-        private static ReLogic.Content.Asset<Texture2D> CpuTexture(int width, int height)
+        internal static ReLogic.Content.Asset<Texture2D> CpuTexture(int width, int height)
         {
             var texture = (Texture2D)FormatterServices.GetUninitializedObject(typeof(Texture2D)); GC.SuppressFinalize(texture);
             typeof(Texture2D).GetField("_width", Flags).SetValue(texture, width); typeof(Texture2D).GetField("_height", Flags).SetValue(texture, height);
@@ -226,7 +227,7 @@ namespace NativeWorldTextProbe
             object browser = Get(context, "Browser"), targets = Get(browser, "Targets"), input = Get(context, "Input"), shell = Get(context, "Shell"), state = Get(shell, "State");
             object announcements = Get(browser, "Announcements"), catalog = Get(Get(browser, "Knowledge"), "Native");
             var bindings = (HotkeyBindings)Get(Get(shell, "hotkeys"), "Bindings");
-            HotkeyChord oldSend = bindings.Get("announcement.send"), oldQuery = bindings.Get("item-browser.query");
+            HotkeyChord oldSend = bindings.Get("announcement.send");
             bool oldEnabled = (bool)Get(announcements, "Enabled"), oldLayers = (bool)Get(shell, "LayersReady"), oldReady = (bool)Get(state, "Ready"), oldInventory = Main.playerInventory;
             var oldDrops = Main.item; var oldCamera = Main.screenPosition; var oldPosition = Main.LocalPlayer.position;
             var oldDust = Main.dust;
@@ -282,7 +283,7 @@ namespace NativeWorldTextProbe
                 player.inventory[3] = new Item(); player.inventory[3].SetDefaults(28); player.inventory[3].stack = 3;
                 player.selectedItemState.Select(3); player.selectedItemState.Update(); player.statLife = 50; player.statLifeMax2 = 100;
                 player.potionDelay = player.itemAnimation = player.itemTime = 0;
-                bind("item-browser.query", null); bind("announcement.send", send); Call(announcements, "SetEnabled", true); neutral();
+                bind("announcement.send", send); Call(announcements, "SetEnabled", true); neutral();
                 NativeQuickItemChecks.NativeFrame(player); // Real neutral consumer establishes releaseUseItem.
                 foreach (int gap in new[] { 0, 1, 2 })
                 {
@@ -328,10 +329,10 @@ namespace NativeWorldTextProbe
                     "pending repeat owns native edge without replacing target or extending first deadline");
                 Pass(targets); update(); Require(outputCount() == pendingOutlets + 1, "pending repeat sends exactly the first announcement once"); neutral();
 
-                HotkeyChord queryChord; Require(HotkeyChord.TryParse("LeftControl+Mouse1", out queryChord, out parse), "query chord parses");
-                bind("item-browser.query", queryChord); Call(shell, "CloseAndSubmitPosition"); neutral(); Pass(targets);
-                int queryOutlets = outputCount(); sample(new[] { Keys.LeftControl }, new[] { Keys.LeftControl }, true);
-                Require((int)Get(targets, "pending") == 1, "real compiled query binding enters its own pending request");
+                Call(shell, "CloseAndSubmitPosition");
+                Call(targets, "BeginPick"); neutral(); Pass(targets);
+                int queryOutlets = outputCount(); sample(Array.Empty<Keys>(), Array.Empty<Keys>(), true);
+                Require((int)Get(targets, "pending") == 1, "real pick enters its own pending request");
                 object queryTarget = Get(targets, "frozen"); long queryExpires = (long)Get(targets, "expires"); int crossLeaks = nativeMouseRequests;
                 sample(chordKeys, chordKeys, false); sample(chordKeys, chordKeys, true);
                 Require(ReferenceEquals(queryTarget, Get(targets, "frozen")) && queryExpires == (long)Get(targets, "expires") && nativeMouseRequests == crossLeaks,
@@ -340,12 +341,12 @@ namespace NativeWorldTextProbe
                 Require(outputCount() == queryOutlets && (int)Get(Get(Get(browser, "Knowledge"), "Workspace"), "Selected") == 9 && (bool)Get(state, "Visible"),
                     "the first query alone navigates the real browser and emits no chat"); neutral();
                 var page = Get(browser, "page");
-                var part = Activator.CreateInstance(page.GetType().Assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.BrowserPart"), true); Set(part, "Command", 7);
+                var part = Activator.CreateInstance(page.GetType().Assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.BrowserPart"), true); Set(part, "Command", 7); Set(part, "Enabled", true);
                 Call(page, "Execute", part, false); Require((bool)Get(targets, "Picking"), "actual query-page command enters point selection");
                 neutral(); Pass(targets); sample(Array.Empty<Keys>(), Array.Empty<Keys>(), true); Pass(targets); update();
                 Require(outputCount() == queryOutlets && !(bool)Get(targets, "Busy") && (int)Get(Get(Get(browser, "Knowledge"), "Workspace"), "Selected") == 9,
                     "page point selection waits for release and navigates from its new native mouse edge without chat"); neutral();
-                Call(shell, "CloseAndSubmitPosition"); bind("item-browser.query", null); neutral();
+                Call(shell, "CloseAndSubmitPosition"); neutral();
 
                 var savedColdDrop = Main.item[0]; var savedColdTile = Main.tile[1, 20];
                 try
@@ -469,7 +470,7 @@ namespace NativeWorldTextProbe
                 player.inventory[3] = oldUseSlot; player.selectedItemState.Select(oldSelected); player.selectedItemState.Update();
                 player.statLife = oldLife; player.statLifeMax2 = oldLifeMax; player.potionDelay = oldPotionDelay; player.itemAnimation = player.itemTime = 0;
                 Array.Copy(oldBuffTypes, player.buffType, oldBuffTypes.Length); Array.Copy(oldBuffTimes, player.buffTime, oldBuffTimes.Length);
-                bind("announcement.send", null); bind("item-browser.query", oldQuery); bind("announcement.send", oldSend);
+                bind("announcement.send", null); bind("announcement.send", oldSend);
                 Call(announcements, "SetEnabled", oldEnabled); Set(shell, "LayersReady", oldLayers); Set(state, "Ready", oldReady);
                 Call(Get(announcements, "cooldown"), "Clear");
                 Set(input, "ReadOnlyKeyboardSource", oldKeyboard); Main.keyState = new KeyboardState();

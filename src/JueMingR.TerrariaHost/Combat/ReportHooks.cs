@@ -24,19 +24,17 @@ namespace JueMingR.TerrariaHost.Combat
         internal ReportHooks(CombatReports reports)
         {
             this.reports=reports;
-            try
+            StartupHooks.Install(() =>
             {
                 if(current!=null)throw new InvalidOperationException("Report hooks already installed.");current=this;
                 mode=AccessTools.FieldRefAccess<NetworkText,byte>("_mode");text=AccessTools.FieldRefAccess<NetworkText,string>("_text");args=AccessTools.FieldRefAccess<NetworkText,NetworkText[]>("_substitutions");
                 Patch(AccessTools.DeclaredMethod(typeof(NPCDamageTracker),"StopTracking"),nameof(Stopped));
                 Patch(AccessTools.DeclaredMethod(typeof(MessageBuffer),"GetData",new[]{typeof(int),typeof(int),typeof(int).MakeByRefType()}),nameof(Message));
                 Patch(AccessTools.DeclaredMethod(typeof(ChatHelper),"DisplayMessage",new[]{typeof(NetworkText),typeof(Color),typeof(byte)}),nameof(Displayed));
-                Ready=true;
-            }
-            catch(Exception e){Error=e;Dispose();}
+            }, e => { Error=e; Dispose(); }, () => Ready=true);
         }
         private void Patch(MethodInfo method,string after)
-        {if(method==null)throw new MissingMethodException("Report observation ABI");targets.Add(method);harmony.Patch(method,postfix:new HarmonyMethod(typeof(ReportHooks),after));}
+        {if(method==null)throw new MissingMethodException("Report observation ABI");targets.Add(method);StartupHooks.Patch(harmony,method,postfix:new HarmonyMethod(typeof(ReportHooks),after));}
         private void Failed(Exception error){Error=error;Ready=false;reports.Reset();}
         private static void Stopped(bool __runOriginal)
         {var self=current;if(!__runOriginal || self==null || !self.Ready)return;try{self.reports.RecentChanged();}catch(Exception e){self.Failed(e);}}

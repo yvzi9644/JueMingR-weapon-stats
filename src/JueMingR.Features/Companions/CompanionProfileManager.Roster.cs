@@ -115,7 +115,11 @@ namespace JueMingR.Features.Companions
                     if (normalized.Id != profile.Id || normalized.OwnerId != profile.OwnerId || normalized.Name != profile.Name ||
                         normalized.Revision != profile.Revision || normalized.DataEpoch != profile.DataEpoch)
                         throw new InvalidOperationException("队友档案身份或修订不符。");
-                    entries.Add(profile.Id, new Entry { Profile = normalized, Published = true, SavedRevision = profile.Revision });
+                    entries.Add(profile.Id, new Entry
+                    {
+                        Profile = normalized, Published = true, SavedRevision = profile.Revision,
+                        UnnormalizedSource = ReferenceEquals(normalized, profile) ? null : profile
+                    });
                 }
                 catch (Exception exception)
                 {

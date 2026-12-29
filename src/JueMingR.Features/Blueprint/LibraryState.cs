@@ -21,7 +21,8 @@ namespace JueMingR.Features.Blueprint
         public bool TryDiscardDraft(ContentHandle handle) { return Submit(new LibraryCommand { Kind = LibraryCommandKind.DiscardDraft, Id = handle.Id }); }
         public bool TryCreate(ContentHandle handle, string name, CaptureToken token, bool excludeUnreliable = false, int[] excludedObjectIds = null)
         { return Submit(new LibraryCommand { Kind = LibraryCommandKind.Create, Id = handle.Id, Name = name, Token = token, Exclude = excludeUnreliable, Excluded = Exclusions(excludedObjectIds) }); }
-        public bool TryList(long generation, int page, Guid? selectAssetId = null) { return Submit(new LibraryCommand { Kind = LibraryCommandKind.List, Generation = generation, Page = Math.Max(0, page), SelectId = selectAssetId }); }
+        public bool TryList(long generation, int page, Guid? selectAssetId = null, bool explicitOpen = false)
+        { return Submit(new LibraryCommand { Kind = LibraryCommandKind.List, Generation = generation, Page = Math.Max(0, page), SelectId = selectAssetId, ExplicitOpen = explicitOpen }); }
         public bool TryObjects(long generation, ContentHandle handle, int page) { return Submit(new LibraryCommand { Kind = LibraryCommandKind.Objects, Id = handle.Id, Generation = generation, Page = Math.Max(0, page) }); }
         public bool TryPreview(long generation, ContentHandle handle, int width, int height, bool excludeUnreliable = false, int[] excludedObjectIds = null)
         { return Submit(new LibraryCommand { Kind = LibraryCommandKind.Preview, Id = handle.Id, Stage = true, Generation = generation, Width = width, Height = height, Exclude = excludeUnreliable, Excluded = Exclusions(excludedObjectIds) }); }
@@ -45,7 +46,8 @@ namespace JueMingR.Features.Blueprint
         public void CloseProjection() { worker.CloseProjection(); }
         public void ReleaseProjection(BlueprintProjectionIdentity identity) { worker.ReleaseProjection(identity); }
         public void ClearProjectionWindow(BlueprintProjectionIdentity identity) { worker.ClearProjectionWindow(identity); }
-        public bool RequestProjectionCommit(BlueprintProjectionCommitRequest request) { return worker.RequestProjectionCommit(request); }
+        public ProjectionAdmission AdmitProjectionCommit(BlueprintProjectionCommitRequest request) { return worker.AdmitProjectionCommit(request); }
+        public bool RequestProjectionCommit(BlueprintProjectionCommitRequest request) { return AdmitProjectionCommit(request) == ProjectionAdmission.Accepted; }
         public void CancelProjectionCommit(long sessionGeneration, long transactionId) { worker.CancelProjectionCommit(sessionGeneration, transactionId); }
         public bool RetainsProjection(BlueprintProjectionIdentity identity) { return worker.RetainsProjection(identity); }
         public bool TryTakeProjectionCommit(out BlueprintProjectionCommitReceipt receipt) { return worker.TryTakeProjectionCommit(out receipt); }
@@ -100,6 +102,7 @@ namespace JueMingR.Features.Blueprint
     {
         internal long CommandId, Generation;
         internal LibraryCommandKind Kind;
+        internal bool ExplicitOpen;
         internal Guid Id;
         internal Guid? SelectId;
         internal CaptureToken Token;

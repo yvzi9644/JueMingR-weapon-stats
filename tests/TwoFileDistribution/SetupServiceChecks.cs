@@ -41,6 +41,9 @@ internal static class SetupServiceChecks
             if (args.Length == 5 && args[4] == "--presentation") { PresentationChecks(); Console.WriteLine(new JavaScriptSerializer().Serialize(new { status = "PASS", checks = count, scope = "isolated production pair reader and result projection; no game started" })); return 0; }
             if (args.Length == 5 && args[4] == "--ui-increment") { IncrementChecks(); Console.WriteLine(new JavaScriptSerializer().Serialize(new { status = "PASS", checks = count, scope = "Steam discovery and exact preference reset only" })); return 0; }
             if (args.Length == 7 && args[4] == "--compatibility-admission") CompatibilityAdmissionChecks.Run(root, terraria, Path.GetFullPath(args[5]), Path.GetFullPath(args[6]), payload);
+            var product = Assembly.ReflectionOnlyLoad(dll);
+            payload.PayloadId = SetupPayload.Hash(SetupPayload.Resource(product, "JueMingR.Bundle.index")).ToLowerInvariant();
+            RuntimeCleanupChecks.Run(Fresh, Check, payload);
             string target = Fresh("中文 新装");
             byte[] data = Encoding.UTF8.GetBytes("笔记、蓝图和未来格式原样保留"), outsider = Encoding.UTF8.GetBytes("third-party-harmony");
             Directory.CreateDirectory(Path.Combine(target, "JueMingRData", "blueprints"));
@@ -83,7 +86,6 @@ internal static class SetupServiceChecks
             var manualRemoved = Service().Execute("uninstall", manual);
             Check(manualRemoved.exitCode == 0 && !File.Exists(Path.Combine(manual, "JueMingR.dll")) && !File.Exists(Path.Combine(manual, "Terraria.exe.config")), "manual-no-receipt-managed");
             string expanded = Fresh("expanded"); File.WriteAllBytes(Path.Combine(expanded, "JueMingR.dll"), dll); File.WriteAllBytes(Path.Combine(expanded, "Terraria.exe.config"), config);
-            var product = Assembly.ReflectionOnlyLoad(dll);
             byte[] index = SetupPayload.Resource(product, "JueMingR.Bundle.index"); string runtime = Path.Combine(expanded, "JueMingR.Runtime", SetupPayload.Hash(index).ToLowerInvariant()); Directory.CreateDirectory(runtime);
             using (var archive = new System.IO.Compression.ZipArchive(new MemoryStream(SetupPayload.Resource(product, "JueMingR.Bundle.payload.zip")), System.IO.Compression.ZipArchiveMode.Read))
                 foreach (var entry in archive.Entries) using (var input = entry.Open()) using (var output = File.Create(Path.Combine(runtime, entry.FullName))) input.CopyTo(output);
@@ -243,12 +245,14 @@ internal static class SetupServiceChecks
         string configRoot = Path.Combine(target, "JueMingRData", "config");
         foreach (string doc in ConfigurationReset.Documents)
         foreach (string suffix in new[] { "", ".bak", ".tmp", ".lock" }) Write(Path.Combine(configRoot, doc) + suffix, "preference");
-        foreach (string doc in new[] { "guidance", "information-display", "item-automation", "recovery-potions" }) Write(Path.Combine(configRoot, "features", doc + ".json.schema1-original"), "source");
+        foreach (string doc in new[] { "guidance", "information-display", "item-automation", "recovery-potions", "reforge" }) Write(Path.Combine(configRoot, "features", doc + ".json.schema1-original"), "source");
+        Check(File.Exists(Path.Combine(configRoot, "features", "spelunker.json")), "spelunker-is-a-resettable-host-preference");
+        Write(Path.Combine(configRoot, "features", "guidance.json.schema2-original"), "source");
         string[] retained = { "notes/notes.json", "notes/notes.json.bak", "blueprints/exchange-state.json", "blueprints/instances/a/scene.bin.schema1-original", "behavior/onboarding/a.json", "config/future.json", "config/features/future.json", "config/features/combat.json.unknown", "records/a.bin" };
         foreach (string path in retained) Write(Path.Combine(target, "JueMingRData", path), "keep-" + path);
         Write(Path.Combine(target, "Terraria.exe.config"), "keep-game-config");
         var reset = Service().Execute("clear-config", target);
-        Check(reset.exitCode == 0 && reset.status == "success" && reset.completed.Count == ConfigurationReset.Documents.Length * 4 + 4, "all-real-preferences-and-recovery-material-cleared");
+        Check(reset.exitCode == 0 && reset.status == "success" && reset.completed.Count == ConfigurationReset.Documents.Length * 4 + 6, "all-real-preferences-and-recovery-material-cleared");
         Check(retained.All(path => File.ReadAllText(Path.Combine(target, "JueMingRData", path)) == "keep-" + path) && File.ReadAllText(Path.Combine(target, "Terraria.exe.config")) == "keep-game-config", "notes-blueprints-onboarding-unknown-and-game-config-preserved");
         Check(Service().Execute("clear-config", target).status == "noop", "repeated-clear-is-noop");
         string blocked = Fresh("locked-preferences");

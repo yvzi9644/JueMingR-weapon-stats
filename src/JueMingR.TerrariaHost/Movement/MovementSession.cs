@@ -45,13 +45,20 @@ namespace JueMingR.TerrariaHost.Movement
             preferences = new PreferenceDocument<MovementOptions>(new AtomicFileDocument(Path.Combine(directory, "JueMingRData", "config", "features", "movement.json"), 65536, true), new MovementPreferenceCodec(), new MovementOptions());
             DashHost = new ContinuousDashHost(this);
             FallHost = new SmartFallHost(this, items, () => runtime.Generation, fishing);
-            try { MovementHooks.Install(this); }
-            catch (Exception error) { SetupError = error; failed = true; failure = "移动辅助暂不可用，原版操作不受影响。"; }
+            bool attached = false;
+            StartupHooks.Install(() => MovementHooks.Install(this), error =>
+            {
+                SetupError = error; failed = true; failure = "移动辅助暂不可用，原版操作不受影响。";
+                // A delayed Update failure also retires the optional callees
+                // that were installed before the shared caller was compiled.
+                if (attached) { TeleportHooks.Uninstall(); DashHost.Uninstall(); MovementHooks.Uninstall(this); }
+            });
             if (!failed)
             {
                 try { DashHost.Install(); } catch (Exception error) { SetupError = error; failure = "连续冲刺暂不可用，原版操作不受影响。"; }
                 TeleportHooks.TryInstall(CanCorrectTeleport, reason => failure = "传送修正暂不可用，原版操作不受影响。");
                 TeleportHooks.RescueTarget = (p, item, point) => FallHost.TryTeleportTarget(p, item, ref point) ? (Microsoft.Xna.Framework.Vector2?)point : null;
+                attached = true;
             }
             AppDomain.CurrentDomain.ProcessExit += OnExit;
         }

@@ -24,7 +24,10 @@ namespace NativeWorldTextProbe
             var pixels=graphics.Pixels(()=>Call(window,"Draw"),Main.UIScaleMatrix,1280,800);var hero=Get(window,"companionHero");
             int x=(int)(float)Get(hero,"X"),y=(int)(float)Get(hero,"Y");int sharedLife=(int)(float)Get(window,"sharedLifeHeight");
             Func<int,int,int,int,Func<Color,bool>,int> count=(px,py,w,h,predicate)=>{int n=0;for(int yy=py;yy<py+h;yy++)for(int xx=px;xx<px+w;xx++)if(predicate(pixels[yy*1280+xx]))n++;return n;};
-            int lastHeart=count(x+4*27,y+20,26,29,c=>c.R>150&&c.R>c.G*1.5f&&c.R>c.B*1.5f);
+            // The classic resource strip uses ten cells at most 27 pixels wide.
+            // Compare the actual fifth and sixteenth cells, even when compressed.
+            float pitch = Math.Min(27f, (float)Get(hero,"Width") / 10);
+            int lastHeart=count((int)(x+4*pitch),y+20,(int)pitch,29,c=>c.R>150&&c.R>c.G*1.5f&&c.R>c.B*1.5f);
             int onlyStar=count(x,y+sharedLife+20,26,29,c=>c.B>120&&c.B>c.R*1.15f);
             var ownerHero=Get(window,"ownerHero");int ox=(int)(float)Get(ownerHero,"X"),oy=(int)(float)Get(ownerHero,"Y");
             int life=Main.LocalPlayer.statLife;Color[] empty,full;
@@ -33,15 +36,17 @@ namespace NativeWorldTextProbe
             // Native classic fill uses both brightness and alpha. Compare the
             // same original texture over this actual panel, not a fixed gold
             // hue threshold tied to an earlier background color.
-            int partial=0;
-            for(int yy=oy+49;yy<oy+78;yy++)for(int xx=ox+5*27;xx<ox+5*27+26;xx++) {int at=yy*1280+xx;var p=pixels[at];var e=empty[at];var f=full[at];if(p.R>e.R+10&&f.R>p.R+10&&p.G>e.G+5&&f.G>p.G+5)partial++;}
-            Console.WriteLine("RESOURCE-PIXELS cursorScale="+Main.cursorScale+" last-initial-heart="+lastHeart+" only-initial-star="+onlyStar+" partial-between-empty-and-full="+partial);
+            float ownerPitch = Math.Min(27f, (float)Get(ownerHero,"Width") / 10);
+            int partial=0, segmentX=(int)(ox+5*ownerPitch);
+            for(int yy=oy+49;yy<oy+78;yy++)for(int xx=segmentX;xx<segmentX+(int)ownerPitch;xx++) {int at=yy*1280+xx;var p=pixels[at];var e=empty[at];var f=full[at];if(p.R>e.R+10&&f.R>p.R+10&&p.G>e.G+5&&f.G>p.G+5)partial++;}
+            Console.WriteLine("RESOURCE-PIXELS cursorScale="+Main.cursorScale+" last-initial-heart="+lastHeart+" only-initial-star="+onlyStar+" partial-between-empty-and-full="+partial+" segment16X="+segmentX+" pitch="+ownerPitch);
             Require(lastHeart>8&&onlyStar>8&&partial>6,"actual default resource pixels retain initial fifth heart, sole mana star and injured partial segment");
         }
         private static int HeadDifference(Color[] a,Color[] b,object window)
         {
             var hero=Get(window,"ownerShowcase");int x0=(int)(float)Get(hero,"X"),y0=(int)(float)Get(hero,"Y"),changed=0;
-            for(int y=y0;y<y0+90;y++)for(int x=x0;x<x0+90;x++)if(a[y*1280+x]!=b[y*1280+x])changed++;
+            int x1=(int)(float)Get(hero,"Right"), y1=y0+(int)((float)Get(hero,"Height")/2);
+            for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++)if(a[y*1280+x]!=b[y*1280+x])changed++;
             return changed;
         }
         private static void CheckAppearanceRefresh(object window,ProbeGraphics graphics,Player owner,string output)
@@ -99,7 +104,9 @@ namespace NativeWorldTextProbe
                 {image.SetData(pixels);using(var file=File.Create(Path.Combine(output,"companion-body-pixels-"+heroName+".png")))image.SaveAsPng(file,width,height);}
                 var hero=Get(window,heroName=="ownerHero"?"ownerShowcase":"companionShowcase");float scale=Main.UIScaleMatrix.M11;
                 int x0=Math.Max(0,(int)((float)Get(hero,"X")*scale)),y0=Math.Max(0,(int)((float)Get(hero,"Y")*scale));
-                int x1=Math.Min(width,(int)(((float)Get(hero,"X")+Math.Min(90,(float)Get(hero,"Width")))*scale)),y1=Math.Min(height,(int)(((float)Get(hero,"Y")+Math.Min(108,(float)Get(hero,"Height")))*scale));
+                // Each native figure is centered in its own final showcase.
+                // A fixed crop at the upper left loses the shoes on taller cards.
+                int x1=Math.Min(width,(int)((float)Get(hero,"Right")*scale)),y1=Math.Min(height,(int)((float)Get(hero,"Bottom")*scale));
                 int face=0,top=0,bottom=0,feet=0;
                 Func<Color,Color,bool> near=(a,b)=>a.A>200&&Math.Abs(a.R-b.R)<65&&Math.Abs(a.G-b.G)<65&&Math.Abs(a.B-b.B)<65;
                 int minX=x1,minY=y1,maxX=x0,maxY=y0;
@@ -234,6 +241,18 @@ namespace NativeWorldTextProbe
                     Require((string)Get(Get(window,"resourceDisplay"),"StyleKey")==style,"actual resource adapter follows native key "+style);
                     if(style=="Default")CheckResourcePixels(window,graphics,output);
                 }
+                Main.screenWidth=840;Main.screenHeight=640;Terraria.GameInput.PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1.5f;
+                Call(window,"Prepare",Main.UIScaleMatrix,new Vector2(840,640));
+                var expanded = Get(window,"panel");
+                Click(window,"toggle-owner",new Vector2(840,640));
+                Require((float)Get(Get(window,"panel"),"Width") < (float)Get(expanded,"Width") &&
+                    !Controls(window).Any(c=>(bool)Get(c,"IsSlot") && (bool)Get(c,"Owner")), "narrow collapse removes owner slots");
+                graphics.Image(Path.Combine(output,"companion-narrow-collapsed.png"),()=>Call(window,"Draw"),Main.UIScaleMatrix,840,640);
+                Click(window,"toggle-owner",new Vector2(840,640));
+                Require(Get(window,"panel").Equals(expanded),"narrow expansion restores the visible panel");
+                graphics.Image(Path.Combine(output,"companion-narrow-restored.png"),()=>Call(window,"Draw"),Main.UIScaleMatrix,840,640);
+                Main.screenWidth=1280;Main.screenHeight=800;Terraria.GameInput.PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1;
+                Call(window,"Prepare",Main.UIScaleMatrix,new Vector2(1280,800));
                 CheckBodyPixels(window,graphics,owner,"ownerHero",output,1280,800);
                 CheckBodyPixels(window,graphics,ai,"companionHero",output,1280,800);
                 CheckAppearanceRefresh(window,graphics,owner,output);CheckAvatarCenter(window,graphics,ai,id,output);

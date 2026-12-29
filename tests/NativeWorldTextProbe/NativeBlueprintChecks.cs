@@ -73,6 +73,7 @@ namespace NativeWorldTextProbe
             Require(host != null && GetOptional(host, "SetupError") == null, "blueprint exact native hooks install in full composition: " + GetOptional(host, "SetupError"));
             NativeQuickItemChecks.Until(() => { Call(context, "UpdateRuntime"); return (bool)Get(host, "ControlsEnabled"); });
             var state = (BlueprintCaptureState)Get(host, "State");
+            Require(ReferenceEquals(state, Get(Get(context, "QuickItems"), "BlueprintCapture")), "quick items consult the live capture state");
             Require(!(bool)Get(host, "ToolbarEnabled") && !state.Active, "toolbar defaults off; mode never restored from settings");
             var keys = Get(Get(context, "Shell"), "hotkeys"); var registry = (HotkeyRegistry)Get(keys, "Registry");
             Require(registry.Find("blueprint.capture") != null && registry.Find("blueprint.save").CanConfigure && registry.Find("blueprint.toolbar").CanConfigure, "all three stable actions registered before binding freeze");

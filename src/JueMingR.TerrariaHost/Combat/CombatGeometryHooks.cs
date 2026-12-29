@@ -33,7 +33,7 @@ namespace JueMingR.TerrariaHost.Combat
         internal CombatGeometryHooks(HostCombatObservation host)
         {
             this.host=host;
-            try
+            StartupHooks.Install(() =>
             {
                 if(current!=null)throw new InvalidOperationException("Collision observer already installed");current=this;
                 volcanoPending=AccessTools.FieldRefAccess<Player,bool>("_spawnVolcanoExplosion");
@@ -73,14 +73,12 @@ namespace JueMingR.TerrariaHost.Combat
                 try{Patch(typeof(Projectile),"AI_075",nameof(PrismNativeBefore),nameof(PrismNativeAfter),nameof(PrismNativeFinal));}
                 catch(Exception diagnosticError){Prediction.AimLightTrace.PrismSetupFailed(diagnosticError);}
 #endif
-                Ready=true;
-            }
-            catch(Exception e){Error=e;Dispose();}
+            }, e => { Error=e; Dispose(); }, () => Ready=true);
         }
         private void Patch(Type type,string name,string prefix,string postfix,string finalizer)
         {
             var method=AccessTools.DeclaredMethod(type,name);if(method==null)throw new MissingMethodException(type.Name,name);
-            methods.Add(method);harmony.Patch(method,prefix==null?null:new HarmonyMethod(GetType(),prefix),postfix==null?null:new HarmonyMethod(GetType(),postfix),null,finalizer==null?null:new HarmonyMethod(GetType(),finalizer));
+            methods.Add(method);StartupHooks.Patch(harmony,method,prefix==null?null:new HarmonyMethod(GetType(),prefix),postfix==null?null:new HarmonyMethod(GetType(),postfix),null,finalizer==null?null:new HarmonyMethod(GetType(),finalizer));
         }
         private void PatchBirthCaller(MethodInfo method,HarmonyMethod transpiler)
         {
@@ -94,29 +92,38 @@ namespace JueMingR.TerrariaHost.Combat
                 if(method.Name=="Kill"){prefix=nameof(BeforeKill);finalizer=nameof(EndKill);birthGeometry|=1;}
                 else if(method.Name=="AI"){prefix=nameof(BeforeAi);finalizer=nameof(EndTransient);birthGeometry|=2;}
             }
-            harmony.Patch(method,prefix:prefix==null?null:new HarmonyMethod(GetType(),prefix),transpiler:transpiler,finalizer:finalizer==null?null:new HarmonyMethod(GetType(),finalizer));
+            StartupHooks.Patch(harmony,method,prefix:prefix==null?null:new HarmonyMethod(GetType(),prefix),transpiler:transpiler,finalizer:finalizer==null?null:new HarmonyMethod(GetType(),finalizer));
         }
+        // Independent multi-route presentation releases reader 0. Its
+        // corrections must still reach the display owner when aim is off.
         private static HostCombatObservation PredictionHost
-        {get{var self=current;return self!=null && self.Ready && self.host.Session>0 && self.host.Prediction.Cache.Required>0?self.host:null;}}
+        {get{var self=current;return self!=null && self.Ready && self.host.Session>0 && (self.host.Prediction.Cache.Required>0 || self.host.Routes.Active)?self.host:null;}}
         internal static Prediction.NativePredictionSession PredictionSession=>PredictionHost?.Prediction.Native;
         private static bool Live(Player player)
         {return player!=null && player.active && player.whoAmI>=0 && player.whoAmI<Main.maxPlayers && ReferenceEquals(Main.player[player.whoAmI],player);}
         private static void PlayerTeleport(Player __instance,Vector2 __0)
-        {var owner=PredictionHost;if(owner!=null && Live(__instance) && __instance.position!=__0){Prediction.AimLightTrace.Relocation("teleport",__instance,0);owner.Prediction.ObservePlayerRelocation(__instance);}}
+        {var owner=PredictionHost;if(owner!=null && Live(__instance) && __instance.position!=__0){Prediction.AimLightTrace.Relocation("teleport",__instance,0);owner.ObservePlayerRelocation(__instance);}}
         private static void PlayerSpawn(Player __instance)
-        {var owner=PredictionHost;if(owner!=null && Live(__instance)){Prediction.AimLightTrace.Relocation("spawn",__instance,0);owner.Prediction.ObservePlayerRelocation(__instance);}}
+        {var owner=PredictionHost;if(owner!=null && Live(__instance)){Prediction.AimLightTrace.Relocation("spawn",__instance,0);owner.ObservePlayerRelocation(__instance);}}
         private static void PlayerHurt(Player __instance,double __result)
         {
             // A successful native hit is new external input, including recoil
             // on otherwise conditional mounts. Rejected/immune hits do not
             // revoke results; ordinary immunity clocks are not exact premises.
-            var owner=PredictionHost;if(owner!=null && Live(__instance)){Prediction.AimLightTrace.Relocation("hurt-result",__instance,__result);if(__result>0)owner.Prediction.ObservePlayerRelocation(__instance);}
+            var owner=PredictionHost;if(owner!=null && Live(__instance)){Prediction.AimLightTrace.Relocation("hurt-result",__instance,__result);if(__result>0)owner.ObservePlayerRelocation(__instance);}
         }
         private static void NpcReset(NPC __instance)
         {
             // SetDefaults/Transform can restore the same type within one tick,
             // retaining both object and generation. Latch the reconstruction.
-            var owner=PredictionHost;if(owner!=null && __instance!=null && __instance.whoAmI>=0 && __instance.whoAmI<Main.maxNPCs && ReferenceEquals(Main.npc[__instance.whoAmI],__instance))owner.Prediction.ObserveNpcReset(__instance);
+            var owner=PredictionHost;
+            // Idle aim still has a selectable receiver. Observe this reset
+            // without reviving prediction, relocation or packet observers.
+            var idle=current?.host.Selection;
+            if(owner==null && (idle==null || !idle.WatchingReset))return;
+            if(__instance==null || __instance.whoAmI<0 || __instance.whoAmI>=Main.maxNPCs || !ReferenceEquals(Main.npc[__instance.whoAmI],__instance))return;
+            if(owner!=null)owner.ObserveNpcChange(__instance.whoAmI,true,__instance);
+            else idle.ObserveReset(__instance);
         }
         private static void BeforeNetwork(MessageBuffer __instance,int __0,int __1,out NpcSyncScope __state)
         {
@@ -134,7 +141,7 @@ namespace JueMingR.TerrariaHost.Combat
         {
             var owner=PredictionHost;if(owner==null || !__state.Valid || Main.netMode!=1)return;var n=Main.npc[__state.Slot];
             bool discontinuity=n==null || !ReferenceEquals(n,__state.Token) || n.generation!=__state.Generation || n.type!=__state.Type || n.netID!=__state.NetId || n.active!=__state.Active || CombatSelection.Receives(n,true)!=__state.Receives || Vector2.DistanceSquared(n.position,__state.Position)>(float)Main.multiplayerNPCSmoothingRange*Main.multiplayerNPCSmoothingRange;
-            owner.Prediction.ObserveNpcQueryUpdate(__state.Slot,discontinuity);
+            owner.ObserveNpcChange(__state.Slot,discontinuity,null);
         }
         private static void PlayerNetwork(MessageBuffer __instance,int __0,int __1)
         {
@@ -149,7 +156,7 @@ namespace JueMingR.TerrariaHost.Combat
             int slot=data[__0+1];if(slot>=Main.maxPlayers || slot==Main.myPlayer && !Main.ServerSideCharacter)return;
             var player=Main.player[slot];if(!Live(player) || player.unacknowledgedTeleports>0 || player.position==Vector2.Zero)return;
             var incoming=new Vector2(BitConverter.ToSingle(data,__0+7),BitConverter.ToSingle(data,__0+11));
-            if((player.netOffset+player.position-incoming).Length()>Main.multiplayerNPCSmoothingRange){Prediction.AimLightTrace.Relocation("network-relocation",player,0);owner.Prediction.ObservePlayerRelocation(player);}
+            if((player.netOffset+player.position-incoming).Length()>Main.multiplayerNPCSmoothingRange){Prediction.AimLightTrace.Relocation("network-relocation",player,0);owner.ObservePlayerRelocation(player);}
         }
         private static void BeforeDamage(Projectile __instance,out DamageScope __state)
         {

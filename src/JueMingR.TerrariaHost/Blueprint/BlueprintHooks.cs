@@ -36,7 +36,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             var method = type.GetMethod(name, BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, args, null);
             if (method == null || method.GetMethodBody() == null) throw new MissingMethodException("blueprint-world-abi:" + name);
-            harmony.Patch(method, Hook(before), Hook(after), null, Hook(final));
+            StartupHooks.Patch(harmony, method, Hook(before), Hook(after), null, Hook(final));
         }
         private static HarmonyMethod Hook(string name) { return name == null ? null : new HarmonyMethod(typeof(BlueprintHooks).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)); }
         internal static bool Blocks(Player player) { return host != null && host.Local(player) && host.WorldActionsBlocked; }

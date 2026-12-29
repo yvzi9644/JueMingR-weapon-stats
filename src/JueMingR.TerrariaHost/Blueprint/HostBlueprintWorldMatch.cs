@@ -1065,7 +1065,12 @@ namespace JueMingR.TerrariaHost.Blueprint
                     // A companion may still be settling its final native hand.
                     // Keep the exact retired instance as proof, distinct from manual removal.
                     item.CompletedByWorldMatch = true;
-                    RetireProjection(item); PublishProjectionScene(); InterruptProjection(); Pointer.Cancel(); Toolbar.Cancel();
+                    // A following copy has no selected source or frozen opponents
+                    // yet. Its next click snapshots the new scene, including any
+                    // overlap. Retiring a finished copy must not erase that click.
+                    RetireProjection(item); PublishProjectionScene();
+                    if (ProjectionMode != BlueprintProjectionMode.Following)
+                    { InterruptProjection(); Pointer.Cancel(); Toolbar.Cancel(); }
                     if ((ProjectionMode == BlueprintProjectionMode.SelectingMove || ProjectionMode == BlueprintProjectionMode.SelectingRemove) && projectionScene.Count == 0) ProjectionMode = BlueprintProjectionMode.None;
 #if DEBUG
                     ProjectionMatchRetirements++;
