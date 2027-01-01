@@ -7,7 +7,7 @@ namespace JueMingR.TerrariaHost.Companions
     // 逐帧预演：给定身体与装备参数、一帧按键和当前运动状态，推算这一帧结束时的状态。
     //
     // 顺序与原版 Player.Update 一致（1.4.6.2 反编译源码逐行核对）：
-    //   HorizontalMovement → JumpMovement → 重力与下落钳制 → SlopeDownMovement
+    //   HorizontalMovement → JumpMovement → 重力与下落钳制 → 已观察的黏滞接触 → SlopeDownMovement
     //   → StepDown/StepUp → DryCollision(TileCollision) → SlopingCollision → 反向顶碰时按重力方向校正速度。
     // 碰撞全部调用原版 Collision 静态函数，所以只覆盖原版"单次扫掠"那一档；
     // 速度超过 val 时原版会分片扫掠，Step 返回 false，调用方必须放弃这条推演而不是当成走不通。
@@ -40,6 +40,32 @@ namespace JueMingR.TerrariaHost.Companions
     {
         internal int Width, Height, Grapple, Carpet, JumpHeight, DashDelay;
         internal bool Sliding, OnTrack, IsRidingTracks, WaterWalk;
+        internal bool StickyMount, Web;
+        internal Vector4 StickyBounds;
+
+        // One contact sample per choice, never a world scan per simulated
+        // tick. Zero velocity suppresses StickyTiles' optional dust/RNG.
+        // Model this known tile only while the forecast overlaps it. Never
+        // assume the local player's stochastic web break for a companion.
+        internal void ObserveSticky(Player body)
+        {
+            if (Shimmering || IsRidingTracks || Main.netMode == 1 &&
+                !CompanionNativeContact.Footprint(Width, Height, body.position, Vector2.Zero)) return;
+            var position = body.position - new Vector2(0, GravDir * .01f);
+            var cell = Collision.StickyTiles(position, Vector2.Zero, Width, Height);
+            if (cell.X < 0 || cell.Y < 0) return;
+            var tile = Main.tile[(int)cell.X, (int)cell.Y];
+            Web = tile.type == Terraria.ID.TileID.Cobweb;
+            int margin = Web ? 0 : 1;
+            StickyBounds = new Vector4(cell.X * 16 - margin, cell.Y * 16 + (!Web && tile.halfBrick() ? 8 : 0),
+                cell.X * 16 + 16 + margin, cell.Y * 16 + 16.01f);
+            StickyMount = body.mount.Active && (body.mount.Type == Terraria.ID.MountID.Bat ||
+                body.mount.Type == Terraria.ID.MountID.Pixie);
+        }
+
+        internal bool InStickyContact(Vector2 position) => StickyBounds.W > 0 &&
+            position.X + Width > StickyBounds.X && position.X < StickyBounds.Z &&
+            position.Y + Height - GravDir * .01f > StickyBounds.Y && position.Y - GravDir * .01f < StickyBounds.W;
         internal float GravDir, JumpSpeed, MaxRun, RunAcc, RunSlow, AccRun, StepSpeed, GfxOffY;
         // 上一帧的液体与状态标志：原版每帧开头就是按这些选重力基准的。
         internal bool Wet, HoneyWet, Merman, Trident, LavaWet, ShimmerWet, Shimmering, VortexDebuff, DownDash, PortalPhysics;
@@ -86,6 +112,19 @@ namespace JueMingR.TerrariaHost.Companions
 
     internal static class CompanionMotionForecast
     {
+        // Vanilla scales gravity from the body's top in world pixels. A
+        // later launch may start in a different band than the current feet.
+        internal static float Altitude(float topY)
+        {
+            float worldSize = (float)Main.maxTilesX / 4200f;
+            worldSize *= worldSize;
+            float altitude = (float)((double)(topY / 16f - (60f + 10f * worldSize)) / (Main.worldSurface / (Main.remixWorld ? 1.0 : 6.0)));
+            if (Main.remixWorld) { if ((double)altitude < 0.1) altitude = 0.1f; }
+            else if ((double)altitude < 0.25) altitude = 0.25f;
+            if (altitude > 1f) altitude = 1f;
+            return altitude;
+        }
+
         // A failed step can require substepping or a missing network section.
         // grounded 用产品接缝 CompanionNativeContact.Move 的同一套落地判定（请求的下落被地形挡住，
         // 或斜坡碰撞把身体沿坡面抬起且剩余速度很小），不由调用方自己猜。
@@ -127,12 +166,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (body.VortexDebuff) gravity = 0f;
             maxFall += 0.01f;
-            float worldSize = (float)Main.maxTilesX / 4200f;
-            worldSize *= worldSize;
-            float altitude = (float)((double)(pos.Y / 16f - (60f + 10f * worldSize)) / (Main.worldSurface / (Main.remixWorld ? 1.0 : 6.0)));
-            if (Main.remixWorld) { if ((double)altitude < 0.1) altitude = 0.1f; }
-            else if ((double)altitude < 0.25) altitude = 0.25f;
-            if (altitude > 1f) altitude = 1f;
+            float altitude = Altitude(pos.Y);
             gravity *= altitude;
             // Player.Update resets the top-left tile row before movement.
             // Passing out of low gravity resumes accumulation from the last
@@ -207,6 +241,25 @@ namespace JueMingR.TerrariaHost.Companions
             // 重力与下落钳制。
             vel.Y += gravity * gravDir;
             if (vel.Y * gravDir > maxFall) vel.Y = maxFall * gravDir;
+
+            // Player.StickyMovement runs after gravity and before DryCollision.
+            // Cobweb cancels the held jump, honey only slows the body.
+            if (body.InStickyContact(pos))
+            {
+                state.FallStart = (int)(pos.Y / 16f);
+                if (body.Web) state.Jump = 0;
+                if (body.StickyMount)
+                {
+                    vel *= .5f;
+                    if (vel.LengthSquared() < .0025f * .0025f) vel = vel.SafeNormalize(Vector2.Zero) * .0025f;
+                }
+                else
+                {
+                    vel.X = MathHelper.Clamp(vel.X, -1, 1) * (Math.Abs(vel.X) > .75f ? .85f : .6f);
+                    float vertical = MathHelper.Clamp(vel.Y * gravDir, -5, 1);
+                    vel.Y = vertical * gravDir * (vertical < 0 ? .96f : .3f);
+                }
+            }
 
             // Check the actual sweep, including StepUp / StepDown neighbors,
             // before touching vanilla collision. Allocated tiles can lack an ACK.

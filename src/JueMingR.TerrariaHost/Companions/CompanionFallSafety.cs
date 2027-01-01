@@ -91,6 +91,56 @@ namespace JueMingR.TerrariaHost.Companions
             return low;
         }
 
+        // 1.4.6.2 HurtTiles includes a shared side edge and half a
+        // pixel above and below. GetHurtTile can also consume a solid
+        // contact from UpdateTouchingTiles one tile ahead vertically.
+        // Use the native damage predicate (including fireWalk and world
+        // rules), without running collision or allocating a touch list.
+        internal static bool TouchHazard(Player body, Vector2 position)
+        {
+            Rectangle clear = default;
+            int cells = 0;
+            return HazardousSweep(body, position, position, false, ref clear, ref cells);
+        }
+
+        // A dry motion forecast covers almost the same tiles on successive
+        // steps. Reuse only the previous wholly safe box, within this one
+        // synchronous forecast. Never reuse a fractional liquid, sand or
+        // non-solid thorn clearance as a promise for the next position.
+        internal static bool HazardousSweep(Player body, Vector2 from, Vector2 to, bool dry,
+            ref Rectangle clear, ref int cells)
+        {
+            var low = Vector2.Min(from, to);
+            var high = Vector2.Max(from, to) + body.Size;
+            int left = (int)Math.Ceiling(low.X / 16f) - 1, right = (int)Math.Floor(high.X / 16f);
+            int top = (int)Math.Ceiling((low.Y - .5f) / 16f) - 1;
+            int bottom = (int)Math.Floor((high.Y + .5f) / 16f);
+            int first = top - (to.Y <= from.Y ? 1 : 0), last = bottom + (to.Y >= from.Y ? 1 : 0);
+            bool reusable = true;
+            for (int x = left; x <= right; x++)
+                for (int y = first; y <= last; y++)
+                {
+                    if (clear.Contains(x, y)) continue;
+                    if (cells >= 1024) return true;
+                    cells++;
+                    if (!CompanionMobilityGeometry.Known(x, y)) return true;
+                    var tile = Main.tile[x, y];
+                    if (tile.liquid != 0) reusable = false;
+                    if (dry && tile.liquid != 0 && x * 16 < high.X && (x + 1) * 16 > low.X &&
+                        y * 16 < high.Y && (y + 1) * 16 > low.Y) return true;
+                    if (!tile.nactive() || !Collision.CanTileHurt(tile.type, x, y, body)) continue;
+                    reusable = false;
+                    if (Terraria.ID.TileID.Sets.Suffocate[tile.type])
+                    {
+                        if (low.X + 2 <= (x + 1) * 16 && high.X - 2 >= x * 16 &&
+                            low.Y + 2 <= (y + 1) * 16 + .5f && high.Y - 2 >= y * 16 - .5f) return true;
+                    }
+                    else if (y >= top && y <= bottom || Main.tileSolid[tile.type] || Main.tileSolidTop[tile.type]) return true;
+                }
+            clear = reusable ? new Rectangle(left, first, right - left + 1, last - first + 1) : default;
+            return false;
+        }
+
         // Only examine cells touched by a dry forecast. Most steps have no
         // liquid, so avoid a second full collision query in the ordinary case.
         // An ordinary water entry hands control to native wet movement. Lava

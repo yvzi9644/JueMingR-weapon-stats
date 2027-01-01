@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
+using JueMingR.Features.Blueprint;
 using JueMingR.Platform.Companions;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -171,7 +172,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        internal static void RunBlueprintAuthority()
+        internal static void RunBlueprintAuthority(object context)
         {
             // The CPU shell skips Main.Initialize's framing-table setup.
             // The original 17/PlaceWall decoder needs it for SquareWallFrame.
@@ -269,7 +270,110 @@ namespace NativeWorldTextProbe
                 Require(firstSection.Count(frame => frame[2] == MessageID.TileSection) == 1,
                     "the same 159 to a new role produces a true first image; the already-sent stream was not reset");
                 Console.WriteLine("PASS native authority counterexamples: ordinary block17 vs protected block20, identical wall17 and chair79 despite different authority states, 159 gives 10 only to the fresh receiver. Not a Blueprint completion pass.");
+                RemovalReceipts(context,wire,x,y);
             }
+        }
+
+        private static void RemovalReceipts(object context, NativeWire wire, int x, int y)
+        {
+            var host = Get(context,"Blueprint");
+            var items = Main.item;
+            var actor = Main.player[wire.Actor]; var other = Main.player[wire.Other];
+            WorldItem[] EmptyItems() => Enumerable.Range(0,items.Length).Select(i=>new WorldItem {whoAmI=i}).ToArray();
+            wire.ResetTiles();
+            try
+            {
+                Main.player[wire.Actor]=new Player {whoAmI=wire.Actor,active=true};
+                Main.player[wire.Other]=new Player {whoAmI=wire.Other,active=true};
+                NativeQuickItemChecks.Until(()=>{ Call(context,"UpdateRuntime"); return (bool)Get(host,"RedSceneReady"); });
+                var map=(RedRegionMap)Get(host,"redMap");
+                map.Replace(new[]{new BlueprintSpan(y,x,x+1)});
+                ushort Pending() => (ushort)Call(host,"PendingTaskBuildLayers",x,y);
+                void Predict()
+                {
+                    var args=new object[]{map.At(x,y),x,y,(ushort)0,null};
+                    Require((bool)Call(host,"TryRedDemolition",args),"red cutter target available");
+                    var attempt=Guid.NewGuid();
+                    var proof=Call(host,"BindDemolitionPrediction",args[4],attempt,Main.player[wire.Actor]);
+                    Require((bool)Call(host,"BeginTaskBuildNative",proof,attempt),"native cutter before-image");
+                    Require(WorldGen.KillWire(x,y),"local native prediction");
+                    Call(host,"EndTaskBuildNative",proof);
+                    Require(Pending()==16,"a local cut cannot itself certify the red layer");
+                }
+                byte[][] DropFrames(int sender)
+                {
+                    var request=wire.Serialize(()=>NetMessage.SendData(17,number:6,number2:x,number3:y));
+                    var clientItems=Main.item;
+                    try
+                    {
+                        Main.item=EmptyItems();
+                        return wire.ServerReceive(wire.Authority,sender,request,wire.Primary);
+                    }
+                    finally { Main.item=clientItems; }
+                }
+                foreach (int sender in new[]{wire.Other,wire.Actor})
+                {
+                    Main.item=EmptyItems();
+                    wire.Client[x,y].wire(true); wire.Authority[x,y].wire(true);
+                    Predict();
+                    var reply=DropFrames(sender);
+                    Require(!wire.Authority[x,y].wire() && reply.Any(f=>f[2]==21) && reply.Any(f=>f[2]==22),
+                        "server wire drop and reservation, IDs="+String.Join(",",reply.Select(f=>f[2])));
+                    foreach (var frame in reply)
+                    {
+                        wire.DecodePrimary(frame);
+                        if (frame[2]==21) Require(Pending()==16,"birth without matching owner is insufficient");
+                    }
+                    if (sender==wire.Actor) Require(Pending()==0,"owned server birth and reservation release one wire");
+                    else
+                    {
+                        Require(Pending()==16,"another player's drop and ordinary relay cannot certify our prediction");
+                        wire.Authority[x,y].wire(true);
+                        wire.DecodePrimary(wire.ServerSquare(x,y));
+                        Require(Pending()==0 && wire.Client[x,y].wire(),"actual decoder correction releases the point for a new legal attempt");
+                    }
+                }
+                foreach (ushort from in new ushort[]{TileID.Grass,TileID.GreenMoss})
+                {
+                    wire.Client[x,y]=Solid(from);wire.Authority[x,y]=Solid(from);
+                    var args=new object[]{map.At(x,y),x,y,(ushort)0,null};
+                    Require((bool)Call(host,"TryRedDemolition",args),"a fresh foreground pick is legal");
+                    var attempt=Guid.NewGuid();
+                    var proof=Call(host,"BindDemolitionPrediction",args[4],attempt,Main.player[wire.Actor]);
+                    Require((bool)Call(host,"BeginTaskBuildNative",proof,attempt),"first pick before-image");
+                    WorldGen.KillTile(x,y,fail:true);
+                    Call(host,"EndTaskBuildNative",proof);
+                    ushort expected=from==TileID.Grass ? TileID.Dirt : TileID.Stone;
+                    Require(wire.Client[x,y].active() && wire.Client[x,y].type==expected && Pending()==1,
+                        "stripping changes the real body but does not finish a cell");
+                    wire.Client[x,y].wire(true);wire.Authority[x,y].wire(true);Main.item=EmptyItems();
+                    var cut=new object[]{map.At(x,y),x,y,(ushort)1,null};
+                    Require((bool)Call(host,"TryRedDemolition",cut),"an unavailable pick does not reserve a separate wire layer");
+                    var cutAttempt=Guid.NewGuid();
+                    var cutProof=Call(host,"BindDemolitionPrediction",cut[4],cutAttempt,Main.player[wire.Actor]);
+                    Require((bool)Call(host,"BeginTaskBuildNative",cutProof,cutAttempt) && WorldGen.KillWire(x,y),
+                        "the original cutter removes one co-located wire");
+                    Call(host,"EndTaskBuildNative",cutProof);
+                    Require(Pending()==17,"both independent layers are pending");
+                    foreach(var frame in DropFrames(wire.Actor))wire.DecodePrimary(frame);
+                    Require(Pending()==1 && !wire.Client[x,y].wire(),"the wire receipt does not clear the foreground guard");
+                    wire.Client[x,y]=Solid(TileID.GrayBrick);
+                    Require(!(bool)Call(host,"TryRedDemolition",args),"a foreign body cannot borrow a continuation");
+                    wire.Client[x,y]=Solid(expected);
+                    Require((bool)Call(host,"TryRedDemolition",args),"the stripped substrate can take another pick without a drop");
+                    attempt=Guid.NewGuid();
+                    proof=Call(host,"BindDemolitionPrediction",args[4],attempt,Main.player[wire.Actor]);
+                    Require((bool)Call(host,"BeginTaskBuildNative",proof,attempt),"second pick rechecks the substrate at use");
+                    WorldGen.KillTile(x,y);
+                    Call(host,"EndTaskBuildNative",proof);
+                    Require(!wire.Client[x,y].active() && Pending()==1,"prediction of empty substrate still waits for authority");
+                    wire.DecodePrimary(wire.ServerSquare(x,y));
+                    Require(wire.Client[x,y].active() && wire.Client[x,y].type==from && Pending()==0 &&
+                        (bool)Call(host,"TryRedDemolition",args),"the contrary native image restores an ordinary legal first pick");
+                }
+                Console.WriteLine("PASS red cut authority: independent native wire, actor vs competitor 21+22, real tile20 correction and retry, grass and moss two-hit prediction");
+            }
+            finally { Main.player[wire.Actor]=actor; Main.player[wire.Other]=other; Main.item=items; }
         }
 
         private static Tile Solid(ushort type)
@@ -282,7 +386,7 @@ namespace NativeWorldTextProbe
         // As in NativeBlueprintWiringZeroDebitChecks, server and client use
         // different Tile[,] owners. Capture real serializers, never synthesize
         // a favorable world image, and run both sides through MessageBuffer.
-        private sealed class NativeWire : IDisposable
+        internal sealed class NativeWire : IDisposable
         {
             private static NativeWire active;
             private readonly Harmony patch = new Harmony("JueMingR.Tests.NativeWorldReceiptWire");
@@ -383,6 +487,18 @@ namespace NativeWorldTextProbe
             }
 
             internal void DecodePrimary(byte[] frame) => Decode(256, frame);
+
+            internal byte[] ServerSquare(int x,int y)
+            {
+                received.Clear();
+                try
+                {
+                    Main.netMode=2; Main.myPlayer=255; Main.dedServ=true; Main.tile=Authority;
+                    NetMessage.SendTileSquare(Primary,x,y,1,1);
+                    return received.Single(f=>f.To==Primary && f.Frame[2]==20).Frame;
+                }
+                finally { Main.tile=Client; Main.netMode=1; Main.myPlayer=Primary; Main.dedServ=false; received.Clear(); }
+            }
 
             private static void Decode(int recipient, byte[] frame)
             {

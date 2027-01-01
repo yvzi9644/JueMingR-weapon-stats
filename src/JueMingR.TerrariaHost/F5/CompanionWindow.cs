@@ -98,7 +98,7 @@ namespace JueMingR.TerrariaHost.F5
         private F5Rect titleBar, ownerView, companionView;
         private int ownerOffset, ownerMaximum, ownerGearPage, companionGearPage;
         private bool hideOwner, toolbarOccupied;
-        private bool OwnerHidden => page == 0 && hideOwner;
+        private bool OwnerHidden => SettingsPage || page == InventoryPage && hideOwner;
         private bool HandOccupied => host.HasItemGesture || Main.mouseItem?.IsAir == false;
         private float collapseShift;
         private readonly Dictionary<Guid,CompanionPreview> railPreviews=new Dictionary<Guid,CompanionPreview>();
@@ -126,6 +126,7 @@ namespace JueMingR.TerrariaHost.F5
         private string pendingCreatedName;
         private long pendingCreationToken;
         private bool archiveRetry, archiveCreate;
+        private int backpackOffset;
         private int page, listOffset, bodyOffset, listMaximum, bodyMaximum, generation, armedGeneration, skin;
         private bool previousLeft, leftTail, rightTail, ready, confirmingReset;
         public TextEditBuffer Editor => editor ?? rename.Editor ?? aiInput.Editor ?? autoTeleportPopup.Editor ?? fishingPane?.Editor;
@@ -153,9 +154,9 @@ namespace JueMingR.TerrariaHost.F5
         internal int ItemPresentationUpdates { get; private set; }
         internal Action<string, F5Rect> HotkeyClicked;
         internal Action<F5Rect> DrawKeyboard;
-        internal Guid HotkeyProfile => Visible && page == 1 ? selected : Guid.Empty;
+        internal Guid HotkeyProfile => Visible && SettingsPage ? selected : Guid.Empty;
         internal int HotkeyGeneration => generation;
-        internal bool HasHotkeyAnchor(string id, F5Rect bounds) => Visible && ready && page == 1 && !PasswordPromptVisible && !SupplyPopupVisible &&
+        internal bool HasHotkeyAnchor(string id, F5Rect bounds) => Visible && ready && SettingsPage && !PasswordPromptVisible && !SupplyPopupVisible &&
             !autoTeleportPopup.Visible && !nursePaymentPopup.Visible && fishingPane?.Visible != true &&
             hotkeyAnchorSession != 0 && hotkeyAnchorSession == host.DeletionViewSession &&
             (CurrentProfile()?.DataEpoch ?? 0) == viewDataEpoch &&
@@ -266,6 +267,7 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal void Close()
         {
+            ClearConstructionView();
             tintEditor = ZoneKind.None;
             shownZones = null;
             rename.CancelEdit();
@@ -298,8 +300,8 @@ namespace JueMingR.TerrariaHost.F5
         private void PrepareCore(Matrix transform, Vector2 physical, bool resources)
         {
             PrepareWindow(transform, physical, resources);
-            if (Visible && ready && page == 1) rename.Prepare();
-            if (Visible && ready && !PasswordPromptVisible && page >= ChatPage) PrepareAiInput();
+            if (Visible && ready && page == GeneralPage) rename.Prepare();
+            if (Visible && ready && !PasswordPromptVisible && IsAiPage(page)) PrepareAiInput();
             if (SupplyPopupVisible) PrepareSupplyPopup(resources);
             autoTeleportPopup.Prepare();
             nursePaymentPopup.Prepare();
@@ -318,9 +320,9 @@ namespace JueMingR.TerrariaHost.F5
             }
             UpdateWeaponDraft();
             UpdateOnceSelection();
-            if (page == 1 && ready && (CurrentProfile()?.DataEpoch ?? 0) != viewDataEpoch) RetireConfigurationInput();
+            if (SettingsPage && ready && (CurrentProfile()?.DataEpoch ?? 0) != viewDataEpoch) RetireConfigurationInput();
             if (resources && !renderer.Refresh() || transform.M11 <= 0 || transform.M22 <= 0) { Close(); return; }
-            if (page >= ChatPage) ObserveAiPage();
+            if (IsAiPage(page)) ObserveAiPage();
             Vector2 logical = physical / transform.M11;
             if (skin != renderer.Generation) { sizes70.Clear(); sizes65.Clear(); hint.Clear(); editRevision = -1; }
             if (skin != renderer.Generation || rowHeight == 0) rowHeight = Math.Max(34, measure("选择主要武器", .7f).Height + 14);
@@ -331,7 +333,7 @@ namespace JueMingR.TerrariaHost.F5
             float height=Math.Min(PreferredHeight(width,rowHeight),logical.Y-24);
             if (width < 520 || height < 270) { Close(); return; }
             // Keep the AI column anchored. The saved drag position is expressed
-            // in expanded coordinates so the configuration page always has room.
+            // in expanded coordinates. Settings never write the backpack preference.
             collapseShift = OwnerHidden ? (width - 80) / 2 : 0;
             width -= collapseShift;
             // A change in viewport retires the unconfirmed grab. Clamp the
@@ -368,15 +370,23 @@ namespace JueMingR.TerrariaHost.F5
             var pressed=armedKey==null?null:controls.Find(c=>c.Key==armedKey);
             controls.Clear(); labels.Clear(); groups.Clear(); actorHeaders.Clear(); supplyAnchor=null; autoTeleportAnchor=null; nursePaymentAnchor=null;
             configurationNameRect=default(F5Rect); configurationViewport=bodyView; selectedStatusLabel=respawnLabel=-1; icons.BeginVisibleSet();
-            Text("AI 队友", new F5Rect(panel.X + 12, panel.Y + 4, width - 64, row));
             Button("close", "×", new F5Rect(panel.Right - 40, panel.Y + 4, 30, row), Close);
             BuildList(row);
             viewDataEpoch = CurrentProfile()?.DataEpoch ?? 0;
             Button("create", "＋", new F5Rect(listView.X, panel.Bottom - AvatarSize - 12, AvatarSize, AvatarSize), StartCreation, host.CanCreate);
             DrawPageButtons(row);
-            if (page == 0)
+            float titleRoom = titleBar.Width - 4;
+            float toggleX = titleBar.Right - 30;
+            if (page == InventoryPage)
             {
-                var collapse = Button("toggle-owner", OwnerHidden ? "»" : "«", new F5Rect(panel.X + 88, panel.Y + 4, 30, row),
+                toggleX = Math.Min(panel.X + 88, toggleX);
+                titleRoom = toggleX - panel.X - 14;
+            }
+            if (titleRoom >= measure("AI 队友", .7f).Width)
+                Text("AI 队友", new F5Rect(panel.X + 12, panel.Y + 4, titleRoom, row));
+            if (page == InventoryPage)
+            {
+                var collapse = Button("toggle-owner", OwnerHidden ? "»" : "«", new F5Rect(toggleX, panel.Y + 4, 30, row),
                     () => { hideOwner = !hideOwner; rightSlot = null; Invalidate(); });
                 collapse.Hint = OwnerHidden ? "展开玩家背包" : "收起玩家背包";
             }
@@ -401,7 +411,9 @@ namespace JueMingR.TerrariaHost.F5
             {
                 const string retryText="重试读取";
                 float retryWidth=ConfigurationWidth(retryText);
-                var retry = Button("retry-archive",retryText,new F5Rect(panel.X+(page == 0 ? 124 : 102),panel.Y+4,retryWidth,row),
+                float retryX = panel.X + (page == InventoryPage ? 124 : 102);
+                var retry = Button("retry-archive",retryText,new F5Rect(retryX + retryWidth <= titleBar.Right ? retryX : bodyView.X,
+                    retryX + retryWidth <= titleBar.Right ? panel.Y + 4 : bodyView.Y,retryWidth,row),
                     host.RetryArchive);
                 retry.Hint = host.ArchiveNotice;
             }
@@ -445,15 +457,16 @@ namespace JueMingR.TerrariaHost.F5
             }
         }
         private void SelectProfile(Guid id)
-        { host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); RetireChatTarget(); pendingCreatedId=Guid.Empty;pendingCreatedName=null; selected = id; SelectStorage(CompanionInventoryArea.Inventory, false); bodyOffset = 0; notice = null; Invalidate(); }
+        { host.CancelItemGesture(); CancelSelectionModes(); RetireConfigurationInput(); RetireChatTarget(); pendingCreatedId=Guid.Empty;pendingCreatedName=null; selected = id; backpackOffset = 0; rightSlot = null; rightRepeat = 0; SelectStorage(CompanionInventoryArea.Inventory, false); bodyOffset = 0; notice = null; Invalidate(); }
         private void SelectPage(int value)
         {
             // This also covers direct navigation from another view. Hidden
             // pages must stay unreachable through the window's page selector.
-            if (page == value || value >= ChatPage && !showCompanionAiPages) return;
-            if (page >= ChatPage || value >= ChatPage) host.CancelItemGesture();
+            if (page == value || !PageAvailable(value)) return;
+            if (page == InventoryPage) backpackOffset = bodyOffset;
+            if (IsAiPage(page) || IsAiPage(value)) host.CancelItemGesture();
             rightSlot = null; rightRepeat = 0;
-            CancelSelectionModes(); RetireConfigurationInput(); LeaveAiPage(); page = value; bodyOffset = 0; notice = null; Invalidate();
+            CancelSelectionModes(); RetireConfigurationInput(); LeaveAiPage(); page = value; bodyOffset = value == InventoryPage ? backpackOffset : 0; notice = null; Invalidate();
         }
         private void Invalidate() { armedKey = null; armedExecute = null; armedActionVersion = 0; generation++; }
         private void Translate(float x, float y)
@@ -465,7 +478,7 @@ namespace JueMingR.TerrariaHost.F5
             ownerShowcasePanel=ownerShowcasePanel.Offset(x,y);companionShowcasePanel=companionShowcasePanel.Offset(x,y);
             configurationViewport=configurationViewport.Offset(x,y);
             configurationNameRect=configurationNameRect.Offset(x,y);
-            if (page >= ChatPage) TranslateAiPage(x, y);
+            if (IsAiPage(page)) TranslateAiPage(x, y);
             ownerToolbarView=ownerToolbarView.Offset(x,y);companionToolbarView=companionToolbarView.Offset(x,y);
             for(int i=0;i<actorHeaders.Count;i++)actorHeaders[i]=actorHeaders[i].Offset(x,y);
             for(int i=0;i<groups.Count;i++) groups[i]=groups[i].Offset(x,y);
@@ -499,12 +512,12 @@ namespace JueMingR.TerrariaHost.F5
         // unrelated count change nor a save message retires an armed button.
         private bool ViewChanged()
         {
-            if (page == 0 && (toolbarOccupied != HandOccupied || buybackRevision != host.BuybackRevision)) return true;
+            if (page == InventoryPage && (toolbarOccupied != HandOccupied || buybackRevision != host.BuybackRevision)) return true;
             if (contentInvalidated || preparedGeneration != generation || editing != (editor != null) || !ReferenceEquals(presentedOwner,Main.LocalPlayer) ||
                 presentedOwnerName != Main.LocalPlayer?.name || archiveRetry != host.CanRetryArchive || archiveCreate != host.CanCreate) return true;
             var deletions = host.Deletions;
             bool deletionsChanged = !ReferenceEquals(shownDeletions, deletions);
-            if (page == 1 && (deletionsChanged || pane == Pane.Action && ZonesChanged)) return true;
+            if (SettingsPage && (deletionsChanged || page == ActionPage && (ZonesChanged || ConstructionViewChanged()))) return true;
             var profiles = host.Profiles;
             if (profiles.Count != previousProfileCount) return true;
             // Labels depend on offscreen profiles and tombstones. Only a new
@@ -519,13 +532,13 @@ namespace JueMingR.TerrariaHost.F5
             }
             var profile = CurrentProfile(); var body = host.GetBody(selected);
             if (checkLabels && (profile == null ? null : host.ProfileLabel(profile)) != selectedLabel) return true;
-            if (page == 0 && fishingPowerRow != (profile != null && host.IsFishing(profile.OwnerId, selected))) return true;
-            if (page == 1 && profile != null &&
+            if (page == InventoryPage && fishingPowerRow != (profile != null && host.IsFishing(profile.OwnerId, selected))) return true;
+            if (SettingsPage && profile != null &&
                 (shownRenameBlock != host.RenameBlock(profile) || shownFishing != host.IsFishing(profile.OwnerId, profile.Id) ||
                     fishingPage && shownFishingReady != host.CanStartFishing(profile.OwnerId, profile.Id))) return true;
             bool retiring=host.RecallPending(selected);
-            if ((profile?.DataEpoch??0)!=viewDataEpoch || page!=0 && (profile?.Revision ?? 0) != profileRevision ||
-                (page!=0||retiring) && host.SaveFailed(selected)!=saveFailed || retiring!=memberRetiring ||
+            if ((profile?.DataEpoch??0)!=viewDataEpoch || page != InventoryPage && (profile?.Revision ?? 0) != profileRevision ||
+                (page != InventoryPage||retiring) && host.SaveFailed(selected)!=saveFailed || retiring!=memberRetiring ||
                 !ReferenceEquals(body, selectedBody) || host.IsJoined(selected)!=memberJoined ||
                 host.ActivationGeneration(selected)!=memberActivation || selectedTransfer != host.CanTransfer(selected)) return true;
             if (resourceStyle != (Main.ResourceSetsManager?.ActiveSetKeyName??"Default") || ownerLifeMax != (Main.LocalPlayer?.statLifeMax2??0) || ownerManaMax != (Main.LocalPlayer?.statManaMax2??0) || body != null && (maximumLife != body.statLifeMax2 || maximumMana != body.statManaMax2)) return true;
@@ -597,8 +610,8 @@ namespace JueMingR.TerrariaHost.F5
             var profile = CurrentProfile();
             selectedLabel = profile == null ? null : host.ProfileLabel(profile);
             profileRevision = profile?.Revision ?? 0; selectedBody = host.GetBody(selected); memberJoined=host.IsJoined(selected);
-            shownFishing = page == 1 && profile != null && host.IsFishing(profile.OwnerId, profile.Id);
-            shownFishingReady = page == 1 && fishingPage && profile != null && host.CanStartFishing(profile.OwnerId, profile.Id);
+            shownFishing = SettingsPage && profile != null && host.IsFishing(profile.OwnerId, profile.Id);
+            shownFishingReady = SettingsPage && fishingPage && profile != null && host.CanStartFishing(profile.OwnerId, profile.Id);
             memberRetiring=host.RecallPending(selected);memberActivation=host.ActivationGeneration(selected);saveFailed=host.SaveFailed(selected);
             if (selectedBody != null) { maximumLife = selectedBody.statLifeMax2; maximumMana = selectedBody.statManaMax2; }
         }
@@ -705,12 +718,13 @@ namespace JueMingR.TerrariaHost.F5
             }
             if (wheel != 0 && Contains(point.X, point.Y))
             {
-                if (!dragging && (page != 0 || !ScrollToolbar(point, wheel)))
+                if (rename.Editor != null) rename.CancelEdit();
+                if (!dragging && (page != InventoryPage || !ScrollToolbar(point, wheel)))
                 {
                     if (listView.Contains(point.X, point.Y)) listOffset = Math.Max(0, Math.Min(listMaximum, listOffset - Math.Sign(wheel)));
-                    else if (page == 0 && ownerView.Contains(point.X, point.Y)) ownerOffset = Math.Max(0, Math.Min(ownerMaximum, ownerOffset - Math.Sign(wheel) * 48));
-                    else if (page >= ChatPage) ScrollAiPage(point, wheel);
-                    else if ((page==0?bodyView:ConfigurationScrollView).Contains(point.X, point.Y)) bodyOffset = Math.Max(0, Math.Min(bodyMaximum, bodyOffset - Math.Sign(wheel) * 48));
+                    else if (page == InventoryPage && ownerView.Contains(point.X, point.Y)) ownerOffset = Math.Max(0, Math.Min(ownerMaximum, ownerOffset - Math.Sign(wheel) * 48));
+                    else if (IsAiPage(page)) ScrollAiPage(point, wheel);
+                    else if ((page == InventoryPage?bodyView:ConfigurationScrollView).Contains(point.X, point.Y)) bodyOffset = Math.Max(0, Math.Min(bodyMaximum, bodyOffset - Math.Sign(wheel) * 48));
                 }
                 ConsumeWheel = true; Invalidate(); PrepareCore(transform, physical, resources);
             }
@@ -720,7 +734,6 @@ namespace JueMingR.TerrariaHost.F5
             ProcessItemInput(hit, keys, left, right, wasDragging,resources);
             if (left && !previousLeft && !wasDragging && !(hit?.IsSlot ?? false))
             {
-                if (hit != renameField) rename.ResetClick();
                 if (hit != null && (hit == renameField || hit == renameConfirm)) input.ClaimUiMousePress(256);
                 if (rename.Editor != null && hit != renameField && (hit == null || hit != renameConfirm) && !(hit == null && titleBar.Contains(point.X, point.Y)))
                 {
@@ -809,7 +822,7 @@ namespace JueMingR.TerrariaHost.F5
             if (fishingPane?.Visible == true) hintText = fishingPane.Hint(pointer.X, pointer.Y, out target);
             if (Visible && ready && Editor == null && !Captured && fishingPane?.Visible != true) foreach (var c in controls)
                 if (c.Hint != null && c.Rect.Contains(pointer.X, pointer.Y)) { hintText = c.Hint; target = c.Rect; break; }
-            if (Visible && ready && page == 1 && !fishingPage && hintText == null && Editor == null && !Captured)
+            if (Visible && ready && SettingsPage && hintText == null && Editor == null && !Captured)
                 foreach (var label in labels)
                     if (label.Description != null && label.HintRect.Contains(pointer.X, pointer.Y))
                     { hintText = label.Description.Text; target = label.HintRect; break; }
@@ -823,7 +836,7 @@ namespace JueMingR.TerrariaHost.F5
             drawnNotice=default;
             if (!Visible || !ready || !renderer.ResourcesCurrent) return;
             if (PasswordPromptVisible) { DrawPassword(); return; }
-            if (page == 0)
+            if (page == InventoryPage)
             { if (!OwnerHidden) ownerPreview.Prepare(Main.LocalPlayer,CreationShell,"owner",renderer.Generation); companionPreview.Prepare(host.GetBody(selected),CreationShell,"companion",renderer.Generation); resourceDisplay.Prepare(); }
 
             bool noticeHover=NoticeBounds(CanDisplayFishNotice()).Contains(pointer.X,pointer.Y);
@@ -876,17 +889,18 @@ namespace JueMingR.TerrariaHost.F5
                 });
                 foreach (var e in labels)
                 {
-                    if (e.TextSize.Width > 0) renderer.Label(e);
+                    if (e.Kind == F5ElementKind.Divider) renderer.Divider(e.Rect);
+                    else if (e.TextSize.Width > 0) renderer.Label(e);
                     else renderer.Text(e.Text, e.Rect, Color.White, e.TextScale);
                 }
                 if (editor != null && field.Width > 0) DrawEditor();
-                if (page == 1 && !PasswordPromptVisible) rename.Draw();
+                if (page == GeneralPage && !PasswordPromptVisible) rename.Draw();
                 ScrollIndicator(listView, listOffset, listMaximum);
-                if (page == 0) { if (!OwnerHidden) ScrollIndicator(ownerView, ownerOffset, ownerMaximum); ScrollIndicator(companionView, bodyOffset, bodyMaximum); }
-                else if (page == 1) ScrollIndicator(ConfigurationScrollView, bodyOffset, bodyMaximum);
+                if (page == InventoryPage) { if (!OwnerHidden) ScrollIndicator(ownerView, ownerOffset, ownerMaximum); ScrollIndicator(companionView, bodyOffset, bodyMaximum); }
+                else if (SettingsPage) ScrollIndicator(ConfigurationScrollView, bodyOffset, bodyMaximum);
             });
-            if (page >= ChatPage) DrawAiPage();
-            if (page == 0)
+            if (IsAiPage(page)) DrawAiPage();
+            if (page == InventoryPage)
             {
                 if (!OwnerHidden) DrawHero(ownerView, ownerHero,ownerShowcase,ownerShowcasePanel, ownerPreview, Main.LocalPlayer);
                 DrawHero(companionView, companionHero,companionShowcase,companionShowcasePanel, companionPreview, host.GetBody(selected));

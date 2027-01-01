@@ -52,8 +52,8 @@ namespace NativeWorldTextProbe
                     PlayerInput.CacheOriginalScreenDimensions(); PlayerInput.RawMouseScale = Vector2.One;
                     Require((bool)Call(layout, "Ensure", screen.X, screen.Y, ui, font, measure, active), "toolbar fits supported viewport/UI scale");
                     var buttons = ((IEnumerable)Get(layout, "Buttons")).Cast<object>().ToArray();
-                    Require(buttons.Length == (active ? 2 : 3) && buttons.Select(b => (string)Get(b, "Text")).SequenceEqual(active ? new[] { "保存蓝图", "退出采集" } : new[] { "采集蓝图", "打开蓝图库", "材料" }), "capture publishes exactly Save/Exit; only world mode includes Materials");
-                    Require((int)Get(layout, "MaterialsIndex") == (active ? -1 : 2) && Call(layout, "Action", -1).ToString() == "None", "missing material action and no-hit sentinel have distinct safe identities");
+                    Require(buttons.Length == (active ? 2 : 4) && buttons.Select(b => (string)Get(b, "Text")).SequenceEqual(active ? new[] { "保存蓝图", "退出采集" } : new[] { "采集蓝图", "打开蓝图库", "创建红图", "材料" }), "capture publishes exactly Save/Exit; only world mode includes Materials");
+                    Require((int)Get(layout, "MaterialsIndex") == (active ? -1 : 3) && Call(layout, "Action", -1).ToString() == "None", "missing material action and no-hit sentinel have distinct safe identities");
                     Require((bool)Call(layout, "Available", 0) && (bool)Call(layout, "Available", 1), "capture/save and library/exit share the actual owner command paths");
                     Require((string)Call(layout, "Hint", 0) == (active ? "点击保存键保存世界上已有的蓝图选区。" : "点击开始键执行选区，反选取消选区。") &&
                         (string)Call(layout, "Hint", 1) == (active ? "退出选区，并清空已有选区" : null), "disabled save keeps its approved hint; disabled library has no hint");
@@ -78,6 +78,7 @@ namespace NativeWorldTextProbe
                     }
                     HintGeometry(assembly, layout, panel, screen.X / ui, font, measure, () => measurements);
                 }
+                Call(layout, "SetPlacedListVisible", true);
                 foreach (int operation in new[] { 1, 2, 3, 4 })
                 {
                     Require((bool)Call(layout, "EnsureProjection", 1920f, 1080f, 1f, font, measure, false, operation), "operation toolbar fits real measured geometry");
@@ -86,7 +87,7 @@ namespace NativeWorldTextProbe
                     Require(actions["Move"] == (operation == 3 ? "取消移动" : "移动蓝图") && actions["Remove"] == (operation == 4 ? "取消移除" : "移除蓝图"),
                         "move/remove slots only cancel their own actual operation");
                     Require(actions["Mirror"] == "水平镜像" && actions["Trim"] == "局部修剪" && actions["Materials"] == "材料" &&
-                        (operation == 2 || operation == 4 ? actions.Count == 8 && actions[operation == 2 ? "CancelPlace" : "RemoveAll"] == (operation == 2 ? "取消摆放" : "移除所有") : actions.Count == 7),
+                        (operation == 2 || operation == 4 ? actions.Count == 10 && actions[operation == 2 ? "CancelPlace" : "RemoveAll"] == (operation == 2 ? "取消摆放" : "移除所有蓝图") : actions.Count == 9),
                         "world modes add mirror/trim while only place/remove own their exact extra action");
                     int modeGeneration = (int)Get(layout, "Generation");
                     for (int j = 0; j < 12; j++) Call(layout, "EnsureProjection", 1920f, 1080f, 1f, font, measure, false, operation);
@@ -101,6 +102,7 @@ namespace NativeWorldTextProbe
                         (int)Get(layout, "MaterialsIndex") == -1 && measurements - count == 2,
                         "all residual projection modes measure and publish only their two capture actions");
                 }
+                CheckRedToolbar(layout, font, measure, () => measurements);
                 FractionalWidths(assembly);
                 Require((Color)toolbar.GetType().GetField("HintColor", F).GetValue(null) == new Color(184,134,11), "toolbar's actual text draw color is dark goldenrod #B8860B");
                 int before = (int)Get(layout, "Generation");
@@ -122,6 +124,45 @@ namespace NativeWorldTextProbe
         }
 
         private static object[] Objects(object value) { return ((IEnumerable)value).Cast<object>().ToArray(); }
+        private static void CheckRedToolbar(object layout, object font, Delegate measure, Func<int> metrics)
+        {
+            Call(layout, "SetRedVisible", true);
+            foreach (bool blue in new[] { false, true })
+            {
+                Call(layout, "SetPlacedListVisible", blue);
+                foreach (int mode in new[] { 0, 2, 6, 7, 8, 9, 10 })
+                foreach (var size in new[] { new Vector2(1920, 1080), new Vector2(960, 540) })
+                {
+                    const float scale = 2;
+                    Require((bool)Call(layout, "EnsureProjection", size.X, size.Y, scale, font, measure, false, mode), "red toolbar fits the scaled viewport");
+                    var buttons = Objects(Get(layout, "Buttons")); var panel = Get(layout, "Panel");
+                    var labels = buttons.Select(b => (string)Get(b, "Text")).ToArray();
+                    if (mode == 8 || mode == 9)
+                        Require(labels.SequenceEqual(new[] { "确认创建", "退出创建" }), "red draft always has precisely two actions");
+                    else if (mode == 0)
+                        Require(labels.SequenceEqual(blue ?
+                            new[] { "采集蓝图", "已放置蓝图列表", "移除蓝图", "打开蓝图库", "移动蓝图", "水平镜像", "创建红图", "已创建红图列表", "移除红图", "材料", "局部修剪" } :
+                            new[] { "采集蓝图", "打开蓝图库", "材料", "创建红图", "已创建红图列表", "移除红图", "局部修剪" }), "ordered red or mixed grid");
+                    else Require(labels.Contains("已创建红图列表") && labels.Contains(mode == 2 ? "取消摆放" : mode == 10 ? "取消移除" : "确定修剪") &&
+                        !labels.Contains("移除所有蓝图"), "red actions retain contextual cancellation and confirmation");
+                    for (int i = 0; i < buttons.Length; i++)
+                    {
+                        var rect = Get(buttons[i], "Rect");
+                        Require(X(rect) >= 8 && X(rect) + W(rect) <= W(panel) - 7.99f && (int)Call(layout, "Hit",
+                            X(panel) + X(rect) + W(rect) / 2, Y(panel) + Y(rect) + H(rect) / 2) == i, "every wrapped button hits its own visible rectangle");
+                    }
+                    int count = metrics(), generation = (int)Get(layout, "Generation");
+                    for (int i = 0; i < 50; i++) Call(layout, "EnsureProjection", size.X, size.Y, scale, font, measure, false, mode);
+                    Require(count == metrics() && generation == (int)Get(layout, "Generation"), "stable red toolbar avoids measurement and generation changes");
+                }
+            }
+            Call(layout, "SetIntent", false, true);
+            Require(!(bool)Call(layout, "MatchesProjection", 960f, 540f, 2f, font, false, 10), "materials owner invalidates an old release");
+            Call(layout, "Ensure", 960f, 540f, 2f, font, measure, true);
+            Call(layout, "SetIntent", true, true);
+            Require(!(bool)Call(layout, "Matches", 960f, 540f, 2f, font, true), "save eligibility invalidates an old release");
+        }
+
         private static void FractionalWidths(Assembly assembly)
         {
             var type = assembly.GetType("JueMingR.TerrariaHost.Blueprint.BlueprintToolbarLayout", true);
@@ -133,7 +174,7 @@ namespace NativeWorldTextProbe
             var textParameter = Expression.Parameter(typeof(string)); var scaleParameter = Expression.Parameter(typeof(float));
             var measure = Expression.Lambda(measureType, Expression.Convert(Expression.Invoke(Expression.Constant(sizes), textParameter, scaleParameter), sizeType), textParameter, scaleParameter).Compile();
             object font = new object();
-            Call(layout, "Ensure", 212f, 600f, 1f, font, measure, false);
+            Call(layout, "Ensure", 261f, 600f, 1f, font, measure, false);
             var buttons = Objects(Get(layout, "Buttons")); var panel = Get(layout, "Panel");
             Require(buttons.All(b => Near(Y(Get(b, "Rect")), 8)) && buttons.All(b => X(Get(b, "Rect")) >= 8 &&
                 X(Get(b, "Rect")) + W(Get(b, "Rect")) <= W(panel) - 8 + .0001f),
@@ -143,7 +184,7 @@ namespace NativeWorldTextProbe
                 var rect = Get(button, "Rect"); float x = X(panel) + X(rect) + W(rect) / 2, y = Y(panel) + Y(rect) + H(rect) / 2;
                 Require((int)Call(layout, "Hit", x, y) == Array.IndexOf(buttons, button), "fractional toolbar hit consumes the same published button rectangle");
             }
-            Call(layout, "Ensure", 210f, 600f, 1f, font, measure, false);
+            Call(layout, "Ensure", 260f, 600f, 1f, font, measure, false);
             Require(Objects(Get(layout, "Buttons")).Select(b => Y(Get(b, "Rect"))).Distinct().Count() == 2,
                 "a genuinely narrower viewport wraps the same fractional-width action list");
         }
@@ -175,14 +216,14 @@ namespace NativeWorldTextProbe
                 Call(layout, "SetBlueprintMode", mode);
                 Call(layout, "Ensure", 1280f, 720f, 1.5f, 6, font, measure);
                 object[] elements = ((IEnumerable)Get(layout, "Elements")).Cast<object>().ToArray();
-                Require(elements.Count(e => Get(e, "Kind").ToString() == "Panel") == 12 &&
+                Require(elements.Count(e => Get(e, "Kind").ToString() == "Panel") == 16 &&
                     elements.Count(e => Get(e, "Command").ToString() == "BlueprintPlacedList") == 1,
-                    "blueprint F5 retains the eleven controls plus a single placed-list entry");
+                    "blueprint F5 publishes sixteen measured controls including a single placed-list entry");
                 var capture = elements.Single(e => GetOptional(e, "Text") as string == (mode ? "退出采集" : "采集蓝图"));
                 Require((string)Get(Get(capture, "Description"), "Text") == (mode ? "退出选区，并清空已有选区" : "点击开始键执行选区，反选取消选区。"), "F5 capture row tracks the current owner mode");
                 var save = elements.Single(e => GetOptional(e, "Text") as string == "保存采集");
                 Require((string)Get(Get(save, "Description"), "Text") == "点击保存键保存世界上已有的蓝图选区。", "F5 save row keeps the exact approved description");
-                Require(elements.Where(e => Get(e, "Kind").ToString() == "Hotkey").Select(e => (string)Get(e, "HotkeyTarget")).SequenceEqual(new[] { "blueprint.capture", "blueprint.save", "blueprint.library", "blueprint.placed-list", "blueprint.move", "blueprint.remove", "blueprint.mirror", "blueprint.trim", "blueprint.toolbar", "blueprint.autobuild", "blueprint.substitution", "blueprint.materials" }), "all twelve rows use stable common binder targets; start/exit still share one identity");
+                Require(elements.Where(e => Get(e, "Kind").ToString() == "Hotkey").Select(e => (string)Get(e, "HotkeyTarget")).SequenceEqual(new[] { "blueprint.toolbar", "blueprint.library", "blueprint.capture", "blueprint.save", "blueprint.placed-list", "blueprint.move", "blueprint.remove", "blueprint.mirror", "blueprint.trim", "blueprint.autobuild", "blueprint.substitution", "blueprint.materials", "blueprint.red.create", "blueprint.red.confirm", "blueprint.red.auto", "blueprint.red.list" }), "all sixteen rows use stable common binder targets; start/exit still share one identity");
                 Require(elements.Count(e => Get(e, "Command").ToString() == "BlueprintAutoBuildOn" || Get(e, "Command").ToString() == "BlueprintAutoBuildOff" || Get(e, "Command").ToString() == "BlueprintMaterials") == 3,
                     "new rows contain two idempotent construction buttons and one material opener, plus their two existing common key controls");
                 var preference = elements.Single(e => GetOptional(e, "Text") as string == "手持凝胶显示快捷栏");

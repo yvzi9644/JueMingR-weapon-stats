@@ -66,6 +66,19 @@ namespace JueMingR.TerrariaHost.Companions
         {
             internal Vector2 Feet;
             internal bool FollowOwner, Temporary, Arrived, LocalHold;
+            internal bool AirWork, BoardForWork;
+            // A short vertical hand window has no support at the goal yet.
+            // Only an actual jump is requested. Placement owns its own proof.
+            internal bool LiftWindow { get; set; }
+            internal Vector2? Departure;
+            internal bool BatchStand;
+            // The face is a requested first hook contact. Feet remains the
+            // geometric approach goal, never proof of support at that tile.
+            internal Point? HookFace;
+            // A surveyed bank calls for a landing, never a hanging hand.
+            internal Point? BankAnchor;
+            internal TaskWorldHand WalkingHand;
+            internal int FootingShift;
             internal string Name;
             internal ArrivalSearch Destination;
             internal Guid Control;
@@ -98,12 +111,20 @@ namespace JueMingR.TerrariaHost.Companions
             internal Point? Awaiting, PreferredFooting, OnlyFooting;
             internal Rectangle? ResourceBounds;
             internal bool PreferredChecked;
+            internal bool AirChecked;
+            internal Vector2? Launch;
+            internal bool Rotated;
+            internal Vector2? Takeoff;
+            internal Vector2? Descent;
             internal readonly Dictionary<Point, Queue<Point>> Deferred = new Dictionary<Point, Queue<Point>>();
             internal readonly HashSet<Vector2> Offered = new HashSet<Vector2>();
             internal Queue<Point> Reopened;
             internal HashSet<Point> RejectedBiomeOrigins;
             internal HashSet<Point> RejectedBiomeStands;
             internal int BiomeRevision;
+            // Offered also contains rejected geometry samples. Only
+            // the travel owner can count a failed trip to a chosen stand.
+            internal int ReturnedStands;
             internal bool RejectedRoute, UnprovenRoute, TerrainStalled;
             internal Vector2? LimitedStand;
             internal string Name, Reference;
@@ -588,6 +609,7 @@ namespace JueMingR.TerrariaHost.Companions
             area.Deferred.Clear();
             area.DeferredStands?.Clear();
             area.Offered.Clear();
+            area.ReturnedStands=0;
             area.Reopened?.Clear();
             area.RejectedBiomeOrigins?.Clear();
             area.RejectedBiomeStands?.Clear();
@@ -652,7 +674,14 @@ namespace JueMingR.TerrariaHost.Companions
                         return TaskOutcome("failed", "未能接近指定的出发晶塔。", completed, reason: "pylon_approach");
                 }
             }
-            var progress = actor.Behavior.Navigator.ReadTaskProgress(travel.Feet);
+            var navigatorForTrip = actor.Behavior.Navigator;
+            CompanionNavigationProgress progress;
+            if (travel.Attempt?.State is BlueprintWork construction && construction.Order!=null)
+            {
+                if (!navigatorForTrip.ReadWorkTravel(travel,out progress))
+                    return TaskOutcome("running",travelling,completed);
+            }
+            else progress=navigatorForTrip.ReadTaskProgress(travel.Feet);
             if (progress.Scope == CompanionNavigationFailureScope.Action || progress.Scope == CompanionNavigationFailureScope.Route)
                 return TaskOutcome("blocked", "当前路段受阻，正在核对其它通路。", completed, reason: "route_recovery");
             switch (progress.Waiting)
@@ -674,8 +703,52 @@ namespace JueMingR.TerrariaHost.Companions
 
         private bool TaskSearchTurn(Actor actor) => HasTaskSearchGrant(actor);
 
+        // A small sliding mask for overlapping searches by the same
+        // unmounted body. Losing a bit only costs another native probe.
+        // Unknown cells, reachable supports, changing terrain and other
+        // workers' searches must always go through ordinary admission.
+        private sealed class FootingSurvey
+        {
+            private readonly ulong[] rows=new ulong[64];
+            private Point origin;
+            private Vector2 size;
+            private int revision;
+            // A completed search can hand the rest of this same tick to
+            // another cell. Sliding the mask never buys a second grant.
+            private uint? frame;
+            internal int RemainingProbes, RemainingReuse;
+#if DEBUG
+            internal long Probes, Reused;
+#endif
+
+            internal void Begin(Player body,ArrivalSearch area,int stamp)
+            {
+                if (frame!=Main.GameUpdateCount)
+                {
+                    frame=Main.GameUpdateCount;
+                    RemainingProbes=72;
+                    RemainingReuse=512;
+                }
+                if (size==body.Size && revision==stamp && Math.Abs(area.X-origin.X-32)<16 &&
+                    Math.Abs(area.Y-origin.Y-32)<16) return;
+                Array.Clear(rows,0,rows.Length);
+                size=body.Size;
+                revision=stamp;
+                origin=new Point(area.X-32,area.Y-32);
+            }
+
+            internal bool Empty(Point p) => (uint)(p.X-origin.X)<64 && (uint)(p.Y-origin.Y)<64 &&
+                (rows[p.Y-origin.Y]&(1UL<<(p.X-origin.X)))!=0;
+
+            internal void Miss(Point p)
+            {
+                if ((uint)(p.X-origin.X)<64 && (uint)(p.Y-origin.Y)<64)
+                    rows[p.Y-origin.Y]|=1UL<<(p.X-origin.X);
+            }
+        }
+
         private bool FindTaskFooting(Actor actor, ArrivalSearch area, out Vector2 feet, out bool exhausted,
-            Func<Vector2, bool> accept = null)
+            Func<Vector2, bool> accept = null, bool edgeFootings = false,FootingSurvey survey=null,bool halfSteps=false)
         {
             feet = Vector2.Zero;
             if (!TaskSearchTurn(actor))
@@ -693,7 +766,7 @@ namespace JueMingR.TerrariaHost.Companions
                 bounds.Inflate(area.HorizontalRadius, area.VerticalRadius);
             }
             int total = bounds.Width * bounds.Height;
-            int budget = area.NearWater ? 16 : 72;
+            int budget = survey?.RemainingProbes ?? (area.NearWater ? 16 : 72);
             area.TerrainStalled = false;
             while (area.Reopened?.Count > 0 && budget-- > 0)
             {
@@ -703,6 +776,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!area.PreferredChecked && area.PreferredFooting is Point preferred)
             {
+                if (survey!=null && budget--<=0) { exhausted=false; return false; }
                 area.PreferredChecked = true;
                 var support = new Point(preferred.X, preferred.Y - (actor.Body.gravDir < 0 ? 1 : 0));
                 if (Test(support, out feet)) { exhausted = false; return true; }
@@ -739,12 +813,23 @@ namespace JueMingR.TerrariaHost.Companions
             }
             int xCenter = Math.Max(bounds.Left, Math.Min(bounds.Right - 1, area.X));
             int yCenter = Math.Max(bounds.Top, Math.Min(bounds.Bottom - 1, area.Y));
-            while (area.Next < total && budget-- > 0)
+            // Keep the same 72 real probes and the same grant. Limit
+            // cheap bit reads as well, even with exceptional tool reach.
+            while (area.Next < total && budget>0)
             {
                 int index = area.Next++;
                 int x = OrderedCoordinate(index % bounds.Width, xCenter, bounds.Left, bounds.Right);
                 int y = OrderedCoordinate(index / bounds.Width, yCenter, bounds.Top, bounds.Bottom);
                 var point = new Point(x, y);
+                if (survey!=null && survey.RemainingReuse>0 && survey.Empty(point))
+                {
+                    survey.RemainingReuse--;
+#if DEBUG
+                    survey.Reused++;
+#endif
+                    continue;
+                }
+                budget--;
                 if (Test(point, out feet)) { exhausted = false; return true; }
             }
             exhausted = area.Next >= total && area.Deferred.Count == 0 && (area.Reopened == null || area.Reopened.Count == 0);
@@ -754,9 +839,41 @@ namespace JueMingR.TerrariaHost.Companions
 
             bool Test(Point point, out Vector2 candidate)
             {
+                if (survey!=null)
+                {
+                    survey.RemainingProbes--;
+#if DEBUG
+                    survey.Probes++;
+#endif
+                }
                 candidate = Vector2.Zero;
                 if (!WorldGen.InWorld(point.X, point.Y, 5)) return false;
-                if (TryFooting(actor.Body, actor.Mobility.Observed, area, point, out candidate, out var unknown)) return accept?.Invoke(candidate) ?? true;
+                if (ProbeFooting(actor.Body, actor.Mobility.Observed, area, point,0,out candidate,out var unknown,survey,edgeFootings))
+                {
+                    // The preferred blueprint bank can be outside standing
+                    // reach yet be the only takeoff. Reserve its centre like
+                    // its edges, only when selected. Other surveys still
+                    // consume rejected samples as they advance their cursor.
+                    if (edgeFootings)
+                    {
+                        if (accept(candidate) && area.Offered.Add(candidate)) return true;
+                    }
+                    else if (area.Offered.Add(candidate) && (accept?.Invoke(candidate) ?? true)) return true;
+                }
+                // A one-tile support may have a blocked centre but enough
+                // free width on either side. Probe the real body sweep at
+                // each edge, not a horizontal translation of a valid centre.
+                // At a half-step the centre can leave the hand just
+                // short, even on a bank the worker just crossed.
+                if ((edgeFootings || halfSteps) && !unknown.HasValue &&
+                    CompanionNativeContact.Loaded(point.X,point.Y) &&
+                    Main.tile[point.X,point.Y].nactive() && (edgeFootings || Main.tile[point.X,point.Y].halfBrick()))
+                    for (int offset=8;offset>=-8;offset-=16)
+                    {
+                        if (ProbeFooting(actor.Body,actor.Mobility.Observed,area,point,offset,out candidate,out var missingEdge) &&
+                            accept(candidate) && area.Offered.Add(candidate)) return true;
+                        unknown=unknown ?? missingEdge;
+                    }
                 if (unknown is Point missing)
                 {
                     var key = TaskFootingSection(missing);
@@ -855,6 +972,12 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         private static bool TryFooting(Player body, CompanionMobilitySnapshot mobility, ArrivalSearch area, Point point, out Vector2 feet, out Point? unknown)
+            => ProbeFooting(body,mobility,area,point,0,out feet,out unknown) && area.Offered.Add(feet);
+
+        // Comparing stations must not consume a candidate that was never
+        // sent to navigation. Only the selected pose enters Offered.
+        private static bool ProbeFooting(Player body, CompanionMobilitySnapshot mobility, ArrivalSearch area, Point point,
+            int offset,out Vector2 feet, out Point? unknown,FootingSurvey survey=null,bool edgeFootings=false)
         {
             feet = Vector2.Zero;
             unknown = null;
@@ -868,8 +991,12 @@ namespace JueMingR.TerrariaHost.Companions
             var tile = Main.tile[point.X, point.Y];
             bool reversed = body.gravDir < 0;
             if (tile?.active() != true || tile.inActive() || !Main.tileSolid[tile.type] ||
-                reversed && Main.tileSolidTop[tile.type]) return false;
-            var baseFeet = new Vector2(point.X * 16 + 8, (point.Y + (reversed ? 1 : 0)) * 16);
+                reversed && Main.tileSolidTop[tile.type])
+            {
+                survey?.Miss(point);
+                return false;
+            }
+            var baseFeet = new Vector2(point.X * 16 + 8 + offset, (point.Y + (reversed ? 1 : 0)) * 16);
             var shapes = new NavigationFootingShapes(body, mobility);
             while (shapes.TryNext(out var size))
             {
@@ -886,6 +1013,9 @@ namespace JueMingR.TerrariaHost.Companions
                     continue;
                 }
                 var candidate = contact.Position + half;
+                // A real contact can fit another hand even if this one
+                // has already tried it. Never cache that refusal.
+                survey=null;
                 if (area.RejectedBiomeOrigins?.Contains((contact.Position + size * .5f).ToTileCoordinates()) == true) continue;
                 if (area.NearWater && !CoastalWaterNear(point.X, point.Y, area.Side, out var waterUnknown))
                 {
@@ -898,10 +1028,13 @@ namespace JueMingR.TerrariaHost.Companions
                     unknown = unknown ?? siteUnknown;
                     continue;
                 }
-                if (!area.Offered.Add(candidate)) continue;
+                if (area.Offered.Contains(candidate)) continue;
                 feet = candidate;
                 return true;
             }
+            // A blocked centre cannot retire both edge sweeps. Another
+            // blueprint hand may be able to use a side contact here.
+            if (!edgeFootings && !unknown.HasValue && tile.liquid==0 && !tile.halfBrick()) survey?.Miss(point);
             return false;
         }
 
@@ -984,6 +1117,9 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 target.Control = actor.TaskControlId;
                 target.Attempt = owner?.Current;
+                if (!target.Departure.HasValue && !target.LocalHold && target.Attempt?.State is BlueprintWork order &&
+                    order.Order!=null && CompanionNativeContact.ObservedSupport(actor.Body))
+                    target.Departure=actor.Body.Bottom;
             }
             if (owner?.Current is TaskExecution current && actor.TaskControlId == current.Job.Id)
             {
@@ -995,10 +1131,21 @@ namespace JueMingR.TerrariaHost.Companions
             bool followChanged = (actor.TaskTravel?.FollowOwner == true) != (target?.FollowOwner == true);
             if (owner?.Paused != true && target != null && actor.TaskTravel is TaskTravel previous && previous.Feet == target.Feet &&
                 previous.FollowOwner == target.FollowOwner && previous.Control == target.Control &&
+                // One construction execution can offer the same feet for
+                // several independent hands. Keep each journey's identity,
+                // including when switching between a hold and a new trip.
+                !(target.Attempt?.State is BlueprintWork construction && construction.Order!=null &&
+                    (!previous.LocalHold || !target.LocalHold)) &&
+                previous.HookFace == target.HookFace && previous.BankAnchor == target.BankAnchor &&
                 ReferenceEquals(previous.Attempt, target.Attempt) && ReferenceEquals(previous.Destination, target.Destination))
             {
                 if (target.Arrived) previous.Arrived = true;
                 previous.LocalHold = target.LocalHold;
+                previous.AirWork = target.AirWork;
+                previous.BoardForWork = target.BoardForWork;
+                previous.BatchStand = target.BatchStand;
+                previous.WalkingHand = target.WalkingHand;
+                previous.FootingShift = target.FootingShift;
                 previous.Name = target.Name;
                 ApplyTaskTravelMethod(actor, owner);
                 return;

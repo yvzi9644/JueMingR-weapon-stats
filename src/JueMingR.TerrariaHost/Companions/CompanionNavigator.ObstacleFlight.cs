@@ -3,25 +3,25 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
         // A local turn over a solid face. X and Y are the body's feet
         // at the launch column and the crossing height. Leave the real goal
         // and the progress observer untouched throughout this manoeuvre.
-        private struct Ridge
+        internal struct Ridge
         {
             internal int Side;
             internal float X, Y, End;
             internal bool Climbing, Crossing;
             internal uint Last, Since;
         }
-        private Ridge ridge;
-        private uint? failedRidge;
 
-        private bool TryObstacleFlight(Player body, CompanionMobilityState native, Vector2 goal, bool wings,
-            ref CompanionMobilityFrame frame)
+        internal bool TryObstacleFlight(Player body, CompanionMobilityState native, Vector2 goal, bool wings,
+            ref MotionSuggestion frame)
         {
             var state = native.Observed;
             float dx = goal.X - body.Center.X;
@@ -30,8 +30,8 @@ namespace JueMingR.TerrariaHost.Companions
                 body.mount.Type != MountID.DarkMageBook;
             bool wing = wings && (state.UnlimitedWings || state.WingTime > 0);
             if (liftDeck.HasValue || body.gravDir != 1f || state.Wet || state.Pulley || state.GrappleAttached || state.GrappleInFlight ||
-                native.AwaitingEquipmentObservation || state.DashActive || committed || airExit.Active || shaftTop.HasValue ||
-                missingContact.HasValue || body.mount.Active && !ride || !supported && !ride && !Flying ||
+                native.AwaitingEquipmentObservation || state.DashActive || leg.committed || airExit.Active || shaftTop.HasValue ||
+                leg.missingContact.HasValue || body.mount.Active && !ride || !leg.supported && !ride && !Flying ||
                 !ride && !wing && (state.HandBusy || state.MountChoices == null || state.MountChoices.Length == 0))
                 return false;
 
@@ -50,15 +50,13 @@ namespace JueMingR.TerrariaHost.Companions
                 if (Math.Abs(dx) < 48 || failedRidge.HasValue && now - failedRidge.Value < RouteCooldown ||
                     !ride && !wing && (transportBackoff.HasValue && now - transportBackoff.Value < 60 ||
                     transportSequence != 0 && native.Sequence == transportSequence && native.Result == CompanionMobilityResult.Rejected) ||
-                    route != null && (route.TryPlatformRise(body.Bottom, out _) ||
-                        route.TryFloorSpan(body.Bottom, out float end) && (end - body.Center.X) * side < 0 ||
-                        route.ApproachingDrop(body.Bottom, out _))) return false;
+                    FollowingTurn(body.Bottom, side)) return false;
                 // Fly already owns an open lift to a higher floor and any
                 // ceiling encountered on that ascent. With wings, only
                 // search for a separate crest when an actual stride is
                 // obstructed. Skip even that test during a free ground run.
                 if (!ride && wing && (body.Bottom.Y - goal.Y >= LiftHeight || Flying && goal.Y < body.Bottom.Y ||
-                    supported && body.velocity.X * side > .1f && NoProgressFrames < RetreatAfter ||
+                    leg.supported && body.velocity.X * side > .1f && leg.NoProgressFrames < RetreatAfter ||
                     !CompanionTerrain.TryStride(body, side, 16, out var stride) || !stride.Wall)) return false;
                 if (!FindRidge(body, side, dx, ride || Flying, out var turn)) return false;
                 // Keep finite wings over a real launch surface. Include the
@@ -71,18 +69,17 @@ namespace JueMingR.TerrariaHost.Companions
                 {
                     // Admission and actual activation go through the same
                     // mount source, native fit and hand checks as TryEnvironment.
-                    if (!supported || state.HandBusy ||
+                    if (!leg.supported || state.HandBusy ||
                         transportBackoff.HasValue && now - transportBackoff.Value < 60 ||
                         !SelectMount(body, state, goal - body.Bottom, false, ref frame, turn))
                     {
                         failedRidge = now;
                         return false;
                     }
-                    frame.Sequence = transportSequence = ++sequence;
+                    frame.Sequence = transportSequence = leg.nextSequence;
                 }
                 ridge = turn;
                 ridge.Since = now;
-                ClearProgram();
                 ResetRideLanding();
             }
             ridge.Last = now;
@@ -129,21 +126,20 @@ namespace JueMingR.TerrariaHost.Companions
                         CompanionStepSelector.RestDrift(-body.velocity.Y, CompanionNativeContact.HoverAcceleration(body)) >= body.Bottom.Y - ridge.Y)
                         lift = false;
                     if (lift) frame.Vertical = -1;
-                    if (lift && supported && !body.releaseUp) frame.Jump = state.ReleaseJump;
+                    if (lift && leg.supported && !body.releaseUp) frame.Jump = state.ReleaseJump;
                 }
                 else if (!retreat)
                 {
                     if (!Flying)
                     {
                         FlightBlocked = false;
-                        FlightId = actionId + 1;
+                        FlightId = leg.nextAction;
                     }
-                    frame.Jump = (!supported || body.releaseJump) && (lift || state.WingHover || body.velocity.Y > 0);
+                    frame.Jump = (!leg.supported || body.releaseJump) && (lift || state.WingHover || body.velocity.Y > 0);
                     if (frame.Jump && !lift && state.WingHover) frame.Vertical = 1;
                 }
             }
-            frame.ActionId = pendingAction = ++actionId;
-            GuardBoundary(body, ref frame);
+            frame.ActionId = leg.nextAction;
             return true;
         }
 
@@ -151,7 +147,7 @@ namespace JueMingR.TerrariaHost.Companions
         // the lip, check the whole runout including the slower airborne
         // brake after takeoff. Let the old impulse finish when another
         // input would carry the body beyond the validated launch column.
-        private bool RetreatStride(Player body, int side, float launchX, bool ride, ref CompanionMobilityFrame frame)
+        private bool RetreatStride(Player body, int side, float launchX, bool ride, ref MotionSuggestion frame)
         {
             float speed = Math.Max(0f, -side * body.velocity.X);
             float next = speed + body.runAcceleration;

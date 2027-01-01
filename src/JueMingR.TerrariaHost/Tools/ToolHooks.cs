@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Reflection.Emit;
 using System.Reflection;
 using HarmonyLib;
+using JueMingR.TerrariaHost.Companions;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
@@ -54,6 +55,8 @@ namespace JueMingR.TerrariaHost.Tools
             Patch(typeof(Player),"PlaceThing_Tiles_BlockPlacementForAssortedThings",new[]{typeof(bool)},nameof(BeforeBuildPreparation),nameof(AfterBuildPreparation),nameof(FinalBuildPreparation));
             Patch(typeof(Player),"ItemCheck_CatchCritters",new[]{typeof(Item),typeof(Microsoft.Xna.Framework.Rectangle)},nameof(Catch));
             Patch(typeof(Player),"ItemCheck_UseMiningTools",new[]{typeof(Item)},nameof(Mine));
+            Patch(typeof(Player),"ItemCheck_CutTiles",new[]{typeof(Item),typeof(Microsoft.Xna.Framework.Rectangle),typeof(bool[]),typeof(bool)},nameof(BeforeConstructionSweep));
+            Patch(typeof(Player),"TryReplantingTree",Type.EmptyTypes,nameof(AllowReplant));
             Patch(typeof(Player),"ItemCheck_UseMiningTools_TryPoundingTile",new[]{typeof(Item),typeof(int),typeof(bool).MakeByRefType(),typeof(int),typeof(int)},nameof(BeforePound));
             Patch(typeof(Player),"ItemCheck_UseMiningTools_TryHittingWall",new[]{typeof(Item),typeof(int),typeof(int)},nameof(BeforeHitWall));
             Patch(typeof(Player),"PlaceThing_Paintbrush",Type.EmptyTypes,nameof(BeforeBrush));
@@ -460,12 +463,38 @@ namespace JueMingR.TerrariaHost.Tools
         private static void SelectionAfter(Player ___player){host?.Combat?.Handoff.AfterSelection(___player);host?.Combat?.WhipSwitch.SelectionApplied(___player);}
         // Pets and other projectile consumers also call Player.PickTile. Only
         // the exact native held-tool scope may establish a manual first hit.
-        private static void MiningEnter(Player __instance,Item __0,int __2,int __3,out NativeMiningScope __state)
-        {__state=miningScope;if(host!=null && host.Mode(2)!=0 && ReferenceEquals(__instance,host.Player))miningScope=new NativeMiningScope{Player=__instance,Item=__0,X=__2,Y=__3};}
+        private static bool MiningEnter(Player __instance,Item __0,int __2,int __3,out NativeMiningScope __state)
+        {
+            __state=miningScope;
+            if (!HostCompanions.AllowConstructionHit(__instance,__2,__3,"mine")) return false;
+            if (host==null || !ReferenceEquals(__instance,host.Player)) return true;
+            // A construction pick must never start a new automatic ore vein.
+            if (host.Use.Demolishing) return host.Use.AllowBuildConsumerAt(ToolBuildConsumer.Mining,__2,__3);
+            if(host.Mode(2)!=0)miningScope=new NativeMiningScope{Player=__instance,Item=__0,X=__2,Y=__3};
+            return true;
+        }
+        private static bool AllowReplant(Player __instance) =>
+            !(host!=null && ReferenceEquals(__instance,host.Player) && host.Use.Demolishing) && !HostCompanions.IsConstructionHand(__instance);
+        private static bool BeforeConstructionSweep(Player __instance,ref Microsoft.Xna.Framework.Rectangle __1)
+        {
+            // Only the aimed plant inside the original melee rectangle may
+            // be cut. A later animation tail cannot sweep the next region.
+            if (AllowReplant(__instance)) return true;
+            int x=Player.tileTargetX,y=Player.tileTargetY;
+            if (!__1.Intersects(new Microsoft.Xna.Framework.Rectangle(x*16,y*16,16,16)) ||
+                !HostCompanions.AllowConstructionHit(__instance,x,y,"cut")) return false;
+            if (host!=null && ReferenceEquals(__instance,host.Player) && !host.Use.AllowBuildConsumerAt(ToolBuildConsumer.Cut,x,y)) return false;
+            __1=new Microsoft.Xna.Framework.Rectangle(x*16+1,y*16+1,1,1);
+            return true;
+        }
         private static void MiningLeave(NativeMiningScope __state){miningScope=__state;}
         private static Exception MiningFinal(NativeMiningScope __state,Exception __exception){miningScope=__state;return __exception;}
         private static void BeforePick(Player __instance,int __0,int __1,out AutoMining.ManualHit __state){__state=ReferenceEquals(__instance,miningScope.Player) && ReferenceEquals(__instance.HeldItem,miningScope.Item) && __0==miningScope.X && __1==miningScope.Y?host.Mining.BeforePick(__instance,__0,__1):default(AutoMining.ManualHit);}
-        private static void AfterPick(Player __instance,AutoMining.ManualHit __state){host?.Mining.AfterPick(__instance,__state);}
+        private static void AfterPick(Player __instance,int __0,int __1,AutoMining.ManualHit __state)
+        {
+            HostCompanions.ObserveConstructionPick(__instance,__0,__1);
+            host?.Mining.AfterPick(__instance,__state);
+        }
         private struct PlantScope {internal HerbHarvest.HarvestReceipt Harvest;internal Action<Exception> Build;}
         [HarmonyPriority(Priority.First)]
         private static bool BeforePlant(Player __instance,out PlantScope __state)
@@ -496,8 +525,8 @@ namespace JueMingR.TerrariaHost.Tools
         private static Exception FinalPlant(PlantScope __state,Exception __exception){if(__exception!=null)__state.Build?.Invoke(__exception);return __exception;}
         private static bool BuildConsumer(Player p,ToolBuildConsumer kind,int x,int y,Item material=null,bool wall=false,bool animation=true)
         {return host==null || !ReferenceEquals(p,host.Player) || !host.Use.Building || host.Use.AllowBuildConsumerAt(kind,x,y,material,wall,animation);}
-        private static bool BeforePound(Player __instance,int __3,int __4){return BuildConsumer(__instance,ToolBuildConsumer.Hammer,__3,__4);}
-        private static bool BeforeHitWall(Player __instance,int __1,int __2){return BuildConsumer(__instance,ToolBuildConsumer.HittingWall,__1,__2);}
+        private static bool BeforePound(Player __instance,int __3,int __4){return HostCompanions.AllowConstructionHit(__instance,__3,__4,"hammer") && BuildConsumer(__instance,ToolBuildConsumer.Hammer,__3,__4);}
+        private static bool BeforeHitWall(Player __instance,int __1,int __2){return HostCompanions.AllowConstructionHit(__instance,__1,__2,"remove_wall") && BuildConsumer(__instance,ToolBuildConsumer.HittingWall,__1,__2);}
         private static bool BeforeBrush(Player __instance){return BuildConsumer(__instance,ToolBuildConsumer.Paintbrush,Player.tileTargetX,Player.tileTargetY);}
         private static bool BeforeRoller(Player __instance){return BuildConsumer(__instance,ToolBuildConsumer.PaintRoller,Player.tileTargetX,Player.tileTargetY);}
         private static bool BeforeChristmasTreeOrnament(Player __instance)

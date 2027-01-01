@@ -58,7 +58,7 @@ namespace NativeWorldTextProbe
                 NativeToolsUiChecks.Mouse(Vector2.Zero, false);
                 Call(window,"Toggle",Get(layout,"Viewport")); Prepare();
                 ClickControl("profile:" + first.Id);
-                ClickControl("configuration");
+                ClickControl("configuration-general");
                 var bounds = Get(window,"panel");
                 ClickControl("configuration-fishing");
                 Require(Get(window,"panel").Equals(bounds) && (Guid)Get(host,"fishingPageId") == first.Id,
@@ -69,10 +69,9 @@ namespace NativeWorldTextProbe
                 var equipment = ControlPosition("config-FishingEquipment/开启");
                 var loadout = ControlPosition("config-FishingLoadout/开启");
                 var cut = ControlPosition("config-FishingCut/开启");
-                Require(modeRow.Y == equipment.Y && storageRow.Y == loadout.Y && teleportRow.Y == cut.Y &&
-                    equipment.Y < loadout.Y && loadout.Y < cut.Y && equipment.X > modeRow.X &&
-                    loadout.X > storageRow.X && cut.X > teleportRow.X,
-                    "right column aligns equipment, loadout and cut with mode, storage and teleport, in that order");
+                Require(modeRow.Y < equipment.Y && equipment.Y < storageRow.Y && storageRow.Y < loadout.Y &&
+                    loadout.Y < teleportRow.Y && teleportRow.Y < cut.Y,
+                    "the seven actual settings occupy independent full-width rows in reading order");
                 Require(!(bool)Get(Control("config-FishingMode/开启"),"Enabled"), "offline profiles can edit preferences but cannot start the activity");
                 var hotkeys = Get(shell, "hotkeys");
                 Call(Get(hotkeys,"CompanionSettings"),"Refresh",host,Get(hotkeys,"Bindings"),first.Id);

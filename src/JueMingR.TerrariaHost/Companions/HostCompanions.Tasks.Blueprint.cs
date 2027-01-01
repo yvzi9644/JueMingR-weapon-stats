@@ -18,6 +18,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private sealed class BlueprintWork
         {
+            internal ConstructionOrder Order;
             internal Projection Projection;
             internal BlueprintProjectionView View;
             internal int X, Y, Index, Moves, ShapePulses, MaterialType, PageX, PageY;
@@ -125,28 +126,8 @@ namespace JueMingR.TerrariaHost.Companions
                     return TaskOutcome("waiting",difference ? "当前世界仍与蓝图有差异，等待修正。" :
                         "施工步骤已走完，正在核对整个蓝图。",state.Moves);
                 }
-                var display = new BlueprintProjectionBounds(state.PageX,state.PageY,Math.Min(64,state.View.Width-state.PageX),
-                    Math.Min(64,state.View.Height-state.PageY));
-                if (state.Read == null)
-                    state.Read = source.BeginTaskProjectionRead(current,state.View.SourceBounds(display.Expand(18)));
-                if (state.Read == null) return TaskOutcome("waiting","正在排队读取蓝图区块。",state.Moves);
-                source.PollTaskProjectionRead(state.Read);
-                if (state.Read.Error != null) return TaskOutcome(state.Moves > 0 ? "partial" : "failed",state.Read.Error,state.Moves);
-                var geometry = state.Read.Window;
-                if (geometry == null) return TaskOutcome("waiting","正在读取蓝图区块。",state.Moves);
-                if (!state.View.TryApplyWorkCore(geometry,display,out var effective,out var reason))
-                    return reason == "blueprint-mirror-profile-not-ready" ?
-                        TaskOutcome("waiting","正在等待原版镜像描述就绪。",state.Moves) :
-                        TaskOutcome(state.Moves > 0 ? "partial" : "failed","无法核对当前蓝图区块的实际形态。",state.Moves);
-                source.ReleaseTaskProjectionRead(state.Read);
-                state.Read = null;
-                // Walls first, then physical blocks from the bottom, with
-                // paint and wire applied only after their target exists.
-                state.Cells = effective.Cells.Where(cell=>display.Contains(cell.X,cell.Y))
-                    .OrderByDescending(cell => cell.Y).ThenBy(cell => cell.X).ToArray();
-                state.Members = effective.Cells;
-                state.Objects = effective.Objects;
-                state.MatchedObjects.Clear();
+                var read = ReadBlueprintPage(state);
+                if (read != null) return read;
             }
             if (state.Work != null)
             {
@@ -182,6 +163,8 @@ namespace JueMingR.TerrariaHost.Companions
                     return PrepareBlueprintWork(execution,state,point,actual,"place_wall",
                         item => item.createWall == expected.WallType);
                 }
+                bool platform = (expected.Layers & CaptureLayer.Tile) != 0 && source.CompanionPlatform(expected,state.Objects);
+                if (platform) expected.ObjectId = 0;
                 if ((expected.Layers & CaptureLayer.Tile) != 0 && expected.ObjectId > 0 &&
                     !state.MatchedObjects.Contains(expected.ObjectId))
                 {
@@ -189,14 +172,14 @@ namespace JueMingR.TerrariaHost.Companions
                     if (objectWork != null) return objectWork;
                     state.MatchedObjects.Add(expected.ObjectId);
                 }
-                bool bodyPresent=actual.Active && actual.Type==expected.TileType;
+                bool bodyPresent=actual.Active && actual.Type==expected.TileType && (!platform || actual.FrameY==expected.FrameY);
                 if ((expected.Layers & CaptureLayer.Tile) != 0 && expected.ObjectId==0 && !bodyPresent && !Pending(HostBlueprint.TaskTileBody))
                 {
                     if (actual.Active) return TaskOutcome("blocked","蓝图目标已被其他实心方块占用。",state.Moves);
                     if (expected.UnreliableObject)
                         return TaskOutcome(state.Moves > 0 ? "partial" : "failed","这件物体缺少可核实的原版放置形态。",state.Moves);
                     return PrepareBlueprintWork(execution,state,point,actual,"place_tile",
-                        item => item.createTile == expected.TileType);
+                        item => item.createTile == expected.TileType && (!platform || 18*item.placeStyle == expected.FrameY));
                 }
                 if ((expected.Layers & CaptureLayer.Tile) != 0 && expected.ObjectId == 0 && bodyPresent &&
                     (actual.Slope != expected.Slope || actual.Half != expected.HalfBrick) &&
@@ -234,13 +217,49 @@ namespace JueMingR.TerrariaHost.Companions
             return TaskOutcome("running","已检查 " + state.Index + "/" + state.Cells.Length + " 格。",state.Moves);
         }
 
+        private CompanionTaskOutcome ReadBlueprintPage(BlueprintWork state)
+        {
+            var source = state.Owner;
+            var current = state.Projection;
+            int stride = state.Order == null ? 64 : BuildFrontier.PageWidth(state);
+            var display = new BlueprintProjectionBounds(state.PageX,state.PageY,Math.Min(stride,state.View.Width-state.PageX),
+                Math.Min(64,state.View.Height-state.PageY));
+            if (state.Read == null)
+                state.Read = source.BeginTaskProjectionRead(current,state.View.SourceBounds(display.Expand(18)));
+            if (state.Read == null) return TaskOutcome("waiting","正在排队读取蓝图区块。",state.Moves);
+            source.PollTaskProjectionRead(state.Read);
+            if (state.Read.Error != null) return TaskOutcome(state.Moves > 0 ? "partial" : "failed",state.Read.Error,state.Moves);
+            var geometry = state.Read.Window;
+            if (geometry == null) return TaskOutcome("waiting","正在读取蓝图区块。",state.Moves);
+            if (!state.View.TryApplyWorkCore(geometry,display,out var effective,out var reason))
+                return reason == "blueprint-mirror-profile-not-ready" ?
+                    TaskOutcome("waiting","正在等待原版镜像描述就绪。",state.Moves) :
+                    TaskOutcome(state.Moves > 0 ? "partial" : "failed","无法核对当前蓝图区块的实际形态。",state.Moves);
+            source.ReleaseTaskProjectionRead(state.Read);
+            state.Read = null;
+            var cells = effective.Cells.Where(cell=>display.Contains(cell.X,cell.Y));
+            // The chat operation retains its sequential cursor. Local dispatch
+            // chooses a live target only after this normalized page is ready.
+            state.Cells = state.Order == null ? cells.OrderByDescending(cell=>cell.Y).ThenBy(cell=>cell.X).ToArray() : cells.ToArray();
+            if (state.Order != null)
+            {
+                state.Order.Frontier = new BuildFrontier(state);
+                state.Index = -1;
+            }
+            state.Members = effective.Cells;
+            state.Objects = effective.Objects;
+            state.MatchedObjects.Clear();
+            return null;
+        }
+
         private CompanionTaskOutcome BlueprintDecoration(TaskExecution execution, BlueprintWork state,Point point,
             CaptureCell expected,TileFact actual)
         {
             int wallCoat = (expected.FullbrightWall ? 1 : 0) | (expected.InvisibleWall ? 2 : 0);
             int tileCoat = (expected.FullbrightTile ? 1 : 0) | (expected.InvisibleTile ? 2 : 0);
-            bool tileMatches=(expected.Layers&CaptureLayer.Tile)!=0 && actual.Active && actual.Type==expected.TileType;
-            bool wallMatches=(expected.Layers&CaptureLayer.Wall)!=0 && actual.Wall==expected.WallType;
+            bool tileMatches=(expected.Layers&CaptureLayer.Tile)!=0 && actual.Active &&
+                (state.Order != null || actual.Type==expected.TileType);
+            bool wallMatches=(expected.Layers&CaptureLayer.Wall)!=0 && (state.Order != null || actual.Wall==expected.WallType);
             bool Pending(ushort fields) => state.Owner.TaskBuildTargetPending(point.X,point.Y,fields);
             // Scraper always clears the foreground first. Preserve a present
             // foreground when only the wall needs stripping.
@@ -281,21 +300,69 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool IsBrush(Item item) => item.type == ItemID.Paintbrush || item.type == ItemID.SpectrePaintbrush;
         private static bool IsRoller(Item item) => item.type == ItemID.PaintRoller || item.type == ItemID.SpectrePaintRoller;
 
+        // A seed cannot be used in empty air. Admit only a real bill
+        // for this exact target, preserving both items through travel.
+        // Place one base via ItemCheck and read its receipt before the
+        // ordinary planner can select a separate conversion use.
+        private CompanionTaskOutcome PrepareSeedBase(TaskExecution execution, BlueprintWork state, Point point,
+            TileFact current,CaptureCell target,BlueprintSubstrateRecipe recipe)
+        {
+            var actor=execution.Actor;
+            bool SeedReady()
+            {
+                if (!HostBlueprint.CompanionMaterial.SeedRecipe(state.Owner,target,out var fresh) ||
+                    fresh!=recipe) return false;
+                int slot=WorldToolSlot(actor,"place_tile",recipe.ConversionItem,current,point);
+                if (slot<0) return false;
+                var seed=actor.Body.inventory[slot];
+                return seed.consumable && seed.createTile==target.TileType && seed.placeStyle==0;
+            }
+            if (!SeedReady())
+                return TaskOutcome("waiting","缺少目标格所需材料或工具，补齐后可以继续。",state.Moves);
+            if (WorldToolSlot(actor,"place_tile",recipe.BaseItem,current,point)<0)
+                return TaskOutcome("waiting","缺少播种所需的基底方块。",state.Moves,reason:"seed-base");
+            return PrepareBlueprintWork(execution,state,point,current,"place_tile",
+                item=>item.type==recipe.BaseItem && item.consumable && item.createTile==recipe.BaseTile,
+                objectReady:SeedReady);
+        }
+
+        private CompanionTaskOutcome PrepareMossBase(TaskExecution execution, BlueprintWork state, Point point,
+            TileFact current,CaptureCell target)
+        {
+            // Place only the real recipe base, and only when the matching
+            // final ingredient is available. The next read still needs moss.
+            int moss = HostBlueprint.CompanionMaterial.MossItem(state.Owner,target);
+            if (moss <= 0 || WorldToolSlot(execution.Actor,"place_tile",moss,current,point)<0)
+                return TaskOutcome("waiting","缺少目标格所需材料或工具，补齐后可以继续。",state.Moves);
+            if (WorldToolSlot(execution.Actor,"place_tile",ItemID.StoneBlock,current,point)<0)
+                return TaskOutcome("waiting","空格种苔藓需要石块。",state.Moves,reason:"moss-stone");
+            return PrepareBlueprintWork(execution,state,point,current,"place_tile",item=>item.type==ItemID.StoneBlock);
+        }
+
         private CompanionTaskOutcome PrepareBlueprintWork(TaskExecution execution, BlueprintWork state, Point point,
             TileFact current,string operation,Func<Item,bool> predicate,int paint=0, int facing=0,
-            Func<bool> objectReady=null,Func<bool> objectPlaced=null,int coating=0,BlueprintProjectionBounds? objectBounds=null)
+            Func<bool> objectReady=null,Func<bool> objectPlaced=null,int coating=0,BlueprintProjectionBounds? objectBounds=null,
+            HostBlueprint.CompanionMaterial material=null)
         {
             var actor = execution.Actor;
             int itemType = 0;
+            int chosen = -1;
+            int wandSlot = -1;
             for (int slot=0;slot<CompanionBehavior.MainInventorySlots;slot++)
             {
                 var item = actor.Body.inventory[slot];
-                if (item == null || item.IsAir || !predicate(item) || !FitsWorldOperation(item,operation,current) ||
+                if (item == null || item.IsAir || !FitsWorldOperation(item,operation,current,material!=null) ||
                     item.favorited && item.consumable || !SupplyAdmitted(actor,actor.Body.inventory,0,slot,ownsSelected:slot==actor.Body.selectedItem))
                     continue;
-                itemType = item.type;
-                break;
+                int supply = -1;
+                if (material != null && item.tileWand > 0 && (supply = WandMaterialSlot(actor,item)) < 0) continue;
+                bool exact = material == null ? predicate(item) : material.Select(item,false);
+                if (!exact && (chosen >= 0 || material?.Select(item,true) != true)) continue;
+                chosen = slot;
+                wandSlot = supply;
+                if (exact) break;
             }
+            if (chosen >= 0) itemType = actor.Body.inventory[chosen].type;
             if (itemType == 0) return TaskOutcome("waiting","缺少目标格所需材料或工具，补齐后可以继续。",state.Moves);
             state.MaterialType = itemType;
             var work = state.Work = new WorldUse
@@ -307,6 +374,14 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 var box = objectBounds.Value;
                 work.Placement = new Rectangle(box.Left, box.Top, box.Width, box.Height);
+            }
+            if (state.Order != null)
+            {
+                PinConstructionSource(work,actor,chosen);
+                if (wandSlot >= 0) work.WandSupply = SupplySource(actor,actor.Body.inventory,0,wandSlot);
+                work.Material = material;
+                if (material != null && !objectBounds.HasValue)
+                    work.ObjectPlaced = () => material.Applied(point.X,point.Y);
             }
             if(Main.netMode==1)
             {
@@ -331,7 +406,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void BindBlueprintHand(TaskExecution execution, BlueprintWork state)
         {
-            var hand = state.Work.Hand;
+            var hand = state.Work?.Hand;
             if (hand == null || hand.Completed != null) return;
             hand.ContinueBlueprint = () =>
             {
@@ -350,7 +425,9 @@ namespace JueMingR.TerrariaHost.Companions
             var obj = state.Objects.FirstOrDefault(candidate=>candidate.Id==expected.ObjectId);
             if (!obj.Reliable || obj.Width <= 0 || obj.Height <= 0 || obj.Width * obj.Height > 256)
                 return TaskOutcome(state.Moves > 0 ? "partial" : "failed","无法确认这件多格物体的原版形态。",state.Moves);
-            var match = new BlueprintWorldMatchSource(ArchiveIdentityCurrent);
+            var material = state.Order == null ? null :
+                new HostBlueprint.CompanionMaterial(state.Owner,execution.Actor.Body,expected,obj);
+            var match = new BlueprintWorldMatchSource(() => state.Order == null ? ArchiveIdentityCurrent() : state.Owner.TaskSessionCurrent);
             if (!match.TryDescribeTarget(obj,expected,state.X,state.Y,out var target))
                 return TaskOutcome("blocked","整件物体的现有原版形态不可确认。",state.Moves);
             int left=state.X+obj.X,top=state.Y+obj.Y;
@@ -377,12 +454,21 @@ namespace JueMingR.TerrariaHost.Companions
             }
             bool Matches()
             {
+                var actualTarget = target;
+                if (material?.Object is CaptureObject placed &&
+                    !match.TryDescribeTarget(placed,material.Cell,state.X,state.Y,out actualTarget)) return false;
+                // The template may show a switched-off light, whereas native
+                // placement starts it on. Require the exact selected body and
+                // one coherent observed phase across *all* members. Comparing
+                // the raw observed phase to the template here would cancel
+                // the order after a paid placement already accepted by Match.
+                var proof = new BlueprintObjectBodyProof(actualTarget);
                 for (int i=0;i<members.Length;i++)
-                    if (!match.TryRead(members[i].X+state.X,members[i].Y+state.Y,out var sample) ||
-                        sample.ObjectUnknown || !target.SameObservedObject(sample.Object)) return false;
-                // Paint, coatings and other appearance are separate real
-                // hands after this whole object's native geometry exists.
-                return true;
+                {
+                    if (!match.TryRead(members[i].X+state.X,members[i].Y+state.Y,out var sample)) return false;
+                    proof.Observe(sample);
+                }
+                return proof.Complete() == BlueprintBodyState.Same;
             }
             if (!Known()) return TaskOutcome("waiting","正在等待整个物体及原版支撑格的地形。",state.Moves);
             if (Matches()) return null;
@@ -392,21 +478,33 @@ namespace JueMingR.TerrariaHost.Companions
             int facing = obj.Direction==1 ? -1 : obj.Direction==2 ? 1 : execution.Actor.Body.direction;
             bool CanPlace()
             {
-                if (!Known() || !BlueprintPlacementQuery.CanPlace(position.X,position.Y,obj.Type,obj.Style,facing,out var choice) ||
+                var proposed = material?.Object ?? obj;
+                if (!Known()) return false;
+                // Player uses the legacy torch/plant paths even when capture
+                // found a 1x1 metadata object. The metadata CanPlace gate
+                // alone rejects e.g. a torch on a flat platform.
+                if (material != null && (proposed.Type == TileID.Torches || proposed.Type == TileID.ImmatureHerbs || proposed.Type == TileID.DyePlants))
+                    return material.LegacyAttachment(position.X,position.Y);
+                if (!BlueprintPlacementQuery.CanPlace(position.X,position.Y,proposed.Type,proposed.Style,facing,out var choice) ||
                     choice.xCoord!=left || choice.yCoord!=top) return false;
                 var data=TileObjectData.GetTileData(choice.type,choice.style,choice.alternate);
                 return data!=null && data.Width==obj.Width && data.Height==obj.Height &&
-                    data.RandomStyleRange<=1 && data.CalculatePlacementStyle(choice.style,choice.alternate,choice.random)==obj.PlacementStyle &&
+                    data.RandomStyleRange<=1 && data.CalculatePlacementStyle(choice.style,choice.alternate,choice.random)==proposed.PlacementStyle &&
                     BlueprintPlacementQuery.PostConditions(choice,position.X,position.Y);
             }
             return PrepareBlueprintWork(execution,state,position,new TileFact(Main.tile[position.X,position.Y]),"place_tile",
                 item=>item.createTile==obj.Type && item.placeStyle==obj.Style,facing:facing,objectReady:CanPlace,objectPlaced:Matches,
-                objectBounds:bounds);
+                objectBounds:bounds,material:material);
         }
 
         private void CancelBlueprintWork(TaskExecution execution)
         {
-            if (execution.State is BlueprintWork state) state.Owner.ReleaseTaskProjectionRead(state.Read);
+            if (execution.State is BlueprintWork state)
+            {
+                state.Order?.Exit?.Watch?.Dispose();
+                state.Order?.Scaffold?.Release(state.Owner);
+                state.Owner.ReleaseTaskProjectionRead(state.Read);
+            }
             CancelWorldUse(execution);
         }
     }

@@ -96,7 +96,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static void ActorFindPulley(Player body)
         {
             if ((body.controlUp || body.controlDown) && ReferenceEquals(playerStep?.Actor.Body, body) &&
-                !CompanionNavigator.SafePulleyInput(body, 0))
+                !CompanionMotionProbe.SafePulleyInput(body, 0))
                 body.controlUp = body.controlDown = false;
             body.FindPulley();
         }
@@ -104,10 +104,10 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool ActorRidingPulley(Player body)
         {
             if (!body.pulley || !ReferenceEquals(playerStep?.Actor.Body, body)) return body.pulley;
-            if ((body.controlLeft || body.controlRight) && !CompanionNavigator.SafePulleyInput(body, body.controlLeft ? -1 : 1))
+            if ((body.controlLeft || body.controlRight) && !CompanionMotionProbe.SafePulleyInput(body, body.controlLeft ? -1 : 1))
                 body.controlLeft = body.controlRight = false;
             if (!body.controlJump && (body.controlUp || body.controlDown) &&
-                !CompanionNavigator.SafePulleyTravel(body, body.controlUp ? -1 : 1))
+                !CompanionMotionProbe.SafePulleyTravel(body, body.controlUp ? -1 : 1))
                 body.controlUp = body.controlDown = false;
             return body.pulley;
         }

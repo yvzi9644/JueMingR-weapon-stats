@@ -96,10 +96,10 @@ namespace NativeWorldTextProbe
                 Require(!health.HealthRecoveryEnabled && health.HealthRecoveryMode == CompanionHealthRecoveryMode.Fast &&
                     Profile(host, first).Revision == revision + 1 && Profile(host, second).Behavior.HealthRecoveryEnabled,
                     "a held physical key while the panel is closed toggles only its target once and keeps its chosen mode");
-                shown(firstLife, originalFirst.Name + " · 主动回血（快速） 已关闭");
+                shown(firstLife, originalFirst.Name + " · 自动回血（快速） 已关闭");
                 press(Keys.F19); saved(second);
-                shown(secondLife, originalSecond.Name + " · 主动回血（智能） 已关闭");
-                shown(firstLife, originalFirst.Name + " · 主动回血（快速） 已关闭");
+                shown(secondLife, originalSecond.Name + " · 自动回血（智能） 已关闭");
+                shown(firstLife, originalFirst.Name + " · 自动回血（快速） 已关闭");
                 for (int frame = 0; frame < 12; frame++) { PopupText.UpdateItemText(); Call(display, "Refresh"); }
                 Action draw = () => PopupText.DrawItemTextPopups(PopupText.TargetScale);
                 var pixels = graphics.Pixels(draw, Main.GameViewMatrix.ZoomMatrix);
@@ -107,8 +107,8 @@ namespace NativeWorldTextProbe
                 graphics.Image(Path.Combine(output, "companion-hotkey-feedback.png"), draw, Main.GameViewMatrix.ZoomMatrix);
                 press(Keys.F18); saved(first);
                 press(Keys.F19); saved(second);
-                shown(firstLife, originalFirst.Name + " · 主动回血（快速） 已开启");
-                shown(secondLife, originalSecond.Name + " · 主动回血（智能） 已开启");
+                shown(firstLife, originalFirst.Name + " · 自动回血（快速） 已开启");
+                shown(secondLife, originalSecond.Name + " · 自动回血（智能） 已开启");
                 Require(Profile(host, first).Behavior.HealthRecoveryMode == CompanionHealthRecoveryMode.Fast &&
                     Profile(host, second).Behavior.HealthRecoveryMode == CompanionHealthRecoveryMode.Smart,
                     "the two owners restore their own actual recovery modes");
@@ -127,7 +127,7 @@ namespace NativeWorldTextProbe
                 Require(!oldAction.Invoke(HotkeyContext.SinglePlayer), "old action cannot label the renamed character before registry refresh");
                 saved(second);
                 press(Keys.F19); saved(second);
-                shown(secondLife, "更名队友 · 主动回血（智能） 已关闭");
+                shown(secondLife, "更名队友 · 自动回血（智能） 已关闭");
                 var previousOwner = Main.ActivePlayerFileData;
                 try
                 {
@@ -360,11 +360,11 @@ namespace NativeWorldTextProbe
                     "unrelated same-character setting and native inventory capture keep the original switch pending");
             }
             saved(id);
-            shown(action, profile.Name + " · 主动回血（智能） 已开启");
+            shown(action, profile.Name + " · 自动回血（智能） 已开启");
             body.inventory[45] = originalSlot;
             Call(host, "CaptureActorState", actor, null, null);
             saved(id);
-            shown(action, profile.Name + " · 主动回血（智能） 已开启");
+            shown(action, profile.Name + " · 自动回血（智能） 已开启");
             Call(feedback, "Clear");
             lock (gate)
             {

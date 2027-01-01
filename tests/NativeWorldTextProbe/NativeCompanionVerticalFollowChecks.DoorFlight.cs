@@ -111,7 +111,7 @@ namespace NativeWorldTextProbe
                 {
                     int start = reverse ? 15 : 90;
                     run.Step(tick >= start && tick < start + 61 ? reverse ? -1 : 1 : 0);
-                    bool passing = GetOptional(nav, "passage") is int pass && pass != 0;
+                    bool passing = GetOptional(MotionProbe(nav), "passage") is int pass && pass != 0;
                     bool waiting = (bool)Get(nav, "HasBoundedFollowWait");
                     work.Sample(passing);
                     if (passing && waiting) waits++;

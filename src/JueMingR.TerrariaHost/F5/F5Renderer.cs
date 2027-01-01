@@ -579,6 +579,9 @@ namespace JueMingR.TerrariaHost.F5
             if (hover.HotkeyTarget == F5.CombatObservationControls.AimLockAction) return "双击设置锁定或解除瞄准目标的快捷键";
             if (hover.HotkeyTarget == F5.BlueprintControls.SaveAction) return "双击设置保存采集的快捷键";
             if (hover.HotkeyTarget == F5.BlueprintControls.LibraryAction) return "双击设置打开蓝图库的快捷键";
+            if (hover.HotkeyTarget == F5.BlueprintControls.CreateRedAction) return "双击设置创建或退出红图编辑的快捷键";
+            if (hover.HotkeyTarget == F5.BlueprintControls.ConfirmRedAction) return "双击设置确认创建红图的快捷键";
+            if (hover.HotkeyTarget == F5.BlueprintControls.RedListAction) return "双击设置打开已创建红图的快捷键";
             if (hover.HotkeyTarget == F5.BlueprintControls.PlacedListAction) return "双击设置已放置列表的快捷键";
             if (hover.HotkeyTarget == F5.BlueprintControls.MoveAction) return "双击设置移动蓝图的快捷键";
             if (hover.HotkeyTarget == F5.BlueprintControls.RemoveAction) return "双击设置移除蓝图的快捷键";

@@ -660,9 +660,29 @@ namespace NativeWorldTextProbe
                 // retired route job may never be attached to a new owner.
                 for (int i = 0; i < 160 && !(bool)Get(navigation, "ActionCommitted"); i++) run.Step();
                 Require((bool)Get(navigation, "ActionCommitted"), "the original body commits before the intent is replaced");
-                int owner = (int)Get(navigation, "routeOwner");
+                // Freeze the simulation while a real reply is published. If
+                // this jump began without a pending request, submit a snapshot
+                // for its old goal through the same planner and mailbox.
+                var assembly = navigation.GetType().Assembly;
+                var planner = NavigationType(assembly, "CompanionRoutePlanner");
+                int job = (int)Get(navigation, "routeJobId");
+                if (job < 0)
+                {
+                    var grid = NavigationType(assembly, "CompanionRouteGrid").GetMethod("Capture", ReflectionMembers)
+                        .Invoke(null, new object[] { run.Body, Get(mobility, "Observed"), run.Body.Bottom, right, false });
+                    job = (int)planner.GetMethod("Submit", ReflectionMembers).Invoke(null, new[] { grid });
+                    Set(navigation, "routeJobId", job);
+                }
+                var busy = planner.GetProperty("Busy", ReflectionMembers);
+                NativeQuickItemChecks.Until(() => !(bool)busy.GetValue(null));
+                var superseded = planner.GetMethod("Superseded", ReflectionMembers);
+                Require(!(bool)superseded.Invoke(null, new object[] { job }),
+                    "the old worker reply is ready and unclaimed before the intent changes");
                 Call(navigation, "IntentChanged", mobility);
-                Require((bool)Get(navigation, "ActionCommitted") && (int)Get(navigation, "routeOwner") != owner &&
+                var take = planner.GetMethod("TryTake", ReflectionMembers);
+                Require((bool)Get(navigation, "ActionCommitted") &&
+                    (bool)superseded.Invoke(null, new object[] { job }) &&
+                    !(bool)take.Invoke(null, new object[] { job, null }) &&
                     GetOptional(navigation, "route") == null && (int)Get(navigation, "routeJobId") < 0,
                     "a committed airborne action outlives its old route, without inheriting a stale reply");
                 Call(navigation, "ResetPosition");
@@ -743,13 +763,15 @@ namespace NativeWorldTextProbe
                 "original Player.Teleport moved the human owner to the intended site");
         }
 
-        private static void MovingNearPartition(object context, object host, object profiles, Player human, bool interruptJump = false)
+        private static void MovingNearPartition(object context, object host, object profiles, Player human, bool interruptJump = false, int collectAt = 0)
         {
             float innerWall = RoomPartition * 16;
             float bodyStart = innerWall - 10.5f;
             float ownerStart = innerWall + 26.5f;
-            using (var run = new NativeFollowWorld(context, host, profiles, human, interruptJump ? "partition-roof" : "moving-partition",
+            string name = collectAt > 0 ? "roof-" + collectAt : interruptJump ? "partition-roof" : "moving-partition";
+            using (var run = new NativeFollowWorld(context, host, profiles, human, name,
                 new Vector2(bodyStart, RoomLower * 16), new Vector2(ownerStart, RoomLower * 16), BuildMovingRoom))
+            using (var reply = collectAt > 0 ? new LateEdgeReply(run.Actor) : null)
             {
                 Player body = run.Body;
                 object navigation = Navigator(run.Actor);
@@ -762,8 +784,25 @@ namespace NativeWorldTextProbe
                 int repeatedLaunches = 0;
                 bool blockedDirect = false;
                 int direction = -1, turns = 0, over = -1, arrived = -1, close = 0, longestClose = 0, moving = 0;
+                int request = -1;
                 for (int tick = 0; tick < 680; tick++)
                 {
+                    // The first search starts at 19 in both replays. Use its
+                    // real reply on 20. Vary only collection of the next one
+                    // after the interrupted jump, never its path or controls.
+                    if (reply != null)
+                    {
+                        reply.Before(tick, 20);
+                        if (tick == 65)
+                        {
+                            request = (int)Get(navigation, "routeJobId");
+                            holdReply = true;
+                        }
+                        if (tick >= 65 && tick <= collectAt)
+                            Require(request > 0 && (int)Get(navigation, "routeJobId") == request,
+                                "the interrupted ascent still owns the pending request from update 64");
+                        reply.Before(tick, collectAt);
+                    }
                     // The owner starts within normal Follow spacing across
                     // solid tiles and reverses at its own interior bounds.
                     if (direction < 0 && human.Center.X <= ownerStart || direction > 0 && human.Center.X >= RoomX(74))
@@ -775,6 +814,7 @@ namespace NativeWorldTextProbe
                     Vector2 beforeBody = body.Bottom;
                     float priorVy = body.velocity.Y;
                     run.Step(direction);
+                    reply?.After(tick, collectAt);
                     bool moved = Vector2.DistanceSquared(before, human.Bottom) > .25f;
                     if (moved) moving++;
                     if (over < 0 && body.Left.X >= innerWall && OnFloor(body, RoomUpper)) over = tick;
@@ -828,7 +868,7 @@ namespace NativeWorldTextProbe
                             $"{PlanStatus(navigation)} {RouteTrace(navigation)}");
                     lastAction = action;
                 }
-                Console.WriteLine($"MOVING PARTITION startDistance={ownerStart - bodyStart:F1} ownerTurns={turns} moving={moving} over={over} " +
+                Console.WriteLine($"MOVING PARTITION startDistance={ownerStart - bodyStart:F1} ownerTurns={turns} moving={moving} over={over} collectAt={collectAt} request={request} " +
                     $"lowerArrival={arrived} nearMoving={longestClose} {RoomTrace(run, human, navigation, 680, turns)}");
                 if (interruptJump)
                     Console.WriteLine($"FOLLOW LIVE RECOVERY issued={blockedAt}/{blockedAction} direct={blockedDirect} roofContact={actualContact} rejected={failed} " +

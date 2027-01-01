@@ -66,7 +66,9 @@ namespace NativeWorldTextProbe
                     BitConverter.ToInt16(request, 7) == x && BitConverter.ToInt16(request, 9) == y &&
                     request[11] == (byte)(actuator ? WiresUI.Settings.MultiToolMode.Actuator : WiresUI.Settings.MultiToolMode.Blue) &&
                     !ConstructionZeroBit(x, y, actuator) && supply.stack == 2 && GetOptional(receipt, "TemporaryActuator") == null,
-                    "the real selected tool submits one exact109 before any competing action or debit; tool=" + toolType);
+                    "the real selected tool submits one exact109 before any competing action or debit; tool=" + toolType +
+                    " packet=" + BitConverter.ToString(request) + " placed=" + ConstructionZeroBit(x,y,actuator) +
+                    " source=" + supply.type + "/" + supply.stack + " pendingTemporary=" + (GetOptional(receipt,"TemporaryActuator")!=null));
                 if (exit == WiringZeroExit.Disabled || exit == WiringZeroExit.Retired || exit == WiringZeroExit.SoftcoreDeath || exit == WiringZeroExit.MediumcoreDeath)
                     SetAutomatic(host, input, false);
                 NativeQuickItemChecks.Until(() => { ConstructionStepWithProjectiles(context, input); return !(bool)Get(Get(tools, "Use"), "Active") && p.itemAnimation == 0 && p.itemTime == 0; });

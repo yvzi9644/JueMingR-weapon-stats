@@ -595,8 +595,12 @@ namespace NativeWorldTextProbe
                     Require((bool)Get(host,"wiringCorrelationLost") && GetOptional(host,"wiringReply")==null && (long)Get(host,"BuildUnknownResults")>unknown,
                         "a real out-of-order zero second110 makes this responsibility unknown and loses automatic correlation");
                     ReplayConstructionPacket(replies[0],256);ReplayConstructionPacket(replies[1],256);
-                    Require(GetOptional(host,"wiringReply")==null && p.inventory[20].stack==2,
-                        "the old native110 tail is not claimed by another action or allowed through the lost source's protection");
+                    // #222 ended the whole-slot quarantine once correlation
+                    // is lost. The server really installed one blue wire.
+                    // Vanilla debits it once, without creating a new flight.
+                    Require(GetOptional(host,"wiringReply")==null && p.inventory[20].type==ItemID.Wire && p.inventory[20].stack==1 &&
+                        (bool)Get(host,"wiringCorrelationLost") && !(bool)Call(host,"WiringPendingMaterial",p.inventory[20]),
+                        "late native110 debits exactly the installed wire without reviving the lost automatic receipt");
                     p.inventory[0].SetDefaults(ItemID.Wire);p.inventory[0].stack=3;
                     p.inventory[13].SetDefaults(ItemID.MulticolorWrench);p.inventory[16].SetDefaults(ItemID.Wrench);
                     var fallback=Asset(host,new CaptureCell{Layers=CaptureLayer.Wire,Wires=1},

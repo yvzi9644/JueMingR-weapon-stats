@@ -19,6 +19,8 @@ namespace JueMingR.TerrariaHost.F5
         private sealed class Row
         {
             internal BlueprintMaterialInstance Instance;
+            internal RedRegion Red;
+            internal long Id => Red?.Id ?? Instance.ProjectionGeneration;
             internal float Top, Height, RelativeY, TextWidth;
             internal readonly List<BlueprintLibraryPart> Parts = new List<BlueprintLibraryPart>();
             internal BlueprintLibraryPart Materials, Remove, Preview;
@@ -33,6 +35,12 @@ namespace JueMingR.TerrariaHost.F5
         private readonly List<Row> rows = new List<Row>();
         private readonly List<BlueprintLibraryPart> visible = new List<BlueprintLibraryPart>();
         private IReadOnlyList<BlueprintMaterialInstance> directory;
+        private IReadOnlyList<RedRegion> redDirectory;
+        private bool red;
+        private string Heading => red ? "已创建红图" : "已放置列表";
+        private string EmptyMessage => red ? host.RedSceneReady ? "当前没有已创建红图" : host.RedDisabledReason : "当前没有已放置蓝图";
+        private bool DirectoryCurrent => red ? ReferenceEquals(redDirectory, host.RedRegions) : ReferenceEquals(directory, host.PlacedInstances);
+        private string RemoveReason => red ? host.CanRemoveRed ? null : host.RedDisabledReason : host.PlacedRemoveDisabledReason;
         private readonly Func<string, float, F5Size> measure;
         private BlueprintLibraryPart back, hovered, armed;
         private long session, pressedSession, pressedInstance, generation, pressedGeneration, drawnGeneration = -1;
@@ -42,7 +50,7 @@ namespace JueMingR.TerrariaHost.F5
         private Matrix matrix;
         private Vector2 screen;
         private bool ready, leftTail, rightTail, previousLeft = true, previousRight = true;
-        private string shownRemoveReason;
+        private string shownEmptyMessage, shownRemoveReason;
         private string shownRecoveryDisabledReason;
         private long confirmRecoveryRemoval;
         private float previewWidth;
@@ -72,9 +80,10 @@ namespace JueMingR.TerrariaHost.F5
 #endif
         internal BlueprintPlacedListPresentation(HostBlueprint host, F5Interaction shell)
         { this.host = host; this.shell = shell; measure = shell.Layout.DynamicTextSize; }
-        internal void Open()
+        internal void Open() => OpenDirectory(false);
+        internal void OpenDirectory(bool showRed)
         {
-            Close(); Opened = true; session = host.UiSession; shell.ScrollTo(0);
+            Close(); red = showRed; Opened = true; session = host.UiSession; shell.ScrollTo(0);
         }
         internal void RetireFailedPointer()
         {
@@ -84,7 +93,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             CancelPreviewRead(); previews.Dispose(); failedPreviews.Clear();
             Opened = ready = OwnsPointer = false; armed = hovered = null; confirmRecoveryRemoval = 0;
-            rows.Clear(); visible.Clear(); directory = null; firstVisible = lastVisible = -1;
+            rows.Clear(); visible.Clear(); directory = null; redDirectory = null; firstVisible = lastVisible = -1;
             renderer.Dispose(); resources = layout = -1; generation++; drawnGeneration = -1;
             // Visibility/focus do not prove physical release. The shared owner
             // and these tails consume it later, even after the last row retires.
@@ -111,7 +120,7 @@ namespace JueMingR.TerrariaHost.F5
                 host.Input.CanStartActions && drawnGeneration == generation && renderer.ResourcesCurrent &&
                 matrix == Main.UIScaleMatrix && screen == PlayerInput.OriginalScreenSize && layout == shell.Layout.Generation &&
                 scroll == shell.Scroll && F5PopupPlacement.SameAnchor(view, shell.Layout.Viewport.Offset(shell.X, shell.Y)) &&
-                ReferenceEquals(directory, host.PlacedInstances);
+                DirectoryCurrent;
             bool inside = current && hitClip.Contains(point.X, point.Y);
             hovered = inside ? Hit(point) : null;
             if(secondaryOnly && hovered?.Command!=BlueprintLibraryCommand.PlacedMaterials)hovered=null;
@@ -143,7 +152,7 @@ namespace JueMingR.TerrariaHost.F5
             if (part == null || ReferenceEquals(part, back)) return 0;
             // Only the projected visible slice is inspected, never all scene rows.
             for (int i = Math.Max(0, firstVisible); i <= lastVisible && i < rows.Count; i++)
-                if (ReferenceEquals(rows[i].Materials, part) || ReferenceEquals(rows[i].Remove, part)) return rows[i].Instance.ProjectionGeneration;
+                if (ReferenceEquals(rows[i].Materials, part) || ReferenceEquals(rows[i].Remove, part)) return rows[i].Id;
             return -1;
         }
         private BlueprintLibraryPart Hit(Vector2 point)
@@ -158,6 +167,13 @@ namespace JueMingR.TerrariaHost.F5
         private void Execute(BlueprintLibraryPart target, long instance)
         {
             if (ReferenceEquals(target, back)) { Back(); return; }
+            if (red)
+            {
+                for (int i = Math.Max(0, firstVisible); i <= lastVisible && i < rows.Count; i++)
+                    if (rows[i].Id == instance && ReferenceEquals(rows[i].Remove, target))
+                    { host.RemoveRedRegion(rows[i].Red); break; }
+                return;
+            }
             if (target.Command == BlueprintLibraryCommand.RemoveRecovery)
             {
                 if (confirmRecoveryRemoval == instance)
@@ -191,11 +207,10 @@ namespace JueMingR.TerrariaHost.F5
                 pendingPreviewKey = null; pendingPreviewImage = null; pendingPreviewSummary = null;
             }
             var next = shell.Layout.Viewport.Offset(shell.X, shell.Y);
-            var instances = host.PlacedInstances;
-            bool rebuild = !ReferenceEquals(directory, instances) || measuredWidth != next.Width || resources != renderer.Generation;
+            bool rebuild = !DirectoryCurrent || measuredWidth != next.Width || resources != renderer.Generation;
             bool geometry = rebuild || oldDevice != previews.Generation || !F5PopupPlacement.SameAnchor(view, next) || matrix != transform || screen != dimensions || layout != shell.Layout.Generation || scroll != shell.Scroll;
             matrix = transform; screen = dimensions; view = next; resources = renderer.Generation; layout = shell.Layout.Generation;
-            if (rebuild) { directory = instances; Build(); }
+            if (rebuild) { if (red) redDirectory = host.RedRegions; else directory = host.PlacedInstances; Build(); }
             var requestedSize = new Point(Math.Max(1, Math.Min(BlueprintPreviewBudget.LibraryWidth, (int)Math.Floor((previewWidth - 10) * Math.Abs(transform.M11)))),
                 Math.Max(1, Math.Min(BlueprintPreviewBudget.LibraryHeight, (int)Math.Floor((PreviewHeight - 10) * Math.Abs(transform.M22)))));
             if (previewSize != requestedSize) { CancelPreviewRead(); previewSize = requestedSize; geometry = true; }
@@ -207,14 +222,18 @@ namespace JueMingR.TerrariaHost.F5
             var player = Main.LocalPlayer;
             int px = player == null ? 0 : (int)Math.Floor(player.Center.X / 16.0), py = player == null ? 0 : (int)Math.Floor(player.Center.Y / 16.0);
             bool moved = px != playerX || py != playerY;
-            if (geometry || moved || shownRemoveReason != host.PlacedRemoveDisabledReason || shownRecoveryDisabledReason != host.PlacedRecoveryDisabledReason)
+            // An empty directory can finish restoring without changing identity.
+            // Only the displayed message matters here, not player movement or row actions.
+            bool changed = rows.Count == 0 ? shownEmptyMessage != EmptyMessage :
+                moved || shownRemoveReason != RemoveReason || shownRecoveryDisabledReason != host.PlacedRecoveryDisabledReason;
+            if (geometry || changed)
                 Project(px, py, geometry || moved);
             playerX = px; playerY = py; ready = true;
             hitClip = F5ControlRenderer.LogicalClip(F5ControlRenderer.ContentClip(view, matrix, new Rectangle(0, 0, (int)dimensions.X, (int)dimensions.Y)), matrix);
             // A material modal pauses commands and new preview demand, not
             // the list's background layout/drawing. Continuous shell frames
             // must keep its rows visible behind the exact-instance popup.
-            if (!materialsVisible) PrepareVisiblePreviews();
+            if (!materialsVisible && !red) PrepareVisiblePreviews();
         }
         private void Build()
         {
@@ -225,10 +244,34 @@ namespace JueMingR.TerrariaHost.F5
             previewWidth = Math.Min(168, Math.Max(104, view.Width * .30f));
             float textWidth = Math.Max(100, view.Width - previewWidth - 32);
             float backWidth = Math.Max(70, measure("返回", .70f).Width + 16), backHeight = Math.Max(30, measure("返回", .70f).Height + 8);
-            headerHeight = Math.Max(44, Math.Max(backHeight + 14, measure("已放置列表", .70f).Height + 16));
+            headerHeight = Math.Max(44, Math.Max(backHeight + 14, measure(Heading, .70f).Height + 16));
             back = Part(F5ElementKind.Button, new F5Rect(view.Width - backWidth - 2, 7, backWidth, backHeight), "返回", BlueprintLibraryCommand.Back); back.Fixed = true;
             float top = headerHeight + Gap;
-            foreach (var item in directory)
+            if (red)
+            {
+                // The red directory has no template or per-instance materials.
+                // Keep only position and the premeasured space for live distance.
+                float rw = Math.Max(66, measure("移除", .70f).Width + 16);
+                float rh = Math.Max(30, measure("移除", .70f).Height + 12);
+                float available = view.Width - rw - 30;
+                foreach (var region in redDirectory)
+                {
+                    var box = region.Bounds;
+                    var row = new Row { Red = region, Top = top, TextWidth = available };
+                    string label = "左上角（" + box.Left + "，" + box.Top + "） · " +
+                        (box.RightExclusive - box.Left) + "×" + (box.BottomExclusive - box.Top) + " 格";
+                    float y = top + 6;
+                    foreach (var line in Wrap(label, available))
+                    { var part = Text(line, 10, y, available); row.Parts.Add(part); y += part.Element.Rect.Height + 2; }
+                    row.RelativeY = y;
+                    foreach (var line in Wrap("左上方 · 距中心约 9999999999 格", available)) y += Math.Max(22, measure(line, .70f).Height + 2) + 3;
+                    row.Height = Math.Max(rh + 12, y + 4 - top);
+                    row.Remove = Part(F5ElementKind.Button, new F5Rect(view.Width - rw - 10, top + (row.Height - rh) / 2, rw, rh), "移除", BlueprintLibraryCommand.PlacedRemove);
+                    row.Parts.Insert(0, Part(F5ElementKind.Panel, new F5Rect(0, top, view.Width, row.Height), "", BlueprintLibraryCommand.None));
+                    row.Parts.Add(row.Remove); rows.Add(row); top += row.Height + Gap;
+                }
+            }
+            else foreach (var item in directory)
             {
                 string failure = host.PlacedRecoveryReason(item.ProjectionGeneration);
                 var row = new Row { Instance = item, Top = top, TextWidth = textWidth, Recovery = failure != null };
@@ -264,12 +307,18 @@ namespace JueMingR.TerrariaHost.F5
         }
         private void Project(int px, int py, bool relative)
         {
-            visible.Clear(); visible.Add(Text("已放置列表", 0, 8, back.Element.Rect.X - 8, true)); visible.Add(back);
-            if (rows.Count == 0) { visible.Add(Text("当前没有已放置蓝图", 8, headerHeight + 16, view.Width - 16)); firstVisible = lastVisible = -1; return; }
+            visible.Clear(); visible.Add(Text(Heading, 0, 8, back.Element.Rect.X - 8, true)); visible.Add(back);
+            if (rows.Count == 0)
+            {
+                shownEmptyMessage = EmptyMessage;
+                visible.Add(Text(shownEmptyMessage, 8, headerHeight + 16, view.Width - 16));
+                firstVisible = lastVisible = -1;
+                return;
+            }
             int lo = 0, hi = rows.Count;
             while (lo < hi) { int mid = lo + (hi - lo) / 2; if (rows[mid].Top + rows[mid].Height < scroll + headerHeight) lo = mid + 1; else hi = mid; }
             firstVisible = Math.Max(0, lo - 1); lastVisible = firstVisible - 1;
-            shownRemoveReason = host.PlacedRemoveDisabledReason;
+            shownRemoveReason = RemoveReason;
             shownRecoveryDisabledReason = host.PlacedRecoveryDisabledReason;
             for (int i = firstVisible; i < rows.Count && rows[i].Top < scroll + view.Height + 16; i++)
             {
@@ -280,7 +329,7 @@ namespace JueMingR.TerrariaHost.F5
                 var reason = row.Recovery ? shownRecoveryDisabledReason : shownRemoveReason;
                 row.Remove.Enabled = reason == null; row.Remove.Hint = reason;
                 row.Remove.HintSize = reason == null ? default(F5Size) : measure(reason, .62f);
-                row.Materials.Enabled = row.Recovery ? reason == null : host.CanOpenMaterials;
+                if (!red) row.Materials.Enabled = row.Recovery ? reason == null : host.CanOpenMaterials;
                 if (row.Recovery)
                 {
                     row.Materials.Hint = reason; row.Materials.HintSize = row.Remove.HintSize;
@@ -291,13 +340,16 @@ namespace JueMingR.TerrariaHost.F5
                 else if (relative || row.Relative == null)
                 {
                     row.Relative = new List<BlueprintLibraryPart>(); float relativeY = row.RelativeY;
-                    foreach (var line in Wrap(RelativePosition(row.Instance, px, py), row.TextWidth))
+                    var bounds = row.Red?.Bounds ?? default(BlueprintRectangle);
+                    string position = red ? RelativeCenter(bounds.Left + (bounds.RightExclusive - bounds.Left) / 2.0,
+                        bounds.Top + (bounds.BottomExclusive - bounds.Top) / 2.0, px, py) : RelativePosition(row.Instance, px, py);
+                    foreach (var line in Wrap(position, row.TextWidth))
                     { var part = Text(line, 10, relativeY, row.TextWidth); row.Relative.Add(part); relativeY += part.Element.Rect.Height + 3; }
 #if DEBUG
                     RelativeUpdates++;
 #endif
                 }
-                row.Preview.PreviewKey = row.Recovery ? null : PreviewKey(row.Instance.Template);
+                if (!red) row.Preview.PreviewKey = row.Recovery ? null : PreviewKey(row.Instance.Template);
                 visible.AddRange(row.Parts);
                 if (row.Relative != null) visible.AddRange(row.Relative);
             }
@@ -358,7 +410,11 @@ namespace JueMingR.TerrariaHost.F5
         internal static string RelativePosition(BlueprintMaterialInstance item, int playerTileX, int playerTileY)
         {
             if (item.Width <= 0 || item.Height <= 0) return "正在恢复位置";
-            double dx = item.OriginX + item.Width / 2.0 - (playerTileX + .5), dy = item.OriginY + item.Height / 2.0 - (playerTileY + .5);
+            return RelativeCenter(item.OriginX + item.Width / 2.0, item.OriginY + item.Height / 2.0, playerTileX, playerTileY);
+        }
+        private static string RelativeCenter(double x, double y, int playerTileX, int playerTileY)
+        {
+            double dx = x - (playerTileX + .5), dy = y - (playerTileY + .5);
             double distance = Math.Sqrt(dx * dx + dy * dy);
             string direction;
             if (distance < .5) direction = "附近";

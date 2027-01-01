@@ -55,7 +55,7 @@ namespace NativeWorldTextProbe
                 string scope = (string)Get(history, "requestedScope"); string path = Path.Combine(area, "instances", scope, "scene.bin");
                 var saved = BlueprintSceneCodec.Decode(File.ReadAllBytes(path), scope, Main.maxTilesX, Main.maxTilesY);
                 var pending = saved.Records.Single().HoikPending.Single().Expected;
-                Require(saved.SourceVersion == 3 && pending.X == 0 && pending.Y == 0 && pending.TileType == TileID.Stone && pending.Slope == Main.tile[44, 42].slope() &&
+                Require(saved.SourceVersion == 4 && pending.X == 0 && pending.Y == 0 && pending.TileType == TileID.Stone && pending.Slope == Main.tile[44, 42].slope() &&
                     player.inventory[13].stack == 1 && player.inventory[12].stack == 2, "native confirmed intermediate stone and exact debit are saved as relative pending, before final platform consumption");
                 int spentStone = player.inventory[13].stack, unspentPlatform = player.inventory[12].stack;
                 menu(); Require(history.Stop(3000), "old pending history owner drains before replacement");

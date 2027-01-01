@@ -67,9 +67,9 @@ namespace JueMingR.ArchitectureTests
             Require(!record.Mask.Apply(wall).HasContent,"old mask coordinates remain source local");
             var mirrored=new BlueprintSceneDocument(Scope,1000,500,8,new[]{new BlueprintSceneRecord(record.Template,record.OriginX,record.OriginY,record.Order,record.Mask,true)});
             byte[] bytes=BlueprintSceneCodec.Encode(mirrored);var reopened=BlueprintSceneCodec.Decode(bytes,Scope,1000,500);
-            Require(BitConverter.ToInt32(bytes,8)==3 && reopened.SourceVersion==3 && reopened.Records[0].MirroredHorizontally && !reopened.Records[0].Mask.Apply(wall).HasContent,"v3 persists pose with unchanged source mask");
+            Require(BitConverter.ToInt32(bytes,8)==4 && reopened.SourceVersion==4 && reopened.Records[0].MirroredHorizontally && !reopened.Records[0].Mask.Apply(wall).HasContent,"v4 persists pose with unchanged source mask");
             bytes[144]=2;ExpectProtected(Reseal(bytes),PreferenceStatus.UnsupportedVersion);
-            var future=old.Take(12).ToArray();Buffer.BlockCopy(BitConverter.GetBytes(4),0,future,8,4);ExpectProtected(future,PreferenceStatus.UnsupportedVersion);
+            var future=old.Take(12).ToArray();Buffer.BlockCopy(BitConverter.GetBytes(5),0,future,8,4);ExpectProtected(future,PreferenceStatus.UnsupportedVersion);
             var corrupt=(byte[])old.Clone();corrupt[50]^=1;ExpectProtected(corrupt,PreferenceStatus.Invalid);
         }
         private static void ExpectProtected(byte[] bytes,PreferenceStatus status)

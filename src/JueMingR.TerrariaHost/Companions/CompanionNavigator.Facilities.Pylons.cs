@@ -2,6 +2,8 @@ using System;
 using Microsoft.Xna.Framework;
 using Terraria;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class CompanionNavigator
@@ -81,7 +83,6 @@ namespace JueMingR.TerrariaHost.Companions
                     CompanionMobilityGeometry.TransportSpace(approach.Target, (int)body.DefaultSize.X, (int)body.DefaultSize.Y) &&
                     CompanionMobilityGeometry.DismountFits(body))
                 {
-                    ClearProgram();
                     frame.Activation = CompanionMovementActivation.Dismount;
                     frame.ActionId = pendingAction = ++actionId;
                     frame.Sequence = ++sequence;

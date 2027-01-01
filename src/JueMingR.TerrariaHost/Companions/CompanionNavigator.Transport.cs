@@ -3,18 +3,17 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
-        private uint? transportBackoff;
-        private int transportSequence;
-        private const float RideApproachWidth = 58f;
+        internal const float RideApproachWidth = 58f;
         private const float RideLiftHeight = 40f;
         private const float MountClimbHeight = 96f, MountTurnClearance = 12f;
-        internal int TransportCells { get; private set; }
 
-        private void ResetTransport()
+        internal void ResetTransport()
         {
             transportBackoff = null;
             ridge = default;
@@ -32,22 +31,90 @@ namespace JueMingR.TerrariaHost.Companions
             TransportCells = 0;
         }
 
+        // Player.Update tests LavaCollision for damage before the narrower
+        // wet check clears lavaWet. A foot on a half-block may still burn.
+        internal static bool InLavaDanger(Player body, CompanionMobilitySnapshot state)
+        {
+            if (body.lavaImmune || body.shimmering || state.Ready && state.LavaTime > 24) return false;
+            int height = body.height - (body.waterWalk ? 6 : 0);
+            return CompanionMobilityGeometry.TouchesLava(body.position, body.width, height);
+        }
+
         // Low breath preempts follow (including TryEnvironment). Up alone
         // cannot start another flipper stroke. Keep the real release frame
         // even on the bottom when another threat also suggests jumping.
-        private static bool AirStroke(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
+        internal bool AirStroke(Player body, CompanionMobilitySnapshot state, ref MotionSuggestion frame)
         {
-            if (!body.wet || body.breath >= body.breathMax / 3 || body.gills || state.BreathProtected ||
-                !state.Wet || body.gravDir != 1 || state.Lava || state.Shimmer ||
+            bool lava = InLavaDanger(body, state);
+            if (!lava && (!body.wet || !state.Wet || state.Lava || body.breath >= body.breathMax / 3 || body.gills || state.BreathProtected) ||
+                body.gravDir != 1 || state.Shimmer ||
                 body.mount.Active || state.Pulley || state.GrappleAttached || state.GrappleInFlight) return false;
             // Ordinary swimmers can push off only from a real floor. Release
             // Jump during descent to make the first legal edge available.
-            frame.Jump = body.jump > 0 || state.ReleaseJump && (state.CanSwim || CompanionNativeContact.ObservedSupport(body));
+            frame.Jump = body.jump > 0 || state.ReleaseJump && (!lava && state.CanSwim ||
+                CompanionNativeContact.ObservedSupport(body) && (!lava || body.velocity.Y == 0));
+            if (lava) frame.Move = BankAxis(body, frame.Move);
             return true;
         }
 
-        private bool TryEnvironment(Player body, CompanionMobilityState native, Vector2 feetGoal,
-            Vector2 targetVelocity, bool ownerInAir, ref CompanionMobilityFrame frame)
+        // Wing immunity covers a fall, not lava at its end. A hand can
+        // request a hold in open air; use the same 0.6 px/tick² braking
+        // estimate as wing pursuit, with two inputs and a tile of margin.
+        // A fast crossing cannot be judged from the column below the feet.
+        internal bool BrakeAboveLava(Player body, bool hold, out MotionSuggestion brake)
+        {
+            brake = default;
+            float speed = body.velocity.Y;
+            if (speed <= 0 || Math.Abs(body.velocity.X) >= 1f || body.lavaImmune || body.mount.Active ||
+                body.stoned) return false;
+            float limit = body.Bottom.Y + Math.Min(8 * 16, 16 + speed * (2 + speed / 1.2f));
+            int left = (int)(body.Left.X / 16), right = (int)((body.Right.X - .001f) / 16);
+            for (int y = (int)(body.Bottom.Y / 16); y * 16 < limit; y++)
+            {
+                bool lava = false;
+                for (int x = left; x <= right; x++)
+                {
+                    TransportCells++;
+                    if (!CompanionNativeContact.CollisionTile(x, y)) return false;
+                    var tile = Main.tile[x, y];
+                    if (tile.nactive() && Main.tileSolid[tile.type]) return false;
+                    lava |= tile.liquid != 0 && tile.lava();
+                }
+                if (!lava) continue;
+                var position = new Vector2(body.position.X, Math.Min(limit, (y + 1) * 16) - body.height);
+                if (!CompanionMobilityGeometry.TouchesLava(position, body.width, body.height - (body.waterWalk ? 6 : 0)))
+                    return false;
+                brake.Jump = true;
+                if (!hold) brake.Move = BankAxis(body, 0, new Point((int)(body.Bottom.X / 16), y + 1));
+                return true;
+            }
+            return false;
+        }
+
+        // A damaging liquid is itself a threat, even when the NPC field
+        // has no preferred direction. Aim for a known dry bank within the
+        // ordinary push-off. At the surface normal air steering takes over.
+        private int BankAxis(Player body, int preferred, Point? onBank = null)
+        {
+            int first = preferred != 0 ? preferred : body.velocity.X < 0 ? -1 : 1;
+            var foot = onBank ?? body.Bottom.ToTileCoordinates();
+            for (int offset = 1; offset <= 6; offset++)
+                for (int side = first; side != 0; side = side == first ? -first : 0)
+                    for (int rise = 0; rise <= 4; rise++)
+                    {
+                        int x = foot.X + side * offset, y = foot.Y - rise;
+                        TransportCells++;
+                        if (CompanionRouteGrid.Classify(x, y) != CompanionRouteGrid.Solid) continue;
+                        var bank = new Vector2(16 * x + 8 - body.width * .5f, 16 * y - body.height);
+                        if (CompanionMobilityGeometry.ClearBody(bank, body.width, body.height) &&
+                            !CompanionZoneMotion.Swept(body, body.position, bank) &&
+                            CompanionNativeContact.Supported(body, bank)) return side;
+                    }
+            return preferred;
+        }
+
+        internal bool TryEnvironment(Player body, CompanionMobilityState native, Vector2 feetGoal,
+            Vector2 targetVelocity, bool ownerInAir, ref MotionSuggestion frame)
         {
             var state = native.Observed;
             if (!body.IsRidingTracks) ForgetRailExit();
@@ -70,15 +137,13 @@ namespace JueMingR.TerrariaHost.Companions
             bool mountReady = !state.HandBusy && !state.DashActive && !state.Lava &&
                 (!transportBackoff.HasValue || Main.GameUpdateCount - transportBackoff.Value >= 60);
             if (!body.mount.Active && (ContinueWingLift(body, state, feetGoal, wing, ref frame) ||
-                supported && !committed && !state.Wet && !state.Pulley && !state.DashActive &&
+                leg.supported && !leg.committed && !state.Wet && !state.Pulley && !state.DashActive &&
                 BoardShaft(body, state, feetGoal, wing, mountReady, ref frame)))
             {
                 ResetRideLanding();
                 if (liftDeck.HasValue && liftMount < 0)
                 {
-                    ClearProgram();
-                    frame.ActionId = pendingAction = ++actionId;
-                    GuardBoundary(body, ref frame);
+                    frame.ActionId = leg.nextAction;
                     return true;
                 }
             }
@@ -88,14 +153,12 @@ namespace JueMingR.TerrariaHost.Companions
                 // jump on the next input would leave the ground before a
                 // released Jump can restore the actual reserve. A newly
                 // equipped mount can also precede its first observation.
-                if (supported && delta.Y < -RideLiftHeight && !state.Wet && body.jump == 0 &&
+                if (leg.supported && delta.Y < -RideLiftHeight && !state.Wet && body.jump == 0 &&
                     body.mount.FlyTime == 0 && !body.mount.CanHover() &&
                     (state.MountType == body.mount.Type ? state.MountFly :
                         CompanionMobilityState.MountData(body.mount.Type) is Mount.MountData data &&
                         CompanionMobilityState.FlightBudget(body, body.mount.Type, data) > 0))
                 {
-                    StopFlight();
-                    ClearProgram();
                     ResetRideLanding();
                     return true;
                 }
@@ -120,46 +183,27 @@ namespace JueMingR.TerrariaHost.Companions
                 ResetRideLanding();
                 liftDeck = null;
                 bool wings = wing && (state.UnlimitedWings || state.WingTime > 0);
-                bool useRope = (state.Pulley || ropeDeparture.HasValue || !wings && !state.Wet) &&
-                    UseRope(body, delta, ref frame);
-                if (!useRope)
-                {
-                    if (!mountReady || wings && (Flying || !supported) || committed && !supported && !walkedOff) return false;
-                    if (!(state.CanUseCart && !state.Wet && BoardRail(body, delta, ref frame)) &&
-                        !SelectMount(body, state, delta, wings, ref frame)) return false;
-                }
+                if (state.Pulley || !mountReady || leg.committed && !leg.supported && !leg.walkedOff) return false;
+                if (!(state.CanUseCart && !state.Wet && BoardRail(body, delta, ref frame)) &&
+                    !SelectMount(body, state, delta, wings, ref frame)) return false;
             }
-            StopFlight();
-            ClearProgram();
-            frame.ActionId = pendingAction = ++actionId;
+            frame.ActionId = leg.nextAction;
             if (frame.Activation != CompanionMovementActivation.None)
             {
-                frame.Sequence = transportSequence = ++sequence;
+                frame.Sequence = transportSequence = leg.nextSequence;
                 if (frame.Activation == CompanionMovementActivation.Dismount) transportBackoff = Main.GameUpdateCount;
             }
-            GuardBoundary(body, ref frame);
             return true;
         }
 
-        private uint? liftProbe;
-        private Vector2? liftDeck;
-        private Vector2 liftGoal;
-        private uint liftStarted;
-        private uint? liftLanded;
-        private int liftMount;
-        private int liftWings;
-        private const float ShaftTolerance = 3f;
-        private Vector2 liftStart;
-        private uint? failedWingAt;
-        private Vector2 failedWingStart, failedWingGoal;
-        private bool wingDeparted;
+        internal const float ShaftTolerance = 3f;
 
         // During a supported takeoff the last JumpMovement hold overlaps
         // the first powered frame. Model the ordinary WingMovement ascent
         // (1.4.6.2: at least +0.1 per update up to 1.5 times jump speed)
         // and one coast. No boosted mode, boots or future refill required.
         // A hook release in mid-air cannot claim a fresh jump impulse.
-        private static int WingLiftRows(CompanionMobilitySnapshot state, float fuel, bool grounded)
+        internal static int WingLiftRows(CompanionMobilitySnapshot state, float fuel, bool grounded)
         {
             if (fuel <= 0f) return 0;
             if (state.UnlimitedWings) return ExitRows;
@@ -183,17 +227,17 @@ namespace JueMingR.TerrariaHost.Companions
         // than one tick of cruising speed on either side. Settle at its
         // mouth before asking the real mount to change the body shape.
         private bool BoardShaft(Player body, CompanionMobilitySnapshot state, Vector2 goal,
-            bool wing, bool mountReady, ref CompanionMobilityFrame frame)
+            bool wing, bool mountReady, ref MotionSuggestion frame)
         {
-            if (route == null || missingContact.HasValue || state.Lava ||
-                Vector2.DistanceSquared(route.RequestGoal, goal) > RouteGoalShift * RouteGoalShift ||
-                !route.TryPlatformRise(body.Bottom, out var deck)) return false;
+            if (!leg.routed || leg.missingContact.HasValue || state.Lava ||
+                Vector2.DistanceSquared(leg.endpoint, goal) > RouteGoalShift * RouteGoalShift ||
+                !leg.Platform(out var deck)) return false;
             bool hover = false;
             if (mountReady && state.MountChoices != null)
                 foreach (var choice in state.MountChoices)
                     if (choice.Hover && choice.FlightTicks == CompanionMountChoice.UnboundedFlight &&
                         choice.Type != MountID.Drill && choice.SourceCurrent(body)) { hover = true; break; }
-            int wingRows = wing && (!failedWingAt.HasValue || Main.GameUpdateCount - failedWingAt.Value >= RouteAbandonFrames ||
+            int wingRows = wing && (failedDirect || !failedWingAt.HasValue || Main.GameUpdateCount - failedWingAt.Value >= RouteAbandonFrames ||
                 Vector2.DistanceSquared(failedWingGoal, goal) > GoalShift * GoalShift ||
                 Vector2.DistanceSquared(failedWingStart, body.Bottom) > 16f * 16f)
                 ? WingLiftRows(state, state.WingTime, grounded: true) : 0;
@@ -202,16 +246,9 @@ namespace JueMingR.TerrariaHost.Companions
             // Choose the means of reaching the first deck before extending
             // the leg. Merely carrying a ride that might not fit upstairs
             // cannot invalidate a usable wing launch to the first landing.
-            for (int i = route.Cursor; i < route.Moves.Length && i <= route.Cursor + 2; i++)
-            {
-                if (route.Moves[i] != CompanionRouteMove.PlatformRise || route.Points[i + 1] != deck) continue;
-                deck.X = route.Points[i].X;
-                if (i + 1 < route.Moves.Length && route.Moves[i + 1] == CompanionRouteMove.PlatformRise &&
-                    Math.Abs(route.Points[i + 1].X - deck.X) <= ShaftTolerance &&
-                    (!fly || wingRows * 16 >= body.Bottom.Y - route.Points[i + 2].Y))
-                    deck.Y = route.Points[i + 2].Y;
-                break;
-            }
+            deck.X = leg.launch;
+            if (leg.nextDeck.HasValue && (!fly || wingRows * 16 >= body.Bottom.Y - leg.nextDeck.Value))
+                deck.Y = leg.nextDeck.Value;
             float gap = deck.X - body.Center.X;
             if (Math.Abs(gap) > ShaftTolerance || Math.Abs(body.velocity.X) > .01f)
                 return AlignShaft(body, state, deck.X, ShaftTolerance, false, ref frame);
@@ -226,11 +263,8 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private void BeginLift(Player body, CompanionMobilitySnapshot state, Vector2 goal, Vector2 deck, int mount)
+        internal void BeginLift(Player body, CompanionMobilitySnapshot state, Vector2 goal, Vector2 deck, int mount)
         {
-            ResetAgility();
-            StopFlight();
-            wallFlight = default;
             liftStart = body.Bottom;
             liftDeck = deck;
             liftGoal = goal;
@@ -239,53 +273,51 @@ namespace JueMingR.TerrariaHost.Companions
             liftMount = mount;
             if (mount < 0)
             {
-                wingDeparted = !supported;
+                wingDeparted = !leg.supported;
                 liftWings = state.Wings;
-                FlightId = actionId + 1;
+                FlightId = leg.nextAction;
             }
         }
 
         private void FailWingLift()
         {
+            failedDirect = false;
             failedWingAt = Main.GameUpdateCount;
             failedWingStart = liftStart;
             failedWingGoal = liftGoal;
             liftDeck = null;
-            StopFlight();
         }
 
         private bool ContinueWingLift(Player body, CompanionMobilitySnapshot state, Vector2 goal,
-            bool wing, ref CompanionMobilityFrame frame)
+            bool wing, ref MotionSuggestion frame)
         {
             if (!liftDeck.HasValue || liftMount >= 0) return false;
             var deck = liftDeck.Value;
             float rise = body.Bottom.Y - deck.Y;
-            if (state.Wings != liftWings || route == null ||
+            if (state.Wings != liftWings || !leg.routed ||
                 Vector2.DistanceSquared(liftGoal, goal) > RouteGoalShift * RouteGoalShift ||
                 Math.Abs(body.Bottom.X - deck.X) > body.width ||
                 CompanionRouteGrid.Classify((int)(body.Center.X / 16f), (int)Math.Round(deck.Y / 16f)) != CompanionRouteGrid.Platform)
             {
                 liftDeck = null;
-                StopFlight();
                 return false;
             }
             // Coast through the lip with Jump released. Down-hover can
             // pass through this very deck. The next actual support, not
             // crossing its Y on the way up, is the handoff to walking.
-            if (supported && rise <= 1f)
+            if (leg.supported && rise <= 1f)
             {
                 // Tile contact may still report a positive vy. Jump then
                 // spends the old reserve in air instead of starting a fresh
                 // jump. Let the native body settle and reset flight time
                 // before an adjacent launch, at most one update for each.
                 if (wing && wingDeparted && (body.velocity.Y != 0 || !body.releaseJump ||
-                    state.WingTime < state.WingTimeMax) && route.TryPlatformRise(body.Bottom, out _))
+                    state.WingTime < state.WingTimeMax) && leg.deck.HasValue)
                 {
                     if (!liftLanded.HasValue) liftLanded = Main.GameUpdateCount;
                     if (Main.GameUpdateCount - liftLanded.Value < 2) return true;
                 }
                 liftDeck = null;
-                StopFlight();
                 return false;
             }
             float up = Math.Max(0f, -body.velocity.Y);
@@ -299,7 +331,7 @@ namespace JueMingR.TerrariaHost.Companions
                 Math.Abs(gap) > ShaftTolerance &&
                 Math.Abs(gap) > Math.Abs(CompanionStepSelector.RestDrift(body.velocity.X, state.RunSlowdown)));
             float checkRise = Math.Min(rise, Math.Max(16f, up + state.JumpSpeed));
-            if (FlightBlocked || supported && wingDeparted || Main.GameUpdateCount - liftStarted >= RouteAbandonFrames ||
+            if (FlightBlocked || leg.supported && wingDeparted || Main.GameUpdateCount - liftStarted >= RouteAbandonFrames ||
                 rise > 0 && (needsLift && state.WingTime <= 0 ||
                 !ExitStrip(body, body.position + new Vector2(correcting ? gap : 0f, -checkRise), body.position, correcting)))
             {
@@ -311,19 +343,18 @@ namespace JueMingR.TerrariaHost.Companions
                 // Withheld input or a different movement owner cannot
                 // count as a physical failure of this shaft.
                 liftDeck = null;
-                StopFlight();
                 return false;
             }
-            if (!supported) wingDeparted = true;
+            if (!leg.supported) wingDeparted = true;
             if (correcting) frame.Move = Math.Sign(gap);
-            frame.Jump = needsLift && (!supported || body.releaseJump);
+            frame.Jump = needsLift && (!leg.supported || body.releaseJump);
             return true;
         }
 
         // Keep the platform as the receiving floor across the QuickMount
         // receipt. Following the owner directly here would pull us into
         // the shaft wall, or press Down through the deck under a low roof.
-        private bool RideShaft(Player body, CompanionMobilitySnapshot state, Vector2 goal, ref CompanionMobilityFrame frame)
+        private bool RideShaft(Player body, CompanionMobilitySnapshot state, Vector2 goal, ref MotionSuggestion frame)
         {
             if (!liftDeck.HasValue) return false;
             var deck = liftDeck.Value;
@@ -344,7 +375,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (up + CompanionStepSelector.RestDrift(up, CompanionNativeContact.HoverAcceleration(body)) < 1f - height)
                 {
                     frame.Vertical = -1;
-                    frame.Jump = supported && !body.releaseUp && state.ReleaseJump;
+                    frame.Jump = leg.supported && !body.releaseUp && state.ReleaseJump;
                 }
             }
             else
@@ -360,7 +391,7 @@ namespace JueMingR.TerrariaHost.Companions
         // descent inherited from the previous approach. Only a settled,
         // supported unmounted shape may request the native dismount.
         private static void SteerOntoDeck(Player body, CompanionMobilitySnapshot state, float depth,
-            ref CompanionMobilityFrame frame)
+            ref MotionSuggestion frame)
         {
             float lift = CompanionNativeContact.HoverAcceleration(body);
             float speed = body.velocity.Y;
@@ -381,7 +412,7 @@ namespace JueMingR.TerrariaHost.Companions
         // settled X before spending another Down press. Use the same native
         // unmounted support and braking as a routed shaft, even when the
         // owner is far away on the opposite side of a wall.
-        private bool TryLandUnderRide(Player body, CompanionMobilitySnapshot state, ref CompanionMobilityFrame frame)
+        private bool TryLandUnderRide(Player body, CompanionMobilitySnapshot state, ref MotionSuggestion frame)
         {
             if (!state.UnlimitedMountHover || Math.Abs(body.velocity.X) >= .01f ||
                 !state.CanDismount || body.velocity.Y < -.01f) return false;
@@ -395,7 +426,7 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private static bool FootingAfterDismount(Player body, Vector2 feet) =>
+        internal static bool FootingAfterDismount(Player body, Vector2 feet) =>
             CompanionNativeContact.TryMoveShape(body, (int)body.DefaultSize.X, (int)body.DefaultSize.Y,
                 feet - new Vector2(body.DefaultSize.X * .5f, body.DefaultSize.Y), new Vector2(0, 2),
                 CompanionNativeContact.PlatformContact.Geometry(true), false, out var floor) && floor.Ground;
@@ -458,13 +489,6 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private int stalledRide;
-        private Vector2 lastRideFeet;
-        private bool landingRide;
-        private uint? refusedRide;
-        private uint landingStarted;
-        private Vector2 landingGoal;
-
         // A new shape invalidates the route's dimensions. Keep following
         // the current route until the candidate itself clears both strips,
         // including the turn above the lip. Do not spend every frame checking
@@ -483,7 +507,7 @@ namespace JueMingR.TerrariaHost.Companions
             return CompanionMobilityGeometry.TransportSpace(top, choice.Width + cross, choice.Height);
         }
 
-        private void ResetRideLanding()
+        internal void ResetRideLanding()
         {
             stalledRide = 0;
             landingRide = false;
@@ -517,7 +541,7 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!landingRide)
             {
-                bool recent = (attempted || blockedSide) && movementDeliveredAt.HasValue && now - movementDeliveredAt.Value <= 1;
+                bool recent = (leg.attempted || blockedSide) && leg.movementDeliveredAt.HasValue && now - leg.movementDeliveredAt.Value <= 1;
                 if (!recent ||
                     Vector2.DistanceSquared(lastRideFeet, body.Bottom) > 4f * 4f ||
                     Math.Abs(delta.Y) < 12 && Math.Abs(delta.X) < 48)
@@ -545,23 +569,36 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Only an admission bound. Actual flight still consumes the
         // current rider's observed reserve one native update at a time.
-        private static bool CanCoverRise(float rise, int jumpHeight, float jumpSpeed, int flight) =>
+        internal static bool CanCoverRise(float rise, int jumpHeight, float jumpSpeed, int flight) =>
             flight > 0 && (flight >= CompanionMountChoice.UnboundedFlight ||
                 (jumpHeight + flight * 1.5f) * jumpSpeed >= rise);
 
+        // A short clear strip proves room to mount, not a shortcut past
+        // the turn. A shared stair endpoint can be within the floor-span
+        // tolerance even while the next step continues away from the goal.
+        private bool FollowingTurn(Vector2 feet, int side)
+        {
+            if (leg.drop) return true;
+            if (!leg.routed) return false;
+            return leg.transition || leg.turn * side < 0;
+        }
+
         private bool SelectMount(Player body, CompanionMobilitySnapshot state, Vector2 delta, bool wings,
-            ref CompanionMobilityFrame frame, Ridge? turn = null)
+            ref MotionSuggestion frame, Ridge? turn = null)
         {
             var choices = state.MountChoices;
             if (choices == null || choices.Length == 0) return false;
             int side = Math.Sign(delta.X);
             float distance = Math.Abs(delta.X);
-            bool climb = !wings && delta.Y < -MountClimbHeight;
+            // A wing icon alone cannot veto a capable mount. Reserve the
+            // open ascent for wings only while their observed lift covers it.
+            bool climb = delta.Y < -MountClimbHeight && (!wings ||
+                WingLiftRows(state, state.WingTime, leg.supported) * 16 < -delta.Y);
             bool swim = state.Wet && (Math.Abs(delta.Y) > 32f || distance > 80f || state.Breath < state.BreathMax / 2);
-            bool run = supported && !state.Wet && distance > 240f && Math.Abs(delta.Y) < 48f;
+            bool run = leg.supported && !state.Wet && distance > 240f && Math.Abs(delta.Y) < 48f;
             bool ridgeLift = turn.HasValue;
-            bool tight = !ridgeLift && supported && distance > 48 && Math.Abs(delta.Y) < 32 && !Corridor(body, body.width, body.height, side, 42);
-            if (!ridgeLift && !climb && !swim && !run && !tight) return false;
+            bool tight = !ridgeLift && leg.supported && distance > 48 && Math.Abs(delta.Y) < 32 && !Corridor(body, body.width, body.height, side, 42);
+            if (!ridgeLift && !climb && !swim && (!run && !tight || FollowingTurn(body.Bottom, side))) return false;
             if (!ridgeLift && climb && !swim)
             {
                 if (mountExit.Side != 0 && TryMountExit(body, state, delta, default, ref frame)) return true;
@@ -602,7 +639,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 else if (climb)
                 {
-                    if (flight > 0 && (supported || flight == CompanionMountChoice.UnboundedFlight))
+                    if (flight > 0 && (leg.supported || flight == CompanionMountChoice.UnboundedFlight))
                     {
                         if (!CanCoverRise(-delta.Y, data.jumpHeight, data.jumpSpeed, flight)) continue;
                         score = 200 + Math.Min(100, flight / 10) + choice.RunSpeed - (choice.Compact ? 12 : 0);
@@ -611,11 +648,11 @@ namespace JueMingR.TerrariaHost.Companions
                         {
                             // A direct launch from any admitted source wins.
                             // Only one alternative opening search can follow.
-                            if (supported && score > exitScore) { exitSource = choice; exitScore = score; }
+                            if (leg.supported && score > exitScore) { exitSource = choice; exitScore = score; }
                             continue;
                         }
                     }
-                    else if (supported && !ordinaryJump && !HasLiftAlternative && !WaterMount(type) &&
+                    else if (leg.supported && !ordinaryJump && !HasLiftAlternative && !WaterMount(type) &&
                         type != MountID.PogoStick && !choice.Hover)
                     {
                         // This dry take-off bound only admits a candidate.
@@ -655,14 +692,14 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool WaterMount(int type) => type == MountID.LavaShark || type == MountID.Flamingo || type == MountID.Turtle;
 
-        private bool Ride(Player body, CompanionMobilitySnapshot state, Vector2 delta, Vector2 targetVelocity,
-            bool ownerInAir, ref CompanionMobilityFrame frame)
+        internal bool Ride(Player body, CompanionMobilitySnapshot state, Vector2 delta, Vector2 targetVelocity,
+            bool ownerInAir, ref MotionSuggestion frame)
         {
             int type = body.mount.Type;
             if (state.MountCart || body.IsRidingTracks) return RideRail(body, state, delta, ref frame);
             bool near = Math.Abs(delta.X) < RideApproachWidth && Math.Abs(delta.Y) < 28 && !ownerInAir;
             bool waterOnly = WaterMount(type);
-            bool ground = supported || Math.Abs(body.velocity.Y) <= .01f && CompanionNativeContact.Supported(body, body.position);
+            bool ground = leg.supported || Math.Abs(body.velocity.Y) <= .01f && CompanionNativeContact.Supported(body, body.position);
             bool rendezvous = !state.Wet && state.UnlimitedMountHover && ownerInAir;
             bool powered = !state.Wet && state.MountFly && !state.MountHover &&
                 (ground || body.jump > 0 || state.MountFlightTime > 0);
@@ -677,13 +714,16 @@ namespace JueMingR.TerrariaHost.Companions
             // feet are still entirely outside the lip. Do not release X
             // into an unsupported stop. The corrected approach must pass
             // the same climb, wall and zone checks as ordinary pursuit.
-            bool receiving = powered && !ground && !ownerInAir && Math.Abs(delta.X) <= RideApproachWidth &&
-                SupportedOwnerGoal(body, body.Bottom + delta, out _);
+            // A fixed task needs real support. Fishing can also hold a
+            // stationary broom just beyond the lip, beside the actual bank.
+            bool receiving = (powered || state.UnlimitedMountHover && leg.acceptance.Kind == NavigationGoalKind.FixedStand) &&
+                !ground && !ownerInAir && Math.Abs(delta.X) <= RideApproachWidth &&
+                (leg.acceptance.RequiresStableSupport || SupportedOwnerGoal(body, body.Bottom + delta, out _));
             if (receiving && !advance)
             {
                 float drift = CompanionStepSelector.RestDrift(body.velocity.X, body.runSlowdown * .5f);
                 float error = delta.X - drift;
-                if (Math.Abs(error) > acceptance.Horizontal ||
+                if (Math.Abs(error) > leg.acceptance.Horizontal ||
                     !FootingAfterDismount(body, body.Bottom + new Vector2(drift, delta.Y)))
                 {
                     side = Math.Sign(error);
@@ -701,7 +741,7 @@ namespace JueMingR.TerrariaHost.Companions
             bool landing = !state.Wet && (state.MountFly || state.MountHover) &&
                 NeedLanding(body, delta, rendezvous, blockedSide, zoneLimited);
             if (ground && state.CanDismount && !state.Wet && (near && !zoneLimited || waterOnly || landing || !state.MountFly && !state.MountHover &&
-                !MountID.Sets.DontHoldItems[type] && NoProgressFrames >= RetreatAfter))
+                !MountID.Sets.DontHoldItems[type] && leg.NoProgressFrames >= RetreatAfter))
             {
                 frame.Activation = CompanionMovementActivation.Dismount;
                 return true;
@@ -779,7 +819,7 @@ namespace JueMingR.TerrariaHost.Companions
                 fall + CompanionStepSelector.RestDrift(fall, brake) - coast)) return false;
             // X can already be coasting into a legal stop while the live
             // feet still miss the edge. Keep lift until they have crossed.
-            return delta.Y < 0 || ownerInAir || (receiving || Math.Abs(delta.X) > acceptance.Horizontal) &&
+            return delta.Y < 0 || ownerInAir || (receiving || Math.Abs(delta.X) > leg.acceptance.Horizontal) &&
                 !CompanionNativeContact.Supported(body, body.position + new Vector2(0, delta.Y));
         }
 
@@ -787,7 +827,7 @@ namespace JueMingR.TerrariaHost.Companions
         // vertical coast and countersteer only to remove excess momentum.
         // An already started descent can finish inside the narrower window
         // without starting a new descent from a stable 10px offset.
-        private static int HoverPursuit(Player body, float gap, float targetSpeed)
+        internal static int HoverPursuit(Player body, float gap, float targetSpeed)
         {
             float lift = CompanionNativeContact.HoverAcceleration(body);
             float speed = body.velocity.Y;

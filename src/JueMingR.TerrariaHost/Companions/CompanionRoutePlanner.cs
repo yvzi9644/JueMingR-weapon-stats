@@ -15,7 +15,7 @@ namespace JueMingR.TerrariaHost.Companions
         // 目标在区域内，但搜索撞到了区域边界：区域内的部分走完了，区域外还没看过。
         // 这不等于无路，所以不交路线，也不当作"确实走不通"。
         RegionLimited,
-        // 目标太远、不在本次区域内：给的是朝目标方向的一段。
+        // 只确认走到中间落脚点，剩下的行程仍待实际验证。
         Partial,
         // 身体脚下没有能站的位置（空中且下方无支撑）。
         NoStart,
@@ -24,7 +24,11 @@ namespace JueMingR.TerrariaHost.Companions
     }
 
     // Edge metadata describes the coarse path. Only the live controller emits keys.
-    internal enum CompanionRouteMove { Walk, Jump, EdgeDrop, PlatformDrop, PlatformRise }
+    internal enum CompanionRouteMove
+    {
+        Walk, Jump, EdgeDrop, PlatformDrop, PlatformRise,
+        Recover, Approach, Rise, Receive, Grapple
+    }
 
     internal sealed class CompanionRouteResult
     {
@@ -38,7 +42,6 @@ namespace JueMingR.TerrariaHost.Companions
         internal Point Goal;
         internal int StartX, StartY;
         internal Vector2 RequestGoal;
-        internal int TerrainHash;
         internal Point? UnknownCell;
         internal int Expanded;
         internal int NextSide;
@@ -55,7 +58,7 @@ namespace JueMingR.TerrariaHost.Companions
     //   创建：第一次 Submit 时创建一条后台线程（IsBackground），没有请求时阻塞在 Monitor.Wait 上。
     //   FIFO 只保留各导航器当前任务的快照，重置时按编号撤销，不保留 Player 或 Navigator 引用。
     //   已发布结果逐个淘汰。未取回、正在计算、已发布三种状态由同一把锁保护。
-    //   主线程不等搜索。队列、发布与失败边快照只在短锁下操作，格子搜索在锁外。
+    //   主线程不等搜索。队列和发布只在短锁下操作，格子搜索在锁外。
     //   停止：功能关闭时没有 Submit，线程一直睡着；世界切换时旧任务编号不再被取用，
     //         残留结果按上限淘汰；进程退出时后台线程直接结束。
     //
@@ -79,29 +82,15 @@ namespace JueMingR.TerrariaHost.Companions
         }
         // One possible request per native player slot, including queued work.
         private const int MaxPublished = 256;
-        private const int MaxBlocked = 16;
-        // 走不通的边记 20 秒；地形指纹变了立即作废。
-        private const uint BlockedTicks = 1200;
-
-        private struct Blocked
-        {
-            internal long Edge;
-            internal int Terrain, OwnerKey;
-            internal uint Until;
-        }
-
         private static readonly object gate = new object();
-        private static readonly List<Blocked> blocked = new List<Blocked>(MaxBlocked);
         private static readonly List<CompanionRouteResult> published = new List<CompanionRouteResult>();
         private static readonly List<CompanionRouteGrid> pending = new List<CompanionRouteGrid>();
         private static Thread worker;
         private static int computing = -1;
         private static bool cancelled;
-        private static int lastSubmitted, ownerSequence;
+        private static int lastSubmitted;
         private static bool captured;
         private static uint captureTick;
-
-        internal static int NewOwner() => Interlocked.Increment(ref ownerSequence);
 
         // Main thread only. A successful request enters per-body cooldown. A peer
         // denied this tick retries on its next control frame without spending a replan.
@@ -122,6 +111,23 @@ namespace JueMingR.TerrariaHost.Companions
         private static int requests, worstCells;
         private static int capturedCells;
         internal static int CellsThisTick => captureTick == Terraria.Main.GameUpdateCount ? capturedCells : 0;
+        // Local crossings share the full capture slot. Keep incremental reads
+        // separate, including all bodies, without inventing a worker submission.
+        private static uint localTick;
+        private static int incrementalCells;
+        internal static int RefreshCellsThisTick => localTick == Terraria.Main.GameUpdateCount ? incrementalCells : 0;
+        internal static void RecordSurvey(int count, bool full)
+        {
+            if (full)
+            {
+                capturedCells = count;
+                worstCells = Math.Max(worstCells, count);
+                return;
+            }
+            if (localTick != Terraria.Main.GameUpdateCount) incrementalCells = 0;
+            localTick = Terraria.Main.GameUpdateCount;
+            incrementalCells += count;
+        }
         internal static int Requests => requests;
         internal static int WorstCells => worstCells;
 #endif
@@ -198,18 +204,6 @@ namespace JueMingR.TerrariaHost.Companions
             }
         }
 
-        internal static void Block(int ownerKey, Point from, Point to, int terrainHash, uint now)
-        {
-            long edge = EdgeKey(from, to);
-            lock (gate)
-            {
-                for (int i = 0; i < blocked.Count; i++)
-                    if (blocked[i].OwnerKey == ownerKey && blocked[i].Edge == edge) { blocked.RemoveAt(i); break; }
-                if (blocked.Count >= MaxBlocked) blocked.RemoveAt(0);
-                blocked.Add(new Blocked { OwnerKey = ownerKey, Edge = edge, Terrain = terrainHash, Until = now + BlockedTicks });
-            }
-        }
-
         private static void Work()
         {
             while (true)
@@ -247,8 +241,8 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var result = SearchAlongGravity(grid);
             if (!grid.Inverted) return result;
-            // The worker's support cells are internal. Consumers, the missing
-            // section request and failed-edge memory all use real world tiles.
+            // The worker's support cells are internal. Consumers and missing
+            // section requests use real world tiles.
             result.StartY = grid.WorldCell(new Point(result.StartX, result.StartY)).Y;
             result.Goal = grid.WorldCell(result.Goal);
             if (result.UnknownCell.HasValue) result.UnknownCell = grid.WorldCell(result.UnknownCell.Value);
@@ -257,12 +251,32 @@ namespace JueMingR.TerrariaHost.Companions
             return result;
         }
 
+        // 直落要求脚下有底。若下层工位在井道侧壁，只把已经走通的近沿
+        // 交给现选层。这里不签发下落，横移能否接住仍要从实际身体预演。
+        // 只读目标前一个身体宽度外的一列，最多 MaxDropRows 行。只查一次
+        // 净空，最低已达台也被堵时，更高处经过的同一段同样过不去。
+        private static int ShaftLip(CompanionRouteGrid grid, int[] first, Point start, Point goal)
+        {
+            int toward = Math.Sign(goal.X - start.X);
+            int lip = goal.X - toward * ((grid.BodyWidth + 15) / 16 + 1);
+            if ((lip - start.X) * toward <= 0) return -1;
+            int stop = Math.Max(grid.Top + grid.BodyRows, goal.Y - grid.MaxDropRows);
+            for (int top = goal.Y - grid.BodyRows; top >= stop; top--)
+            {
+                int node = first[(top - grid.Top) * grid.Width + lip - grid.Left];
+                if (node <= 0) continue;
+                for (int x = lip + toward; x != goal.X; x += toward)
+                    if (!grid.CanDescend(x, top, goal.Y, false)) return -1;
+                return grid.Corridor(lip + toward, goal.X, goal.Y - grid.BodyRows, goal.Y - 1) ? node : -1;
+            }
+            return -1;
+        }
+
         private static CompanionRouteResult SearchAlongGravity(CompanionRouteGrid grid)
         {
             var result = new CompanionRouteResult
             {
                 JobId = grid.JobId,
-                TerrainHash = grid.TerrainHash,
                 StartX = grid.StartX,
                 StartY = grid.StartY,
                 RequestGoal = grid.RequestGoal,
@@ -313,7 +327,9 @@ namespace JueMingR.TerrariaHost.Companions
             var heap = work.Heap;
             int heapCount = 0, count = 0;
 
-            HashSet<long> blockedEdges = SnapshotBlocked(grid);
+            // An observed input failure belongs to that local attempt.
+            // A worker edge can be taken by different actions. Only the
+            // captured geometry and capabilities can rule out a connection.
             int goalX = grid.GoalX, goalY = grid.GoalY;
             Func<int, int, float> heuristic = (x, y) => Math.Abs(x - goalX) + Math.Abs(y - goalY);
 
@@ -333,8 +349,6 @@ namespace JueMingR.TerrariaHost.Companions
                 if (count >= MaxNodes) return;
                 int cell = (y - grid.Top) * grid.Width + (x - grid.Left);
                 if (first[cell] >= 0) return;
-                if (blockedEdges != null && blockedEdges.Contains(EdgeKey(grid.WorldCell(new Point(nodeX[from], nodeY[from])),
-                    grid.WorldCell(new Point(x, y))))) return;
                 nodeX[count] = x;
                 nodeY[count] = y;
                 parent[count] = from;
@@ -384,7 +398,7 @@ namespace JueMingR.TerrariaHost.Companions
 
             int best = 0;
             int sides = 0;
-            int wingExit = -1;
+            int supportedExit = -1;
             float bestValue = value[0];
             bool reached = false;
             while (heapCount > 0)
@@ -440,11 +454,11 @@ namespace JueMingR.TerrariaHost.Companions
                 // Keep ordinary complete routes first. On failure, a nearby
                 // supported launch point is a partial route, not a receipt
                 // for a flight that hasn't happened yet.
-                if (grid.AllowWingExit && wingExit < 0 && goalInRegion && current > 0 &&
+                if (grid.AllowWingExit && supportedExit < 0 && goalInRegion && current > 0 &&
                     y - goal.Y > grid.MaxRiseRows && Math.Abs(x - goal.X) <= grid.ReachColumns &&
                     grid.Corridor(x, x, goal.Y - rows, y - 1) &&
                     grid.Corridor(x, goal.X, goal.Y - rows, goal.Y - 1))
-                    wingExit = current;
+                    supportedExit = current;
                 for (int direction = -1; direction <= 1; direction += 2)
                 {
                     int nx = x + direction;
@@ -527,7 +541,7 @@ namespace JueMingR.TerrariaHost.Companions
             // away from the goal. Never steer toward a speculative border.
             // Keep the existing horizontal exits first. NextSide names
             // one capture, never the union of several eligible sides.
-            if (!reached && wingExit < 0 && goalInRegion && !frontier.HasValue)
+            if (!reached && supportedExit < 0 && goalInRegion && !frontier.HasValue)
             {
                 sides &= ~grid.TriedSides;
                 int preferred = goal.X >= start.X ? CompanionRouteGrid.East : CompanionRouteGrid.West;
@@ -537,8 +551,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Do not replace a successful detour, a useful region prefix or
             // an unloaded section with history. Select only among nodes this
             // body actually reached, never a new search or an owner teleport.
-            if (!reached && wingExit >= 0) best = wingExit;
-            if (!reached && wingExit < 0 && (goalInRegion || noGoal || best == 0) && !frontier.HasValue && grid.Entrances != null)
+            if (!reached && supportedExit < 0 && (goalInRegion || noGoal || best == 0) && !frontier.HasValue && grid.Entrances != null)
             {
                 foreach (var entrance in grid.Entrances)
                 {
@@ -549,6 +562,11 @@ namespace JueMingR.TerrariaHost.Companions
                     break;
                 }
             }
+            if (!reached && supportedExit < 0 && goalInRegion && !frontier.HasValue &&
+                result.EntranceSequence == 0 && result.NextSide == 0 && goal.Y > start.Y &&
+                goal.X == grid.GoalX && goal.Y == grid.GoalY)
+                supportedExit = ShaftLip(grid, first, start, goal);
+            if (!reached && supportedExit >= 0) best = supportedExit;
             if (noGoal && result.EntranceSequence == 0)
             {
                 result.Status = CompanionRouteStatus.NoGoal;
@@ -556,11 +574,11 @@ namespace JueMingR.TerrariaHost.Companions
                 return result;
             }
             result.Goal = goalInRegion ? goal : new Point(nodeX[best], nodeY[best]);
-            result.Status = result.EntranceSequence != 0 || !reached && wingExit >= 0 ? CompanionRouteStatus.Partial :
+            result.Status = result.EntranceSequence != 0 || !reached && supportedExit >= 0 ? CompanionRouteStatus.Partial :
                 reached ? CompanionRouteStatus.Reached
                 : goalInRegion ? (truncated ? CompanionRouteStatus.RegionLimited : CompanionRouteStatus.Exhausted)
                 : CompanionRouteStatus.Partial;
-            if (!reached && wingExit < 0 && (goalInRegion || best == 0)) result.UnknownCell = frontier;
+            if (!reached && supportedExit < 0 && (goalInRegion || best == 0)) result.UnknownCell = frontier;
             if (!reached && best == 0)
             {
                 // 连一步进展都没有：不交路线。
@@ -616,31 +634,5 @@ namespace JueMingR.TerrariaHost.Companions
             result.FootPoints = feet.ToArray();
             return result;
         }
-
-        private static HashSet<long> SnapshotBlocked(CompanionRouteGrid grid)
-        {
-            lock (gate)
-            {
-                if (blocked.Count == 0) return null;
-                HashSet<long> set = null;
-                for (int i = blocked.Count - 1; i >= 0; i--)
-                {
-                    var entry = blocked[i];
-                    if (entry.OwnerKey != grid.OwnerKey) continue;
-                    if (entry.Terrain != grid.TerrainHash || grid.CapturedAt >= entry.Until)
-                    {
-                        blocked.RemoveAt(i);
-                        continue;
-                    }
-                    if (set == null) set = new HashSet<long>();
-                    set.Add(entry.Edge);
-                }
-                return set;
-            }
-        }
-
-        // 坐标各占 14 位（原版世界最大 8400 格）。
-        private static long EdgeKey(Point from, Point to) =>
-            ((long)from.X << 42) | ((long)from.Y << 28) | ((long)to.X << 14) | (uint)to.Y;
     }
 }

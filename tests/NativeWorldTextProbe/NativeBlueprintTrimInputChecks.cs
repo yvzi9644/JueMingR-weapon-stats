@@ -93,7 +93,7 @@ namespace NativeWorldTextProbe
                         "independent bed eight Tile layers plus the distant Tile form a ready nine-layer union");
                     Action retained = () =>
                     {
-                        Require(!(bool)Get(host, "trimFinalizing") && GetOptional(host, "trimFlight") == null && GetOptional(host, "trimFrozenPlan") == null &&
+                        Require(!(bool)Get(host, "trimFinalizing") && GetOptional(host, "trimFlight") == null && !(bool)Get(host, "trimFrozen") &&
                             (long)Get(host, "trimReadyMapping") < 0 && (long)Get(host, "trimConfirmMapping") < 0 && (long)Get(worker, "projectionTrimMaskCopies") == copies,
                             "same-sample toolbar left release plus right press cancels before any confirmation or Freeze is admitted");
                         Require(ReferenceEquals(Get(scene.Target, "Mask"), baseline) && baseline.RemovedLayerCount == 0 && baseline.CellCount == 0 && baseline.ObjectCount == 0 &&
@@ -101,7 +101,7 @@ namespace NativeWorldTextProbe
                             ReferenceEquals(Get(scene.History, "latest"), latest) && latest.Revision == savedRevision,
                             "cancelled toolbar activation leaves permanent mask, instance and scene-save offer untouched");
                         Require((bool)Get(host, "OwnTrimCancellation") && ReferenceEquals(Get(host, "TrimPlan"), plan) && ReferenceEquals(Get(host, "TrimManualGeometry"), manual) &&
-                            plan.RemovedLayerCount == 9 && manual.Contains(0, 0) && manual.Contains(8, 0) && !manual.Contains(5, 0) &&
+                            plan.RemovedLayerCount == 9 && manual.Contains(100, 40) && manual.Contains(108, 40) && !manual.Contains(105, 40) &&
                             (long)Get(host, "trimSealedVersion") == sealedVersion && (long)Get(host, "trimVerifiedVersion") == sealedVersion &&
                             (long)Get(host, "TrimPreviewRevision") == previewRevision && (bool)Get(host, "CanInvokeConfirmTrim"),
                             "UI right cancels only the button activation and retains both verified regions, gap and confirmation eligibility");
@@ -149,6 +149,7 @@ namespace NativeWorldTextProbe
                 player.inventory[player.selectedItem] = new Item(Terraria.ID.ItemID.Gel) { stack = 1 }; Call(host, "SetToolbar", true); Set(toolbar, "font", FontAssets.MouseText.Value);
                 Call(layout, "SetPreviewRevision", (long)Get(host, "TrimPreviewRevision"));
                 var measure = Delegate.CreateDelegate(layout.GetType().GetMethod("EnsureProjection", F).GetParameters()[4].ParameterType, toolbar, toolbar.GetType().GetMethod("Measure", F));
+                Call(layout, "SetPlacedListVisible", true);
                 Call(layout, "EnsureProjection", 1280f, 900f, 1f, FontAssets.MouseText.Value, measure, false, 7);
                 Set(toolbar, "presented", true); Set(toolbar, "drawnMatrix", Main.UIScaleMatrix); Set(toolbar, "visibleClip", Get(layout, "Panel"));
                 Set(toolbar, "skin", TextureAssets.InventoryBack?.Value); Set(toolbar, "pixel", TextureAssets.MagicPixel?.Value);

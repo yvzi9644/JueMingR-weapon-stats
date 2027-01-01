@@ -26,10 +26,8 @@ namespace JueMingR.TerrariaHost.Companions
         internal int BodyRows => (BodyHeight + 15) / 16;
         private const int MaxReach = 6;
 
-        internal int OwnerKey;
         internal int JobId, Left, Top, Width, Height;
         internal byte[] Cells;
-        internal int TerrainHash;
         internal int StartX, StartY, GoalX, GoalY;
         private float startCenter, minCenter, maxCenter;
         internal int WorldWidth, WorldHeight;
@@ -46,7 +44,6 @@ namespace JueMingR.TerrariaHost.Companions
         }
         internal System.Collections.Generic.List<Entrance> Entrances;
         internal Vector2 RequestGoal;
-        internal uint CapturedAt;
         // 身体能力（与地形同一时刻抄下来）：能跳多高、能横跨多远、能落多深。
         internal int MaxRiseRows, ReachColumns, MaxDropRows;
         internal bool CanDropThrough, AllowWingExit;
@@ -57,11 +54,11 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool CanExtendAbove => !inverted && Top > 0 && (TriedSides & Above) == 0 &&
             Top + Height > Math.Max(StartY, GoalY) + MarginY + 1;
 
-        internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, uint now, bool walkDoors) =>
-            CaptureWindow(body, state, feet, goal, now, walkDoors, 0);
+        internal static CompanionRouteGrid Capture(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal, bool walkDoors) =>
+            CaptureWindow(body, state, feet, goal, walkDoors, 0);
 
         internal static CompanionRouteGrid CaptureWindow(Player body, CompanionMobilitySnapshot state, Vector2 feet, Vector2 goal,
-            uint now, bool walkDoors, int side)
+            bool walkDoors, int side)
         {
             int startX = (int)Math.Floor(feet.X / 16f);
             bool inverted = body.gravDir < 0;
@@ -128,7 +125,6 @@ namespace JueMingR.TerrariaHost.Companions
                 inverted = inverted,
                 RequestGoal = goal,
                 RestrictedGoal = CompanionZoneMotion.AtFeet(body, goal),
-                CapturedAt = now,
             };
             grid.Cells = new byte[grid.Width * grid.Height];
             grid.Fill(walkDoors);
@@ -144,7 +140,6 @@ namespace JueMingR.TerrariaHost.Companions
             int worldTop = inverted ? WorldHeight - Top - Height : Top;
             bool restrict = (zones.Kinds & ZoneKind.Move) != 0 &&
                 zones.Intersects(Left, worldTop, Left + Width - 1, worldTop + Height - 1, ZoneKind.Move);
-            int hash = (BodyWidth * 31 + BodyHeight) * 4 + (walkDoors ? 1 : 0) + (inverted ? 2 : 0);
             for (int y = 0; y < Height; y++)
             {
                 int worldY = inverted ? WorldHeight - 1 - Top - y : Top + y;
@@ -165,10 +160,8 @@ namespace JueMingR.TerrariaHost.Companions
                     // real floors/platforms and block body clearance separately.
                     if (restrict && zones.Has(Left + x, worldY, ZoneKind.Move)) kind |= Restricted;
                     Cells[y * Width + x] = kind;
-                    hash = hash * 31 + kind;
                 }
             }
-            TerrainHash = hash;
         }
 
         // Use the same gravity projection at capture and when checking the lip

@@ -18,6 +18,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal int TargetGeneration, Slot, Type, Prefix;
         internal Item Weapon;
         internal bool CloseCombat;
+        internal int Damage;
         internal float Score;
 
         internal bool SameWeapon(Player body)
@@ -192,7 +193,7 @@ namespace JueMingR.TerrariaHost.Companions
                     !NPCID.Sets.CountsAsCritter[target.type]) || TaskLacewingTarget(a,target,generation) || AreaCombatTarget(a,target,generation)) &&
                 TaskAllowsTarget(a, target, generation) &&
                 ObservedNpcCombatReady(target) && !PredictionDead(a, target) &&
-                (a.Fishing == null || a.Fishing.Threats.Contains(target, generation)) &&
+                ((a.Fishing?.Threats ?? OrderOf(a)?.Threats)?.Contains(target, generation) ?? true) &&
                 Vector2.DistanceSquared(a.Body.Center, target.Center + target.netOffset) <= CompanionCombatRadius * CompanionCombatRadius;
         }
 
@@ -227,7 +228,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool LegalResources(Actor a,int slot,Item item,out int manaCost,bool afterShapeExit=false)
         {
             manaCost = 0;
-            if (!CompanionItemRules.WeaponEligible(item) || !afterShapeExit && a.Body.noItems || a.Body.CCed ||
+            if (!CompanionItemRules.AutomaticWeapon(item) || !afterShapeExit && a.Body.noItems || a.Body.CCed ||
                 a.Body.silence && item.mana > 0 || !AttackSourceAvailable(a,slot)) return false;
             var rejected=a.Combat.Rejections[slot];
             if(ReferenceEquals(rejected.Weapon,item) && rejected.Type==item.type && rejected.Prefix==item.prefix && Main.GameUpdateCount<rejected.Until)return false;
@@ -345,7 +346,7 @@ namespace JueMingR.TerrariaHost.Companions
             if(choice.CloseCombat && a.Combat.LastSlot!=choice.Slot)range-=4;
             if (DistanceToReceiveBox(player, choice.Target) > range) return false;
             var state=a.Combat;
-            if (choice.Weapon.shoot <= 0 && HostSwingAttack.Handles(choice.Weapon))
+            if (CompanionItemRules.ContactSwing(choice.Weapon))
             {
                 state.DirectTerrain.Reset();
                 var swing = a.Behavior.Swing.ActorOpening(player, choice.Weapon, choice.Target, player.position, state.DirectTerrain);
@@ -434,7 +435,7 @@ namespace JueMingR.TerrariaHost.Companions
             // farther opening, while the per-weapon pair count stays bounded.
             NPC extra = null;
             int start = state.NearbyOffset;
-            var fishing = a.Fishing?.Threats;
+            var fishing = a.Fishing?.Threats ?? OrderOf(a)?.Threats;
             if (fishing == null) state.NearbyOffset = (start + 17) % Main.maxNPCs;
             const int nearestCount = CompanionCombatState.NearbyCapacity - 1;
             for (int i = 0; i < (fishing?.Count ?? Main.maxNPCs); i++)
@@ -492,7 +493,7 @@ namespace JueMingR.TerrariaHost.Companions
                     int slot = state.InventoryCursor;
                     state.InventoryCursor = (state.InventoryCursor + 1) % CompanionBehavior.MainInventorySlots;
                     if (slot == retain || Array.IndexOf(main, slot, 0, preferences.MainWeapons.Length) >= 0 ||
-                        !CompanionItemRules.WeaponEligible(a.Body.inventory[slot])) continue;
+                        !CompanionItemRules.AutomaticWeapon(a.Body.inventory[slot])) continue;
                     eligible++;
                     EvaluateWeapon(a, slot, afterShapeExit, ref desired, ref ready, ref trial, ref probeOrder);
                 }
@@ -540,9 +541,13 @@ namespace JueMingR.TerrariaHost.Companions
                 !afterShapeExit && CurrentAttack(a, preferredTrial, out int trialMana, out _) &&
                 trialMana <= a.Body.statMana && CanTryPreferredHand(a, preferredTrial))
                 state.Choice = state.PendingPreferredTrial = preferredTrial;
-            var inspection = preferredTrial.Weapon != null ? preferredTrial : state.Choice.Weapon == null ? state.Pursuit : default;
+            // A weaker already-loaded fallback must not hide a stronger
+            // cold tool before its real swing frame has been observed.
+            var inspection = preferredTrial.Weapon != null ? preferredTrial :
+                preferred.Weapon == null && CompanionItemRules.MeleeTool(trial.Weapon) && BetterAttack(desired,trial) ? trial :
+                state.Choice.Weapon == null ? state.Pursuit : default;
             var unmeasured = inspection.Weapon;
-            if (unmeasured != null && unmeasured.shoot <= 0 && HostSwingAttack.Handles(unmeasured) &&
+            if (unmeasured != null && CompanionItemRules.ContactSwing(unmeasured) &&
                 !a.Behavior.Swing.HasActorFrame(unmeasured) && !ReferenceEquals(state.ExaminedSwing, unmeasured))
                 state.InspectSwing = inspection;
         }
@@ -559,6 +564,7 @@ namespace JueMingR.TerrariaHost.Companions
             var geometry = new CompanionShotGeometry(a.Body, weapon);
             int pairCount = CompanionBehavior.MainInventorySlots * CompanionCombatState.NearbyCapacity;
             float range = WeaponRange(a.Body, weapon);
+            int damage = a.Body.GetWeaponDamage(weapon);
             for (int i = 0; i < state.NearbyCount; i++)
             {
                 var target = state.Nearby[i];
@@ -572,7 +578,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (state.LastSlot==slot && ReferenceEquals(state.LastWeapon,weapon))
                     score-=Main.GameUpdateCount-state.SelectedTick<12?22:14;
                 var candidate = new CompanionAttackChoice { Target = target, TargetGeneration = target.generation, Slot = slot,
-                    Weapon = weapon, Type = weapon.type, Prefix = weapon.prefix, CloseCombat = close, Score = score };
+                    Weapon = weapon, Type = weapon.type, Prefix = weapon.prefix, CloseCombat = close, Score = score, Damage = damage };
                 Prefer(ref state.Pursuit, candidate);
                 bool opening = false;
                 bool ranked = false;
@@ -614,6 +620,17 @@ namespace JueMingR.TerrariaHost.Companions
 
         private static bool BetterAttack(CompanionAttackChoice best, CompanionAttackChoice candidate)
         {
+            // Compare usable hands on the same receiver. The explicit
+            // preference pass still owns its own ranking and first choice.
+            if (best.Weapon != null && ReferenceEquals(best.Target,candidate.Target))
+            {
+                bool tool = CompanionItemRules.MeleeTool(candidate.Weapon), priorTool = CompanionItemRules.MeleeTool(best.Weapon);
+                if (tool || priorTool)
+                {
+                    if (candidate.Damage != best.Damage) return candidate.Damage > best.Damage;
+                    if (tool != priorTool) return !tool;
+                }
+            }
             return best.Weapon == null || candidate.Score < best.Score ||
                 candidate.Score == best.Score && candidate.Slot < best.Slot;
         }

@@ -30,7 +30,9 @@ namespace NativeWorldTextProbe
 
         internal static void Run(string content, string output)
         {
-            string isolated = Path.Combine(Path.GetFullPath(output), "ordinary-companion-" + Guid.NewGuid().ToString("N"));
+            // Leave room for both GUIDs and the atomic archive suffix
+            // under the ordinary .NET Framework path limit.
+            string isolated = Path.Combine(Path.GetFullPath(output), Path.GetRandomFileName());
             RunProcess(content, isolated, "CompanionOrdinaryColdSeed");
             RunProcess(content, isolated, "CompanionOrdinaryColdVerify");
         }
@@ -208,6 +210,14 @@ namespace NativeWorldTextProbe
             Require(GetOptional(context, "Blueprint") != null && GetOptional(context, "Fishing") != null,
                 "ordinary blueprint and fishing are both composed");
 
+            // The hotkey now immediately prepares the independent window.
+            // Supply its actual CPU admission inputs before issuing the key.
+            FiniteCostChecks.SetCpuFont(10);
+            Terraria.GameContent.TextureAssets.MagicPixel = NativeTargetMotionInputChecks.CpuTexture(1,1);
+            Main.screenWidth = 900;
+            Main.screenHeight = 640;
+            Main.UIScale = 1;
+            Terraria.GameInput.PlayerInput.CacheOriginalScreenDimensions();
             var state = Get(shell, "State");
             var renderer = Get(shell, "renderer");
             Call(renderer, "RefreshResources");
@@ -226,7 +236,12 @@ namespace NativeWorldTextProbe
             Main.LocalPlayer.lastMouseInterface = false;
             Require((bool)Get(shell, "CanToggleCompanionsFromHotkey"),
                 "ordinary management hotkey fixture satisfies the real Shell admission gates");
-            Call(shell, "ToggleCompanionsFromHotkey", chord);
+            // CPU admission has no graphics device or Main.LoadItem.
+            // CompanionConfigVisual covers the rendered icon collection.
+            var icons = Terraria.GameContent.TextureAssets.Item;
+            Terraria.GameContent.TextureAssets.Item = Array.Empty<ReLogic.Content.Asset<Microsoft.Xna.Framework.Graphics.Texture2D>>();
+            try { Call(shell, "ToggleCompanionsFromHotkey", chord); }
+            finally { Terraria.GameContent.TextureAssets.Item = icons; }
             Require((bool)Get(window, "Visible"), "ordinary management hotkey opens the same window");
             Call(window, "SelectProfile", profile.Id);
             Call(window, "SelectPage", 2);
@@ -234,7 +249,8 @@ namespace NativeWorldTextProbe
             Call(window, "PrepareLayout", Matrix.Identity, new Vector2(900, 640));
             var keys = ((IEnumerable)Get(window, "controls")).Cast<object>().Select(control => (string)Get(control, "Key")).ToArray();
             Require(keys.Any(key => key.StartsWith("inventory/", StringComparison.Ordinal)) &&
-                keys.Any(key => key.StartsWith("configuration/", StringComparison.Ordinal)) &&
+                new[] { "configuration-general/", "configuration-action/", "configuration-fishing/" }
+                    .All(tabKey => keys.Any(key => key.StartsWith(tabKey, StringComparison.Ordinal))) &&
                 !keys.Any(key => key.StartsWith("chat/", StringComparison.Ordinal) || key.StartsWith("model/", StringComparison.Ordinal)) &&
                 (int)Get(window, "page") == 0, "the actual navigator exposes ordinary pages only and rejects stale direct page selection");
             Call(window, "SelectPage", 1);

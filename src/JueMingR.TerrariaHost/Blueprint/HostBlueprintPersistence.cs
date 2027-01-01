@@ -31,6 +31,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool ProjectionPersistenceReady { get { return projectionRestoreComplete; } }
         private void BeginProjectionSession()
         {
+            redMap.Replace(Array.Empty<BlueprintSpan>());
             projectionScopeBound = projectionRestoreComplete = false; projectionBoundScope = null;
             failedSceneRecords.Clear(); failedSceneRevision++; projectionSceneDirty = projectionSaveAfterReentry = false;
             repairingSceneRecord = null; sceneRetryRecord = null; sceneRetryPlacement = null;
@@ -41,6 +42,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             // Every structural business commit has already offered an immutable
             // snapshot. Moving/Following and resource disposal cannot replace it.
             AcceptProjectionSceneSnapshot(); projectionHistory.EndSession(); projectionScopeBound = projectionRestoreComplete = false;
+            redMap.Replace(Array.Empty<BlueprintSpan>());
             if (sceneRetryPlacement != null)
             { Library?.ReleaseProjection(sceneRetryPlacement.Identity); DisposeProjectionData(sceneRetryPlacement); }
             repairingSceneRecord = null; sceneRetryRecord = null; sceneRetryPlacement = null;
@@ -127,6 +129,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             projectionScene.AddRange(persistedProjectionRestore);
             if (projectionScene.Count != 0) { projectionOrder = Math.Max(projectionOrder, projectionScene[projectionScene.Count - 1].CommitOrder); ProjectionMode = BlueprintProjectionMode.Fixed; }
             if (failedSceneRecords.Count == 0) projectionHistory.CompleteRecordRecovery();
+            RestoreRed(projectionRestoreDocument);
             projectionSceneRevision++; projectionRestoreComplete = true; ClearProjectionPersistenceRead();
         }
         private void RejectProjectionRestoreItem(BlueprintProjectionPlacement item, string error, BlueprintProjectionFailureScope failureScope = BlueprintProjectionFailureScope.SavedInstance)
@@ -221,7 +224,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 var samplingNext = ProjectionMatchCursorOwner(projectionMatchCursor);
                 var admissionNext = ProjectionMatchCursorOwner(projectionMatchAdmissionCursor);
                 RestoreHoikPending(placement, sceneRetryRecord.HoikPending);
-                projectionScene.Add(placement);
+                projectionScene.Add(placement); ProtectBlueBox(placement);
                 projectionScene.Sort((left, right) => left.CommitOrder.CompareTo(right.CommitOrder));
                 ReconcileProjectionSceneOrder(samplingNext, admissionNext);
                 projectionSceneRevision++;
@@ -273,7 +276,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             { ProtectProjectionPersistence("blueprint-scene-world-dimensions-changed"); return; }
             var records = new List<BlueprintSceneRecord>(projectionScene.Count);
             foreach (var item in projectionScene) records.Add(new BlueprintSceneRecord(item.Identity.TemplateKey, item.OriginX, item.OriginY, item.CommitOrder, item.Mask, item.MirroredHorizontally, CaptureHoikPending(item)));
-            projectionHistory.Offer(records); projectionSceneDirty = false;
+            if (projectionHistory.Offer(records, redMap.Spans)) projectionSceneDirty = false;
         }
         private void TakeProjectionPersistenceFeedback(Action<string> display)
         {

@@ -392,6 +392,11 @@ namespace JueMingR.TerrariaHost.Companions
                 if (key.Spawner == owner?.whoAmI || IsLocalProjectileEcho(key)) return false;
                 return RouteProjectile(a, p, 0, p.Length);
             }
+            // Subtype 20 explicitly carries a server verdict. Never decode
+            // secondary terrain, or treat ordinary forwarded edits as ACKs.
+            if (id == 17 && p.Length >= 9 && p[1] == 20 && a.Connection?.Finished == false &&
+                SupplyActorReady(a) && ReferenceEquals(actors[a.Profile.Id],a))
+                TaskBlueprint()?.ReceiveDemolitionEcho(20,BitConverter.ToInt16(p,2),BitConverter.ToInt16(p,4),BitConverter.ToInt16(p,6));
             // Terrain has one permanent decoder: the human primary stream.
             // It explicitly loads every active body's needed region below.
             // Secondary initial sections must never overwrite that shared map.

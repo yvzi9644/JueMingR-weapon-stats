@@ -87,7 +87,7 @@ namespace NativeWorldTextProbe
                 {
                     run.Step();
                     var grid = capture.Invoke(null, new object[] { human, Get(Get(run.Actor, "Mobility"), "Observed"), start,
-                        target, (uint)Main.GameUpdateCount, true });
+                        target, true });
                     var result = search.Invoke(null, new[] { grid });
                     var state = Make(NavigationType(assembly, "CompanionMotionState"));
                     Set(state, "Position", human.position);
@@ -156,7 +156,7 @@ namespace NativeWorldTextProbe
                         // begin the route nine rows below the actual player.
                         var center = new Vector2(RoomX(gap), floor * 16);
                         var ledge = capture.Invoke(null, new object[] { body, Get(mobility, "Observed"),
-                            center, human.Bottom, (uint)Main.GameUpdateCount, true });
+                            center, human.Bottom, true });
                         var start = search.Invoke(null, new[] { ledge });
                         Console.WriteLine($"PASSAGE LIP y={Get(start, "StartY")} status={Get(start, "Status")}");
                         correct &= (int)Get(start, "StartY") == floor && Get(start, "Status").ToString() == "Exhausted";
@@ -164,7 +164,7 @@ namespace NativeWorldTextProbe
                     foreach (var sample in new[] { body, small })
                     {
                         object grid = capture.Invoke(null, new object[] { sample, Get(mobility, "Observed"),
-                            body.Bottom, human.Bottom, (uint)Main.GameUpdateCount, true });
+                            body.Bottom, human.Bottom, true });
                         var result = search.Invoke(null, new[] { grid });
                         string status = Get(result, "Status").ToString();
                         int expanded = (int)Get(result, "Expanded");
@@ -186,7 +186,7 @@ namespace NativeWorldTextProbe
                     foreach (var sample in new[] { body, small })
                     {
                         var duct = capture.Invoke(null, new object[] { sample, Get(mobility, "Observed"),
-                            body.Bottom, human.Bottom, (uint)Main.GameUpdateCount, true });
+                            body.Bottom, human.Bottom, true });
                         var status = Get(search.Invoke(null, new[] { duct }), "Status").ToString();
                         Console.WriteLine($"PASSAGE DUCT height={sample.height} status={status}");
                         correct &= status == (sample.height <= 16 ? "Reached" : "Exhausted");

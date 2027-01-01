@@ -56,6 +56,11 @@ namespace JueMingR.TerrariaHost.Blueprint
             return cell;
         }
         private bool ReadBuildTorchCells(BuildFlight flight, bool predictFlattening, out CaptureCell[,] cells, out bool flattened)
+            => ReadTorchAttachment(flight.Target.WorldX,flight.Target.WorldY,predictFlattening,out cells,out flattened);
+
+        // Both hands read the same native attachment order. A companion has
+        // no authorization to flatten an incidental support outside the plan.
+        private bool ReadTorchAttachment(int tx,int ty,bool predictFlattening,out CaptureCell[,] cells,out bool flattened)
         {
             cells = new CaptureCell[3, 3]; flattened = false;
             for (int x = 0; x < 3; x++) for (int y = 0; y < 3; y++)
@@ -64,15 +69,15 @@ namespace JueMingR.TerrariaHost.Blueprint
 #if DEBUG
                 BuildEligibilityReads++;
 #endif
-                if (projectionMatchSource == null || !projectionMatchSource.TryRead(flight.Target.WorldX + x - 1, flight.Target.WorldY + y - 1, out sample) || !sample.Available) return false;
+                if (projectionMatchSource == null || !projectionMatchSource.TryRead(tx + x - 1, ty + y - 1, out sample) || !sample.Available) return false;
                 cells[x, y] = sample.Cell;
             }
             if (predictFlattening && (cells[1, 1].Layers & CaptureLayer.Wall) == 0 &&
-                !WorldGen.SolidTileNoAttach(flight.Target.WorldX, flight.Target.WorldY + 1) &&
-                !WorldGen.SolidTileNoAttach(flight.Target.WorldX - 1, flight.Target.WorldY) &&
-                !WorldGen.SolidTileNoAttach(flight.Target.WorldX + 1, flight.Target.WorldY))
+                !WorldGen.SolidTileNoAttach(tx, ty + 1) &&
+                !WorldGen.SolidTileNoAttach(tx - 1, ty) &&
+                !WorldGen.SolidTileNoAttach(tx + 1, ty))
             {
-                int tx = flight.Target.WorldX, ty = flight.Target.WorldY, sx = -1, sy = -1;
+                int sx = -1, sy = -1;
                 if (!WorldGen.SolidTileNoAttach(tx, ty + 1) && (cells[1, 2].HalfBrick || cells[1, 2].Slope != 0)) { sx = 1; sy = 2; }
                 else if (!WorldGen.SolidTileNoAttach(tx, ty + 1) && !WorldGen.SolidTileNoAttach(tx - 1, ty) && (cells[0, 1].HalfBrick || cells[0, 1].Slope != 0)) { sx = 0; sy = 1; }
                 else if (!WorldGen.SolidTileNoAttach(tx, ty + 1) && !WorldGen.SolidTileNoAttach(tx + 1, ty) && (cells[2, 1].HalfBrick || cells[2, 1].Slope != 0)) { sx = 2; sy = 1; }
@@ -94,6 +99,9 @@ namespace JueMingR.TerrariaHost.Blueprint
             return true;
         }
         private bool MatchBuildTorchCells(BuildFlight flight, CaptureCell[,] cells)
+            => MatchTorchAttachment(flight.Target.WorldX,flight.Target.WorldY,flight.Target.Placement.Style,flight.Target.Body,cells);
+
+        private static bool MatchTorchAttachment(int x,int y,int style,BlueprintWorldObject target,CaptureCell[,] cells)
         {
             var down = cells[1, 2]; var left = cells[0, 1]; var right = cells[2, 1];
             int d = BuildActive(down) && (TileID.Sets.Platforms[down.TileType] && !down.HalfBrick && !down.Inactive &&
@@ -106,9 +114,9 @@ namespace JueMingR.TerrariaHost.Blueprint
             else if (r >= 0 && (Main.tileSolid[r] && !Main.tileNoAttach[r] || TileID.Sets.IsBeam[r]) || BuildTree(r, cells[2, 0], cells[2, 2])) frame = 44;
             else if ((cells[1, 1].Layers & CaptureLayer.Wall) != 0) frame = 0;
             else return false;
-            var cell = new CaptureCell { X = flight.Target.WorldX, Y = flight.Target.WorldY, Layers = CaptureLayer.Tile, TileType = TileID.Torches,
-                FrameX = (short)frame, FrameY = checked((short)(flight.Target.Placement.Style * 22)) };
-            return SameLegacyBuildBody(flight, cell);
+            var cell = new CaptureCell { X = x, Y = y, Layers = CaptureLayer.Tile, TileType = TileID.Torches,
+                FrameX = (short)frame, FrameY = checked((short)(style * 22)) };
+            return SameLegacyBuildBody(target, cell);
         }
     }
 }

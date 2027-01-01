@@ -63,6 +63,7 @@ function Get-WorkloadNativeContentFiles {
     }
     if($Scope -ceq 'NpcReviewedParticle'){$files+=@('Images/Projectile_228.xnb','Images/NPC_48.xnb')}
     if($Scope -ceq 'BlueprintInput'){
+        $files+='Images/Tiles_314.xnb'
         # Host70 selects the first seventy distinct consumable wall identities
         # from the fixed .8 native catalog. Bind the actual icon bytes loaded by
         # that real popup consumer; unrelated CPU or NPC scopes do not use them.

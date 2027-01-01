@@ -45,12 +45,22 @@ namespace JueMingR.Features.Blueprint
     // world Match, input/source ownership and execution generations are rebuilt.
     public sealed class BlueprintSceneDocument
     {
-        public BlueprintSceneDocument(string scope, int width, int height, long revision, IReadOnlyList<BlueprintSceneRecord> records, int sourceVersion = 3)
+        public BlueprintSceneDocument(string scope, int width, int height, long revision, IReadOnlyList<BlueprintSceneRecord> records, int sourceVersion = 4, IReadOnlyList<BlueprintSpan> red = null)
         {
             ValidateScope(scope);
             if (width <= 0 || height <= 0 || revision < 0 || records == null) throw new ArgumentException("blueprint-scene-header");
             Scope = scope; Width = width; Height = height; Revision = revision;
             SourceVersion = sourceVersion;
+            var spans = new BlueprintSpan[red?.Count ?? 0];
+            for (int i = 0; i < spans.Length; i++)
+            {
+                var span = red[i];
+                if (span.Y < 0 || span.Y >= height || span.Left < 0 || span.Left >= span.RightExclusive || span.RightExclusive > width ||
+                    i > 0 && (span.Y < spans[i - 1].Y || span.Y == spans[i - 1].Y && span.Left <= spans[i - 1].RightExclusive))
+                    throw new ArgumentException("blueprint-scene-red-range");
+                spans[i] = span;
+            }
+            RedSpans = Array.AsReadOnly(spans);
             var copy = new BlueprintSceneRecord[records.Count]; long order = 0;
             for (int i = 0; i < copy.Length; i++)
             {
@@ -69,7 +79,8 @@ namespace JueMingR.Features.Blueprint
         public int Height { get; }
         public long Revision { get; }
         // SourceVersion is a validated decode fact, not a requested writer mode.
-        // A real committed mutation writes v3; merely loading v1/v2 never rewrites it.
+        // A real committed mutation writes v4; merely loading v1/v2/v3 never rewrites it.
+        public IReadOnlyList<BlueprintSpan> RedSpans { get; }
         public int SourceVersion { get; }
         public IReadOnlyList<BlueprintSceneRecord> Records { get; }
         public static void ValidateScope(string value)

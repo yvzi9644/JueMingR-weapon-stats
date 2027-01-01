@@ -319,7 +319,8 @@ namespace NativeWorldTextProbe
             Warm(host, body);
             human.position = AtGround(human, 93, BankFloor);
             var observer = new Harmony("JueMingR.Tests.PlannedCarpetBank");
-            var execute = AccessTools.Method(Get(Get(actor, "Behavior"), "Navigator").GetType(), "GapLane");
+            var physical = NativeCompanionVerticalFollowChecks.MotionProbe(Get(Get(actor, "Behavior"), "Navigator"));
+            var execute = AccessTools.Method(physical.GetType(), "GapLane");
             Require(execute != null, "the production gap check is visible before the takeoff command");
             bankProbeBody = body;
             bankRemovalTick = -1;

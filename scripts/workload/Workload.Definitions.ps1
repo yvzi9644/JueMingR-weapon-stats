@@ -40,6 +40,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionWorldRepairChecks.LastAngleRecovery.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.FollowCost.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.SimpleDescent.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Dense.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionGoalSemanticsChecks.TradeTargets.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionFieldChatChecks.Execution.cs'=@('native-CompanionFishingLineCpu')
         'tests/NativeWorldTextProbe/NativeCompanionGoalChecks.cs'=@('native-CompanionFishingLineCpu')
@@ -122,6 +123,12 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCompanionDynamicFollowChecks.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Causal.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Ascent.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Bank.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Landing.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Ownership.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.RunningJump.cs'=@('native-CompanionNavigationCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.WallRelay.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Hover.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Terrain.cs'=@('native-CompanionNavigationCpu')
         'tests/NativeWorldTextProbe/NativeCompanionVerticalFollowChecks.Liquid.cs'=@('native-CompanionNavigationCpu')
@@ -233,6 +240,29 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeBlueprintChristmasTreeChecks.cs'=@('native-BlueprintChristmasTreeCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintMirrorConsumerChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintTrimAccumulationChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
+        'tests/NativeWorldTextProbe/NativeBlueprintRedChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
+        'tests/NativeWorldTextProbe/NativeBlueprintDemolitionChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeBlueprintDemolitionContinuityChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeRedTerrainChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionToolChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionRetreatChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionLiftChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionScaffoldChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionScaffoldAscent.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionOrderChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionAscentChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionHandoffChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionEdgeChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionFrontierChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionLaneChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionRoofChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionStationChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionStockChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionReturnChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionFillChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionCadenceChecks.cs'=@('native-BlueprintConstructionCpu')
+        'tests/NativeWorldTextProbe/NativeCompanionConstructionHouseChecks.cs'=@('native-BlueprintConstructionCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintTrimInputChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintMemberBatchChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
         'tests/NativeWorldTextProbe/NativeBlueprintMirrorWaitChecks.cs'=@('native-BlueprintCpu','native-BlueprintMirrorTrimCpu')
@@ -709,8 +739,15 @@ function Get-WorkloadLeafChecks {
         $leaves[$path]=@($leaves[$path])+@('native-BlueprintImportedMaterialsCpu')
     }
     $leaves['tests/NativeWorldTextProbe/NativeBlueprintLibraryWait.cs']+=@('native-BlueprintImportedMaterialsCpu')
-    # These native import and capture fixtures reuse the original track metadata initializer.
-    $leaves['tests/NativeWorldTextProbe/NativeLegacyPlacementIdentityChecks.cs']+=@('native-BlueprintImportedMaterialsCpu','native-BlueprintExchangeCpu','native-BlueprintPayloadCpu','native-BlueprintChristmasTreeCpu')
+    # Rail drawing, capture and both construction hands share the original
+    # Minecart metadata initializer. The crew also uses the native track setup.
+    $leaves['tests/NativeWorldTextProbe/NativeLegacyPlacementIdentityChecks.cs']+=@('native-BlueprintImportedMaterialsCpu','native-BlueprintExchangeCpu','native-BlueprintPayloadCpu','native-BlueprintChristmasTreeCpu','native-BlueprintCpu','native-BlueprintInput','native-BlueprintStructureCpu','native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintStructureChecks.cs']+=@('native-BlueprintConstructionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintTrackChecks.cs']=@('native-BlueprintStructureCpu')
+    foreach($helper in @('ConstructionAccess','ConstructionCourse','ConstructionDrop','ConstructionLanding','ConstructionLip',
+                          'ConstructionRoute','ConstructionShortWing','ConstructionSupportRun','ConstructionWand','Hook','Track')){
+        $leaves['tests/NativeWorldTextProbe/NativeCompanion'+$helper+'Checks.cs']=@('native-BlueprintConstructionCpu')
+    }
     foreach($helper in @('Build','Construction','WorldMatch','LibraryWait','HelperImport')){
         $path='tests/NativeWorldTextProbe/NativeBlueprint'+$helper
         if($helper -cne 'LibraryWait'){$path+='Checks'}
@@ -997,7 +1034,7 @@ function Get-WorkloadNativeScopes {
         'BlueprintPersistenceCpu'=@('blueprint-host','storage-host','shared-host');
         'BlueprintQualificationCpu'=@('blueprint-host');
         'BlueprintSupplyContinuationCpu'=@('blueprint-host','tools-host');
-        'BlueprintConstructionCpu'=@('blueprint-host','tools-host');
+        'BlueprintConstructionCpu'=@('blueprint-host','tools-host','companion-host');
         'BlueprintBuildCadenceCpu'=@('blueprint-host','tools-host');
         'BlueprintPreparationCpu'=@('blueprint-host','tools-host');
         'BlueprintStructureCpu'=@('blueprint-host','tools-host');

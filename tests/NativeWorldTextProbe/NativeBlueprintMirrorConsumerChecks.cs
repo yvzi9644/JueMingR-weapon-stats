@@ -191,7 +191,7 @@ namespace NativeWorldTextProbe
             Require(Scene(host).Contains(target) && !(bool)Get(target, "MirroredHorizontally") && (bool)Get(host, "AutoBuildEnabled"),
                 "current partial Match rejects actual Mirror and preserves the original instance and automatic preference");
             Build("AwaitPrepared", context, host, input);
-            Request(host, input, "TrimProjection"); Pointer(host, false, 45, 42); Pointer(host, true, 45, 42);
+            Request(host, input, "TrimProjection"); Pointer(host, false, 45, 42);
             NativeQuickItemChecks.Until(() => { observe(); return Get(host, "ProjectionMode").ToString() == "TrimReady"; });
             Require((bool)Get(host, "AutoBuildEnabled") && GetOptional(host, "preparedBuild") == null,
                 "partial Match still admits real Trim while cancelling the missing-stone candidate and retaining the preference");

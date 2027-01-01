@@ -36,8 +36,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             Library = library;
             InitializeExchange(directory);
             preference = new PreferenceDocument<BlueprintPreferences>(new AtomicFileDocument(Path.Combine(directory, "JueMingRData", "config", "features", "blueprint.json"), 65536, true), new BlueprintPreferenceCodec(), new BlueprintPreferences(false, false));
-            projectionHistory = new BlueprintSceneHistory(scope => AtomicFileDocument.ForArchiveRead(Path.Combine(directory, "JueMingRData", "blueprints", "instances", scope, "scene.bin"), Int32.MaxValue, ".schema1-original", new[] { ".schema2-original" }),
-                (storage, value) => { if (value.SourceVersion == 1 || value.SourceVersion == 2) ((AtomicFileDocument)storage).RetainLoadedSource(".schema" + value.SourceVersion + "-original"); });
+            projectionHistory = new BlueprintSceneHistory(scope => AtomicFileDocument.ForArchiveRead(Path.Combine(directory, "JueMingRData", "blueprints", "instances", scope, "scene.bin"), Int32.MaxValue, ".schema1-original", new[] { ".schema2-original", ".schema3-original" }),
+                (storage, value) => { if (value.SourceVersion >= 1 && value.SourceVersion <= 3) ((AtomicFileDocument)storage).RetainLoadedSource(".schema" + value.SourceVersion + "-original"); });
             World = new BlueprintWorldLayer(this, geometry); Toolbar = new BlueprintToolbar(this);
             Pointer = new BlueprintPointerProof(this);
             StartupHooks.Install(
@@ -106,6 +106,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         internal void Register(HotkeyRegistry registry, Hotkeys.HotkeyStateFeedback feedback = null)
         {
+            RegisterRedActions(registry, feedback);
             registry.Register(new HotkeyAction(BlueprintControls.CaptureAction, "采集蓝图", HotkeyContext.Gameplay, () => ControlsEnabled, Toggle));
             registry.Register(new HotkeyAction(BlueprintControls.SaveAction, "保存采集", HotkeyContext.Gameplay, () => CanSave, () => Save()));
             registry.Register(new HotkeyAction(BlueprintControls.LibraryAction, "打开蓝图库", HotkeyContext.Gameplay, () => CanOpenLibrary, OpenLibrary));
@@ -161,7 +162,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             CancelSessionExchange();
             CancelOldCapture();
-            ClearProjection(); ClearBuildSession();
+            ClearProjection(); ClearBuildSession(); ClearDemolitionSession();
             StartBuildUnknownSession();
             State.Exit(); Pointer.Cancel(); Toolbar.Cancel(); generation = runtime.Generation; projectionChanges.SetSession(generation); player = Main.LocalPlayer; world = Main.ActiveWorldFileData; connection = Netplay.Connection; BeginProjectionSession(); }
         public void OnSessionEnded()
@@ -170,7 +171,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             CancelSessionExchange();
             CancelOldCapture();
             EndProjectionSession();
-            ClearProjection(); ClearBuildSession();
+            ClearProjection(); ClearBuildSession(); ClearDemolitionSession();
             State.Exit(); Pointer.Cancel(); Toolbar.Cancel(); player = null; world = connection = null; }
         public void Update(ulong updateTick)
         {
@@ -188,6 +189,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             PumpProjectionEditor();
             UpdateMaterials(updateTick);
             AdvanceProjectionMatch(updateTick);
+            AdvanceDemolition(updateTick);
             AdvanceAutomaticBuild();
             AcceptProjectionSceneSnapshot();
             if (!preference.Snapshot.IsLoaded && loading.ElapsedMilliseconds >= 2000) preference.AbandonSlowLoad();
@@ -203,7 +205,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             BlueprintBuildTrace.Hit(BuildTraceStage.FailClosed);
             BlueprintBuildTrace.Semantic(BuildTraceStage.FailClosed,BuildTraceReason.BlueprintFailed);
 #endif
-            failed = true; CancelOldCapture(); EndProjectionSession(); ClearProjection(); State.Exit(); Pointer.Cancel(); Toolbar.Cancel(); }
+            failed = true; CancelOldCapture(); EndProjectionSession(); ClearProjection(); ClearDemolitionSession(); State.Exit(); Pointer.Cancel(); Toolbar.Cancel(); }
         internal void TakeFeedback(Action<string> display)
         {
             TakeProjectionPersistenceFeedback(display);

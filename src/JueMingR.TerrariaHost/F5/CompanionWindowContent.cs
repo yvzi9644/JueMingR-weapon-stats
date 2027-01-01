@@ -20,7 +20,7 @@ namespace JueMingR.TerrariaHost.F5
         private CompanionProfile CurrentProfile() => host.Find(selected);
         private void BuildSelected(float row)
         {
-            if (page >= ChatPage) { BuildAiPage(row); return; }
+            if (IsAiPage(page)) { BuildAiPage(row); return; }
             var body = host.GetBody(selected);
             RefreshAvailability(body);
             field = default(F5Rect); contentY = bodyView.Y - bodyOffset;
@@ -45,9 +45,10 @@ namespace JueMingR.TerrariaHost.F5
             if (profile == null)
             {
                 float x = bodyView.X + 8;
-                ConfigurationTabs(x, bodyView.Y, bodyView.Width - 16, row, false);
-                if (pane == Pane.Action)
+                BeginSettings(x, bodyView.Y, bodyView.Width - 16);
+                if (page == ActionPage)
                 {
+                    BuildConstructionRow(null, row);
                     BuildWorldRows(row);
                     return;
                 }
@@ -96,7 +97,16 @@ namespace JueMingR.TerrariaHost.F5
             var nameRect=new F5Rect(x,y,Math.Max(40,width-(wrapStatus?0:statusWidth+4)),row);
             if(ActorVisible(nameRect,view)) Text(name,nameRect,.85f);
             y += row + 6;
-            if(!owner) {respawnLabel=labels.Count;labels.Add(new F5Element(F5ElementKind.Text,wrapStatus?new F5Rect(x,y,width,24):new F5Rect(x+width-statusWidth,y-row-6,statusWidth,row),CompanionHeaderStatus(),default(F5Size),.6f,F5Command.None));}if(wrapStatus)y+=24;
+            if (!owner)
+            {
+                var status = wrapStatus ? new F5Rect(x,y,width,24) : new F5Rect(x+width-statusWidth,y-row-6,statusWidth,row);
+                if (ActorVisible(status,view))
+                {
+                    respawnLabel = labels.Count;
+                    labels.Add(new F5Element(F5ElementKind.Text,status,BackpackStatus(),default,.6f,F5Command.None));
+                }
+            }
+            if (wrapStatus) y += 24;
             float heroHeight = sharedHeroHeight;
             float headerHeight=8+row+6+(wrapStatus?24:0)+heroHeight+4;
             var hero = new F5Rect(x,y,ResourceWidth(view.Width),heroHeight);

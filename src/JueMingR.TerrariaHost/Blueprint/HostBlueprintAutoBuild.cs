@@ -86,9 +86,10 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             buildTools = tools;
             if (tools == null) return;
-            tools.BuildEnabled = () => AutoBuildEnabled && HasSession;
-            tools.BuildChoice = ChooseAutomaticBuild;
-            tools.BuildReady = () => preparedBuild != null && CanBuildAutomatically(tools.Player);
+            tools.BuildEnabled = () => (AutoBuildEnabled || AutoDemolishEnabled && RedRegions.Count != 0) && HasSession;
+            tools.BuildChoice = ChooseConstruction;
+            tools.BuildReady = () => preparedBuild != null && CanBuildAutomatically(tools.Player) ||
+                preparedRemoval != null && RemovalEnabled(preparedRemoval) && CanRemoveAutomatically(tools.Player);
             MaterialBuildDemand = () => AutoBuildEnabled && HasSession;
             InitializeBuildSupply();
             InitializeWiringBuild();
@@ -287,6 +288,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             var item = p.inventory[slot];
             int direction = target.Placement.Direction == (int)TileObjectDirection.PlaceLeft ? -1 :
                 target.Placement.Direction == (int)TileObjectDirection.PlaceRight ? 1 : p.direction;
+            if (item.createTile == TileID.MinecartTrack) direction = BlueprintTrackMirror.Facing(target.Cell.FrameX, direction);
             if (p.pulley && p.pulleyDir == 2 && direction != p.direction ||
                 !p.IsInTileInteractionRange(target.WorldX, target.WorldY, TileReachCheckSettings.Simple, item.tileBoost + p.blockRange))
             { WaitForBuild(target, BlueprintBuildWait.Player);
@@ -382,6 +384,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             if(placement.Kind==BlueprintPlacementKind.Wall)
             {
                 if(item.createWall!=placement.WallType)return InvalidBuildTarget(target);
+                if(WallFillPending(target.WorldX,target.WorldY,item))
+                    return BlockBuildTarget(target,BlueprintBuildWait.Dynamic);
                 return wallPositionCurrent || NativeWallBuildPosition(target);
             }
             if(item.createTile!=sourcePlacement.TileType || item.createTile!=724 && item.placeStyle!=sourcePlacement.Style)return InvalidBuildTarget(target);
@@ -395,6 +399,12 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 BlueprintWorldMatchSample empty;
                 if(!ReadBuildCell(target.WorldX,target.WorldY,out empty) || (empty.Cell.Layers&CaptureLayer.Tile)!=0)return false;
+                if (nativeType == TileID.MinecartTrack)
+                {
+                    long reads = buildUnavailableReads;
+                    return FinishBuildPredicate(target, PreflightBuildOrdinary(target,item) &&
+                        HasBuildSupport(target.WorldX,target.WorldY,nativeType,false,false), reads);
+                }
                 if(nativeType==TileID.ProjectilePressurePad)
                 {
                     for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){BlueprintWorldMatchSample support;if(!ReadBuildCell(target.WorldX+dx,target.WorldY+dy,out support))return false;}
@@ -426,20 +436,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             // for every real native support read, including the platform-only
             // diagonal extension. Unreadable is Deferred, never absent.
             long supportReads=buildUnavailableReads;
-            bool connected;
-            if(BuildUsesAnyCardinalNeighbor(item.createTile))
-                connected=BuildNeighbor(target.WorldX-1,target.WorldY,true) || BuildNeighbor(target.WorldX+1,target.WorldY,true) ||
-                    BuildNeighbor(target.WorldX,target.WorldY-1,true) || BuildNeighbor(target.WorldX,target.WorldY+1,true);
-            else
-                connected=BuildNeighbor(target.WorldX,target.WorldY,false) || BuildNeighbor(target.WorldX-1,target.WorldY,false) ||
-                    BuildNeighbor(target.WorldX+1,target.WorldY,false) || BuildNeighbor(target.WorldX,target.WorldY-1,false) || BuildNeighbor(target.WorldX,target.WorldY+1,false);
-            if(connected)return true;
-            if(platform)for(int x=target.WorldX-1;x<=target.WorldX+1;x++)for(int y=target.WorldY-1;y<=target.WorldY+1;y++)
-            {
-                BlueprintWorldMatchSample sample;
-                if(ReadBuildCell(x,y,out sample) && (sample.Cell.Layers&CaptureLayer.Tile)!=0)return true;
-            }
-            return FinishBuildPredicate(target,false,supportReads);
+            return HasBuildSupport(target.WorldX,target.WorldY,item.createTile,platform,false) ||
+                FinishBuildPredicate(target,false,supportReads);
         }
         private bool NativeWallBuildPosition(BlueprintBuildTarget target)
         {
@@ -447,8 +445,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if(!ReadBuildCell(target.WorldX,target.WorldY,out destination))return DeferBuildTarget(target);
             if((destination.Cell.Layers&CaptureLayer.Wall)!=0)return BlockBuildTarget(target);
             long reads=buildUnavailableReads;
-            bool connected=BuildNeighbor(target.WorldX-1,target.WorldY,true) || BuildNeighbor(target.WorldX+1,target.WorldY,true) ||
-                BuildNeighbor(target.WorldX,target.WorldY-1,true) || BuildNeighbor(target.WorldX,target.WorldY+1,true);
+            bool connected=HasBuildSupport(target.WorldX,target.WorldY,-1,false,false);
             return FinishBuildPredicate(target,connected,reads);
         }
         private static bool BuildUsesAnyCardinalNeighbor(int type)
@@ -462,24 +459,74 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private static bool BuildPlatformForm(BlueprintBuildTarget target, int type)
         {
-            return target.Placement.Platform && !target.Placement.RequiresObject && target.Cell.TileType == type &&
-                target.Cell.FrameY == 18 * target.Placement.Style && target.Bounds.Width == 1 && target.Bounds.Height == 1 &&
+            return PlatformMaterial(target.Placement,target.Cell,type) && target.Bounds.Width == 1 && target.Bounds.Height == 1 &&
                 target.WorldX == target.Bounds.Left && target.WorldY == target.Bounds.Top &&
                 (target.Body == null || target.Body.Kind == type && target.Body.Width == 1 && target.Body.Height == 1);
+        }
+
+        private static bool PlatformMaterial(BlueprintPlacementDescriptor placement,CaptureCell cell,int type) =>
+            placement?.Platform == true && !placement.RequiresObject && cell.TileType == type && cell.FrameY == 18 * placement.Style;
+
+        // Capture assigns even a single platform an object ID. Its FrameX
+        // (and reverse placement variant) comes from neighbours after the
+        // stroke. Only the hand uses the single-cell profile. The original
+        // object still owns conflict checks and final matching.
+        internal bool CompanionPlatform(CaptureCell cell,IReadOnlyList<CaptureObject> objects)
+        {
+            if (cell.UnreliableObject || cell.TileType >= TileID.Sets.Platforms.Length || !TileID.Sets.Platforms[cell.TileType]) return false;
+            var obj = DemolitionObject(cell,objects);
+            return (cell.ObjectId == 0 || obj is CaptureObject o && DemolitionSource.TryDescribeTarget(o,cell,0,0,out _)) &&
+                PlatformMaterial(MaterialCatalog?.Tile(cell,obj),cell,cell.TileType);
         }
         private bool BuildEmpty(int x,int y,bool wall)
         {
             BlueprintWorldMatchSample sample;
             return ReadBuildCell(x,y,out sample) && (sample.Cell.Layers&(wall?CaptureLayer.Wall:CaptureLayer.Tile))==0;
         }
-        private bool BuildNeighbor(int x,int y,bool wall)
+        private bool BuildNeighbor(int x,int y,bool any,bool diagonal=false,bool companion=false)
         {
-            BlueprintWorldMatchSample sample;
-            if(!ReadBuildCell(x,y,out sample))return false;
-            if((sample.Cell.Layers&CaptureLayer.Wall)!=0)return true;
-            if((sample.Cell.Layers&CaptureLayer.Tile)==0)return false;
-            int type=sample.Cell.TileType;
-            return wall || Main.tileSolid[type] || TileID.Sets.IsBeam[type] || Main.tileRope[type] || type==TileID.MinecartTrack;
+            int support;
+            if (companion)
+            {
+                if (!TerrainKnown(x,y)) return false;
+                var raw = Main.tile[x,y];
+                if (!diagonal && raw.wall != 0) return true;
+                if (!raw.active()) return false;
+                support = raw.type;
+            }
+            else
+            {
+                if (!ReadBuildCell(x,y,out var sample)) return false;
+                if (!diagonal && (sample.Cell.Layers & CaptureLayer.Wall) != 0) return true;
+                if ((sample.Cell.Layers & CaptureLayer.Tile) == 0) return false;
+                support = sample.Cell.TileType;
+            }
+            return diagonal || any || Main.tileSolid[support] || TileID.Sets.IsBeam[support] ||
+                Main.tileRope[support] || support == TileID.MinecartTrack;
+        }
+
+        // Both builders use the same ordinary native attachment rule. A
+        // companion reads the live cells without touching the player's
+        // eligibility counters. Adjacent support follows the current world,
+        // including a locally placed neighbour until corrected. This never
+        // clears its pending layer for replay or certifies completion.
+        private bool HasBuildSupport(int x,int y,int type,bool platform,bool companion)
+        {
+            // Native track placement accepts any foreground or wall in the
+            // entire 3x3, including diagonal walls and the target's own wall.
+            if (type == TileID.MinecartTrack)
+            {
+                for (int i=x-1;i<=x+1;i++) for (int j=y-1;j<=y+1;j++)
+                    if (BuildNeighbor(i,j,true,false,companion)) return true;
+                return false;
+            }
+            bool any = type < 0 || BuildUsesAnyCardinalNeighbor(type);
+            bool Supports(int i,int j,bool diagonal=false) => BuildNeighbor(i,j,any,diagonal,companion);
+            if (!any && Supports(x,y) || Supports(x-1,y) || Supports(x+1,y) || Supports(x,y-1) || Supports(x,y+1)) return true;
+            if (platform)
+                for (int i=x-1;i<=x+1;i++) for (int j=y-1;j<=y+1;j++)
+                    if (Supports(i,j,true)) return true;
+            return false;
         }
         private ToolIntent ChooseAutomaticBuild(Player p)
         {
@@ -698,7 +745,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             BlueprintBuildTrace.Hit(BuildTraceStage.FlightCurrent);
 #endif
             var p = flight.Player; var source = flight.Source;
-            if ((!IsBuildTargetCurrent(flight.Target) && !NativeTorchPreparationCurrent(flight)) || !ReferenceEquals(p, player))
+            if ((!IsBuildTargetCurrent(flight.Target) && !NativeTorchPreparationCurrent(flight)) || !ReferenceEquals(p, player) ||
+                IsUnconfirmedTarget(flight.Target))
             {
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 DiagnosticReject(flight.Target,BuildTraceStage.FlightCurrent,BuildTraceReason.TargetStale);
@@ -777,7 +825,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 // the exact captured descriptor and allowed starting frame.
                 var plant = new CaptureCell { X = flight.Target.WorldX, Y = flight.Target.WorldY, Layers = CaptureLayer.Tile, TileType = (ushort)type,
                     FrameX = checked((short)((type == 82 ? 18 : 34) * flight.Target.Placement.Style)), FrameY = 0 };
-                return SameLegacyBuildBody(flight, plant);
+                return SameLegacyBuildBody(flight.Target.Body, plant);
             }
             // .8 Player explicitly routes the normal torch around custom
             // TileObject.CanPlace. Its deterministic CheckTorch attachment
@@ -786,10 +834,10 @@ namespace JueMingR.TerrariaHost.Blueprint
             CaptureCell[,] cells; bool flattened;
             return ReadBuildTorchCells(flight, predictFlattening, out cells, out flattened) && MatchBuildTorchCells(flight, cells);
         }
-        private static bool SameLegacyBuildBody(BuildFlight flight, CaptureCell cell)
+        private static bool SameLegacyBuildBody(BlueprintWorldObject target, CaptureCell cell)
         {
             var shape = BlueprintCaptureSource.DescribeRead(cell, BlueprintWorldObjectSemantics.TileValue(cell)); BlueprintWorldObject actual;
-            return BlueprintWorldObjectSemantics.TryCreate(cell, shape, out actual) && actual != null && flight.Target.Body.SamePlacement(actual);
+            return BlueprintWorldObjectSemantics.TryCreate(cell, shape, out actual) && actual != null && target.SamePlacement(actual);
         }
         private static bool BuildActive(CaptureCell cell) { return (cell.Layers & CaptureLayer.Tile) != 0 && !cell.Inactive; }
         private static bool BuildTree(int type, CaptureCell above, CaptureCell below)
@@ -891,7 +939,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             // rejected sibling in the same range keeps its own recovery.
             var materials = flight.Target.Range?.Materials;
             if (materials != null && materials.EligibilityRetryOrdinal == flight.Target.Ordinal) materials.EligibilityRetry = false;
-            if (!IsUnconfirmedTarget(flight.Target)) buildUnconfirmed.Add(new BuildUnconfirmed { Left = flight.Target.Bounds.Left, Top = flight.Target.Bounds.Top,
+            if (!HasUnconfirmedBuild(flight.Target)) buildUnconfirmed.Add(new BuildUnconfirmed { Left = flight.Target.Bounds.Left, Top = flight.Target.Bounds.Top,
                 Right = flight.Target.Bounds.Right, Bottom = flight.Target.Bounds.Bottom, Kind = flight.Target.Placement?.Kind ?? BlueprintPlacementKind.Tile, Layers = BuildTargetLayers(flight.Target) });
             // The world target above prevents replay even with a replacement
             // stack. Once debit settlement has ended, other targets may use
@@ -902,6 +950,20 @@ namespace JueMingR.TerrariaHost.Blueprint
 #endif
         }
         private bool IsUnconfirmedTarget(BlueprintBuildTarget target)
+        {
+            if (HasUnconfirmedBuild(target)) return true;
+            if (!HasTaskBuildPredictions && activeTaskBuildCalls.Count==0) return false;
+            // Local continuity may plan from a predicted empty tile before
+            // Match publishes Unknown. Test the actual occupied rectangle
+            // and layer at admission and again at the native use, never the
+            // surrounding support range. A 20/10 or owned drop wakes Match.
+            var bounds=target.Bounds;
+            ushort layers=BuildTargetLayers(target);
+            for (int y=bounds.Top;y<bounds.Bottom;y++) for (int x=bounds.Left;x<bounds.Right;x++)
+                if ((PendingTaskBuildLayers(x,y)&layers)!=0) return true;
+            return false;
+        }
+        private bool HasUnconfirmedBuild(BlueprintBuildTarget target)
         {
             // Unknown belongs to the actual world layer/footprint, not the
             // disposable projection or a newly selected same-type source.
@@ -930,6 +992,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         { preparedBuild = null; ClearBuildContinuation(); if (AutoBuildEnabled) buildActivationRevision++; else RemoveBuildSources(); MaterialBuildEligibilityRevision++; ObserveMaterialDemand(); }
         private void ClearAutomaticBuild()
         {
+            ReleaseRemovalPage(); preparedRemoval = null;
             CancelAutomaticBuild();
             // Common failure revokes producers, not the admitted native use.
             // Keep both its token and matching flight until the original

@@ -133,6 +133,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             // Closed/no-session callbacks may repeat every Update. Retire a
             // real plan once; an already empty owner allocates no new sets.
             if(nearSession<0 && nearBuildRanges.Count==0 && nearBuildDiscovery.Owners.Count==0 && nearBuildDiscovery.Members.Count==0)return;
+            nearAlternativeSupply.Clear();
             ClearNearCapabilityDependencies();
             nearBuildRanges.Clear();nearBuildVisits.Clear();nearBuildVisit=null;nearVisitRemaining=0;nearVisitEpoch=nearVisitStartEpoch=0;nearGrandPlayerFacts=0;nearVisitNeeded=true;nearVisitRetry=nearVisitDependencies=0;nearVisitContainer=nearVisitRestoration=-1;nearVisitSupplies.Clear();nearVisitCapabilities.Clear();nearBuildDiscovery=new BuildFocusDiscovery();nearSelected=nearPreferredHead=nearForeignHead=null;
             nearProofGroup=nearHintGroup=null;Array.Clear(nearBuildHints,0,nearBuildHints.Length);Array.Clear(nearOtherHints,0,nearOtherHints.Length);nearProofPlayers.Clear();nearProofSupports.Clear();nearProofMaterialDependencies.Clear();nearProofMaterialPresence.Clear();nearLiveMaterialSupply.Clear();nearProofCapabilities.Clear();nearAbsenceReady=false;nearPlanDirty=nearVisitNeeded=true;nearProofNoSupply=false;
@@ -230,13 +231,39 @@ namespace JueMingR.TerrariaHost.Blueprint
             if((fact.Wait&BlueprintBuildWait.Capability)!=0)
             {long supplyRecovered;return !(fact.Supply>0 && buildSupply.TryGetValue(fact.Supply,out supplyRecovered) && supplyRecovered>fact.SupplyRevision);}
             long recovered;int requested=fact.Seed.Placement?.UseItemType??0;
-            return !(buildSupply.TryGetValue(requested,out recovered) && recovered>fact.SupplyRevision) &&
+            return !NearPlacementRecovered(requested,fact.SupplyRevision) &&
                 !(fact.Type>0 && buildSupply.TryGetValue(fact.Type,out recovered) && recovered>fact.SupplyRevision) &&
                 !(fact.ContinuationType>0 && buildSupply.TryGetValue(fact.ContinuationType,out recovered) && recovered>fact.SupplyRevision) &&
                 !(fact.Supply>0 && buildSupply.TryGetValue(fact.Supply,out recovered) && recovered>fact.SupplyRevision);
         }
         private bool NearMaterialRecovered(int type,long cutoff)
         {long recovered;return type>0 && buildSupply.TryGetValue(type,out recovered) && recovered>cutoff;}
+
+        // The exact item is only one way to wake a placement. Resolve
+        // substitute availability once per requested material and supply
+        // publication, not for every near cell on each sleeping update.
+        // A wake is only a request to recheck the actual recipe and pose.
+        private readonly Dictionary<int,long> nearAlternativeSupply = new Dictionary<int,long>();
+        private long nearAlternativeRevision;
+        private bool NearPlacementRecovered(int type,long cutoff)
+        {
+            if (type<=0 || buildSupplyRevision<=cutoff) return false;
+            if (NearMaterialRecovered(type,cutoff)) return true;
+            if (!substitutionPolicy.Enabled || MaterialCatalog?.Substitution==null) return false;
+            if (nearAlternativeRevision!=buildSupplyRevision)
+            {
+                nearAlternativeSupply.Clear();
+                nearAlternativeRevision=buildSupplyRevision;
+            }
+            if (!nearAlternativeSupply.TryGetValue(type,out var recovered))
+            {
+                var choices=MaterialCatalog.Substitution.MaterialCandidates(type,substitutionPolicy);
+                for (int i=0;i<choices.Count;i++)
+                    if (buildSupply.TryGetValue(choices[i],out var serial)) recovered=Math.Max(recovered,serial);
+                nearAlternativeSupply[type]=recovered;
+            }
+            return recovered>cutoff;
+        }
         private bool NearCapabilityRecoveryCurrent(NearBuildFact fact)
         {return fact.Capability!=null && CurrentNearCapabilitySerial(fact.Capability)<=fact.CapabilitySerial;}
         private void SynchronizeNearBuildIdentity()
@@ -439,7 +466,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             nearVisitCompleted=false;
             if(nearVisitRetry!=0 && materialTick>=nearVisitRetry || nearVisitContainer>=0 && nearVisitContainer!=buildContainerRevision ||
                 nearVisitRestoration>=0 && nearVisitRestoration!=appearanceRestorationRevision || nearVisitDependencies!=0 && BuildDependencyReleased(nearVisitDependencies)){nearVisitEpoch++;nearVisitNeeded=true;}
-            foreach(var dependency in nearVisitSupplies){long recovered;if(buildSupply.TryGetValue(dependency.Key,out recovered) && recovered>dependency.Value){nearVisitEpoch++;nearVisitNeeded=true;}}
+            foreach(var dependency in nearVisitSupplies)if(NearPlacementRecovered(dependency.Key,dependency.Value)){nearVisitEpoch++;nearVisitNeeded=true;}
             foreach(var dependency in nearVisitCapabilities)if(CurrentNearCapabilitySerial(dependency.Key)>dependency.Value){nearVisitEpoch++;nearVisitNeeded=true;}
             if(nearVisitNeeded && nearVisitRemaining==nearBuildVisits.Count)
             {nearVisitStartEpoch=nearVisitEpoch;nearVisitPending=false;nearVisitRetry=nearVisitDependencies=0;nearVisitContainer=nearVisitRestoration=-1;nearVisitSupplies.Clear();nearVisitCapabilities.Clear();}
@@ -1006,8 +1033,8 @@ namespace JueMingR.TerrariaHost.Blueprint
 #if DEBUG
                 NearBuildProofChecks++;
 #endif
-                long recovered;int amount;nearLiveMaterialSupply.TryGetValue(dependency.Key,out amount);
-                if(buildSupply.TryGetValue(dependency.Key,out recovered) && recovered>dependency.Value || live && amount>nearProofMaterialPresence[dependency.Key])return false;
+                int amount;nearLiveMaterialSupply.TryGetValue(dependency.Key,out amount);
+                if(NearPlacementRecovered(dependency.Key,dependency.Value) || live && amount>nearProofMaterialPresence[dependency.Key])return false;
             }
             foreach(var proof in nearProofSupports)
             {

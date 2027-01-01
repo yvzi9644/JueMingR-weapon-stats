@@ -28,6 +28,7 @@ namespace JueMingR.TerrariaHost.Companions
         internal HostCompanions.TaskTravel TaskTravel { private get; set; }
         internal Guid TaskControlId { private get; set; }
         internal HostCompanions.TaskCombat TaskCombat { private get; set; }
+        internal FishingThreats ConstructionThreats { private get; set; }
         internal bool? EffectiveFollow { private get; set; }
 
         // A task can retire between movement and the overhead HUD pass.
@@ -104,18 +105,18 @@ namespace JueMingR.TerrariaHost.Companions
                     TaskTravel.Destination?.StandAnchor?.TravelSpacing(body, TaskTravel.Feet) ?? body.width) : 0f;
             bool needsAir = body.wet && body.breath < body.breathMax / 3 && !body.gills && !mobility.Observed.BreathProtected;
             if (!body.wet) { lastAir = body.Center; hasAir = true; }
-            bool lava = body.lavaWet && !body.lavaImmune && (!mobility.Observed.Ready || mobility.Observed.LavaTime <= 24);
+            bool lava = CompanionMotionProbe.InLavaDanger(body, mobility.Observed);
 
-            var fishingThreats = fishing?.Threats;
+            var activityThreats = fishing?.Threats ?? ConstructionThreats;
             int escape;
             bool jumpClear, threat;
-            if (fishingThreats == null)
+            if (activityThreats == null)
                 threat = CompanionThreatField.Observe(body, seenThreats, NextThreatStamp(), out escape, out jumpClear);
             else
             {
-                threat = fishingThreats.Danger;
-                escape = fishingThreats.Escape;
-                jumpClear = fishingThreats.JumpClear;
+                threat = activityThreats.Danger;
+                escape = activityThreats.Escape;
+                jumpClear = activityThreats.JumpClear;
             }
             bool emergency = needsAir || lava || threat;
             Vector2? temporary = null;
@@ -136,13 +137,11 @@ namespace JueMingR.TerrariaHost.Companions
             }
             else if (canAttack || combatTarget == null) openingTarget = null;
 
-            // A settled or unavailable bank needs ordinary native physics without
-            // navigation's small correction inputs. Dangers still get their
-            // usual temporary goal, and the fixed anchor remains intact.
-            if (!inside && fishing != null && (fishing.Hold || fishing.WaitingForStand) &&
-                !temporary.HasValue && !Navigator.TemporaryControl && !Navigator.ActionCommitted &&
-                !mobility.Observed.GrappleInFlight && !mobility.Observed.GrappleAttached)
-                return new CompanionMobilityFrame { Status = "停留" };
+            // Holding the current position is a request. Navigation still
+            // observes an airborne body or an outstanding native operation.
+            bool holdWork = ConstructionThreats != null && (TaskTravel == null || TaskTravel.LocalHold);
+            bool holdBank = fishing != null && (fishing.Hold || fishing.WaitingForStand);
+            bool requestHold = !inside && !temporary.HasValue && (holdWork || holdBank);
 
             Vector2 footOffset = new Vector2(0, body.height * .5f * body.gravDir);
             Vector2 goal = center + footOffset;
@@ -174,10 +173,16 @@ namespace JueMingR.TerrariaHost.Companions
                 Navigator.ApproachOpening(temporary.Value + footOffset, temporarySpacing);
             else Navigator.OfferTemporaryControl(temporary + footOffset, temporarySpacing);
             Navigator.FixedOwnerProjectionAt = TaskTravel?.Destination?.OwnerProjectionAt;
+            Navigator.HoldingPosition = TaskTravel?.LocalHold == true;
+            Navigator.HoldingConstruction = requestHold && holdWork;
+            var work = ConstructionThreats != null && kind == NavigationGoalKind.FixedStand ? TaskTravel : null;
+            Navigator.Receiver = work?.HookFace != null ? CompanionNavigator.Landing.Hook :
+                TaskTravel?.BoardForWork == true ? CompanionNavigator.Landing.Hover :
+                TaskTravel?.AirWork == true ? CompanionNavigator.Landing.Transit : CompanionNavigator.Landing.Surface;
             var frame = Navigator.Decide(body, mobility, goal, velocity, new NavigationAcceptance(kind, spacing),
                 emergency, escape, jumpClear, followInAir, targetContactKnown, method,
                 TaskTravel?.SourcePylon, TaskTravel?.DestinationPylon, TaskControlId, taskFishing || TaskTravel != null,
-                targetContactKnown ? null : pose.MissingSupportCell);
+                targetContactKnown ? null : pose.MissingSupportCell, requestHold, work);
             frame.TemporaryGoal = Navigator.TemporaryControl;
             return frame;
         }
@@ -256,7 +261,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool LocalOpening(Player body, NPC target, Item weapon, CompanionShotGeometry geometry, Vector2 destination, Vector2 enemy)
         {
             sight.Reset();
-            if (weapon != null && weapon.shoot <= 0 && HostSwingAttack.Handles(weapon))
+            if (weapon != null && CompanionItemRules.ContactSwing(weapon))
                 return Swing.ActorOpening(body, weapon, target, body.position + destination - body.Center, sight) == HostAttackReachability.Reachable;
             if (!geometry.KnownFamily) return HostAttackAim.ActorDirectLine(sight, destination, enemy);
             return geometry.Opening(body, target, sight, destination - body.Center, out _) == HostAttackReachability.Reachable;

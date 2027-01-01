@@ -209,7 +209,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             BlueprintWorldMatchSample sample;
             if (!ReadBuildCell(target.WorldX, target.WorldY, out sample)) return false;
             var raw = Main.tile[target.WorldX, target.WorldY];
-            if (raw.liquid > 0 && raw.lava() && (Main.tileSolid[item.createTile] || !TileObjectData.CheckLiquidPlacement(item.createTile, item.placeStyle, raw)))
+            if (LavaBlocksPlacement(raw,item))
             {
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 DiagnosticReject(target,BuildTraceStage.Geometry,BuildTraceReason.LiquidRejected);
@@ -219,7 +219,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!PreflightLegacyLiquid(target, raw, item)) return false;
             // WorldGen.PlaceTile calls this entity test only for solid tiles.
             // Walls, non-solid rope and custom furniture do not inherit it.
-            if (Main.tileSolid[item.createTile] && !Collision.EmptyTile(target.WorldX, target.WorldY))
+            if (OrdinaryPlacementOccupied(target.WorldX,target.WorldY,item))
             { WaitForDynamicBuild(target);
 #if JMR_BLUEPRINT_DIAGNOSTIC
                 DiagnosticReject(target,BuildTraceStage.Geometry,BuildTraceReason.EntityBlocked);
@@ -227,7 +227,31 @@ namespace JueMingR.TerrariaHost.Blueprint
                 return false; }
             return true;
         }
-        private bool PreflightLegacyLiquid(BlueprintBuildTarget target, Tile raw, Item item)
+        private static bool LavaBlocksPlacement(Tile raw,Item item) => raw.liquid > 0 && raw.lava() &&
+            (Main.tileSolid[item.createTile] || !TileObjectData.CheckLiquidPlacement(item.createTile,item.placeStyle,raw));
+
+        internal static bool OrdinaryPlacementOccupied(int x,int y,Item item,bool conversion=false) =>
+            Main.tileSolid[item.createTile] && !Collision.EmptyTile(x,y,ignoreTiles:conversion);
+
+        // Use the selected actor's actual item. Multi-cell objects have a
+        // separate native placement query covering their full footprint.
+        internal bool CompanionAttachment(int x,int y,Item item,bool wall)
+        {
+            if (wall) return HasBuildSupport(x,y,-1,false,true);
+            var raw = Main.tile[x,y];
+            if (Main.tileMoss[item.createTile] || BlueprintSubstrateRecipe.TryGet(item.createTile,out _))
+                return raw.nactive() && CompanionMaterial.Converts(item,raw.type);
+            // Wall/side attachment can pass PlaceTile and still lose the
+            // entire block on the first frame. Include the server's actual
+            // fall test (which reads two tiles down), even as a guest.
+            if (TileID.Sets.Falling[item.createTile] &&
+                (!ReadBuildCell(x,y-1,out _) || !ReadBuildCell(x,y+1,out _) || !ReadBuildCell(x,y+2,out _) ||
+                 WorldGen.BlockBelowMakesSandFall(x,y) && WorldGen.AllowsSandfall(Main.tile[x,y-1]))) return false;
+            return !LavaBlocksPlacement(raw,item) && LegacyLiquidAllowed(raw,item) &&
+                HasBuildSupport(x,y,item.createTile,TileID.Sets.Platforms[item.createTile],true);
+        }
+
+        private static bool LegacyLiquidAllowed(Tile raw,Item item)
         {
             if (raw.liquid == 0 && !raw.checkingLiquid()) return true;
             bool allowed = true;
@@ -242,6 +266,11 @@ namespace JueMingR.TerrariaHost.Blueprint
                 case 3: case 20: case 24: case 27: case 32: case 51: case 69: case 72: case 201:
                 case 352: case 529: case 624: case 700: case 637: case 656: case 701: case 697: allowed = false; break;
             }
+            return allowed;
+        }
+        private bool PreflightLegacyLiquid(BlueprintBuildTarget target, Tile raw, Item item)
+        {
+            bool allowed = LegacyLiquidAllowed(raw,item);
             // WorldGen's legacy writer tests this transient bit as well as
             // liquid amount. It has no SupportStamp event: use the existing
             // bounded transient retry, not a native no-spend rejection's long

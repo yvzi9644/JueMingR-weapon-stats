@@ -6,7 +6,7 @@ using Microsoft.Xna.Framework.Input;
 
 namespace JueMingR.TerrariaHost.Blueprint
 {
-    internal enum BlueprintProjectionMode { None, Following, Fixed, SelectingMove, SelectingRemove, Moving, Committing, SelectingMirror, MirrorPending, SelectingTrim, TrimReady, TrimDragging, TrimPreview }
+    internal enum BlueprintProjectionMode { None, Following, Fixed, SelectingMove, SelectingRemove, Moving, Committing, SelectingMirror, MirrorPending, TrimReady, TrimDragging, TrimPreview, CreatingRed, RemovingRed }
     internal sealed class BlueprintProjectionPlacement
     {
         internal BlueprintProjectionIdentity Identity;
@@ -177,7 +177,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         private void EndProjectionEdit(bool restoreSource)
         {
             if (!ProjectionEditing) return;
-            if (OwnTrimCancellation) trimCanceledMapping = Input.Mapping;
+            if (OwnTrimCancellation || CreatingRed) trimCanceledMapping = Input.Mapping;
             bool retainRollbackPoint = restoreSource && restoreProjection != null && ReferenceEquals(projectionPointTarget, restoreProjection);
             Library?.CancelProjectionCommit(generation, projectionTransaction);
             if (pendingProjection != null) Library?.ReleaseProjection(pendingProjection.Identity);
@@ -216,7 +216,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             projectionCapacityRevision++; ClearProjectionPoint();
             Library?.CloseProjection(); taskProjectionReads.Clear(); projectionTransaction++; projectionSceneRevision++; ClearProjectionEditor(); projectionEditKind = BlueprintProjectionEditKind.None;
             foreach (var item in projectionScene) DisposeProjectionData(item); projectionScene.Clear();
-            ClearProjectionMatchWork(); projectionChanges.Clear(); projectionMatchWatches.Clear(); projectionMatchPriority = null; projectionMatchTickSet = false;
+            ClearProjectionMatchWork(); projectionChanges.Clear(); ClearRedWatches(); projectionMatchWatches.Clear(); projectionMatchPriority = null; projectionMatchTickSet = false;
             projectionMatchSource = null; projectionMatchTiles = projectionMatchSections = null;
             if (candidateProjection != null) DisposeProjectionData(candidateProjection); candidateProjection = pendingProjection = restoreProjection = hoveredProjection = null;
             deletedProjections.Clear(); projectionRestoreAdmissions.Clear(); deletePending = false; ProjectionMode = BlueprintProjectionMode.None; emptyProjectionRenderer.Clear(); InterruptProjection(); ClearMaterials();
@@ -355,6 +355,7 @@ namespace JueMingR.TerrariaHost.Blueprint
                 }
                 bool mirrored = projectionEditKind == BlueprintProjectionEditKind.Mirror;
                 candidateProjection.CommitOrder = ++projectionOrder; projectionScene.Add(candidateProjection);
+                ProtectBlueBox(candidateProjection);
                 if (mirrored) RebuildProjectionMask(candidateProjection);
                 candidateProjection = restoreProjection = hoveredProjection = null; ClearProjectionEditor(); projectionEditKind = BlueprintProjectionEditKind.None;
                 projectionSceneRevision++; ProjectionMode = BlueprintProjectionMode.Fixed; PublishProjectionScene(); InterruptProjection(); Pointer.Cancel();
@@ -415,7 +416,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal void InterruptDisplayGesture() { if (ProjectionEditing) InterruptProjection(); }
         private void InterruptProjectionGesture(bool retainTrimConfirmation)
         {
-            InterruptProjectionEditorGesture(retainTrimConfirmation);
+            CancelRedStroke(); InterruptProjectionEditorGesture(retainTrimConfirmation);
             projectionNeedsNeutral = projectionWaitForKeyboard = true;
             projectionLeft = projectionRight = true; projectionBaseline = false; hoveredProjection = null;
             projectionBlockedKey = Keys.None; ProjectionWaitHint = null;
@@ -429,7 +430,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (CanCancelProjectionPointer) CancelProjection();
             else MissedProjectionDraw(false, left, true);
         }
-        internal void MissedProjectionDraw(bool pressed, bool left, bool right)
+        internal void MissedProjectionDraw(bool pressed, bool left, bool right, bool presented = false)
         {
             if (!ProjectionEditing) return;
             // Track both levels together. A later certified right hold also
@@ -437,6 +438,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             // No action, neutral transition or coordinate is authorized here.
             projectionLeft = left; projectionRight = right;
             if (pressed) projectionFeedback = candidateProjection?.WindowBudgetBlocked == true ? PreviewTooDense :
+                presented && candidateProjection?.Renderer.PreviewIssue != null ? candidateProjection.Renderer.PreviewIssue :
+                presented && candidateProjection?.WindowPending == true ? "正在读取蓝图，请等预览显示完整后重新点击。" :
                 "本次点击未能确认，请松开后重新点击。";
         }
         private bool AdmitProjection(BlueprintProjectionCommitRequest request)
@@ -490,7 +493,8 @@ namespace JueMingR.TerrariaHost.Blueprint
                 ProjectionPose(x, y, out int ox, out int oy);
                 return candidateProjection.WasDisplayed(World.Pass, ox, oy, false);
             }
-            if (TrimPointerVisible) return World.DisplayedTarget(editorTarget);
+            if (TrimPointerVisible || CreatingRed) return true;
+            if (RemovingRed) return redMap.At(x, y) != null;
             // HitProjection starts the exact bounded point load on a miss.
             // Its later completion cannot stand in for pixels at this press.
             var target = HitProjection(x, y, subX, subY, true);
@@ -528,6 +532,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             }
             bool confirm = left && !projectionLeft, cancel = right && !projectionRight, released = !left && projectionLeft; projectionLeft = left; projectionRight = right;
             if (cancel) { CancelProjection(); return; }
+            if (CreatingRed || RemovingRed) { AcceptRedPointer(confirm, released, x, y, width, height); return; }
             if (AcceptProjectionEditorPointer(left, x, y, subX, subY, confirm, released)) return;
             if (ProjectionMode == BlueprintProjectionMode.SelectingMove || ProjectionMode == BlueprintProjectionMode.SelectingRemove)
             {

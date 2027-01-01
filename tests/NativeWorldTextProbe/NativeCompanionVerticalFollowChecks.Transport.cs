@@ -28,6 +28,10 @@ namespace NativeWorldTextProbe
                 ok &= FollowSwimmer(host, profiles, human, ItemID.Flipper);
                 ok &= FollowSwimmer(host, profiles, human, 0);
                 ok &= FollowRope(host, profiles, human);
+                Terraria.Initializers.WingStatsInitializer.Load();
+                ok &= FollowRope(host, profiles, human, shortWings: true);
+                ok &= FollowRope(host, profiles, human, tall: true);
+                ok &= FollowRope(host, profiles, human, shortWings: true, tall: true);
                 ok &= FollowTunnel(host, profiles, human);
                 ok &= FollowWolf(host, profiles, human);
                 ok &= FollowGroundMountWithWings(host, profiles, human);
@@ -78,9 +82,9 @@ namespace NativeWorldTextProbe
                     Require(!Fits(MountID.UFO) && Fits(MountID.Rat), "the added head cell is subject to movement restrictions");
                     Main.tile[60, 91] = new Tile();
                     Fill(60, 60, 91, TileID.Rope);
-                    Require((bool)Call(Navigator(run.Actor), "RopeAt", 60, 91), "a visible rope is available before an interaction restriction");
+                    Require((bool)Call(MotionProbe(Navigator(run.Actor)), "RopeAt", 60, 91), "a visible rope is available before an interaction restriction");
                     PublishZone(host, 60, 91, 60, 91, "Interact");
-                    Require(!(bool)Call(Navigator(run.Actor), "RopeAt", 60, 91), "interaction restrictions cannot serve as a pulley");
+                    Require(!(bool)Call(MotionProbe(Navigator(run.Actor)), "RopeAt", 60, 91), "interaction restrictions cannot serve as a pulley");
                 }
                 finally
                 {

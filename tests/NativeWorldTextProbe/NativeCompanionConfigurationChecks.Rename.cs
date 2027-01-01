@@ -37,7 +37,7 @@ namespace NativeWorldTextProbe
             click("inventory/");
             Require(!(bool)Get(Control(window, "team:1/"), "Enabled") && !(bool)Get(Control(window, "actor-state/"), "Enabled"),
                 "offline team writes and joining are unavailable during the same command");
-            click("configuration/");
+            click("configuration-general/");
             Call(window, "CancelForFocusLoss");
             var shell = Get(context, "Shell");
             Call(shell, "OpenCompanions", Get(Get(Get(shell, "State"), "Layout"), "Viewport")); rest();
@@ -71,7 +71,7 @@ namespace NativeWorldTextProbe
             var original = Profile(host, id);
             WithRenameOutcomes(manager, () =>
             {
-                click("rename/"); click("rename/");
+                click("rename/");
                 Queue(RejectedName); rest();
                 var draft = Get(window, "Editor");
                 click("rename-confirm/");
@@ -91,7 +91,7 @@ namespace NativeWorldTextProbe
                 click("profile:" + id + "/"); rest();
                 Require((string)Get(window, "notice") == Rejection && GetOptional(window, "Editor") == null &&
                     !(bool)Get(window, "OwnsTextToken") && ReferenceEquals(original, Profile(host, id)) &&
-                    (bool)Get(Control(window, TeleportSettings), "Enabled"), "the original character receives its failure without a focus grab");
+                    (bool)Get(Control(window, "config-Attack/关闭/"), "Enabled"), "the original character receives its failure without a focus grab");
                 click("profile:" + neighbor + "/"); click("profile:" + id + "/"); rest();
                 Require((string)GetOptional(window, "notice") != Rejection, "a detached failure is shown once");
             });
@@ -107,7 +107,7 @@ namespace NativeWorldTextProbe
             var id = (Guid)Get(host, "LastCreatedId");
             NativeQuickItemChecks.Until(() => { rest(); return manager.IsSaved(id); });
             rest();
-            if ((int)Get(window, "page") != 1) click("configuration/");
+            if ((int)Get(window, "page") != 1) click("configuration-general/");
             WithRenameOutcomes(manager, () =>
             {
                 var command = (CompanionRename)Call(host, "Rename", manager.Find(id), Get(host, "CreationSessionToken"), UnknownName);
@@ -115,7 +115,7 @@ namespace NativeWorldTextProbe
                 rest();
                 click("configuration-fishing/"); click("configuration-action/"); click(TeleportSettings);
                 Require(command.Error != null && manager.RenameLock(id) == command.Error && manager.Find(id).Name == "待核对队友" &&
-                    manager.NameInUse(UnknownName) && !(bool)Get(Control(window, "rename/"), "Enabled") &&
+                    manager.NameInUse(UnknownName) && !(bool)Get(Control(window, TeleportSettings), "Enabled") &&
                     !(bool)Get(Get(window, "autoTeleportPopup"), "Visible") && !(bool)Call(host, "CanUseFishingPreferences", id) &&
                     !manager.RequestDeletion(manager.Find(id).OwnerId, id), "an unconfirmed result retains both names and the cross-page lock");
             });

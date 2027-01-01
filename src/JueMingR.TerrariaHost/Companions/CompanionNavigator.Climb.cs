@@ -3,61 +3,21 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
-        private int climbShot, climbRelease;
-        private float hookOrigin, hookLaunchX;
-        private uint hookFired;
-        private int overheadShot;
-        private uint overheadAt;
-        private float overheadOrigin;
+        // Minimum centre-to-centre rise used by the actual tangent shot.
+        // Crest admission must leave room for this same receiver.
+        private const float WallHookRise = 48f;
 
-        private static bool CanClimbPlatform(Player body, in CompanionMobilitySnapshot state) =>
+        internal static bool CanClimbPlatform(Player body, in CompanionMobilitySnapshot state) =>
             HookPull.At != null && state.HookRange > 0 && !body.noItems && !body.cursed && !body.mount.Active &&
             body.gravDir == 1f && !state.Wet && !state.Pulley && !state.GrappleAttached && !state.GrappleInFlight &&
             state.HookType != 935 && state.HookType != 446 && state.HookType != 652 && state.HookType != 865 &&
             state.HookType != ProjectileID.TrackHook;
-
-        // A real overhead ledge can be the only contact inside a narrow
-        // shaft. Probe the target row and its lip, never fire at the owner
-        // or manufacture an anchor. The host still owns hand arbitration,
-        // source validation and the native projectile.
-        private bool TryOverheadHook(Player body, CompanionMobilityState native, float dx, float rise,
-            bool wings, ref CompanionMobilityFrame frame)
-        {
-            var state = native.Observed;
-            uint now = Main.GameUpdateCount;
-            if (!supported || committed || wings || state.HookRange <= 0 || body.mount.Active || state.Wet ||
-                state.Pulley || body.gravDir != 1 || state.GrappleAttached || state.GrappleInFlight ||
-                body.noItems || body.cursed || native.AwaitingEquipmentObservation || HookPull.At == null ||
-                route != null || routeMissing.HasValue || missingContact.HasValue || native.Result == CompanionMobilityResult.Started ||
-                Math.Abs(body.velocity.X) > .1f || Math.Abs(dx) > 32f ||
-                rise < LiftHeight || rise < CompanionRouteGrid.JumpRise(state) ||
-                rise > state.HookRange + body.height || CompanionZoneMotion.AtFeet(body, lastGoal) ||
-                overheadShot != 0 && now - overheadAt < RouteAbandonFrames && retryHookAt != now) return false;
-            int x = (int)(lastGoal.X / 16f), y = (int)Math.Round(lastGoal.Y / 16f);
-            for (int row = y; row <= y + 1; row++)
-            {
-                AgilityCells++;
-                if (!CompanionMobilityGeometry.Known(x, row)) return false;
-                if (!Main.tile[x, row].nactive() || !Main.tileSolid[Main.tile[x, row].type] ||
-                    Main.tileSolidTop[Main.tile[x, row].type]) continue;
-                var anchor = new Vector2(x * 16 + 8, row * 16 + 8);
-                if (!CompanionMobilityGeometry.HookAnchor(body, anchor, state.HookType, state.HookRange, swept: true)) return false;
-                ClearProgram();
-                frame.Activation = CompanionMovementActivation.Hook;
-                frame.ActionId = pendingAction = ++actionId;
-                frame.Sequence = overheadShot = ++sequence;
-                frame.WorldX = anchor.X;
-                frame.WorldY = anchor.Y;
-                overheadAt = now;
-                overheadOrigin = body.Center.Y;
-                return true;
-            }
-            return false;
-        }
 
         // A ray to the tile centre strikes a much lower brick on a vertical
         // wall. AI_007 latches when the leading edge of its 10px square
@@ -74,7 +34,7 @@ namespace JueMingR.TerrariaHost.Companions
             float face = target.X - side * 8f;
             float gap = (face - body.Center.X) * side - body.width * .5f;
             float climb = body.Center.Y - target.Y;
-            if (gap < 0f || gap > 2f || climb < 48f || climb > range - 16f ||
+            if (gap < 0f || gap > 2f || climb < WallHookRise || climb > range - 16f ||
                 !CompanionMobilityGeometry.HookAnchor(body, target, type, range, swept: false)) return false;
             var tile = Main.tile[anchor.X, anchor.Y];
             if (Main.tileSolidTop[tile.type] || !Main.tileSolid[tile.type] || tile.halfBrick() || tile.slope() != 0) return false;
@@ -98,11 +58,183 @@ namespace JueMingR.TerrariaHost.Companions
             }
             // Extend only the mouse vector to reduce input rounding. Native
             // launch speed, range, anchor and all pull remain authoritative.
-            aim = body.Center + (new Vector2(face - side * 5f, target.Y) - body.Center) * 8f;
+            aim = body.Center + (Tangent(target, side) - body.Center) * 8f;
             return true;
         }
 
-        private bool StartClimb(Player body, CompanionMobilityState native, uint now, ref CompanionMobilityFrame frame)
+        private static Vector2 Tangent(Vector2 tile, int side) =>
+            new Vector2(tile.X - side * (8f + 5f), tile.Y);
+
+        // AI_007's 10px contact test is smaller than some hooks' cutting
+        // boxes. Native cuts start after the first advancement. Cover the
+        // outbound box through one extra advance at the far surface, plus
+        // integer cursor rounding. This check does not grant attachment.
+        internal bool ClearHookLane(Player body, int type, Vector2 target, bool tangent, Vector2? from = null)
+        {
+            Item item = body.QuickGrapple_GetItemToUse();
+            if (item == null || item.IsAir || item.shoot != type || item.shootSpeed <= 0 ||
+                !ContentSamples.ProjectilesByType.TryGetValue(type, out var hook)) return false;
+            var origin = from ?? body.Center;
+            var aim = tangent ? Tangent(target, Math.Sign(target.X - origin.X)) : target;
+            float distance = Vector2.Distance(origin, aim);
+            if (distance < 1f) return false;
+            var delta = (aim - origin) / distance;
+            var margin = new Vector2(hook.width * .5f + 1f, hook.height * .5f + 1f);
+            var point = origin + item.shootSpeed * delta;
+            if (tangent)
+            {
+                // A blocked entrance can still leave a valid hook target
+                // higher up the same wall. A clean projectile lane does
+                // not protect a shoulder dragged along a harmful face.
+                int side = Math.Sign(target.X - origin.X);
+                var top = target - new Vector2(side * (8 + body.width * .5f), 16);
+                Rectangle clear = default;
+                return DryBankStep(body, origin - body.Size * .5f, top - body.Size * .5f, ref clear) &&
+                    ClearCutBox(point, aim + item.shootSpeed * delta, margin);
+            }
+            // Check narrow intervals along a diagonal, not all terrain in
+            // the rectangle between the launcher and a distant catch.
+            for (float d = 0; d < distance; d += item.shootSpeed)
+            {
+                var next = origin + (Math.Min(distance, d + item.shootSpeed) + item.shootSpeed) * delta;
+                if (!ClearCutBox(point, next, margin)) return false;
+                point = next;
+            }
+            return true;
+        }
+
+        private bool ClearCutBox(Vector2 first, Vector2 last, Vector2 margin)
+        {
+            Point a = (Vector2.Min(first, last) - margin).ToTileCoordinates();
+            Point b = (Vector2.Max(first, last) + margin).ToTileCoordinates();
+            int cells = (b.X - a.X + 1) * (b.Y - a.Y + 1);
+            if (AgilityCells + cells > 1024) return false;
+            AgilityCells += cells;
+            for (int y = a.Y; y <= b.Y; y++)
+                for (int x = a.X; x <= b.X; x++)
+                {
+                    if (!CompanionMobilityGeometry.Known(x, y)) return false;
+                    var tile = Main.tile[x, y];
+                    if (tile.active() && (Main.tileCut[tile.type] || TileID.Sets.CrackedBricks[tile.type])) return false;
+                }
+            return true;
+        }
+
+        // The jump has run out just below a bank. A pull from the
+        // underside can complete the step only if the far lower corner
+        // clears both shoulders and the real projectile lane is clean.
+        private bool StepPull(Player body, in CompanionMobilitySnapshot state, int side, uint now, ref MotionSuggestion frame)
+        {
+            if (side == 0 || body.jump != 0 || body.velocity.Y < 0 || Math.Abs(body.velocity.X) > .1f ||
+                !CanClimbPlatform(body, state) || state.HandBusy || !body.releaseUseItem) return false;
+            int x = (int)((body.Center.X + side * (body.width * .5f + 1)) / 16);
+            int y = (int)(body.Bottom.Y / 16);
+            if (leg.lastSupportedFeetY <= 16 * y || AgilityCells >= 1024) return false;
+            AgilityCells++;
+            if (CompanionRouteGrid.Classify(x, y) != CompanionRouteGrid.Solid ||
+                Main.tile[x, y].halfBrick() || Main.tile[x, y].slope() != 0) return false;
+            int first = (int)Math.Floor((body.Top.Y - Math.Min(state.HookRange, CompanionRouteGrid.JumpRise(state))) / 16);
+            for (int row = y - 1; row >= first && AgilityCells < 1024; row--)
+            {
+                AgilityCells++;
+                byte tile = CompanionRouteGrid.Classify(x, row);
+                if (tile == CompanionRouteGrid.Air) continue;
+                if (tile != CompanionRouteGrid.Solid || (y - row - 1) * 16 < body.height) return false;
+                // Use the far corner of this tile. Left edges are inclusive.
+                // Scale exclusive edges by the largest float below one so
+                // even at large world coordinates they stay inside. The native
+                // cursor still rounds to pixels, covered by ClearHookLane.
+                const float inside = 1f - 1f / (1 << 24);
+                var aim = new Vector2(side > 0 ? (x + 1) * 16f * inside : x * 16f, (row + 1) * 16f * inside);
+                int cost = 4 * (1 + (int)(Vector2.Distance(body.Center, aim) / 6f));
+                if (AgilityCells + cost > 1024) return false;
+                AgilityCells += cost;
+                if (!CompanionMobilityGeometry.HookAnchor(body, aim, state.HookType, state.HookRange, true) ||
+                    !ClearHookLane(body, state.HookType, aim, false)) return false;
+                Rectangle clear = default;
+                var top = new Vector2(x * 16 + 8 - body.width * .5f, (row + 1) * 16);
+                if (!DryBankStep(body, body.position, top, ref clear)) return false;
+                BeginStep(body, new Point(x, y), side, aim, now, ref frame);
+                return true;
+            }
+            return false;
+        }
+
+        private void BeginStep(Player body, Point lip, int side, Vector2 aim, uint now, ref MotionSuggestion frame)
+        {
+            landing = lip;
+            traverseGoal = leg.lastGoal;
+            traverseDirection = side;
+            traverseBest = body.Bottom.Y;
+            traverse = Traverse.Step;
+            cooling = false;
+            lastGain = now;
+            RequestClimb(body, aim, now, ref frame);
+        }
+
+        // A continuous face can hide a covered entrance above the jump.
+        // Aim just inside the exposed corner to avoid cutting behind it.
+        // The actual pull converges on the tile centre: project a line
+        // through the lip as the shoulder clears the floor.
+        private bool CoveredStep(Player body, in CompanionMobilitySnapshot state, int face, int row,
+            int outside, out float stance, out Vector2? roof)
+        {
+            stance = 0;
+            roof = null;
+            if (leg.hanging || !leg.equipmentTravel || state.HandBusy || !body.releaseUseItem ||
+                state.DashActive || body.IsRidingTracks || Main.tile[face, row].halfBrick() ||
+                Main.tile[face, row].slope() != 0) return false;
+            // Only a body-height slot needs this close turn. Leave
+            // larger approaches to the ordinary wall and relay probes.
+            int ceiling = row - 1 - (body.height + 15) / 16;
+            for (int y = row - 1; y >= ceiling && AgilityCells < 1024; y--)
+            {
+                AgilityCells++;
+                byte cell = CompanionRouteGrid.Classify(face, y);
+                if (cell == CompanionRouteGrid.Air) continue;
+                float opening = (row - y - 1) * 16;
+                if (cell != CompanionRouteGrid.Solid || opening <= body.height ||
+                    Main.tile[face, y].halfBrick() || Main.tile[face, y].slope() != 0) return false;
+                float edge = face * 16 + 8 + outside * 8;
+                var aim = new Vector2(edge - outside * .5f, (y + 1) * 16 - 1);
+                float rise = body.Center.Y - (y * 16 + 8);
+                float offset = rise * (8 + body.width * .5f) / (8 + opening - body.height * .5f) - 8;
+                stance = edge + outside * offset;
+                if (Math.Abs(stance - body.Center.X) > RouteGoalShift || offset < body.width * .5f ||
+                    rise > state.HookRange || rise > (25 + body.extraFall) * 16) return false;
+                // Recheck the real departure, not just the ideal rest point.
+                var origin = Math.Abs(stance - body.Center.X) <= .9f ? body.Center : new Vector2(stance, body.Center.Y);
+                // Vanilla advances in whole pulls. A thin opening can be
+                // crossed in a single tick without ever entering the gap.
+                var grip = new Vector2(face * 16 + 8, y * 16 + 8);
+                var pull = Vector2.Normalize(grip - origin) * PullSpeed(state.HookType);
+                var crossing = origin + pull * (float)Math.Ceiling((body.Bottom.Y - row * 16) / -pull.Y);
+                float shoulder = (crossing.X - edge) * outside - body.width * .5f;
+                if (crossing.Y - body.height * .5f <= (y + 1) * 16 || shoulder >= 0 ||
+                    shoulder - pull.X * outside < 0) return false;
+                int width = (int)Math.Ceiling(Math.Abs(origin.X - edge) + body.width * .5f);
+                int height = (int)Math.Ceiling(body.Bottom.Y - (y + 1) * 16);
+                int cells = (width / 16 + 2) * (height / 16 + 2) +
+                    4 * (1 + (int)(Vector2.Distance(origin, aim) / 6f));
+                if (AgilityCells + cells > 1024) return false;
+                AgilityCells += cells;
+                var top = new Vector2(outside > 0 ? edge : edge - width, (y + 1) * 16);
+                var start = origin - body.Size * .5f;
+                var goal = CompanionNativeContact.TopLeft(body, leg.lastGoal);
+                var turn = new Vector2(edge + outside * body.width * .5f - body.width * .5f, goal.Y);
+                Rectangle clear = default;
+                if (!ClearHookLane(body, state.HookType, aim, false, origin) ||
+                    !CompanionMobilityGeometry.TransportSpace(top, width, height) ||
+                    !ExitStrip(body, turn, goal, true) || !DryBankStep(body, body.position, start, ref clear) ||
+                    !DryBankStep(body, start, new Vector2(goal.X, top.Y), ref clear) ||
+                    !CompanionMobilityGeometry.HookAnchorAt(body, origin, aim, state.HookType, state.HookRange, true)) return false;
+                roof = aim;
+                return true;
+            }
+            return false;
+        }
+
+        private bool StartClimb(Player body, CompanionMobilityState native, uint now, ref MotionSuggestion frame)
         {
             var state = native.Observed;
             if (state.HandBusy || body.noItems || body.cursed || !body.releaseUseItem ||
@@ -121,7 +253,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (i >= 0 && (column == landing.X ||
                         CompanionRouteGrid.Classify(column, landing.Y) != CompanionRouteGrid.Platform)) continue;
                     var target = new Vector2(column * 16 + 8, landing.Y * 16 + 8);
-                    if (!CompanionMobilityGeometry.HookAnchor(body, target, state.HookType, state.HookRange, swept: true)) continue;
+                    if (!CompanionMobilityGeometry.HookAnchor(body, target, state.HookType, state.HookRange, swept: true) ||
+                        !ClearHookLane(body, state.HookType, target, false)) continue;
                     landing.X = column;
                     RequestClimb(body, target, now, ref frame);
                     return true;
@@ -131,7 +264,7 @@ namespace JueMingR.TerrariaHost.Companions
             int side = traverseDirection;
             int x = (int)((body.Center.X + side * (body.width * .5f + 4f)) / 16f);
             float range = state.HookRange;
-            if (!supported)
+            if (!leg.supported)
             {
                 // The hook's range is tested relative to the moving body.
                 // Reserve the fall during its outbound flight and prefer a
@@ -140,10 +273,21 @@ namespace JueMingR.TerrariaHost.Companions
                 if (item == null || item.IsAir || item.shootSpeed <= 0) return false;
                 float gravity = Math.Max(.05f, state.Gravity);
                 float ticks = (float)Math.Sqrt(2f * 32f / gravity);
-                range = Math.Min(range - 32, (float)Math.Floor(item.shootSpeed * ticks));
+                float flight = (body.Center.Y - landing.Y * 16f) / item.shootSpeed;
+                if (traverse != Traverse.Relay || body.velocity.Y + .5f * gravity * flight > 0)
+                    range = Math.Min(range - 32, (float)Math.Floor(item.shootSpeed * ticks));
             }
             int first = (int)Math.Ceiling((body.Center.Y - range + 8f) / 16f);
-            int last = (int)Math.Floor((body.Center.Y - 56f) / 16f);
+            int last = (int)Math.Floor((body.Center.Y - WallHookRise - 8f) / 16f);
+            if (traverse == Traverse.Relay)
+            {
+                // Use the lower reachable contact while rising into a shaft.
+                // Keep the last shot inside the face: the actual grapple
+                // can travel past the aimed tile before testing the wall.
+                int near = landing.Y + 2;
+                int link = landing.Y + (int)((state.HookRange - 2 * WallHookRise) / 16);
+                first = first <= near ? near : Math.Max(first, Math.Min(last, link));
+            }
             for (int y = Math.Max(first, last - 32); y <= last; y++)
             {
                 AgilityCells++;
@@ -151,8 +295,11 @@ namespace JueMingR.TerrariaHost.Companions
                 if (cell == CompanionRouteGrid.Unknown) return false;
                 if (cell != CompanionRouteGrid.Solid) continue;
                 var anchor = new Vector2(x * 16 + 8, y * 16 + 8);
-                AgilityCells += 6 * (last - y + 9);
-                if (!WallHookAim(body, anchor, state.HookType, state.HookRange, out _)) return false;
+                int cost = 6 * (last - y + 9);
+                if (AgilityCells + cost > 1024) return false;
+                AgilityCells += cost;
+                if (!WallHookAim(body, anchor, state.HookType, state.HookRange, out _) ||
+                    !ClearHookLane(body, state.HookType, anchor, true)) return false;
                 RequestClimb(body, anchor, now, ref frame);
                 frame.ClimbWall = true;
                 return true;
@@ -160,13 +307,13 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private void RequestClimb(Player body, Vector2 anchor, uint now, ref CompanionMobilityFrame frame)
+        private void RequestClimb(Player body, Vector2 anchor, uint now, ref MotionSuggestion frame)
         {
             frame.Move = 0;
             frame.Activation = CompanionMovementActivation.Hook;
             frame.WorldX = anchor.X;
             frame.WorldY = anchor.Y;
-            frame.Sequence = climbShot = ++sequence;
+            frame.Sequence = climbShot = leg.nextSequence;
             hookOrigin = body.Center.Y;
             hookLaunchX = body.Center.X;
             hookFired = now;
@@ -175,8 +322,10 @@ namespace JueMingR.TerrariaHost.Companions
         // Only our own climbing receipt can delay the rescue controller.
         // A missed anchor, an interrupted hand or changed intent hands the
         // live projectile back to the normal safe-release path immediately.
-        private bool FollowClimb(Player body, CompanionMobilityState native, uint now, ref CompanionMobilityFrame frame)
+        internal bool FollowClimb(Player body, CompanionMobilityState native, uint now, ref MotionSuggestion frame,
+            out Vector2? nextDeck)
         {
+            nextDeck = null;
             if (climbShot == 0) return false;
             if (climbRelease != 0)
             {
@@ -192,8 +341,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (CanFly(body, native) && native.Observed.WingTime > 0f)
                     {
                         if (traverse != Traverse.Platform) ResetAgility();
-                        else if (!supported && route != null &&
-                            Vector2.DistanceSquared(lastGoal, traverseGoal) <= RouteGoalShift * RouteGoalShift)
+                        else if (!leg.supported && leg.routed &&
+                            Vector2.DistanceSquared(leg.lastGoal, traverseGoal) <= RouteGoalShift * RouteGoalShift)
                         {
                             float y = landing.Y * 16;
                             float rise = body.Bottom.Y - y;
@@ -205,7 +354,7 @@ namespace JueMingR.TerrariaHost.Companions
                             if (rise > 0 && WingLiftRows(native.Observed, native.Observed.WingTime, grounded: false) * 16 >= rise &&
                                 CompanionRouteGrid.Classify((int)(hookLaunchX / 16), landing.Y) == CompanionRouteGrid.Platform &&
                                 ExitStrip(body, aligned - new Vector2(0, rise), aligned, false))
-                                BeginLift(body, native.Observed, lastGoal, new Vector2(hookLaunchX, y), -1);
+                                nextDeck = new Vector2(hookLaunchX, y);
                             else if (rise > 0) MissedTraverse(now);
                         }
                     }
@@ -215,7 +364,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (native.Action != CompanionMovementActivation.Hook || native.Sequence != climbShot ||
                 native.Result == CompanionMobilityResult.Rejected || !native.LiveHook(body) || !native.SourceCurrent(body) ||
                 !LandingPresent() || now - hookFired > 105 ||
-                Vector2.DistanceSquared(lastGoal, traverseGoal) > RouteGoalShift * RouteGoalShift ||
+                Vector2.DistanceSquared(leg.lastGoal, traverseGoal) > RouteGoalShift * RouteGoalShift ||
                 CompanionZoneMotion.Enters(body, body.position, new Vector2(body.position.X, native.Target.Y - body.height * .5f)))
             {
                 MissedTraverse(now);
@@ -234,15 +383,24 @@ namespace JueMingR.TerrariaHost.Companions
             // tile-centred pull can otherwise pin a 20px body against the
             // solid side of a two-tile opening. Wall climbs keep their lip.
             float releaseGap = traverse == Traverse.Platform ? 80f : 48f;
-            if (hookOrigin - body.Center.Y < 24f || body.Center.Y - native.Hook.Center.Y > releaseGap || !body.releaseJump) return true;
+            if (!body.releaseJump || (traverse == Traverse.Step
+                ? body.Bottom.Y >= landing.Y * 16f || body.velocity.Y >= 0
+                : hookOrigin - body.Center.Y < 24f || body.Center.Y - native.Hook.Center.Y > releaseGap)) return true;
             HookPull.At(body, body.Center, out _, out float vx, out float vy);
-            if (!SafeRelease(body, native.Observed, new Vector2(vx, vy), false, preferToward: true))
+            if (!PreviewRelease(body, native.Observed, new Vector2(vx, vy), false, preferToward: true,
+                record: false, supportX: null, ledge: null, guardContact: traverse == Traverse.Step))
             {
+                // An early release can overshoot the crest. Retry only
+                // while the attached pull is closing the vertical gap.
+                if (traverse == Traverse.Overhang && body.velocity.Y < -1f && body.Center.Y > native.Hook.Center.Y) return true;
                 MissedTraverse(now);
                 return false;
             }
+            // Only a neutral or reverse arc may fit the narrow step.
+            // Keep the safe steering before another preview replaces it.
+            if (traverse == Traverse.Step) traverseDirection = previewDirection;
             frame.Activation = CompanionMovementActivation.ReleaseHook;
-            frame.Sequence = climbRelease = ++sequence;
+            frame.Sequence = climbRelease = leg.nextSequence;
             return true;
         }
     }

@@ -19,7 +19,7 @@ namespace JueMingR.Features.Blueprint
             {
                 using (var writer = new BinaryWriter(stream, Encoding.UTF8, true))
                 {
-                    writer.Write(Magic); writer.Write(3); writer.Write(Hex(value.Scope)); writer.Write(value.Width); writer.Write(value.Height); writer.Write(value.Revision); writer.Write(value.Records.Count);
+                    writer.Write(Magic); writer.Write(4); writer.Write(Hex(value.Scope)); writer.Write(value.Width); writer.Write(value.Height); writer.Write(value.Revision); writer.Write(value.Records.Count);
                     foreach (var record in value.Records)
                     {
                         writer.Write(record.Template.AssetId.ToByteArray()); writer.Write(record.Template.ContentRevision.ToByteArray()); writer.Write(Convert.FromBase64String(record.Template.ContentHash));
@@ -37,6 +37,10 @@ namespace JueMingR.Features.Blueprint
                             writer.Write(cell.ObjectId);
                         }
                     }
+                    // One checksum covers both colors, including a scene with no blue instances.
+                    writer.Write(value.RedSpans.Count);
+                    foreach (var span in value.RedSpans)
+                    { writer.Write(span.Y); writer.Write(span.Left); writer.Write(span.RightExclusive); }
                     writer.Flush();
                 }
                 byte[] payload = stream.ToArray(); byte[] hash; using (var sha = SHA256.Create()) hash = sha.ComputeHash(payload);
@@ -61,7 +65,7 @@ namespace JueMingR.Features.Blueprint
             {
                 if (header.ReadUInt64() != Magic) throw new InvalidDataException("blueprint-scene-format");
                 version = header.ReadInt32();
-                if (version != 1 && version != 2 && version != 3) throw new PreferenceFormatException(PreferenceStatus.UnsupportedVersion, "blueprint-scene-version");
+                if (version != 1 && version != 2 && version != 3 && version != 4) throw new PreferenceFormatException(PreferenceStatus.UnsupportedVersion, "blueprint-scene-version");
             }
             if (bytes == null || bytes.Length < 96) throw new InvalidDataException("blueprint-scene-truncated");
             using (var sha = SHA256.Create())
@@ -106,8 +110,13 @@ namespace JueMingR.Features.Blueprint
                     }
                     records.Add(new BlueprintSceneRecord(template, x, y, order, new BlueprintProjectionMask(cells, objects, removed, construction), pose == 1, pending));
                 }
+                int redCount = version >= 4 ? Count(reader, 12) : 0;
+                if (redCount > ((width + 1L) / 2) * height) throw new InvalidDataException("blueprint-scene-red-count");
+                var red = new BlueprintSpan[redCount];
+                for (int i = 0; i < red.Length; i++)
+                    red[i] = new BlueprintSpan(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
                 if (stream.Position != stream.Length) throw new InvalidDataException("blueprint-scene-trailing");
-                return new BlueprintSceneDocument(scope, width, height, revision, records, version);
+                return new BlueprintSceneDocument(scope, width, height, revision, records, version, red);
             }
         }
         private static int Count(BinaryReader reader, int minimumBytes)

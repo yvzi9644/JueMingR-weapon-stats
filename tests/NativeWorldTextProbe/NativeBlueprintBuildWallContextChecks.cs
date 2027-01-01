@@ -136,6 +136,16 @@ namespace NativeWorldTextProbe
             var chests = Main.chest; var byCoords = AccessTools.Field(typeof(Chest), "_chestsByCoords").GetValue(null);
             try
             {
+                // Create the template on the original local world. The
+                // disconnected multiplayer fixture below has no chest name
+                // server. It is testing the placement receipt, not naming.
+                Reset(context, host, tools, input);
+                Main.chest = new Chest[8000]; AccessTools.Field(typeof(Chest), "_chestsByCoords").SetValue(null, new Dictionary<Point, Chest>());
+                int source = WorldGen.PlaceChest(60, 42, TileID.Containers, false, 0);
+                Require(source>=0, "original source container exists");
+                var library = (LibraryState)Get(host, "Library");
+                var chest = NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context, host, input, library,
+                    () => Step(context, input), Main.chest[source].x, Main.chest[source].y, 2, 2, "容器等待职责回归");
                 Netplay.Connection = new RemoteServer { PendingTermination = true, State = 10 };
                 NetMessage.buffer[256] = new MessageBuffer(); Main.clientPlayer = new Player(); Main.netMode = 1;
                 Main.sectionManager = new WorldSections(1, 1); Main.sectionManager.SetAllSectionsLoaded(); Call(context, "UpdateRuntime");
@@ -144,10 +154,6 @@ namespace NativeWorldTextProbe
                 p.inventory[12].SetDefaults(ItemID.Chest); p.inventory[12].stack = 2;
                 p.inventory[13].SetDefaults(ItemID.WoodWall); p.inventory[13].stack = 16;
                 p.inventory[14].SetDefaults(ItemID.WoodPlatform); p.inventory[14].stack = 2;
-                Require(WorldGen.PlaceObject(60, 42, TileID.Containers, true), "original source container exists");
-                var library = (LibraryState)Get(host, "Library");
-                var chest = NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context, host, input, library,
-                    () => Step(context, input), 60, 41, 2, 2, "容器等待职责回归");
                 Require(WorldGen.PlaceTile(64, 42, TileID.Platforms, true, true), "original source platform exists");
                 WorldGen.PlaceWall(64, 42, WallID.Wood, true);
                 var wall = NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context, host, input, library,

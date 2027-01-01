@@ -13,7 +13,18 @@ namespace JueMingR.TerrariaHost.F5
 {
     internal sealed partial class CompanionWindow
     {
-        private const int ChatPage = 2, ModelPage = 3;
+        // Navigation IDs do not encode ordering or grant access to a hidden page.
+        private const int InventoryPage = 0, GeneralPage = 1, ChatPage = 2, ModelPage = 3, ActionPage = 4, FishingPage = 5;
+        private static readonly (int Page, string Key, string Name)[] PageTabs =
+        {
+            (InventoryPage, "inventory", "背包"), (GeneralPage, "configuration-general", "常规"),
+            (ActionPage, "configuration-action", "行动"), (FishingPage, "configuration-fishing", "钓鱼"),
+            (ChatPage, "chat", "聊天"), (ModelPage, "model", "模型")
+        };
+        private static bool IsAiPage(int value) => value == ChatPage || value == ModelPage;
+        private bool SettingsPage => page == GeneralPage || page == ActionPage || page == FishingPage;
+        private bool PageAvailable(int value) => value == InventoryPage || value == GeneralPage || value == ActionPage ||
+            value == FishingPage || showCompanionAiPages && IsAiPage(value);
         private readonly CompanionAiInput aiInput;
         private readonly List<F5Element> aiActionLayout = new List<F5Element>();
 
@@ -36,19 +47,18 @@ namespace JueMingR.TerrariaHost.F5
 
         private void DrawPageButtons(float row)
         {
-            string[] names = { "背包", "配置", "聊天", "模型" };
-            string[] keys = { "inventory", "configuration", "chat", "model" };
-            int count = showCompanionAiPages ? names.Length : ChatPage;
             float right = panel.Right - 48;
-            for (int value = count - 1; value >= 0; value--)
+            for (int i = PageTabs.Length - 1; i >= 0; i--)
             {
-                int target = value;
-                float width = ConfigurationWidth(names[value]);
+                var tab = PageTabs[i];
+                if (!PageAvailable(tab.Page)) continue;
+                float width = ConfigurationWidth(tab.Name);
                 right -= width;
-                Button(keys[value], names[value], new F5Rect(right, panel.Y + 4, width, row),
-                    () => SelectPage(target), true, page == target);
+                Button(tab.Key, tab.Name, new F5Rect(right, panel.Y + 4, width, row),
+                    () => SelectPage(tab.Page), true, page == tab.Page);
                 right -= 6;
             }
+            titleBar = new F5Rect(panel.X + 8, panel.Y + 4, Math.Max(0, right - panel.X - 8), row);
         }
 
         private bool BlurAiInput() => aiInput.Editor == null || aiInput.Chat ? RetireChatInput() : aiInput.CommitField();

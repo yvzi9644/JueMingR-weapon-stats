@@ -269,10 +269,14 @@ namespace JueMingR.TerrariaHost.Companions
                 contact.Ground;
         }
 
-        internal static bool ObservedSupport(Player body) => TryObserveSupport(body, out bool supported, out _) && supported;
+        internal static bool ObservedSupport(Player body) => ObserveFooting(body, out _);
 
-        private static bool TryObserveSupport(Player body, out bool supported, out Point? missingCell)
+        internal static bool ObserveFooting(Player body, out bool obstructed) =>
+            TryObserveSupport(body, out bool supported, out _, out obstructed) && supported;
+
+        private static bool TryObserveSupport(Player body, out bool supported, out Point? missingCell, out bool obstructed)
         {
+            obstructed = false;
             supported = false;
             missingCell = null;
             if (body == null || body.shimmering || body.grappling[0] >= 0 || body.carpetFrame != -1 || body.IsRidingTracks)
@@ -287,6 +291,10 @@ namespace JueMingR.TerrariaHost.Companions
                 // The unloaded section can touch the swept shoulder or
                 // the next support row while the owner's feet remain known.
                 missingCell = step.MissingCell;
+                // A real floor clip with a blocked body (e.g. opposing
+                // slopes) is neither a usable footing nor a free fall.
+                // Never infer it from an unloaded or swept-to contact.
+                obstructed = step.Known && step.Ground && body.velocity == Vector2.Zero;
                 return step.Known;
             }
             // Native Y velocity can still be the previous clipped
@@ -362,7 +370,7 @@ namespace JueMingR.TerrariaHost.Companions
                 missingCell = null;
                 return true;
             }
-            return TryObserveSupport(body, out supported, out missingCell);
+            return TryObserveSupport(body, out supported, out missingCell, out _);
         }
 
     }

@@ -44,6 +44,14 @@ namespace NativeWorldTextProbe
                 var worldB = new Terraria.IO.WorldFileData(Path.Combine(root, "b.wld"), false) { UniqueId = Guid.NewGuid() };
                 Main.ActiveWorldFileData = worldA; enter(); Call(host, "SetAutoBuild", false);
                 NativeBlueprintWorldMatchChecks.InitializeMetadata(); Framing.Initialize(); Main.SetupTileMerge();
+                Main.tile[350, 40].active(true); Main.tile[350, 40].type = 1;
+                Call(Get(context, "Shell"), "CloseAndSubmitPosition");
+                NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); Call(host, "ToggleRed");
+                foreach (bool held in new[] { false, true, false }) Call(host, "AcceptWorldPointer", true, held, false, 350, 40, 512, 160);
+                NativeBlueprintInputRecoveryChecks.PresentWorld(host); NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
+                Call(host, "ConfirmTrimProjection"); Call(host, "ProcessInput");
+                var red = (RedRegionMap)Get(host, "redMap");
+                Require(red.At(350, 40) != null, "world A owns the confirmed isolated red point");
                 var mixed = NativeBlueprintProjectionVisualChecks.Save(library, NativeBlueprintProjectionChecks.MixedWindow());
                 object first = Place(host, input, mixed, 40, 40, step);
                 var cover = Save(library, new CaptureCell { Layers = CaptureLayer.Wall | CaptureLayer.Wire | CaptureLayer.Actuator, WallType = 7, Wires = 1, Actuator = true },
@@ -90,11 +98,11 @@ namespace NativeWorldTextProbe
                 string scopeA = (string)Get(history, "requestedScope"), pathA = ScenePath(root, scopeA);
                 byte[] savedA = File.ReadAllBytes(pathA); Require(savedA.Length > 65536, "real atomic scene document exceeds 64 KiB with no dropped masks");
                 var document = BlueprintSceneCodec.Decode(savedA, scopeA, 512, 160);
-                Require(document.Records.Count == 4 && document.Records.Single(record => record.Template.AssetId == movementEntry.AssetId).OriginX == 175, "archive contains only the last committed scene, excluding completed/removed/covering and unconfirmed movement");
+                Require(document.RedSpans.Count == 1 && document.Records.Count == 4 && document.Records.Single(record => record.Template.AssetId == movementEntry.AssetId).OriginX == 175, "archive contains only the last committed scene, excluding completed/removed/covering and unconfirmed movement");
                 long oldGeneration = ((BlueprintProjectionIdentity)Get(first, "Identity")).SessionGeneration;
                 menu(); Require(history.Stop(3000), "retired old scene owner really ends before replacement");
                 history = create(); Set(host, "projectionHistory", history); enter();
-                Require(Scene(host).Length == 4 && Scene(host).Select(item => (long)Get(item, "CommitOrder")).SequenceEqual(document.Records.Select(record => record.Order)), "a new owner restores the complete ordered scene through actual Host/template admissions");
+                Require(red.At(350, 40) != null && Scene(host).Length == 4 && Scene(host).Select(item => (long)Get(item, "CommitOrder")).SequenceEqual(document.Records.Select(record => record.Order)), "a new owner restores the complete ordered scene through actual Host/template admissions");
                 first = Scene(host).Single(item => ((BlueprintProjectionIdentity)Get(item, "Identity")).AssetId == mixed.AssetId);
                 Require((int)Get(first, "OriginX") == 40 && ((BlueprintProjectionMask)Get(first, "Mask")).RemovedLayerCount == 15 &&
                     ((BlueprintProjectionIdentity)Get(first, "Identity")).SessionGeneration != oldGeneration, "new runtime generation restores committed origin and permanent whole-object/layer history");
@@ -111,7 +119,7 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(() => { step(); var state = GetOptional(moving, "Match"); return state != null && (long)Get(state, "Matches") > 0; });
                 Require(Call(host, "ProjectionMoveEligibility", moving).ToString() == "Matched", "current world re-observation restores the existing movement lock");
 
-                menu(); Main.ActiveWorldFileData = worldB; enter(); Require(Scene(host).Length == 0, "another reliable world scope starts without A's instances");
+                menu(); Main.ActiveWorldFileData = worldB; enter(); Require(red.Regions.Count == 0 && Scene(host).Length == 0, "another reliable world scope starts without A's instances");
                 Place(host, input, display, 310, 40, step);
                 Require(library.TryRename(denseEntry.AssetId, denseEntry.MetadataIdentity, "跨世界新名字"), "reliable metadata rename is accepted outside A's world");
                 NativeQuickItemChecks.Until(() => { step(); return !library.Snapshot.Busy; });
@@ -126,7 +134,7 @@ namespace NativeWorldTextProbe
                 File.WriteAllBytes(mixedRoot, corruptTemplate);
                 menu(); Main.ActiveWorldFileData = worldA; enter();
                 var retry = ((IReadOnlyList<BlueprintMaterialInstance>)Get(host, "PlacedInstances")).Single(item => item.Template.AssetId == mixed.AssetId);
-                Require(Scene(host).Length == 3 && history.Protected && (string)Call(host, "PlacedRecoveryReason", retry.ProjectionGeneration) != null,
+                Require(red.At(350, 40) != null && !(bool)Get(host, "RedSceneReady") && Scene(host).Length == 3 && history.Protected && (string)Call(host, "PlacedRecoveryReason", retry.ProjectionGeneration) != null,
                     "an actual changed template root is quarantined while its independent scene siblings stay visible");
                 // Hold the same history owner through a second failure. A cache
                 // can restore the siblings but cannot authorize writes while
@@ -190,8 +198,8 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(() => { step(); return GetOptional(host, "repairingSceneRecord") == null; });
                 var changed = BlueprintSceneCodec.Decode(File.ReadAllBytes(pathA), scopeA, 512, 160);
                 var before = BlueprintSceneCodec.Decode(beforeDelete, scopeA, 512, 160);
-                var expected = new BlueprintSceneDocument(scopeA, 512, 160, changed.Revision, before.Records.Where(item => item.Order != failure.CommitOrder).ToArray());
-                Require(history.Protected && changed.Revision == before.Revision + 1 && File.ReadAllBytes(pathA).SequenceEqual(BlueprintSceneCodec.Encode(expected)) &&
+                var expected = new BlueprintSceneDocument(scopeA, 512, 160, changed.Revision, before.Records.Where(item => item.Order != failure.CommitOrder).ToArray(), red: before.RedSpans);
+                Require(history.Protected && changed.RedSpans.Count == 1 && changed.Revision == before.Revision + 1 && File.ReadAllBytes(pathA).SequenceEqual(BlueprintSceneCodec.Encode(expected)) &&
                     File.ReadAllBytes(pathA + ".bak").SequenceEqual(beforeDelete), "reliable removal changes only its precise record and retains displaced original bytes");
                 byte[] afterRemoval = File.ReadAllBytes(pathA);
                 Place(host, input, one, 330, 40, step);
@@ -209,11 +217,11 @@ namespace NativeWorldTextProbe
                 Require(appended.Revision == changed.Revision + 1 && appended.Records.Count == 4 &&
                     appended.Records.Last().OriginX == 340 && appended.Records.Last().Template.AssetId == one.AssetId &&
                     BlueprintSceneCodec.Encode(new BlueprintSceneDocument(scopeA, 512, 160, changed.Revision,
-                        appended.Records.Take(3).ToArray())).SequenceEqual(afterRemoval),
+                        appended.Records.Take(3).ToArray(), red: appended.RedSpans)).SequenceEqual(afterRemoval),
                     "first fresh placement after recovery commits once without altering surviving records");
                 menu(); Require(history.Stop(3000), "repaired owner ends before cold reopen");
                 history = create(); Set(host, "projectionHistory", history); enter();
-                Require(Scene(host).Length == 4 && !history.Protected && Scene(host).Count(item => (int)Get(item, "OriginX") == 340) == 1, "cold reopen has surviving rows and one fresh placement");
+                Require((bool)Get(host, "RedSceneReady") && red.At(350, 40) != null && Scene(host).Length == 4 && !history.Protected && Scene(host).Count(item => (int)Get(item, "OriginX") == 340) == 1, "cold reopen has surviving rows and one fresh placement");
                 OwnerFailures(Path.Combine(root, "mechanical"), document);
                 Console.WriteLine("PASS BlueprintPersistence production Host commits/new-owner atomic-file recovery: order/origin/permanent raw and whole-object masks, >64KiB scene, last committed move, removal/completion/display, current Match and independent worlds; delayed read/write retirement and failure protect original. Real process/gameplay exit, OS input, multiplayer and FPS NOT_RUN.");
             }
@@ -318,7 +326,7 @@ namespace NativeWorldTextProbe
             }
             finally { Require(wrong.Stop(3000), "identity-failed owner stopped"); }
             Require(File.ReadAllBytes(path).SequenceEqual(beforeFailure), "all rejected recovery attempts preserve the original document");
-            var future = (byte[])original.Clone(); future[8] = 4;
+            var future = (byte[])original.Clone(); future[8] = 5;
             using (var sha = System.Security.Cryptography.SHA256.Create()) Array.Copy(sha.ComputeHash(future, 0, future.Length - 32), 0, future, future.Length - 32, 32);
             ProtectedRead(Path.Combine(root, "future"), scope, source.Width, source.Height, future, PreferenceStatus.UnsupportedVersion);
             var corrupt = (byte[])original.Clone(); corrupt[60] ^= 1;
@@ -329,6 +337,7 @@ namespace NativeWorldTextProbe
             RetireBusyRead(Path.Combine(root, "retired"), scope, source);
             LegacyRepair(Path.Combine(root, "v1"), scope, source, 1);
             LegacyRepair(Path.Combine(root, "v2"), scope, source, 2);
+            LegacyRepair(Path.Combine(root, "v3"), scope, source, 3);
         }
         private static void RetireBusyRead(string root, string scope, BlueprintSceneDocument source)
         {
@@ -414,17 +423,17 @@ namespace NativeWorldTextProbe
         {
             string path = ScenePath(root, scope); Directory.CreateDirectory(Path.GetDirectoryName(path));
             var old = source.Records[0]; var other = source.Records[1];
-            var first = new BlueprintSceneRecord(old.Template, old.OriginX, old.OriginY, old.Order, old.Mask, version == 2);
+            var first = new BlueprintSceneRecord(old.Template, old.OriginX, old.OriginY, old.Order, old.Mask, version >= 2);
             var second = new BlueprintSceneRecord(other.Template, other.OriginX, other.OriginY, other.Order, other.Mask);
             byte[] bytes = LegacySceneBytes(new BlueprintSceneDocument(scope, source.Width, source.Height, 5, new[] { first, second }), version);
             File.WriteAllBytes(path, bytes);
-            var owner = new BlueprintSceneHistory(key => new AtomicFileDocument(path, Int32.MaxValue, true, ".schema1-original", new[] { ".schema2-original" }),
-                (storage, value) => { if (value.SourceVersion < 3) ((AtomicFileDocument)storage).RetainLoadedSource(".schema" + value.SourceVersion + "-original"); });
+            var owner = new BlueprintSceneHistory(key => new AtomicFileDocument(path, Int32.MaxValue, true, ".schema1-original", new[] { ".schema2-original", ".schema3-original" }),
+                (storage, value) => { if (value.SourceVersion < 4) ((AtomicFileDocument)storage).RetainLoadedSource(".schema" + value.SourceVersion + "-original"); });
             try
             {
                 owner.BeginSession(1, source.Width, source.Height); owner.UseScope(scope);
                 NativeQuickItemChecks.Until(() => { owner.Poll(); return owner.Loaded; });
-                Require(owner.Restored.SourceVersion == version && owner.Restored.Records[0].MirroredHorizontally == (version == 2) &&
+                Require(owner.Restored.SourceVersion == version && owner.Restored.Records[0].MirroredHorizontally == (version >= 2) &&
                     owner.Restored.Records[0].Mask.RemovedLayerCount == first.Mask.RemovedLayerCount && File.ReadAllBytes(path).SequenceEqual(bytes),
                     "old exact schema and saved pose/mask are read without triggering migration");
                 owner.ProtectRecord("fixture-one-failed-reference");
@@ -436,8 +445,8 @@ namespace NativeWorldTextProbe
                     "exact-byte recheck alone does not write or migrate");
                 Require(owner.RequestRecordRecovery(remove, true), "old-record removal is a distinct explicit write");
                 NativeQuickItemChecks.Until(() => { owner.Poll(); return owner.TryTakeRecordRecovery(out result, out removed); });
-                Require(removed && owner.Confirmed.SourceVersion == 3 && owner.Confirmed.Records.Count == 1 &&
-                    owner.Confirmed.Records[0].MirroredHorizontally == (version == 2) && File.ReadAllBytes(path + ".schema" + version + "-original").SequenceEqual(bytes) &&
+                Require(removed && owner.Confirmed.SourceVersion == 4 && owner.Confirmed.Records.Count == 1 &&
+                    owner.Confirmed.Records[0].MirroredHorizontally == (version >= 2) && File.ReadAllBytes(path + ".schema" + version + "-original").SequenceEqual(bytes) &&
                     File.ReadAllBytes(path + ".bak").SequenceEqual(bytes), "actual write retains original version bytes and remaining mask/pose");
             }
             finally { Require(owner.Stop(3000), "old scene owner ends after verification"); }
@@ -459,7 +468,7 @@ namespace NativeWorldTextProbe
                         output.Write(current, offset, 80);
                         output.Write(current, offset + 81, memberBytes - 81);
                     }
-                    else output.Write(current, offset, memberBytes);
+                    else output.Write(current, offset, memberBytes + (version == 3 ? 4 : 0));
                     offset += memberBytes + 4;
                 }
                 byte[] payload = output.ToArray(); payload[8] = (byte)version;

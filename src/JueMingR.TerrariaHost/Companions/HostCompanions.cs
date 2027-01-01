@@ -589,6 +589,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Hide current management immediately, without changing the old
             // session or body activation underneath its in-flight receipts.
             archiveRetiring=true;
+            lastConstruction.Clear();
             RetireChatIdentity();
             ownerTrail?.BreakSegment();
             ownerTrail=null;

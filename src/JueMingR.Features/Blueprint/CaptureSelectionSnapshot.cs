@@ -16,6 +16,7 @@ namespace JueMingR.Features.Blueprint
         }
         public long Revision { get; }
         public long Count { get; }
+        public IReadOnlyList<BlueprintSpan> Spans { get { return Array.AsReadOnly(spans); } }
         public int SpanCount { get { return spans.Length; } }
         public BlueprintSpan GetSpan(int index) { return spans[index]; }
         public bool Contains(int x, int y)

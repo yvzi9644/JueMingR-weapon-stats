@@ -42,8 +42,11 @@ namespace JueMingR.TerrariaHost.Companions
         internal int WormholePaymentInventoryVisits { get; private set; }
 #endif
 
-        internal bool QueryManualRecall(Guid profileId, out string reason) =>
-            PrepareWormhole(profileId, out _, out _, out _, out reason, automatic: false, requiresPotion: false);
+        internal bool QueryManualRecall(Guid profileId, out string reason)
+        {
+            if (Constructing(profileId)) { reason = ConstructionBusy; return false; }
+            return PrepareWormhole(profileId, out _, out _, out _, out reason, automatic: false, requiresPotion: false);
+        }
 
         private bool QueryPaidRecall(Guid profileId, out string reason) =>
             PrepareWormhole(profileId, out _, out _, out _, out reason, automatic: false, requiresPotion: true);
@@ -161,6 +164,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal bool TryManualRecall(Guid profileId)
         {
+            if (Constructing(profileId)) return Result(false, ConstructionBusy);
             if (Find(profileId) != null) InvalidateChatAction(profileId, "已采用手动召回指令。");
             bool issued = TryRecall(profileId, automatic: false, requiresPotion: false);
             if (issued && actors.TryGetValue(profileId, out var actor) && wormholeWindows.TryGetValue(actor, out var windows))

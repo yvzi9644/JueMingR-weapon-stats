@@ -32,7 +32,9 @@ namespace NativeWorldTextProbe
                 var loaded = NavigationType(assembly, "CompanionNativeContact").GetMethod("Loaded", ReflectionMembers);
                 var target = new Vector2(RoomX(x), y * 16 + 8);
                 byte[] packet = { 11, 0, MessageID.TileManipulation, 1, x, 0, y, 0, (byte)TileID.Rope, 0, 0 };
-                bool Rope(object navigator) => (bool)Call(navigator, "RopeAt", x, y);
+                // Read-only contact moved to the physical probe. Preserve
+                // the same check when replaying a pre-refactor host.
+                bool Rope(object navigator) => (bool)Call(MotionProbe(navigator), "RopeAt", x, y);
                 bool Known() => (bool)loaded.Invoke(null, new object[] { x, y });
                 byte Kind() => (byte)classify.Invoke(null, new object[] { x, y });
                 void Status(string name) => Set(state, "Result", Enum.Parse(Get(state, "Result").GetType(), name));

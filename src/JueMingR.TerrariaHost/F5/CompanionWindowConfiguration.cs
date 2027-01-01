@@ -37,6 +37,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             // World actions keep their ID across profile switches, but their
             // first click and open recorder belong to the old view.
+            ClearConstructionView();
             hotkeyAnchorSession = 0;
             tintEditor = ZoneKind.None;
             rename.CancelEdit();
@@ -69,7 +70,7 @@ namespace JueMingR.TerrariaHost.F5
             if (deletionTarget != null && !CanMaintain(deletionTarget)) deletionTarget = null;
             float x = bodyView.X + 8, width = bodyView.Width - 16, y = bodyView.Y;
             configurationName = host.ProfileLabel(profile);
-            float nameWidth = BuildRenameField(profile, x, y, width, row);
+            float nameWidth = BuildProfileName(profile, x, y, width, row);
             selectedStatusLabel = labels.Count;
             labels.Add(new F5Element(F5ElementKind.Text, new F5Rect(x + nameWidth + 8, y, width - nameWidth - 8, row),
                 host.Status(selected), default(F5Size), .65f, F5Command.None));
@@ -77,7 +78,7 @@ namespace JueMingR.TerrariaHost.F5
             labels.Add(new F5Element(F5ElementKind.Text, new F5Rect(x, y + row, width, 22),
                 host.RespawnStatus(selected), default(F5Size), .65f, F5Command.None));
             y += row + 24;
-            ConfigurationTabs(x, y, width, row, true);
+            BeginSettings(x, y, width);
             if (host.HasUnconfirmedStorage(profile.Id))
                 ConfigurationText(HostCompanions.FishingDepositUnconfirmedMessage, row);
             if (fishingPage)
@@ -85,19 +86,19 @@ namespace JueMingR.TerrariaHost.F5
                 BuildFishingRows(profile, row);
                 return;
             }
-            if (pane == Pane.Action)
+            if (page == ActionPage)
             {
                 BuildActionPage(profile, row);
                 return;
             }
             BuildDeletionReceipts(row);
-            var behavior = profile.Behavior;
-            ConfigurationPair(profile, behavior, CompanionSetting.Attack, CompanionSetting.Respawn);
-            ConfigurationPair(profile, behavior, CompanionSetting.Life, CompanionSetting.Mana);
-            ConfigurationPair(profile, behavior, CompanionSetting.Buff, CompanionSetting.Growth);
-            ConfigurationPair(profile, behavior, CompanionSetting.Nurse, CompanionSetting.Furniture);
-            ConfigurationPair(profile, behavior, CompanionSetting.AutoCapture, null);
-
+            SettingsHeading("行为");
+            SettingsRows(profile, CompanionSetting.Attack, CompanionSetting.AutoCapture, CompanionSetting.Respawn,
+                CompanionSetting.Life, CompanionSetting.Mana);
+            SettingsHeading("增益");
+            SettingsRows(profile, CompanionSetting.Buff, CompanionSetting.Growth, CompanionSetting.Nurse, CompanionSetting.Furniture);
+            SettingsHeading("管理");
+            if (!confirmingReset && deletionTarget == null) BuildRenameAction(profile, row);
             if (host.SaveFailed(selected))
                 ConfigurationAction("retry-save", "保存失败 · 重试保存", () => Command(() => host.RetrySave(selected)), row);
             if (!confirmingReset && deletionTarget == null)
@@ -204,17 +205,25 @@ namespace JueMingR.TerrariaHost.F5
             if (bodyOffset > bodyMaximum) { bodyOffset = bodyMaximum; bodyOffsetClamped = true; Invalidate(); }
         }
 
-        private float ConfigurationColumnWidth => (configurationViewport.Width - 8) / 2;
-
-        private void ConfigurationPair(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting left, CompanionSetting? right,
-            bool recall = false)
+        private void SettingsHeading(string title)
         {
-            float x = configurationViewport.X, width = ConfigurationColumnWidth;
-            float leftEnd = contentY, rightEnd = contentY;
-            ConfigurationRow(profile, behavior, left, x, width, ref leftEnd);
-            if (right.HasValue) ConfigurationRow(profile, behavior, right.Value, x + width + 8, width, ref rightEnd);
-            if (recall) ConfigurationRecall(profile, x + width + 8, width, ref rightEnd);
-            contentY = Math.Max(leftEnd, rightEnd);
+            var size = measure(title, .7f);
+            float height = Math.Max(24, size.Height + 6);
+            var rect = new F5Rect(configurationViewport.X + 4, contentY, size.Width, height);
+            if (ConfigurationVisible(rect))
+            {
+                labels.Add(new F5Element(F5ElementKind.Text,rect,title,size,.7f,F5Command.None));
+                var divider = new F5Rect(rect.Right + 8, rect.Y + height / 2, configurationViewport.Right - rect.Right - 12, 1);
+                if (divider.Width > 0) labels.Add(new F5Element(F5ElementKind.Divider, divider, null, default, 0, F5Command.None));
+            }
+            contentY += height + 3;
+        }
+
+        private void SettingsRows(CompanionProfile profile, params CompanionSetting[] settings)
+        {
+            var behavior = profile.Behavior;
+            foreach (var setting in settings)
+                ConfigurationRow(profile, behavior, setting, configurationViewport.X, configurationViewport.Width, ref contentY);
         }
 
         private void ConfigurationRecall(CompanionProfile profile, float x, float width, ref float y)
@@ -309,7 +318,8 @@ namespace JueMingR.TerrariaHost.F5
         private void ConfigurationRow(CompanionProfile profile, CompanionBehavior behavior, CompanionSetting setting,
             float x, float width, ref float y)
         {
-            bool occupied = setting == CompanionSetting.Follow && host.IsFishing(profile.OwnerId, profile.Id);
+            bool building = (setting == CompanionSetting.Follow || setting == CompanionSetting.FishingMode) && host.Constructing(profile.Id);
+            bool occupied = building || setting == CompanionSetting.Follow && host.IsFishing(profile.OwnerId, profile.Id);
             bool activity = setting == CompanionSetting.FishingMode;
             int mode = activity ? (host.IsFishing(profile.OwnerId, profile.Id) ? 1 : 0) :
                 setting == CompanionSetting.Follow ? host.EffectiveFollow(profile) : behavior.SettingValue(setting);
@@ -357,6 +367,7 @@ namespace JueMingR.TerrariaHost.F5
                 button.Element = element;
                 button.Enabled = available && !rename.AwaitingReceipt;
                 if (rename.AwaitingReceipt) button.Hint = host.Status(profile.Id);
+                else if (building) button.Hint = HostCompanions.ConstructionBusy;
                 else if (occupied) button.Hint = "正在钓鱼";
                 else if (activity && !available) button.Hint = "人物加入世界并可以行动后，才能开启钓鱼模式。";
                 if (configure)
@@ -466,6 +477,14 @@ namespace JueMingR.TerrariaHost.F5
 
         private void ConfigurationText(string text, float height)
         {
+            if (measure(text, .65f).Width > configurationViewport.Width)
+            {
+                rowElements.Clear();
+                new F5RowLayout(rowElements, measure).TextLines(text, configurationViewport.X, ref contentY, configurationViewport.Width, .65f);
+                foreach (var element in rowElements) if (ConfigurationVisible(element.Rect)) labels.Add(element);
+                contentY += 4;
+                return;
+            }
             var rect = new F5Rect(configurationViewport.X, contentY, configurationViewport.Width, height);
             if (ConfigurationVisible(rect)) Text(text, rect, .65f);
             contentY += height + 4;

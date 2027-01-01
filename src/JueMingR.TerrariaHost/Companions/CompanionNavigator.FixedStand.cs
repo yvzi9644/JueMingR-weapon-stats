@@ -2,31 +2,28 @@ using System;
 using Microsoft.Xna.Framework;
 using Terraria;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
-        internal uint? FixedOwnerProjectionAt { private get; set; }
 
         private bool SupportedOwnerGoal(Player body, Vector2 goal, out float width)
         {
-            width = 0;
-            if (ownerTrail == null || !ownerTrail.TryGetCurrent(out var owner) || !owner.SupportKnown ||
-                (owner.Mode & CompanionOwnerTrail.Contact.Supported) == 0 || owner.Gravity != body.gravDir ||
-                owner.Feet != goal) return false;
-            width = owner.Width;
-            return true;
+            width = leg.supportWidth;
+            return width > 0 && leg.supportPoint == goal;
         }
 
         // An airborne owner's projected feet do not identify a deck. Only
         // a real change to supported contact or a bank goal can take over
         // from free flight. Keep the fishing anchor and its tighter spacing.
         private bool TryApproachDeck(Player body, CompanionMobilitySnapshot state, Vector2 goal,
-            ref CompanionMobilityFrame frame)
+            ref MotionSuggestion frame)
         {
             float gap = goal.X - body.Bottom.X;
-            if (state.Wet || !state.UnlimitedMountHover || supported) return false;
-            bool follow = acceptance.Kind == NavigationGoalKind.Follow;
+            if (state.Wet || !state.UnlimitedMountHover || leg.supported) return false;
+            bool follow = leg.acceptance.Kind == NavigationGoalKind.Follow;
             // Intercept the same approach that could press Down in Ride,
             // even before horizontal pursuit reaches its release window.
             if (Math.Abs(gap) > (follow ? RideApproachWidth : 24f)) return false;
@@ -35,7 +32,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 if (!SupportedOwnerGoal(body, goal, out width)) return false;
             }
-            else if (acceptance.Kind != NavigationGoalKind.FishingStand) return false;
+            else if (!leg.acceptance.RequiresStableSupport) return false;
             if (!TryDeckSpan(goal, width, out float left, out float right)) return false;
             float depth = goal.Y - body.Bottom.Y;
             // A target can switch to a platform while this body is still
@@ -53,7 +50,7 @@ namespace JueMingR.TerrariaHost.Companions
             float drift = CompanionStepSelector.RestDrift(body.velocity.X, body.runSlowdown * .5f);
             float stop = body.Bottom.X + drift;
             float half = body.DefaultSize.X * .5f;
-            if (Math.Abs(gap - drift) > Math.Min(acceptance.Horizontal, half) || stop + half <= left || stop - half >= right)
+            if (Math.Abs(gap - drift) > Math.Min(leg.acceptance.Horizontal, half) || stop + half <= left || stop - half >= right)
             {
                 float aim = MathHelper.Clamp(goal.X, left, right);
                 int direction = Math.Sign(aim - stop);
@@ -81,36 +78,27 @@ namespace JueMingR.TerrariaHost.Companions
             return left < right;
         }
 
-        // A capped search is inconclusive. Only use separate completed
-        // requests without intervening physical progress to try a new pose.
-        internal bool FixedStandSearchLimited(Vector2 feetGoal) =>
-            hasGoal && lastGoal == feetGoal && requestGoal == feetGoal && acceptance.Kind == NavigationGoalKind.FixedStand &&
-            supported && !TemporaryControl && !committed && route == null && routeJobId < 0 &&
-            NoProgressFrames >= RouteAbandonFrames && QueryStatus == NavigationQueryStatus.NeedsMoreRegion;
-
         // FindExactTaskFooting may have used the unmounted or compact box.
         // Recheck live terrain and ownership near the goal. No route, body
         // size or arrival is credited until the native player changes shape.
-        private bool TryFixedStand(Player body, CompanionMobilityState native, Vector2 feetGoal,
-            ref CompanionMobilityFrame frame)
+        internal bool TryFixedStand(Player body, CompanionMobilityState native, Vector2 feetGoal,
+            bool retryFromFloor, ref MotionSuggestion frame)
         {
             var state = native.Observed;
             // A short jump can change the receiving side before our first
             // jump lands. Wait only at a close obstacle, without interrupting
             // a committed action, or postponing a sustained hover indefinitely.
-            if (FixedOwnerProjectionAt is uint projected && Main.GameUpdateCount - projected < IgnoreAirborneFrames &&
-                supported && !committed && body.gravDir == 1f && !body.mount.Active && !state.Wet && !state.Controlled &&
+            if (leg.FixedOwnerProjectionAt is uint projected && Main.GameUpdateCount - projected < IgnoreAirborneFrames &&
+                leg.supported && !leg.committed && body.gravDir == 1f && !body.mount.Active && !state.Wet && !state.Controlled &&
                 !state.GrappleAttached && !state.GrappleInFlight && Vector2.DistanceSquared(body.Bottom, feetGoal) <= 64 * 64 &&
-                (Math.Abs(body.Bottom.Y - feetGoal.Y) > acceptance.Vertical || !DirectApproach(body, feetGoal.X - body.Bottom.X)))
+                (Math.Abs(body.Bottom.Y - feetGoal.Y) > leg.acceptance.Vertical || !DirectApproach(body, feetGoal.X - body.Bottom.X)))
             {
-                ClearProgram();
-                GuardBoundary(body, ref frame);
                 return true;
             }
             if (body.gravDir != 1f || body.IsRidingTracks || state.Controlled || state.Wet || state.Shimmer ||
                 state.GrappleAttached || state.GrappleInFlight || state.HandBusy || native.AwaitingEquipmentObservation ||
-                !body.mount.Active && (!supported || state.MountChoices == null || state.MountChoices.Length == 0) ||
-                Vector2.DistanceSquared(body.Bottom, feetGoal) > 256 * 256) return false;
+                !body.mount.Active && (!leg.supported || state.MountChoices == null || state.MountChoices.Length == 0) ||
+                !retryFromFloor && Vector2.DistanceSquared(body.Bottom, feetGoal) > 256 * 256) return false;
             if (transportSequence != 0 && native.Sequence == transportSequence && native.Result == CompanionMobilityResult.Rejected)
             {
                 transportBackoff = Main.GameUpdateCount;
@@ -121,13 +109,13 @@ namespace JueMingR.TerrariaHost.Companions
             bool Fits(int width, int height) => CompanionMobilityGeometry.TransportSpace(
                 feetGoal - new Vector2(width * .5f, height), width, height);
             Point cell = feetGoal.ToTileCoordinates();
-            bool hoverDeck = body.mount.Active && state.MountHover &&
+            bool hoverDeck = body.mount.Active && state.MountHover && !state.UnlimitedMountHover &&
                 CompanionRouteGrid.Classify(cell.X, cell.Y) == CompanionRouteGrid.Platform;
-            if (!hoverDeck && Fits(body.width, body.height)) return false;
+            if (!retryFromFloor && !hoverDeck && Fits(body.width, body.height)) return false;
             if (body.mount.Active)
             {
                 if (!CompanionMobilityGeometry.DismountFits(body)) return false;
-                if (!Fits((int)body.DefaultSize.X, (int)body.DefaultSize.Y))
+                if (!retryFromFloor && !Fits((int)body.DefaultSize.X, (int)body.DefaultSize.Y))
                 {
                     // A tall mount may need to give way to an available
                     // compact form. Commit only the dismount now and inspect
@@ -139,7 +127,15 @@ namespace JueMingR.TerrariaHost.Companions
                                 Fits(choice.Width, choice.Height)) { compact = true; break; }
                     if (!compact) return false;
                 }
-                if (supported && state.CanDismount && Math.Abs(body.velocity.Y) <= .5f)
+                // A delivered stall asks for this local floor, not for a
+                // claim that walking all the way to the goal is possible.
+                // Support may precede the velocity settling by one update.
+                if (retryFromFloor && leg.supported && Math.Abs(body.velocity.Y) > .5f)
+                {
+                    frame.ActionId = leg.nextAction;
+                    return true;
+                }
+                if (leg.supported && state.CanDismount && Math.Abs(body.velocity.Y) <= .5f)
                     frame.Activation = CompanionMovementActivation.Dismount;
                 else
                 {
@@ -165,14 +161,12 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (frame.Activation == CompanionMovementActivation.None) return false;
             }
-            ClearProgram();
-            frame.ActionId = pendingAction = ++actionId;
-            if (frame.Activation != CompanionMovementActivation.None) frame.Sequence = transportSequence = ++sequence;
-            GuardBoundary(body, ref frame);
+            frame.ActionId = leg.nextAction;
+            if (frame.Activation != CompanionMovementActivation.None) frame.Sequence = transportSequence = leg.nextSequence;
             return true;
         }
 
-        private static bool TryFixedLanding(Player body, out float depth, bool allowPlatform = false)
+        internal static bool TryFixedLanding(Player body, out float depth, bool allowPlatform = false)
         {
             // TileCollision surveys the current footprint's neighbours. A
             // single long probe can skip the very floor we want to land on.

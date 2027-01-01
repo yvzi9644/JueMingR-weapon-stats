@@ -11,15 +11,19 @@ namespace JueMingR.Features.Blueprint
     // its display-only Liquid bit. A Match never mutates the permanent mask.
     public readonly struct BlueprintWorldMatchResult
     {
-        public BlueprintWorldMatchResult(ushort targetBits, ushort matchBits, ushort conflictBits, ushort unknownBits)
+        public BlueprintWorldMatchResult(ushort targetBits, ushort matchBits, ushort conflictBits, ushort unknownBits, ushort replacementBits = 0)
         {
             TargetBits = BlueprintConstructionTargets.FilterBits(targetBits); MatchBits = (ushort)(matchBits & TargetBits);
             ConflictBits = (ushort)(conflictBits & TargetBits & ~MatchBits);
             UnknownBits = (ushort)(unknownBits & TargetBits & ~MatchBits & ~ConflictBits);
+            ReplacementBits = (ushort)(replacementBits & ConflictBits & 3);
         }
         public ushort TargetBits { get; }
         public ushort MatchBits { get; }
         public ushort ConflictBits { get; }
+        // The final appearance can still differ after the correct body
+        // was placed. Only an independently observed obstruction is red.
+        public ushort ReplacementBits { get; }
         public ushort UnknownBits { get; }
         public ushort MissingBits { get { return (ushort)(TargetBits & ~(MatchBits | ConflictBits | UnknownBits)); } }
         public int TargetCount { get { return Count(TargetBits); } }

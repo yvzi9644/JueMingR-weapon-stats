@@ -277,7 +277,7 @@ namespace NativeWorldTextProbe
             foreach (var other in ReadProfiles(host).Where(profile => profile.Id != oldId))
             {
                 managerClick("profile:" + other.Id);
-                managerClick("configuration");
+                managerClick("configuration-general");
                 managerClick("request-delete");
                 managerClick("confirm-delete");
                 NativeQuickItemChecks.Until(() => { Neutral(); return NoDeletions(); });
@@ -285,7 +285,7 @@ namespace NativeWorldTextProbe
             managerClick("profile:" + oldId);
             managerClick("inventory");
             managerClick("actor-state");
-            managerClick("configuration");
+            managerClick("configuration-general");
             Neutral();
             Require(HotkeyChord.TryCreate((int)Keys.NumPad7, HotkeyModifiers.None, out var chord, out _) &&
                 bindings.TrySet(oldBinding, chord, null, out _, out _), "persist exact old companion shortcut before clicking its deletion");
@@ -348,7 +348,7 @@ namespace NativeWorldTextProbe
             foreach (string tool in new[] { "拿走全部", "存放全部", "快速堆叠", "补货", "weapon-select", "item-sort", "item-once", "storage-Inventory" })
                 Require(Controls(window).Any(c => ((string)Get(c, "Key")).StartsWith(tool + "/", StringComparison.Ordinal)),
                     "physical F5 re-entry after same-name creation restores toolbar command " + tool);
-            managerClick("configuration");
+            managerClick("configuration-general");
             Neutral();
             graphics.Image(Path.Combine(output, "companion-deletion-recreated-config.png"), () => Call(shell, "DrawLayer"),
                 Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
@@ -363,7 +363,7 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Get(shell,"Failed") && actual.Length==expected.Count && expected.SetEquals(actual),
                     "re-entered F5 exposes only the new character's current pane bindings: "+String.Join(",",actual));
             }
-            RequireBindings("attack","life","mana","buff","growth","respawn","nurse","furniture");
+            RequireBindings("attack","life","mana","buff","growth","respawn","nurse","furniture","capture");
             managerClick("configuration-action");
             Neutral();
             RequireBindings("follow","auto-warp","path-line","wormhole");
@@ -662,7 +662,7 @@ namespace NativeWorldTextProbe
                 // This bounded projection check changes only the already-tested
                 // actor's real scalar predicates. It runs no KillMe/Player.Update
                 // and makes no new death-lifecycle or revival claim.
-                body.dead=true;body.respawnTimer=122;Call(window,"SelectPage",1);Call(window,"SelectConfiguration",Enum.Parse(Get(window,"configurationCategory").GetType(),"Behavior"));Call(window,"Prepare",Main.UIScaleMatrix,screen);
+                body.dead=true;body.respawnTimer=122;Call(window,"SelectPage",1);Call(window,"Prepare",Main.UIScaleMatrix,screen);
                 Require(RespawnLabel(window)=="复活倒计时 3 秒","configuration has an independent name-side live native respawn countdown");
                 var choice=Controls(window).Single(c=>((string)Get(c,"Key")).StartsWith("config-choice:movement/",StringComparison.Ordinal));var point=NativeToolsUiChecks.Point(Get(choice,"Rect"));
                 foreach(bool left in new[]{false,true}) {NativeToolsUiChecks.Mouse(point,left);Call(window,"Process",true,new Microsoft.Xna.Framework.Input.KeyboardState(),point,Main.UIScaleMatrix,screen,true,0);}

@@ -3,15 +3,14 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
         // The navigator owns only the approach and crossing. The actor's
         // mobility receipt exclusively owns the right to close an opened door.
-        private Point doorway;
-        private int passage;
-        private bool routePassage;
 
         // An owner can turn back before we brake. When the opening is
         // already clear but we are steering back into it, keep it for the
@@ -19,54 +18,24 @@ namespace JueMingR.TerrariaHost.Companions
         internal bool EnteringDoor(CompanionDoor door, Player body) =>
             passage != 0 && doorway == door.Hinge && passage * (door.Target.X - body.Center.X) > 0f;
 
-        // World edits can narrow an opening after capture. Check just the
-        // occupied lip row at the current edge (or the next one after the
-        // approach), never walk the rest of the route on the game thread.
-        private void CheckNearbyOpening(Vector2 feet)
-        {
-            if (route == null) return;
-            int last = Math.Min(route.Moves.Length, route.Cursor + 2);
-            for (int i = route.Cursor; i < last; i++)
-            {
-                var move = route.Moves[i];
-                if (move != CompanionRouteMove.EdgeDrop && move != CompanionRouteMove.PlatformDrop) continue;
-                float x = route.Points[i + 1].X;
-                if (Math.Abs(x - feet.X) > 48f || Math.Abs(route.Points[i].Y - feet.Y) > 9f) return;
-                int row = route.Cells[i].Y;
-                int first = (int)Math.Floor((x - bodyWidth * .5f) / 16f);
-                int end = (int)Math.Ceiling((x + bodyWidth * .5f) / 16f);
-                for (int col = first; col < end; col++)
-                {
-                    var cell = CompanionRouteGrid.MovementCell(col, row, gravityDirection < 0);
-                    if (cell == CompanionRouteGrid.Air ||
-                        cell == CompanionRouteGrid.Platform && move == CompanionRouteMove.PlatformDrop) continue;
-                    DiscardRoute();
-                    routeChanged = true;
-                    if (cell == CompanionRouteGrid.Unknown) awaitingCell = new Point(col, row);
-                    return;
-                }
-                return;
-            }
-        }
-
-        private bool CrossDoor(Player body, CompanionMobilityState native, Vector2 goal, int direction, bool hovering,
-            ref CompanionMobilityFrame frame)
+        internal bool CrossDoor(Player body, CompanionMobilityState native, Vector2 goal, int direction, bool hovering,
+            ref MotionSuggestion frame)
         {
             int previous = passage;
             passage = 0;
-            if (!supported && !hovering || committed || !walkDoors) return false;
+            if (!leg.supported && !hovering || leg.committed || !leg.walkDoors) return false;
 
             // On a detour the owner can be below us and on the opposite
             // side of the screen. Only the current floor span can authorize
             // a door, never a later crossing after a jump, drop or U-turn.
             bool sameFloor = Math.Abs(body.Bottom.Y - goal.Y) <= 32f;
-            bool routed = route != null && Vector2.DistanceSquared(goal, route.RequestGoal) <= RouteGoalShift * RouteGoalShift;
+            bool routed = leg.routed && Vector2.DistanceSquared(goal, leg.endpoint) <= RouteGoalShift * RouteGoalShift;
             if (routed && previous != 0 && sameFloor)
             {
                 // A real reversal across the active door can retire the
                 // current leg. Mere proximity across a wall cannot.
                 float hinge = doorway.X * 16 + 8;
-                if ((route.RequestGoal.X - hinge) * previous > 0 && (goal.X - hinge) * previous < 0)
+                if ((leg.endpoint.X - hinge) * previous > 0 && (goal.X - hinge) * previous < 0)
                     routed = false;
             }
             if (routed)
@@ -80,7 +49,7 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 else
                 {
-                    if (!route.TryFloorSpan(body.Bottom, out float end)) return false;
+                    if (!leg.Floor(out float end)) return false;
                     goal.X = end;
                     direction = Math.Sign(end - body.Center.X);
                 }
@@ -136,6 +105,7 @@ namespace JueMingR.TerrariaHost.Companions
                 !hovering && distance > 8f &&
                 !DirectApproach(body, (distance - 6f) * direction)) return false;
 
+            frame.Opening = aperture;
             // A too-tall rider must not open the leaf on the assumption
             // that dismounting will succeed. Hand back to walking only on
             // a real nearby floor; re-read the body and door next update.
@@ -161,11 +131,11 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!CompanionMobilityGeometry.ClearBody(exit, body.width * 2, body.height) ||
                     CompanionZoneMotion.Swept(body, aligned, farExit))
                 {
+                    frame.Exit = new Rectangle((int)exit.X, (int)exit.Y, body.width * 2, body.height);
                     TryDoorBypass(body, native, door, direction, ref frame);
                     if (doorBypass.Side == 0 && CanTurnAtDoor(body, native) && BrakeBlockedDoor(body, direction, ref frame))
                     {
-                        frame.ActionId = pendingAction = ++actionId;
-                        GuardBoundary(body, ref frame);
+                        frame.ActionId = leg.nextAction;
                     }
                     return true;
                 }
@@ -181,10 +151,8 @@ namespace JueMingR.TerrariaHost.Companions
                     // then re-read both clearances at the actual new height.
                     if (!CompanionMobilityGeometry.TransportSpace(body.position, body.width,
                         body.height + (int)Math.Ceiling(aligned.Y - body.position.Y))) return false;
-                    ClearProgram();
-                    frame.ActionId = pendingAction = ++actionId;
+                    frame.ActionId = leg.nextAction;
                     if (HoverDown(body, aligned.Y - body.position.Y)) frame.Vertical = 1;
-                    GuardBoundary(body, ref frame);
                     return true;
                 }
             }
@@ -198,7 +166,6 @@ namespace JueMingR.TerrariaHost.Companions
                     !landing.Ground || !CompanionMobilityGeometry.ClearBody(landing.Position, body.width, body.height) ||
                     CompanionZoneMotion.Enters(body, body.position, landing.Position))
                 {
-                    if (routed) { DiscardRoute(); routeChanged = true; }
                     awaitingCell = landing.MissingCell;
                     return awaitingCell.HasValue;
                 }
@@ -215,7 +182,6 @@ namespace JueMingR.TerrariaHost.Companions
                 }
                 if (!door.SwingClear(direction) && !door.SwingClear(-direction))
                 {
-                    if (routed) { DiscardRoute(); routeChanged = true; }
                     return false;
                 }
                 if (native.Action == CompanionMovementActivation.Door && native.Target == door.Target &&
@@ -226,26 +192,22 @@ namespace JueMingR.TerrariaHost.Companions
             doorway = door.Hinge;
             passage = direction;
             routePassage = routed;
-            ClearProgram();
-            if (routed) routeChanged = false;
-            else if (route != null || routeJobId >= 0 || routeMissing.HasValue) DiscardRoute();
-            frame.ActionId = pendingAction = ++actionId;
+            frame.ActionId = leg.nextAction;
             if (door.Open || !door.AtApproach(body, direction)) frame.Move = direction;
             else if (!native.AwaitingEquipmentObservation && native.Result != CompanionMobilityResult.Started)
             {
                 frame.Activation = CompanionMovementActivation.Door;
                 frame.WorldX = door.Target.X;
                 frame.WorldY = door.Target.Y;
-                frame.Sequence = ++sequence;
+                frame.Sequence = leg.nextSequence;
                 frame.DoorPass = direction;
                 frame.DoorFamily = door.Family;
             }
-            GuardBoundary(body, ref frame);
             return true;
         }
 
         private bool ApproachLowDoor(Player body, CompanionMobilityState native, Rectangle aperture, int side,
-            ref CompanionMobilityFrame frame)
+            ref MotionSuggestion frame)
         {
             var state = native.Observed;
             if (!CanTurnAtDoor(body, native) || state.HandBusy || body.DefaultSize.Y > aperture.Height ||
@@ -260,20 +222,18 @@ namespace JueMingR.TerrariaHost.Companions
                 if (frame.Vertical > 0 && (braking || !HoverDescentClear(body, 0))) frame.Vertical = 0;
                 if (frame.Activation == CompanionMovementActivation.Dismount)
                 {
-                    frame.Sequence = transportSequence = ++sequence;
+                    frame.Sequence = transportSequence = leg.nextSequence;
                     transportBackoff = Main.GameUpdateCount;
                 }
             }
             else if (!braking) return false;
             ResetRideLanding();
-            ClearProgram();
-            frame.ActionId = pendingAction = ++actionId;
-            GuardBoundary(body, ref frame);
+            frame.ActionId = leg.nextAction;
             return true;
         }
 
         // A three-tile opening leaves only a few pixels to coast. Release
         // Down before the next impulse would carry us onto the floor.
-        private static bool HoverDown(Player body, float remaining) => remaining > HoverPressDepth(body);
+        internal static bool HoverDown(Player body, float remaining) => remaining > HoverPressDepth(body);
     }
 }

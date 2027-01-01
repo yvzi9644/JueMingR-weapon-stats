@@ -246,7 +246,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal bool CanStartFishing(Guid ownerId, Guid id) => CompanionHooks.FishingUnavailable == null &&
-            TryFishingActor(ownerId, id, out _) && owner.active && !owner.dead;
+            TryFishingActor(ownerId, id, out var actor) && !Constructing(actor) && owner.active && !owner.dead;
         internal bool IsFishing(Guid ownerId, Guid id) => TryFishingActor(ownerId, id, out var actor) &&
             (FishingActive(actor) || actor.ContinuousSiteFishing != null);
         private bool TryFishingActor(Guid ownerId, Guid id, out Actor actor) =>
@@ -261,6 +261,7 @@ namespace JueMingR.TerrariaHost.Companions
                 return Result(false, "当前原版钓鱼接口不可用。" + CompanionHooks.FishingUnavailable.Message);
             if (!TryFishingActor(ownerId, id, out var actor) || enabled && (!owner.active || owner.dead))
                 return Result(false, "当前不能切换钓鱼模式。");
+            if (Constructing(actor)) return Result(false, ConstructionBusy);
             InvalidateChatAction(id, "已采用手动钓鱼设置，撤回待执行的模型指令。");
             bool wasFishing = FishingActive(actor) || actor.ContinuousSiteFishing != null;
             RetireTaskForActor(actor, "玩家已手动修改钓鱼活动。", preserveCompleted: true);
@@ -298,7 +299,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static bool FishingActive(Actor actor) => actor.Fishing != null;
         private static int FishingLiquid(Actor actor) => actor.Fishing?.Pond?.Liquid ?? -1;
         private bool FishingPagePauses(Actor actor) => fishingPageOwner == actor.Profile.OwnerId && fishingPageId == actor.Profile.Id;
-        private static bool FishingFollowsOwner(Actor actor) => !actor.FishingLine.Ending && !AwaitingFixedDestination(actor) &&
+        private static bool FishingFollowsOwner(Actor actor) => !Constructing(actor) && !actor.FishingLine.Ending && !AwaitingFixedDestination(actor) &&
             actor.Fishing == null && actor.ContinuousSiteFishing == null &&
             (actor.TaskTravel?.FollowOwner ?? (actor.TaskWork?.Independent != true && actor.Preferences.Follow));
 
@@ -310,7 +311,7 @@ namespace JueMingR.TerrariaHost.Companions
         private bool ApplyFollowSetting(Guid ownerId,Guid id,bool follow,bool manual)
         {
             var profile = SettingProfile(ownerId,id);
-            if (profile == null || IsFishing(ownerId,id)) return false;
+            if (profile == null || IsFishing(ownerId,id) || Constructing(id)) return false;
             if (actors.TryGetValue(id,out var actor))
             {
                 RetireTaskForActor(actor, manual ? "已交回玩家手动跟随控制。" : "已按玩家当前消息修改跟随设置。",

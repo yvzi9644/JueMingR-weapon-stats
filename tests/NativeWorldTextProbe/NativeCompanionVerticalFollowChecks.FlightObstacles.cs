@@ -287,7 +287,7 @@ namespace NativeWorldTextProbe
                             Math.Abs(body.velocity.X) < .1f && !body.mount.Active ? stable + 1 : 0;
                         if (idle == 180) break;
                     }
-                    Console.WriteLine($"WEST launch={launched} pass={passed} resumed={right} air={airborne} broom={broom} turns={turns} idle={longest} stable={stable} cells={peak} feet={body.Bottom}/{body.velocity} goal={human.Bottom} landing={Get(nav, "landingRide")} relocations={run.NativeRelocations}");
+                    Console.WriteLine($"WEST launch={launched} pass={passed} resumed={right} air={airborne} broom={broom} turns={turns} idle={longest} stable={stable} cells={peak} feet={body.Bottom}/{body.velocity} goal={human.Bottom} landing={Get(MotionProbe(nav), "landingRide")} relocations={run.NativeRelocations}");
                     return launched >= 0 && passed > launched && right >= passed && airborne > 0 && broom > 0 &&
                         stable >= 24 && longest < 60 && peak <= 512 && turns <= 2 * 7 && run.NativeRelocations == 0 && !body.dead;
                 }
@@ -330,7 +330,7 @@ namespace NativeWorldTextProbe
                         bool descent = tick >= 112 && !OnFloor(human, floor);
                         if (tick > 112 && human.mount.Active && !descent) human.mount.Dismount(human);
                         run.Step(tick < 95 ? 1 : returning && tick < landed + 145 ? -1 : 0, down: descent);
-                        bool landing = (bool)Get(nav, "landingRide");
+                        bool landing = (bool)Get(MotionProbe(nav), "landingRide");
                         if (landing && down < 0 && body.controlDown) down = tick;
                         if (down >= 0 && resumed < 0 && !landing && body.controlRight && body.Bottom.Y < floor * 16 - 32)
                             resumed = tick;

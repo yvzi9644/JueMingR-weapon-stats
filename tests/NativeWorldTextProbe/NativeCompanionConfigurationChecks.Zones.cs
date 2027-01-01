@@ -23,7 +23,7 @@ namespace NativeWorldTextProbe
         {
             float Value(object rect, string key) => (float)Get(rect, key);
             var view = Get(window, "configurationViewport");
-            float width = (Value(view, "Width") - 8) / 2;
+            float width = Value(view, "Width");
             // Binding identities are independent of the visual order.
             int[] order = { 0, 4, 1, 2, 3 };
             float leftTop = -1;
@@ -32,19 +32,15 @@ namespace NativeWorldTextProbe
                 string entry = "binding-" + ZoneActions[order[index]] + "/";
                 scroll(entry);
                 var key = Get(Control(window, entry), "Rect");
-                float x = Value(view, "X") + index % 2 * (width + 8);
+                float x = Value(view, "X");
                 var panel = ((IEnumerable)Get(window, "actorHeaders")).Cast<object>().SingleOrDefault(p =>
                     Value(p, "X") == x && Value(p, "Width") == width &&
                     Value(p, "Y") <= Value(key, "Y") && Value(p, "Bottom") >= Value(key, "Bottom"));
                 Require(panel != null && Value(key, "X") >= x && Value(key, "Right") <= x + width,
-                    "world key belongs to its own half-width panel even after wrapping: " + entry);
+                    "world key belongs to its own full-width panel even after wrapping: " + entry);
                 float top = Value(panel, "Y") + (int)Get(window, "bodyOffset");
-                if (index % 2 == 0)
-                {
-                    Require(top > leftTop, "the three world rows are ordered: " + entry);
-                    leftTop = top;
-                }
-                else Require(top == leftTop, "the right panel starts on the same row as its left neighbor: " + entry);
+                Require(top > leftTop,"world rows advance down the entire viewport: " + entry);
+                leftTop = top;
             }
         }
 
@@ -144,10 +140,9 @@ namespace NativeWorldTextProbe
 
             Call(shell, "OpenCompanions", Get(Get(Get(shell, "State"), "Layout"), "Viewport")); rest(); rest();
             click("profile:" + first + "/");
-            if ((int)Get(window, "page") != 1) click("configuration/");
-            if (Get(window, "pane").ToString() != "Action") click("configuration-action/");
+            if ((int)Get(window, "page") != 4) click("configuration-action/");
             for (int i = 0; i < keys.Length; i++) ChangeBinding(i, true);
-            Console.WriteLine("PASS five world actions: two-column anchors, per-kind tint, shared recorder, disk readback, input exclusions, switches, feedback, editor and clear.");
+            Console.WriteLine("PASS five world actions: single-column anchors, per-kind tint, shared recorder, disk readback, input exclusions, switches, feedback, editor and clear.");
         }
 
         private static void CheckEmptyZoneBindings(object context, object window, Action<string> click, Action rest, Action<string> scroll)

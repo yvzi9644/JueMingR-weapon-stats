@@ -1,4 +1,5 @@
 using System;
+using Bar = JueMingR.TerrariaHost.Blueprint.BlueprintToolbarAction;
 using JueMingR.TerrariaHost.F5;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -9,7 +10,7 @@ using Terraria.GameInput;
 
 namespace JueMingR.TerrariaHost.Blueprint
 {
-    internal enum BlueprintToolbarAction { None, Capture, Save, ExitCapture, Library, Move, Remove, Mirror, Trim, ConfirmTrim, CancelPlace, RemoveAll, Materials, PlacedList }
+    internal enum BlueprintToolbarAction { None, Capture, Save, ExitCapture, Library, Move, Remove, Mirror, Trim, ConfirmTrim, CancelPlace, RemoveAll, Materials, PlacedList, CreateRed, ConfirmRed, RedList, RemoveRed }
     // Presentation owns only button rectangles and their UI gesture. Mode,
     // selection, world-action tails and preference all remain on HostBlueprint.
     internal sealed class BlueprintToolbar : IDisposable
@@ -60,7 +61,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!visibleReceipt) return false;
             if (drawnMatrix != Main.UIScaleMatrix ||
                 !Layout.MatchesObservation(PlayerInput.OriginalScreenSize.X, PlayerInput.OriginalScreenSize.Y, Main.UIScaleMatrix.M11, FontAssets.MouseText?.Value,
-                    host.State.Active, ProjectionMode, host.TrimPreviewRevision, host.ProjectionScene.Count != 0) ||
+                    host.State.Active, ProjectionMode, host.TrimPreviewRevision, host.ProjectionScene.Count != 0, host.RedRegions.Count != 0,
+                    host.State.Active && host.CanSave, host.ToolbarMaterialsOnly) ||
                 !ReferenceEquals(skin, TextureAssets.InventoryBack?.Value) || !ReferenceEquals(pixel, TextureAssets.MagicPixel?.Value)) return true;
             return Layout.Panel.Contains(point.X, point.Y) && visibleClip.Contains(point.X, point.Y);
         }
@@ -68,7 +70,9 @@ namespace JueMingR.TerrariaHost.Blueprint
         private bool GeometryCurrent()
         {
             Layout.SetPreviewRevision(host.TrimPreviewRevision);
+            Layout.SetIntent(host.State.Active && host.CanSave, host.ToolbarMaterialsOnly);
             Layout.SetPlacedListVisible(host.ProjectionScene.Count != 0);
+            Layout.SetRedVisible(host.RedRegions.Count != 0);
             return presented && host.ShowToolbar && drawnMatrix == Main.UIScaleMatrix &&
                 Layout.MatchesProjection(PlayerInput.OriginalScreenSize.X, PlayerInput.OriginalScreenSize.Y,
                     Main.UIScaleMatrix.M11, FontAssets.MouseText?.Value, host.State.Active, ProjectionMode) &&
@@ -81,7 +85,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             return Vector2.Transform(new Vector2(PlayerInput.MouseInfo.X * PlayerInput.RawMouseScale.X,
                 PlayerInput.MouseInfo.Y * PlayerInput.RawMouseScale.Y), Matrix.Invert(Main.UIScaleMatrix));
         }
-        private int ProjectionMode { get { return host.OwnMirrorCancellation ? 5 : host.OwnTrimCancellation ? host.CanInvokeConfirmTrim ? 7 : 6 : host.OwnPlaceCancellation ? 2 : host.OwnMoveCancellation ? 3 : host.OwnRemoveCancellation ? 4 : host.ProjectionScene.Count == 0 ? 0 : 1; } }
+        private int ProjectionMode { get { return host.CreatingRed ? host.CanConfirmRed ? 9 : 8 : host.RemovingRed ? 10 : host.OwnMirrorCancellation ? 5 : host.OwnTrimCancellation ? host.CanInvokeConfirmTrim ? 7 : 6 : host.OwnPlaceCancellation ? 2 : host.OwnMoveCancellation ? 3 : host.OwnRemoveCancellation ? 4 : host.ProjectionScene.Count == 0 ? 0 : 1; } }
         // Draw and hints share stable business predicates. Process still routes
         // commands through Host entries with the current input permission.
         private bool Available(int index)
@@ -90,6 +94,10 @@ namespace JueMingR.TerrariaHost.Blueprint
             if(host.ToolbarMaterialsOnly && Layout.Action(index)!=BlueprintToolbarAction.Materials)return false;
             switch (Layout.Action(index))
             {
+                case Bar.CreateRed: return host.CanCreateRed;
+                case Bar.ConfirmRed: return host.CanConfirmRed;
+                case Bar.RemoveRed: return host.CanRemoveRed;
+                case Bar.RedList:
                 case BlueprintToolbarAction.PlacedList: return host.CanOpenPlacedList;
                 case BlueprintToolbarAction.Materials: return host.CanOpenMaterials;
                 case BlueprintToolbarAction.Save: return host.CanSave;
@@ -152,6 +160,10 @@ namespace JueMingR.TerrariaHost.Blueprint
             {
                 switch (Layout.Action(execute))
                 {
+                    case Bar.CreateRed: host.ToggleRed(); break;
+                    case Bar.ConfirmRed: host.ConfirmTrimToolbar(); break;
+                    case Bar.RemoveRed: host.ToggleRemoveRed(); break;
+                    case Bar.RedList: host.OpenRedList(); break;
                     case BlueprintToolbarAction.PlacedList: host.OpenPlacedList(); break;
                     case BlueprintToolbarAction.Materials: host.OpenMaterialsFromToolbar(Layout.Buttons[execute].Rect.Offset(Layout.Panel.X, Layout.Panel.Y)); break;
                     case BlueprintToolbarAction.Move: host.MoveProjection(); break;
@@ -223,7 +235,9 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!ReferenceEquals(skin, nextSkin) || !ReferenceEquals(pixel, nextPixel) || matrix != drawnMatrix) Cancel();
             font = nextFont; skin = nextSkin; pixel = nextPixel;
             Layout.SetPreviewRevision(host.TrimPreviewRevision);
+            Layout.SetIntent(host.State.Active && host.CanSave, host.ToolbarMaterialsOnly);
             Layout.SetPlacedListVisible(host.ProjectionScene.Count != 0);
+            Layout.SetRedVisible(host.RedRegions.Count != 0);
             int oldGeneration = Layout.Generation;
             if (!Layout.EnsureProjection(screen.X, screen.Y, matrix.M11, font, measure, host.State.Active, ProjectionMode)) { Cancel(); return; }
             if (oldGeneration != Layout.Generation) Cancel();
@@ -269,12 +283,15 @@ namespace JueMingR.TerrariaHost.Blueprint
         private void DrawHint(SpriteBatch batch, F5Rect bounds, int hovered)
         {
             var action = Layout.Action(hovered);
-            string value = action == BlueprintToolbarAction.PlacedList ? host.PlacedListDisabledReason :
+            string value = action == Bar.CreateRed ? host.CanCreateRed ? host.CreatingRed ? BlueprintControls.RedExitHint : BlueprintControls.CreateRedHint : host.RedDisabledReason :
+                action == Bar.ConfirmRed ? host.CanConfirmRed ? BlueprintControls.RedConfirmHint : host.RedConfirmReason :
+                action == Bar.RemoveRed ? host.CanRemoveRed ? host.RemovingRed ? "退出移除选择" : "选择一片红图，仅移除图纸标记" : host.RedDisabledReason :
+                action == Bar.PlacedList || action == Bar.RedList ? host.PlacedListDisabledReason :
                 action == BlueprintToolbarAction.Materials ? host.MaterialsDisabledReason ?? BlueprintControls.MaterialsHint :
                 action == BlueprintToolbarAction.Move ? host.CanInvokeMove ? host.OwnMoveCancellation ? "取消移动，保留原蓝图" : "点击需要移动的蓝图" : host.MoveDisabledReason :
                 action == BlueprintToolbarAction.Remove ? host.CanInvokeRemove ? host.OwnRemoveCancellation ? "退出移除选择" : "点击需要移除的蓝图" : host.RemoveDisabledReason :
                 action == BlueprintToolbarAction.Mirror ? host.CanInvokeMirror ? host.OwnMirrorCancellation ? "取消镜像，保留原蓝图" : "点击需要镜像的蓝图" : host.MirrorDisabledReason :
-                action == BlueprintToolbarAction.Trim ? host.CanInvokeTrim ? host.OwnTrimCancellation ? "取消修剪，保留图纸内容" : "点击需要修剪的蓝图" : host.TrimDisabledReason :
+                action == BlueprintToolbarAction.Trim ? host.CanInvokeTrim ? host.OwnTrimCancellation ? "取消修剪，保留图纸内容" : BlueprintControls.TrimHint : host.TrimDisabledReason :
                 action == BlueprintToolbarAction.ConfirmTrim ? host.CanInvokeConfirmTrim ? BlueprintControls.ConfirmTrimHint : host.ConfirmTrimDisabledReason :
                 action == BlueprintToolbarAction.CancelPlace ? "取消此次摆放" :
                 action == BlueprintToolbarAction.RemoveAll ? host.RemoveAllDisabledReason :
@@ -333,57 +350,98 @@ namespace JueMingR.TerrariaHost.Blueprint
         private object font;
         private bool active, placedListVisible, builtPlacedListVisible;
         internal void SetPlacedListVisible(bool value) { placedListVisible = value; }
+        private bool redVisible, builtRedVisible, canSave, builtCanSave, materialsOnly, builtMaterialsOnly;
+        internal void SetIntent(bool save, bool materials) { canSave = save; materialsOnly = materials; }
+        internal void SetRedVisible(bool value) { redVisible = value; }
         private int projectionMode;
         private long previewRevision, builtPreviewRevision;
         internal void SetPreviewRevision(long value) { previewRevision = value; }
         internal bool Matches(float w, float h, float s, object f, bool mode)
         { return MatchesProjection(w, h, s, f, mode, 0); }
         internal bool MatchesProjection(float w, float h, float s, object f, bool mode, int projection)
-        { return Generation > 0 && w == width && h == height && s == scale && ReferenceEquals(f, font) && mode == active && projection == projectionMode && previewRevision == builtPreviewRevision && placedListVisible == builtPlacedListVisible; }
-        internal bool MatchesObservation(float w, float h, float s, object f, bool mode, int projection, long revision, bool placed)
-        { return MatchesProjection(w,h,s,f,mode,projection) && revision == builtPreviewRevision && placed == builtPlacedListVisible; }
+        { return Generation > 0 && w == width && h == height && s == scale && ReferenceEquals(f, font) && mode == active && projection == projectionMode && previewRevision == builtPreviewRevision && placedListVisible == builtPlacedListVisible && redVisible == builtRedVisible && canSave == builtCanSave && materialsOnly == builtMaterialsOnly; }
+        internal bool MatchesObservation(float w, float h, float s, object f, bool mode, int projection, long revision, bool placed, bool red, bool save, bool materials)
+        { return MatchesProjection(w,h,s,f,mode,projection) && revision == builtPreviewRevision && placed == builtPlacedListVisible && red == builtRedVisible && save == builtCanSave && materials == builtMaterialsOnly; }
         internal bool Ensure(float w, float h, float s, object f, Func<string, float, F5Size> measure, bool mode)
         { return EnsureProjection(w, h, s, f, measure, mode, 0); }
         internal bool EnsureProjection(float w, float h, float s, object f, Func<string, float, F5Size> measure, bool mode, int projection)
         {
             if (MatchesProjection(w, h, s, f, mode, projection)) return true;
             if (f == null || measure == null || !Finite(w) || !Finite(h) || !Finite(s) || s <= 0 || w <= 0 || h <= 0) return false;
-            bool extra = projection == 2 || projection == 4;
-            bool trimming = projection == 6 || projection == 7;
-            var nextActions = mode ? new[] { BlueprintToolbarAction.Save, BlueprintToolbarAction.ExitCapture } :
-                projection == 0 ? new[] { BlueprintToolbarAction.Capture, BlueprintToolbarAction.Library, BlueprintToolbarAction.Materials } :
-                extra ? new[] { BlueprintToolbarAction.Capture, BlueprintToolbarAction.Library, BlueprintToolbarAction.Move, BlueprintToolbarAction.Remove,
-                    BlueprintToolbarAction.Mirror, BlueprintToolbarAction.Trim, projection == 2 ? BlueprintToolbarAction.CancelPlace : BlueprintToolbarAction.RemoveAll, BlueprintToolbarAction.Materials } :
-                trimming ? new[] { BlueprintToolbarAction.Capture, BlueprintToolbarAction.Library, BlueprintToolbarAction.Move, BlueprintToolbarAction.Remove,
-                    BlueprintToolbarAction.Mirror, BlueprintToolbarAction.Trim, BlueprintToolbarAction.ConfirmTrim, BlueprintToolbarAction.Materials } :
-                new[] { BlueprintToolbarAction.Capture, BlueprintToolbarAction.Library, BlueprintToolbarAction.Move, BlueprintToolbarAction.Remove,
-                    BlueprintToolbarAction.Mirror, BlueprintToolbarAction.Trim, BlueprintToolbarAction.Materials };
-            if (placedListVisible) { Array.Resize(ref nextActions, nextActions.Length + 1); nextActions[nextActions.Length - 1] = BlueprintToolbarAction.PlacedList; }
-            var text = new string[nextActions.Length]; var sizes = new F5Size[text.Length]; var widths = new double[text.Length];
-            double maximum = (double)w / s - 16, total = 16 + 4 * (text.Length - 1); float bh = 30;
+            // The two rows share column metrics, including spanning controls.
+            // Only committed colors participate. A candidate merely adds Cancel.
+            Bar[] nextActions;
+            int columns, span = -1;
+            Bar extra = projection == 2 ? Bar.CancelPlace : projection == 4 ? Bar.RemoveAll :
+                projection == 6 || projection == 7 ? Bar.ConfirmTrim : Bar.None;
+            if (mode) { columns = 2; nextActions = new[] { Bar.Save, Bar.ExitCapture }; }
+            else if (projection == 8 || projection == 9) { columns = 2; nextActions = new[] { Bar.ConfirmRed, Bar.CreateRed }; }
+            else if (placedListVisible)
+            {
+                columns = redVisible ? 6 : 5;
+                nextActions = redVisible ?
+                    new[] { Bar.Capture, Bar.PlacedList, Bar.Remove, Bar.Library, Bar.Move, Bar.Mirror,
+                        Bar.CreateRed, Bar.RedList, Bar.RemoveRed, Bar.Materials, Bar.Trim } :
+                    new[] { Bar.Capture, Bar.PlacedList, Bar.Remove, Bar.Move, Bar.Mirror,
+                        Bar.CreateRed, Bar.Library, Bar.Materials, Bar.Trim };
+                if (extra == Bar.None) span = nextActions.Length - 1;
+                else { Array.Resize(ref nextActions, nextActions.Length + 1); nextActions[nextActions.Length - 1] = extra; }
+            }
+            else if (redVisible)
+            {
+                columns = 4;
+                if (extra == Bar.None)
+                {
+                    span = 1;
+                    nextActions = new[] { Bar.Capture, Bar.Library, Bar.Materials, Bar.CreateRed, Bar.RedList, Bar.RemoveRed, Bar.Trim };
+                }
+                else nextActions = new[] { Bar.Capture, Bar.Library, extra, Bar.Materials, Bar.CreateRed, Bar.RedList, Bar.RemoveRed, Bar.Trim };
+            }
+            else
+            {
+                nextActions = projection == 2 ? new[] { Bar.Capture, Bar.Library, Bar.CreateRed, Bar.Materials, Bar.CancelPlace } :
+                    new[] { Bar.Capture, Bar.Library, Bar.CreateRed, Bar.Materials };
+                columns = nextActions.Length;
+            }
+            var text = new string[nextActions.Length]; var sizes = new F5Size[text.Length]; var widths = new double[columns];
+            double maximum = (double)w / s - 16; float bh = 30;
+            int Slot(int i) => span >= 0 && i > span ? i + 1 : i;
             for (int i = 0; i < text.Length; i++)
             {
                 text[i] = Label(nextActions[i], projection); sizes[i] = measure(text[i], .70f);
-                widths[i] = Math.Max(30, sizes[i].Width + 16); total += widths[i]; bh = Math.Max(bh, sizes[i].Height + 8);
+                int col = Slot(i) % columns;
+                if (i != span) widths[col] = Math.Max(widths[col], Math.Max(30, sizes[i].Width + 16));
+                bh = Math.Max(bh, sizes[i].Height + 8);
             }
-            // Measure and place the visible actions with one ordered double sum.
-            // A proven single row must not be reconsidered using float grouping.
-            bool single = total <= maximum; float pw = (float)Math.Min(maximum, total), y = 8; double used = 0;
+            if (span >= 0)
+            {
+                int col = span % columns;
+                double delta = Math.Max(0, sizes[span].Width + 16 - widths[col] - widths[col + 1] - 4);
+                widths[col] += delta / 2; widths[col + 1] += delta / 2;
+            }
+            double total = 16 + 4 * (columns - 1);
+            foreach (double cw in widths) total += cw;
+            float pw = (float)Math.Min(maximum, total), y = 8; double used = 0;
             var nextButtons = new F5Element[text.Length];
             for (int i = 0; i < text.Length; i++)
             {
-                if (widths[i] > maximum - 16) return false;
-                double next = used == 0 ? widths[i] : used + 4 + widths[i];
-                if (!single && next > maximum - 16 && used > 0) { used = 0; next = widths[i]; y += bh + 4; }
+                int col = Slot(i) % columns;
+                double bw = widths[col] + (i == span ? 4 + widths[col + 1] : 0);
+                // On narrow screens wrap actual buttons, never split a span's
+                // text or retain a hidden second hit area at its old position.
+                if (total > maximum) bw = Math.Max(30, sizes[i].Width + 16);
+                if (bw > maximum - 16) return false;
+                if (used > 0 && (total > maximum ? used + 4 + bw > maximum - 16 : col == 0)) { used = 0; y += bh; }
                 double x = used == 0 ? 8 : used + 12;
-                nextButtons[i] = new F5Element(F5ElementKind.Button, new F5Rect((float)x, y, (float)widths[i], bh), text[i], sizes[i], .70f, F5Command.None);
-                used = next;
+                nextButtons[i] = new F5Element(F5ElementKind.Button, new F5Rect((float)x, y, (float)bw, bh), text[i], sizes[i], .70f, F5Command.None);
+                used = x + bw - 8;
             }
             float ph = y + bh + 8;
             if (!Finite(pw) || !Finite(ph) || ph > h / s - 32) return false;
             Panel = new F5Rect((w / s - pw) / 2, h / s - ph - 24, pw, ph);
             Buttons = nextButtons; actions = nextActions;
-            width = w; height = h; scale = s; font = f; active = mode; projectionMode = projection; builtPreviewRevision = previewRevision; builtPlacedListVisible = placedListVisible; Generation++;
+            width = w; height = h; scale = s; font = f; active = mode; projectionMode = projection; builtPreviewRevision = previewRevision; builtPlacedListVisible = placedListVisible; builtRedVisible = redVisible;
+            builtCanSave = canSave; builtMaterialsOnly = materialsOnly; Generation++;
             return true;
         }
         internal int Hit(float x, float y)
@@ -399,14 +457,18 @@ namespace JueMingR.TerrariaHost.Blueprint
                 case BlueprintToolbarAction.ExitCapture: return "退出采集";
                 case BlueprintToolbarAction.Capture: return "采集蓝图";
                 case BlueprintToolbarAction.Library: return "打开蓝图库";
-                case BlueprintToolbarAction.PlacedList: return "已放置列表";
+                case Bar.CreateRed: return projection == 8 || projection == 9 ? "退出创建" : "创建红图";
+                case Bar.ConfirmRed: return "确认创建";
+                case Bar.RemoveRed: return projection == 10 ? "取消移除" : "移除红图";
+                case Bar.RedList: return "已创建红图列表";
+                case BlueprintToolbarAction.PlacedList: return "已放置蓝图列表";
                 case BlueprintToolbarAction.Move: return projection == 3 ? "取消移动" : "移动蓝图";
                 case BlueprintToolbarAction.Remove: return projection == 4 ? "取消移除" : "移除蓝图";
                 case BlueprintToolbarAction.Mirror: return projection == 5 ? "取消镜像" : "水平镜像";
                 case BlueprintToolbarAction.Trim: return projection == 6 || projection == 7 ? "取消修剪" : "局部修剪";
                 case BlueprintToolbarAction.ConfirmTrim: return "确定修剪";
                 case BlueprintToolbarAction.CancelPlace: return "取消摆放";
-                case BlueprintToolbarAction.RemoveAll: return "移除所有";
+                case BlueprintToolbarAction.RemoveAll: return "移除所有蓝图";
                 default: return "材料";
             }
         }

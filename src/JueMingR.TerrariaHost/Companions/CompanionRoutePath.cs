@@ -13,6 +13,27 @@ namespace JueMingR.TerrariaHost.Companions
     // 落点不在预估的那一格也没关系：只要它在这条折线上更靠后，就算进展。
     internal sealed class CompanionRoutePath
     {
+        // A short crossing has the same route identity, geometry and display as
+        // a worker path. These points are objectives, never proof of a landing.
+        // A tether ends at its measured destination, possibly under a ledge.
+        internal static CompanionRoutePath Connect(Vector2 start, Vector2 goal, float entryX, Vector2 dock,
+            bool direct, bool tether, float floor)
+        {
+            var entry = new Vector2(entryX, floor);
+            bool land = !tether && !direct && Math.Abs(start.Y - floor) > 2;
+            var points = tether ? new[] { start, entry, dock } :
+                land ? new[] { start, new Vector2(start.X, floor), entry, dock, goal } :
+                direct ? new[] { start, dock, goal } : new[] { start, entry, dock, goal };
+            var moves = tether ? new[] { CompanionRouteMove.Approach, CompanionRouteMove.Grapple } :
+                land ? new[] { CompanionRouteMove.Recover, CompanionRouteMove.Approach, CompanionRouteMove.Rise, CompanionRouteMove.Receive } :
+                direct ? new[] { CompanionRouteMove.Rise, CompanionRouteMove.Receive } :
+                new[] { CompanionRouteMove.Approach, CompanionRouteMove.Rise, CompanionRouteMove.Receive };
+            var cells = new Point[points.Length];
+            for (int i = 0; i < points.Length; i++)
+                cells[i] = new Point((int)(points[i].X / 16), (int)(points[i].Y / 16));
+            return Create(cells, points, moves, goal, false);
+        }
+
         // 折线经过的落脚格（粗格子）与对应的世界坐标脚点。
         internal Point[] Cells;
         internal Vector2[] Points;
@@ -21,7 +42,6 @@ namespace JueMingR.TerrariaHost.Companions
         internal CompanionRouteMove[] Moves;
         // 这条路线是为哪个目标算的；主人走远了就作废。
         internal Vector2 RequestGoal;
-        internal int TerrainHash;
         internal float Length;
         internal bool Partial;
         private float[] along;
@@ -30,7 +50,18 @@ namespace JueMingR.TerrariaHost.Companions
         internal int Cursor => cursor;
         // Search one local stretch during the many simulated steps. Only real
         // observations move the cursor, never the order in which candidates run.
-        private const int PreviewSegments = 24;
+        internal const int PreviewSegments = 24;
+
+        // The first step into a stacked platform shaft can be a one-row
+        // Walk followed by Drop. Its diagonal chord penalises the last
+        // horizontal pixels that the trailing foot must clear before Down
+        // can work. Use the same corner for distance and observation, in
+        // either gravity. Keep ordinary slopes and uphill approaches intact.
+        private static bool ClearsLip(Vector2[] points, CompanionRouteMove[] moves, int i) =>
+            moves[i] == CompanionRouteMove.EdgeDrop ||
+            moves[i] == CompanionRouteMove.Walk && i + 1 < moves.Length &&
+            moves[i + 1] == CompanionRouteMove.PlatformDrop &&
+            (points[i+1].Y - points[i].Y) * (points[i+2].Y - points[i+1].Y) > 0;
 
         internal static CompanionRoutePath From(CompanionRouteResult result)
         {
@@ -38,7 +69,13 @@ namespace JueMingR.TerrariaHost.Companions
             var cells = new Point[result.Nodes.Length + 1];
             cells[0] = new Point(result.StartX, result.StartY);
             Array.Copy(result.Nodes, 0, cells, 1, result.Nodes.Length);
-            var points = result.FootPoints;
+            return Create(cells, result.FootPoints, result.Moves, result.RequestGoal,
+                result.Status == CompanionRouteStatus.Partial);
+        }
+
+        private static CompanionRoutePath Create(Point[] cells, Vector2[] points, CompanionRouteMove[] moves,
+            Vector2 goal, bool partial)
+        {
             var along = new float[cells.Length];
             float length = 0f;
             for (int i = 0; i < cells.Length; i++)
@@ -46,7 +83,7 @@ namespace JueMingR.TerrariaHost.Companions
                 if (i > 0)
                 {
                     var step = points[i] - points[i - 1];
-                    length += result.Moves[i - 1] == CompanionRouteMove.EdgeDrop
+                    length += ClearsLip(points, moves, i - 1)
                         ? Math.Abs(step.X) + Math.Abs(step.Y) : step.Length();
                 }
                 along[i] = length;
@@ -56,10 +93,9 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Cells = cells,
                 Points = points,
-                Moves = result.Moves,
-                RequestGoal = result.RequestGoal,
-                TerrainHash = result.TerrainHash,
-                Partial = result.Status == CompanionRouteStatus.Partial,
+                Moves = moves,
+                RequestGoal = goal,
+                Partial = partial,
                 along = along,
                 Length = length,
             };
@@ -90,6 +126,54 @@ namespace JueMingR.TerrariaHost.Companions
         }
 
         internal float Remaining(Vector2 feet, out float off) => Project(feet, out off, out _, false);
+
+        // Flat Jump chords also describe uninterrupted ground. Leave those
+        // to the physical lane sweep. A turn, a change of level or a drop
+        // needs control at its entrance, before the destination is reached.
+        internal float? DashBoundary(int side)
+        {
+            int end = Math.Min(Moves.Length, cursor + PreviewSegments);
+            for (int i = cursor; i < end; i++)
+            {
+                Vector2 delta = Points[i + 1] - Points[i];
+                if (delta.X * side < 0 || Math.Abs(delta.Y) > 16f ||
+                    Moves[i] != CompanionRouteMove.Walk && Moves[i] != CompanionRouteMove.Jump &&
+                    Moves[i] != CompanionRouteMove.Approach)
+                    return Points[i].X;
+            }
+            return end < Moves.Length || Partial ? Points[end].X : (float?)null;
+        }
+
+        // A run-up needs a real turn into an upward edge. The projection
+        // can stop just before its take-off vertex. Do not treat arbitrary
+        // sideways travel along an unrelated route as a better launch.
+        internal bool BacksUpForRise(Vector2 feet, float displacement, float gravity, int width)
+        {
+            for (int i = cursor; i < Moves.Length && i <= cursor + 1; i++)
+            {
+                Vector2 entry = Points[i];
+                if (Moves[i] == CompanionRouteMove.Jump && Math.Abs(entry.Y - feet.Y) <= 2f &&
+                    Math.Abs(entry.X - feet.X) <= width && (entry.Y - Points[i+1].Y) * gravity > 16f &&
+                    (Points[i+1].X - entry.X) * displacement < 0f) return true;
+            }
+            return false;
+        }
+
+        // A shared vertex may still project to the previous segment.
+        // Use only an adjacent rising jump with a real horizontal offset.
+        // A projected point is a trial target, not a landing receipt.
+        internal bool TryJumpEntry(Vector2 feet, float gravity, int width, out int edge)
+        {
+            for (edge = cursor; edge < Moves.Length && edge <= cursor + 1; edge++)
+            {
+                if (Moves[edge] != CompanionRouteMove.Jump) continue;
+                var from = Points[edge];
+                var delta = Points[edge + 1] - from;
+                if (Math.Abs(from.X - feet.X) <= width && Math.Abs(from.Y - feet.Y) <= 2f &&
+                    -delta.Y * gravity > 16f && Math.Abs(delta.X) >= width) return true;
+            }
+            return false;
+        }
 
         // The cursor can still be on the final approach segment at its
         // endpoint. Do not skip a different level to take a later lift.
@@ -153,7 +237,7 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 Vector2 a = Points[i], b = Points[i + 1];
                 float origin = along[i];
-                if (Moves[i] == CompanionRouteMove.EdgeDrop)
+                if (ClearsLip(Points,Moves,i))
                 {
                     // 折角与路径线一致。脚没完全迈出，还在上层的横段；
                     // 直接投到斜弦会把最后一点横移当成偏航，诱发原地跳。
@@ -183,14 +267,6 @@ namespace JueMingR.TerrariaHost.Companions
             }
             off = (float)Math.Sqrt(best);
             return Math.Max(0f, Length - bestAlong);
-        }
-
-        // 身体卡住时，把离它最近的那一段记成"走不通"，下次搜索不再选它。
-        internal void BlockNearestSegment(int ownerKey, Vector2 feet, uint now)
-        {
-            if (Cells.Length < 2) return;
-            Project(feet, out _, out int segment, false);
-            CompanionRoutePlanner.Block(ownerKey, Cells[segment], Cells[segment + 1], TerrainHash, now);
         }
     }
 }

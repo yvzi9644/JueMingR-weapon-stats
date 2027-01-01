@@ -106,7 +106,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             }
             if (host.ConsumeTrimConfirm(mapping, presented && !right)) return;
             if (presented && freshLeft && !host.DisplayedPress(x, y, subX, subY))
-            { host.MissedProjectionDraw(true, left, right); return; }
+            { host.MissedProjectionDraw(true, left, right, presented:true); return; }
             // The Host owns suspension when world editing is unavailable. Do
             // not let an older rejected world sample erase a different confirm
             // that public dispatch has just admitted in the current mapping.

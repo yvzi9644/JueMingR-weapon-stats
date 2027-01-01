@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using JueMingR.Features.Companions;
 using JueMingR.Features.Text;
 using JueMingR.Platform.Companions;
@@ -17,30 +16,43 @@ namespace JueMingR.TerrariaHost.F5
         private Control renameField, renameConfirm;
         private string shownRenameBlock;
 
-        private float BuildRenameField(CompanionProfile profile, float x, float y, float width, float row)
+        private float BuildProfileName(CompanionProfile profile, float x, float y, float width, float row)
         {
             shownRenameBlock = host.RenameBlock(profile);
+            renameField = renameConfirm = null;
             float fieldWidth = Math.Min(width * .45f, 256);
-            configurationNameRect = new F5Rect(x, y, fieldWidth, row);
-            bool editingName = rename.Editor != null;
-            string caption = editingName ? "" : profile.Name;
-            if (measure(caption, .7f).Width > fieldWidth - 12)
+            var rect = new F5Rect(x, y, fieldWidth, row);
+            labels.Add(new F5Element(F5ElementKind.Text, rect, ShortCaption(configurationName, fieldWidth),
+                default, .7f, F5Command.None, description: new F5RowDescription("profile-name", configurationName), hintRect: rect));
+            return fieldWidth;
+        }
+
+        private string ShortCaption(string name, float width)
+        {
+            if (measure(name, .7f).Width <= width) return name;
+            var boundaries = TextElements.Boundaries(name);
+            int end = boundaries.Length - 1;
+            while (end > 0 && measure(name.Substring(0, boundaries[end]) + "…", .7f).Width > width) end--;
+            return name.Substring(0, boundaries[end]) + "…";
+        }
+
+        private void BuildRenameAction(CompanionProfile profile, float row)
+        {
+            var bounds = new F5Rect(configurationViewport.X, contentY, configurationViewport.Width, row);
+            contentY += row + 6;
+            if (!ConfigurationVisible(bounds)) return;
+            if (rename.Editor == null)
             {
-                var boundaries = TextElements.Boundaries(caption);
-                int end = boundaries.Length - 1;
-                do { caption = profile.Name.Substring(0, boundaries[--end]) + "…"; }
-                while (end > 0 && measure(caption, .7f).Width > fieldWidth - 12);
+                var start = Button("rename", "改名", new F5Rect(bounds.X, bounds.Y, ConfigurationWidth("改名"), row),
+                    () => rename.Click(profile), shownRenameBlock == null && !rename.AwaitingReceipt);
+                start.Hint = shownRenameBlock ?? "改名可能影响当天的渔夫任务资格。";
+                return;
             }
-            renameField = Button("rename", caption, configurationNameRect, () => rename.Click(profile),
-                shownRenameBlock == null && !confirmingReset && deletionTarget == null);
-            renameField.Hint = configurationName + (shownRenameBlock != null ? "\n" + shownRenameBlock :
-                renameField.Enabled ? "\n双击改名，可能影响当天的渔夫任务资格。" : "");
-            renameConfirm = null;
-            if (!editingName) return fieldWidth;
             float confirmWidth = ConfigurationWidth("确定");
-            renameConfirm = Button("rename-confirm", "确定", new F5Rect(x + fieldWidth + 6, y, confirmWidth, row),
+            configurationNameRect = new F5Rect(bounds.X, bounds.Y, bounds.Width - confirmWidth - 6, row);
+            renameField = Button("rename-field", "", configurationNameRect, null);
+            renameConfirm = Button("rename-confirm", "确定", new F5Rect(bounds.Right - confirmWidth, bounds.Y, confirmWidth, row),
                 () => rename.RequestFinish());
-            return fieldWidth + 6 + confirmWidth;
         }
 
         // The password field's masked buffer and clipboard restrictions cannot
@@ -48,13 +60,12 @@ namespace JueMingR.TerrariaHost.F5
         private sealed class RenameInput : ITextEditSession
         {
             private readonly CompanionWindow window;
-            private readonly Stopwatch click = new Stopwatch();
             private readonly SingleLineEditView view = new SingleLineEditView();
-            private int clickGeneration, preparedSkin;
+            private int preparedSkin;
             private long session, revision = -1, caretRevision;
             private string composition;
             private float width;
-            private CompanionProfile firstClick, target;
+            private CompanionProfile target;
             private CompanionRename pending;
             // A page/selection change retires the text lease, not accepted work.
             // Keep at most one receipt per character in this human/world session.
@@ -74,18 +85,11 @@ namespace JueMingR.TerrariaHost.F5
                 Input = new TextEditInput(this, new NotesClipboard(() => Main.instance.Window.Handle));
             }
 
-            internal void ResetClick() { click.Reset(); firstClick = null; }
             internal void ForgetReceipts() => detached.Clear();
             internal void Click(CompanionProfile profile)
             {
                 if (draft != null || window.CurrentProfile() != profile || window.host.RenameBlock(profile) != null ||
                     window.confirmingReset || window.deletionTarget != null || Input.OtherTextOwner) return;
-                if (!click.IsRunning || firstClick != profile || clickGeneration != window.generation || click.ElapsedMilliseconds > 500)
-                {
-                    firstClick = profile; clickGeneration = window.generation; click.Restart();
-                    return;
-                }
-                ResetClick();
                 session = window.host.CreationSessionToken;
                 if (session == 0) return;
                 target = profile;
@@ -93,17 +97,14 @@ namespace JueMingR.TerrariaHost.F5
                 draft.SelectAll();
                 Input.ActivateEditor(window.input);
                 if (!Input.HasCurrentEditorLease) { CancelEdit(); return; }
-                // Popups consume clicks before the window can blur this name.
-                // Retire them only on a successful double-click handoff, or a
-                // click on a visible numeric field could still edit the name.
                 window.CloseConfigurationPopups();
                 window.Invalidate();
             }
 
             internal void BeforeSample(bool active)
             {
-                if (!active || Input.OtherTextOwner || window.page != 1) CancelEdit();
-                if (active && window.page == 1 && draft == null && detached.Count != 0 &&
+                if (!active || Input.OtherTextOwner || window.page != GeneralPage) CancelEdit();
+                if (active && window.SettingsPage && draft == null && detached.Count != 0 &&
                     !Input.OtherTextOwner && detached.TryGetValue(window.selected, out var receipt) && receipt.Completed &&
                     window.CurrentProfile() != null)
                 {
@@ -145,7 +146,6 @@ namespace JueMingR.TerrariaHost.F5
 
             public void CancelEdit()
             {
-                ResetClick();
                 if (draft == null) return;
                 Input.Release(true);
                 if (pending != null && session == window.host.CreationSessionToken)
@@ -156,7 +156,7 @@ namespace JueMingR.TerrariaHost.F5
 
             internal void Prepare()
             {
-                if (Editor == null || !Input.CanPresentEditor(window.input, draft)) return;
+                if (window.renameField == null || Editor == null || !Input.CanPresentEditor(window.input, draft)) return;
                 if (revision >= 0 && revision != draft.Revision) Input.ClearError();
                 float available = window.configurationNameRect.Width - 13;
                 if (revision == draft.Revision && caretRevision == draft.CaretRevision && composition == Input.Composition &&
@@ -168,7 +168,7 @@ namespace JueMingR.TerrariaHost.F5
 
             internal void Draw()
             {
-                if (Editor == null || window.preparedGeneration != window.generation || !Input.CanPresentEditor(window.input, draft)) return;
+                if (window.renameField == null || Editor == null || window.preparedGeneration != window.generation || !Input.CanPresentEditor(window.input, draft)) return;
                 var field = window.configurationNameRect;
                 float x = field.X + 6;
                 if (view.SelectionRight > view.SelectionLeft)

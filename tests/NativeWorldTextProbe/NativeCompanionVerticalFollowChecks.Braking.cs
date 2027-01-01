@@ -40,6 +40,51 @@ namespace NativeWorldTextProbe
             }
         }
 
+        // Flood the occupied pocket after warm-up. No enemy supplies an
+        // escape axis. Recovery must come from the ordinary native jump
+        // and return control to Follow without a relocation.
+        private static void LiquidEscape(object host, object profiles, Player human)
+        {
+            const int mid = 70, bottom = 96;
+            foreach (int side in new[] { -1, 1 })
+            {
+                using (var run = new Scenario(host, profiles, human, "bank-" + side, RoomX(mid), bottom, () =>
+                {
+                    Fill(32, 127, bottom, TileID.Stone);
+                    for (int y = bottom - 2; y < bottom; y++)
+                    {
+                        Fill(32, mid - (side < 0 ? 2 : 6), y, TileID.Stone);
+                        Fill(mid + (side > 0 ? 2 : 6), 127, y, TileID.Stone);
+                    }
+                }))
+                {
+                    for (int x = mid - (side < 0 ? 1 : 5); x <= mid + (side > 0 ? 1 : 5); x++)
+                    {
+                        var hot = Main.tile[x, bottom - 1];
+                        hot.lava(true);
+                        hot.liquid = byte.MaxValue;
+                    }
+                    Player body = run.Body;
+                    human.Bottom = new Vector2(RoomX(mid + side * 9), (bottom - 2) * 16);
+                    bool hotEntry = false, pushed = false;
+                    int steady = 0, peak = 0;
+                    var nav = Navigator(run.Actor);
+                    for (int tick = 0; tick < 180 && !body.dead; tick++)
+                    {
+                        run.StepOwner(Vector2.Zero);
+                        hotEntry |= body.lavaWet;
+                        pushed |= body.controlJump && body.velocity.Y < 0;
+                        peak = Math.Max(peak, (int)Get(nav, "TransportCells"));
+                        steady = OnFloor(body, bottom - 2) && !body.lavaWet && !(bool)Get(nav, "TemporaryControl") &&
+                            Math.Abs(human.Bottom.X - body.Bottom.X) < 40 ? steady + 1 : 0;
+                    }
+                    Console.WriteLine($"NAV bank side={side} wet={hotEntry} push={pushed} feet={body.Bottom} hp={body.statLife} steady={steady} peak={peak}");
+                    Require(!body.dead && hotEntry && pushed && steady >= 10 && peak <= 320,
+                        "a real emergency push-off reaches the dry bank and hands control back to Follow");
+                }
+            }
+        }
+
         private enum LandingPool { Lava, Charm, Dry, Immune, Covered, Diagonal, DiagonalLava }
 
         private static void NativeHoverStop(object context, object host, object profiles, Player human)

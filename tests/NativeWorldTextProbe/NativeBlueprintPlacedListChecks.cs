@@ -157,13 +157,13 @@ namespace NativeWorldTextProbe
                 {
                     Require((bool)Call(layout, "EnsureProjection", 1280f, 720f, 1f, font, measure, capture, mode), "all capture/editor toolbar variants fit with committed list entry");
                     var buttons = ((IEnumerable)Get(layout, "Buttons")).Cast<object>().ToArray();
-                    Require(buttons.Count(button => (string)Get(button, "Text") == "已放置列表") == 1, "committed scene has exactly one list entry in every toolbar layout");
+                    Require(buttons.Count(button => (string)Get(button, "Text") == "已放置蓝图列表") == (capture ? 0 : 1), "only the capture pair overrides committed scene actions");
                     int generation = (int)Get(layout, "Generation");
                     for (int i = 0; i < 120; i++) Call(layout, "EnsureProjection", 1280f, 720f, 1f, font, measure, capture, mode);
                     Require((int)Get(layout, "Generation") == generation, "stable toolbar frames retain their measured geometry");
                 }
                 Call(layout, "SetPlacedListVisible", false); Call(layout, "EnsureProjection", 1280f, 720f, 1f, font, measure, false, 2);
-                Require(!((IEnumerable)Get(layout, "Buttons")).Cast<object>().Any(button => (string)Get(button, "Text") == "已放置列表"), "a following candidate alone does not create a committed-list toolbar entry");
+                Require(!((IEnumerable)Get(layout, "Buttons")).Cast<object>().Any(button => (string)Get(button, "Text") == "已放置蓝图列表"), "a following candidate alone does not create a committed-list toolbar entry");
             }
             finally { Set(toolbar, "font", oldFont); }
         }
@@ -304,6 +304,7 @@ namespace NativeWorldTextProbe
                 click(Get(row, "Remove"));
                 Require(((IReadOnlyList<BlueprintMaterialInstance>)Get(host, "MaterialInstances")).Count == 0 && Main.tile[40, 70].wall == 7 && Main.tile[41, 73].wall == 7,
                     "real surviving-row removal preserves original built walls and empties only the committed scene");
+                StableEmpty(list, prepare, "当前没有已放置蓝图");
                 graphics.Image(Path.Combine(output, "blueprint-placed-list-empty.png"), draw, Main.UIScaleMatrix, Main.screenWidth, Main.screenHeight);
                 LargeNumberVisual(host, shell, graphics, output);
                 Call(shell, "CloseAndSubmitPosition"); long closedRequests = (long)Get(list, "PreviewRequests");
@@ -316,7 +317,107 @@ namespace NativeWorldTextProbe
                 Call(shell, "CloseAndSubmitPosition"); Call(host, "SetAutoBuild", auto);
                 Main.screenWidth = oldWidth; Main.screenHeight = oldHeight; NativeBlueprintUiChecks.SetScale(oldScale); PlayerInput.CacheOriginalScreenDimensions();
             }
+            NativeBlueprintTrimAccumulationChecks.WithScene(context, scene => RedVisual(scene, graphics, output));
             Console.WriteLine("PASS Blueprint placed-list native UI: two same-template instances, wrapped names, short viewport/final clip, real Draw-to-release materials return, natural-retirement stale release, accurate removal and empty state. OS and multiplayer are separate evidence.");
+        }
+        private static void RedVisual(NativeBlueprintTrimAccumulationChecks.Scenario scene, ProbeGraphics graphics, string output)
+        {
+            var shell = scene.Shell; var host = scene.Host; var list = Get(shell, "BlueprintPlacedUi");
+            var toolbar = Get(host, "Toolbar"); var layout = Get(toolbar, "Layout");
+            var input = scene.Input; var player = Main.LocalPlayer;
+            var oldCamera = Main.screenPosition; var oldZoom = Main.GameViewMatrix.Zoom;
+            float gravity = player.gravDir, scale = Main.UIScale;
+            int width = Main.screenWidth, height = Main.screenHeight, selected = player.selectedItem;
+            var slot = player.inventory[0]; bool show = (bool)Get(host, "ToolbarEnabled");
+            try
+            {
+                Main.screenWidth = 960; Main.screenHeight = 640; NativeBlueprintUiChecks.SetScale(1); PlayerInput.CacheOriginalScreenDimensions();
+                Main.screenPosition = new Vector2(100 * 16 - 160, 40 * 16 - 160); Main.GameViewMatrix.Zoom = Vector2.One; player.gravDir = 1;
+                Call(shell, "CloseAndSubmitPosition"); Call(host, "SetToolbar", true);
+                player.inventory[0] = new Item(); player.inventory[0].SetDefaults(Terraria.ID.ItemID.Gel);
+                player.selectedItemState.Select(0); player.selectedItemState.Update();
+                void Frame(Vector2 p, bool press) => NativeBlueprintMaterialsUiChecks.Frame(shell, input, p.X, p.Y, press);
+                void Bar(string name)
+                {
+                    graphics.Image(Path.Combine(output, "red-toolbar-" + name + ".png"), () => Call(toolbar, "Draw"), Main.UIScaleMatrix, 960, 640);
+                    Require((bool)Get(host, "ShowToolbar"), "held gel displays the native bar in " + name);
+                }
+                void Click(string label)
+                {
+                    var button = ((IEnumerable)Get(layout, "Buttons")).Cast<object>().Single(b => (string)Get(b, "Text") == label);
+                    var r = Get(button, "Rect"); var panel = Get(layout, "Panel");
+                    var p = new Vector2((float)Get(panel, "X") + (float)Get(r, "X") + 8, (float)Get(panel, "Y") + (float)Get(r, "Y") + 8);
+                    Frame(p, false); Frame(p, true); Frame(p, false);
+                }
+                Frame(Vector2.Zero, false); Frame(Vector2.Zero, false);
+                Bar("blue"); Click("创建红图");
+                Require((bool)Get(host, "CreatingRed"), "real toolbar release enters the shared red editor");
+                Bar("draft"); Require(!(bool)Call(toolbar, "Available", 0) && (bool)Call(toolbar, "Available", 1), "empty draft only allows exit");
+                scene.Pointer(false, -3, 0); scene.Pointer(true, -3, 0); scene.Pointer(false, -1, 2); scene.Seal(-2, 1);
+                Main.tile[97, 40].active(true); Main.tile[97, 40].type = 1;
+                Require((bool)Get(host, "CanConfirmRed"), "completed ring is confirmable");
+                NativeBlueprintInputRecoveryChecks.PresentWorld(host); NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
+                Call(host, "ConfirmTrimToolbar"); Call(host, "ProcessInput");
+                Bar("mixed"); Require(((RedRegionMap)Get(host, "redMap")).At(97, 40).Area == 8, "four-way ring anchors actual list and pixels");
+                NativeQuickItemChecks.Sample(input, Array.Empty<Keys>()); Call(host, "RemoveProjection"); Call(host, "RemoveAllProjections");
+                Action world = () => { Call(Get(scene.Context, "worldTiles"), "BeginTick"); Call(Get(host, "World"), "Draw"); };
+                var pixels = graphics.Pixels(world, Matrix.Identity, 960, 640);
+                Require(pixels[168 * 960 + 120].R > pixels[168 * 960 + 120].G && pixels[184 * 960 + 136].A == 0,
+                    "native world pass shows red stripes around a transparent hole");
+                graphics.Image(Path.Combine(output, "red-world-ring.png"), world, Matrix.Identity, 960, 640);
+                Bar("red"); Click("已创建红图列表");
+                Action draw = () => Call(shell, "DrawLayer");
+                void Prepare() { Call(shell, "AfterUpdate"); graphics.Pixels(draw, Main.UIScaleMatrix, 960, 640); }
+                Prepare();
+                var row = Rows(list).Single(); long reads = (long)Get(list, "PreviewRequests");
+                Require((bool)Get(list, "Visible") && GetOptional(row, "Preview") == null && GetOptional(row, "Materials") == null &&
+                    ((RedRegion)Get(row, "Red")).Area == 8, "red directory has a compact marker row, without a template or material request");
+                long builds = (long)Get(list, "DirectoryBuilds");
+                for (int i = 0; i < 5; i++) Prepare();
+                Require((long)Get(list, "DirectoryBuilds") == builds && (long)Get(list, "PreviewRequests") == reads,
+                    "stable red directory never requests a library preview or rebuilds rows");
+                graphics.Image(Path.Combine(output, "red-list.png"), draw, Main.UIScaleMatrix, 960, 640);
+                var remove = ButtonPoint(list, Get(row, "Remove"));
+                Frame(remove, false); Prepare(); Frame(remove, true); Frame(remove, false); Prepare();
+                Require(Rows(list).Length == 0 && Main.tile[97, 40].active(), "actual red list release removes only its marker");
+                StableEmpty(list, Prepare, "当前没有已创建红图");
+                // Readiness can change without replacing the empty directory.
+                try
+                {
+                    Set(host, "projectionRestoreComplete", false);
+                    StableEmpty(list, Prepare, "正在恢复图纸");
+                }
+                finally { Set(host, "projectionRestoreComplete", true); }
+                StableEmpty(list, Prepare, "当前没有已创建红图");
+                var map = (RedRegionMap)Get(host, "redMap");
+                map.Replace(((RedRegion)Get(row, "Red")).Spans);
+                Prepare();
+                Require(ReferenceEquals(Get(Rows(list).Single(), "Red"), map.At(97, 40)), "a new marker replaces the empty message");
+                map.Replace(Array.Empty<BlueprintSpan>());
+                StableEmpty(list, Prepare, "当前没有已创建红图");
+                Call(shell, "CloseAndSubmitPosition"); Frame(Vector2.Zero, false); Bar("empty");
+            }
+            finally
+            {
+                Call(shell, "CloseAndSubmitPosition"); Call(host, "SetToolbar", show);
+                player.inventory[0] = slot; player.selectedItemState.Select(selected); player.selectedItemState.Update();
+                player.gravDir = gravity; Main.screenPosition = oldCamera; Main.GameViewMatrix.Zoom = oldZoom;
+                Main.screenWidth = width; Main.screenHeight = height; NativeBlueprintUiChecks.SetScale(scale); PlayerInput.CacheOriginalScreenDimensions();
+            }
+        }
+
+        private static void StableEmpty(object list, Action prepare, string expected)
+        {
+            prepare();
+            var parts = (IList)Get(list, "visible");
+            object heading = parts[0], message = parts[parts.Count - 1];
+            Require(Rows(list).Length == 0 && (string)Get(Get(message, "Element"), "Text") == expected, "empty list shows " + expected);
+            for (int i = 0; i < 3; i++)
+            {
+                prepare();
+                Require((bool)Get(list, "ready") && ReferenceEquals(heading, parts[0]) && ReferenceEquals(message, parts[parts.Count - 1]),
+                    "stable empty frames reuse the measured heading and message");
+            }
         }
         private static object[] Rows(object list) { return ((IEnumerable)Get(list, "rows")).Cast<object>().ToArray(); }
         private static Vector2 ButtonPoint(object list, object part)

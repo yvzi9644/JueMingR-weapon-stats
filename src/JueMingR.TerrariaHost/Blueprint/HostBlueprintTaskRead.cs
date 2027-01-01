@@ -149,6 +149,9 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal sealed class TaskBuildPrediction
         {
             internal HostBlueprint Owner;
+            internal DemolitionTarget Removal;
+            internal Player Body;
+            internal Item WallSource;
             internal BlueprintProjectionPlacement Placement;
             internal BlueprintProjectionIdentity Identity;
             internal BlueprintProjectionView View;
@@ -164,6 +167,16 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             internal ushort Fields;
             internal TaskBuildValue Expected;
+            // Distinct products can arrive in either order at one point.
+            // All wire colours drop the same item, so only one cutter
+            // operation can wait here at a time.
+            internal RemovalEvidence TileRemoval, WallRemoval, CutterRemoval;
+            internal void SetRemoval(ushort layer, RemovalEvidence proof)
+            {
+                if(layer==TaskTileBody)TileRemoval=proof;
+                else if(layer==TaskWallBody)WallRemoval=proof;
+                else CutterRemoval=proof;
+            }
         }
 
         private readonly List<TaskBuildPrediction> activeTaskBuildCalls = new List<TaskBuildPrediction>();
@@ -199,9 +212,15 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool BeginTaskBuildNative(TaskBuildPrediction proof,Guid attempt)
         {
             var placement=proof.Placement;var bounds=proof.Bounds;
-            if (!HasSession || Main.netMode!=1 || proof.Before!=null || proof.Attempt!=attempt || proof.Identity.SessionGeneration!=generation ||
-                !ReferenceEquals(placement.View,proof.View) || placement.OriginX!=proof.OriginX || placement.OriginY!=proof.OriginY ||
-                !projectionScene.Contains(placement) || bounds.Left<0 || bounds.Top<0 || bounds.Right>Main.maxTilesX || bounds.Bottom>Main.maxTilesY) return false;
+            if (!TaskSessionCurrent || Main.netMode!=1 || proof.Before!=null || proof.Attempt!=attempt ||
+                bounds.Left<0 || bounds.Top<0 || bounds.Right>Main.maxTilesX || bounds.Bottom>Main.maxTilesY) return false;
+            if (proof.Removal != null)
+            {
+                if (!DemolitionCurrent(proof.Removal) || proof.Body == null || !proof.Body.active ||
+                    !ReferenceEquals(Main.player[proof.Body.whoAmI],proof.Body)) return false;
+            }
+            else if (proof.Identity.SessionGeneration!=generation || !ReferenceEquals(placement.View,proof.View) ||
+                placement.OriginX!=proof.OriginX || placement.OriginY!=proof.OriginY || !projectionScene.Contains(placement)) return false;
             RecheckTaskBuildWorld();
             if(taskBuildTiles==null) { taskBuildTiles=Main.tile;taskBuildWorld=Main.ActiveWorldFileData; }
             // Recheck only the placement's own occupied target/layer: a
@@ -222,6 +241,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             proof.Before=null;activeTaskBuildCalls.Remove(proof);
             if(proof.WorldEpoch!=taskBuildWorldEpoch || !TaskBuildWorldCurrent)return;
             var bounds=proof.Bounds;ushort affected=0;int at=0;
+            RemovalEvidence removal=null;
             for(int y=bounds.Top;y<bounds.Bottom;y++)for(int x=bounds.Left;x<bounds.Right;x++)
             {
                 var actual=TaskBuildValue.Read(x,y);ushort fields=before[at++].Difference(actual);
@@ -229,7 +249,12 @@ namespace JueMingR.TerrariaHost.Blueprint
                 int region=TaskBuildRegion(x,y),key=TaskBuildCell(x,y);
                 if(!taskBuildDebts.TryGetValue(region,out var cells))taskBuildDebts.Add(region,cells=new Dictionary<int,TaskBuildDebt>());
                 cells.TryGetValue(key,out var debt);
-                debt.Expected.Merge(actual,fields,debt.Fields);debt.Fields|=fields;cells[key]=debt;
+                debt.Expected.Merge(actual,fields,debt.Fields);debt.Fields|=fields;
+                // A native furniture break changes more than the clicked
+                // member. A contrary server image must free those members too.
+                if (proof.Removal != null && (fields & proof.Removal.Layer) != 0)
+                    debt.SetRemoval(proof.Removal.Layer,removal ?? (removal = new RemovalEvidence(proof.Removal,proof.Body)));
+                cells[key]=debt;
                 affected|=TaskBuildMatchLayers(fields);
             }
             InvalidateTaskBuildProof(bounds,affected);
@@ -248,8 +273,32 @@ namespace JueMingR.TerrariaHost.Blueprint
             // an effect after a server correction has invalidated that value.
             return !followLocalValue || (debt.Expected.Difference(TaskBuildValue.Read(x,y))&fields)!=0;
         }
-        internal bool TaskBuildPlacementPending(TaskBuildPrediction proof) =>
-            proof.PlacementFields!=0 && TaskBuildBodyPending(proof.Target,proof.PlacementFields);
+        internal bool TaskBuildPlacementPending(TaskBuildPrediction proof)
+        {
+            var target=proof.Removal;
+            if (target?.Layer==TaskTileBody && ReadTaskBuildDebt(target.X,target.Y,out var debt) &&
+                CanContinuePick(target.X,target.Y,debt)) return false;
+            if (proof.PlacementFields==TaskWallBody && target==null &&
+                WallFillPending(proof.Target.Left,proof.Target.Top,proof.WallSource)) return true;
+            return proof.PlacementFields!=0 && TaskBuildBodyPending(proof.Target,proof.PlacementFields);
+        }
+
+        // PlaceThing_Walls_FillEmptySpace tests four cardinal holes after
+        // writing the centre. Both hands and the zone check must model that
+        // same centre wall. Unknown neighbours cannot prove a hole safe.
+        internal static bool MayFillWall(int cx,int cy,int x,int y,int type)
+        {
+            bool Different(int i,int j) => (i!=cx || j!=cy) && TerrainKnown(i,j) && Main.tile[i,j].wall!=type;
+            return !TerrainKnown(x,y) || Main.tile[x,y].wall==0 &&
+                !Different(x-1,y) && !Different(x+1,y) && !Different(x,y-1) && !Different(x,y+1);
+        }
+        internal bool WallFillPending(int cx,int cy,Item source)
+        {
+            if (source==null || source.stack<=1 || !HasTaskBuildPredictions) return false;
+            bool Pending(int x,int y) => TaskBuildTargetPending(x,y,TaskWallFields) &&
+                MayFillWall(cx,cy,x,y,source.createWall);
+            return Pending(cx-1,cy) || Pending(cx+1,cy) || Pending(cx,cy-1) || Pending(cx,cy+1);
+        }
         internal bool TaskBuildBodyPending(BlueprintProjectionBounds bounds,ushort fields=TaskTileBody)
         {
             if(!HasTaskBuildPredictions)return false;
@@ -316,6 +365,9 @@ namespace JueMingR.TerrariaHost.Blueprint
                         // Evaluate on THIS decoder return, not on a later
                         // Main.tile value. A rejection keeps the guard: a
                         // following 17/79 replay cannot borrow this image.
+                        ResolveRemovalImage(ref debt.TileRemoval,debt.Fields,difference,actual.Type!=UInt16.MaxValue,ref proven);
+                        ResolveRemovalImage(ref debt.WallRemoval,debt.Fields,difference,actual.Wall!=0,ref proven);
+                        ResolveRemovalImage(ref debt.CutterRemoval,debt.Fields,difference,false,ref proven);
                         if(proven==0)continue;
                         debt.Fields&=(ushort)~proven;restored|=TaskBuildMatchLayers(proven);
                         if(debt.Fields==0)cells.Remove(key);else cells[key]=debt;

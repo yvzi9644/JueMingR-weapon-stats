@@ -79,6 +79,47 @@ namespace JueMingR.Features.Blueprint
             }
         }
 
+        // The red editor keeps only a symmetric difference from the confirmed
+        // scene. Removing protected cells from that difference after each stroke
+        // leaves even a deletion-only draft independently confirmable.
+        public void Exclude(BlueprintRectangle box)
+        {
+            if (box.IsEmpty || !HasSelection) return;
+            for (int y = box.Top; y < box.BottomExclusive; y++)
+                Exclude(new BlueprintSpan(y, box.Left, box.RightExclusive));
+        }
+
+        public void Exclude(BlueprintSpan cut)
+        {
+            if (cut.Left >= cut.RightExclusive || !rows.TryGetValue(cut.Y, out var row)) return;
+            int first = 0, high = row.Count;
+            while (first < high)
+            {
+                int mid = first + (high - first) / 2;
+                if (row[mid].RightExclusive <= cut.Left) first = mid + 1; else high = mid;
+            }
+            int end = first;
+            while (end < row.Count && row[end].Left < cut.RightExclusive) end++;
+            if (end == first) return;
+            int left = row[first].Left, right = row[end - 1].RightExclusive;
+            row.RemoveRange(first, end - first);
+            if (right > cut.RightExclusive) row.Insert(first, new BlueprintSpan(cut.Y, cut.RightExclusive, right));
+            if (left < cut.Left) row.Insert(first, new BlueprintSpan(cut.Y, left, cut.Left));
+            if (row.Count == 0) rows.Remove(cut.Y);
+            Revision++;
+        }
+
+        public void ToggleSpans(IReadOnlyList<BlueprintSpan> spans)
+        {
+            foreach (var span in spans)
+            {
+                if (!rows.TryGetValue(span.Y, out var row)) rows.Add(span.Y, row = new List<BlueprintSpan>());
+                ToggleRow(row, span.Y, span.Left, span.RightExclusive);
+                if (row.Count == 0) rows.Remove(span.Y);
+                Revision++;
+            }
+        }
+
         // Iterate viewport Y directly rather than walking the selected rows.
         // Each row binary-searches the first overlap, then yields clipped spans;
         // no expansion into individual tiles or offscreen selection scan occurs.

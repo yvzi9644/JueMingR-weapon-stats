@@ -93,7 +93,7 @@ namespace NativeWorldTextProbe
             };
             Action<int, int, bool> frame = (x, y, left) => { shellFrame(x, y, left); Call(host, "ProcessInput"); };
             Action unchanged = () => Require(ReferenceEquals(Get(target, "Mask"), mask) && (long)Get(host, "projectionSceneRevision") == scene &&
-                (long)Get(host, "TrimPreviewRevision") == preview && ReferenceEquals(GetOptional(host, "editorTarget"), target) &&
+                (long)Get(host, "TrimPreviewRevision") == preview && ((System.Collections.IDictionary)Get(host, "trimParts")).Contains(target) &&
                 (bool)Get(host, "CanInvokeConfirmTrim"), "rejected public F5 confirmation retains the exact target, mask and stable preview");
             bool worldPass = true;
             Action<bool> draw = nativeUi =>
@@ -127,7 +127,7 @@ namespace NativeWorldTextProbe
             };
             try
             {
-                Require((bool)Get(host, "CanInvokeConfirmTrim") && ReferenceEquals(GetOptional(host, "editorTarget"), target),
+                Require((bool)Get(host, "CanInvokeConfirmTrim") && ((System.Collections.IDictionary)Get(host, "trimParts")).Contains(target),
                     "public F5 confirmation starts from the caller's actual nonempty stable preview");
                 var storage = new BindingStorage();
                 using (var first = new HotkeyBindings(registry, storage))
@@ -188,7 +188,7 @@ namespace NativeWorldTextProbe
                 frame(1256, 450, true);
                 Require((long)Get(input, "Mapping") == certifiedMapping + 1 && (bool)Get(host, "trimFinalizing") && ReferenceEquals(Get(target,"Mask"),mask),
                     "adjacent certified mapping accepts one complete trim responsibility without synchronous publication");
-                NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return GetOptional(host,"trimFrozenPlan")!=null;});
+                NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Get(host,"trimFrozen");});
                 frame(1256,450,true);
                 var committed = (BlueprintProjectionMask)Get(target, "Mask");
                 Require(!ReferenceEquals(committed, mask) &&
@@ -282,6 +282,7 @@ namespace NativeWorldTextProbe
             var bar = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.Blueprint.BlueprintToolbarLayout", true), true);
             var barMeasure = Delegate.CreateDelegate(bar.GetType().GetMethod("Ensure", F).GetParameters()[4].ParameterType,
                 toolbar, toolbar.GetType().GetMethod("Measure", F));
+            Call(bar, "SetPlacedListVisible", true);
             foreach (int mode in new[] { 1, 2, 3, 4, 5, 6, 7 })
             {
                 Require((bool)Call(bar, "EnsureProjection", 960f, 540f, 1.5f, font, barMeasure, false, mode), "expanded toolbar wraps inside supported narrow geometry");

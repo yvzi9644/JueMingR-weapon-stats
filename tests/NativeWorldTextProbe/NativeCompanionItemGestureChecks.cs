@@ -661,7 +661,8 @@ namespace NativeWorldTextProbe
             var pending = Activator.CreateInstance(pendingType, Flags, null,
                 new object[] { request, human, 5, 0, 0UL, Get(storage, "consolidationRevision") }, null);
             var fragments = Array.CreateInstance(fragmentType, 58);
-            fragments.SetValue(Activator.CreateInstance(fragmentType, true), 36); fragments.SetValue(Activator.CreateInstance(fragmentType, true), 37);
+            fragments.SetValue(Activator.CreateInstance(fragmentType, Flags, null, new object[] { moved }, null), 36);
+            fragments.SetValue(Activator.CreateInstance(fragmentType, Flags, null, new object[] { untouched }, null), 37);
             Set(pending, "Fragments", fragments); Set(storage, "pending", pending);
             Set(preparation, "guardPlayer", human); Set(preparation, "guardInventory", human.inventory); Set(preparation, "guardSession", ownership.Session);
             abandoned.Add(moved); abandoned.Add(untouched);

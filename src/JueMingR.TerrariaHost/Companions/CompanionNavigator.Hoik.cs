@@ -4,27 +4,23 @@ using Terraria;
 
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
-        private int wedgeDirection;
-        private Vector2 wedgeEntrance, wedgeExit;
-        private float wedgeProgress, wedgeEnd;
-        private uint wedgeAt;
 
         // The original collision code owns every impulse. Only an actual
         // inactive mouth followed by matching live teeth can admit steering.
         // Never infer a reversible path or mark another room impassable.
-        private bool TryWedge(Player body, Vector2 goal, bool emergency, bool jumpClear, ref CompanionMobilityFrame frame)
+        internal bool TryWedge(Player body, Vector2 goal, bool emergency, bool jumpClear, ref MotionSuggestion frame)
         {
             int direction = wedgeDirection;
             wedgeDirection = 0;
-            if (leavingZone || committed || body.gravDir != 1 || body.mount.Active || body.wet || body.pulley ||
+            if (leg.leavingZone || leg.committed || body.gravDir != 1 || body.mount.Active || body.wet || body.pulley ||
                 body.width != Player.defaultWidth || body.height != Player.defaultHeight || body.grappling[0] >= 0) return false;
             var feet = body.Bottom;
             uint now = Main.GameUpdateCount;
             if (direction == 0)
             {
-                if (!supported || emergency || route != null || routeMissing.HasValue || missingContact.HasValue ||
+                if (!leg.supported || emergency || leg.routed || leg.routeMissing.HasValue || leg.missingContact.HasValue ||
                     goal.Y - feet.Y < 32f || Math.Abs(body.velocity.X) > 1f) return false;
                 int roof = (int)(body.Top.Y / 16f);
                 for (int side = 1; side >= -1; side -= 2)
@@ -68,11 +64,8 @@ namespace JueMingR.TerrariaHost.Companions
             if ((wedgeExit.X - feet.X) * direction < 4f &&
                 !WedgeOutlet(body, wedgeExit, goal, direction, out wedgeEnd)) return false;
             wedgeDirection = direction;
-            StopFlight();
-            ClearProgram();
             frame.Move = direction;
-            frame.ActionId = pendingAction = ++actionId;
-            GuardBoundary(body, ref frame);
+            frame.ActionId = leg.nextAction;
             return true;
         }
 

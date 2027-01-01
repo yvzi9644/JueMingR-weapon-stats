@@ -19,7 +19,7 @@ namespace NativeWorldTextProbe
         internal static void RunConstruction(object context, bool preparationOnly=false, string family=null)
         {
             var host=Get(context,"Blueprint");var tools=Get(context,"Tools");var input=Get(context,"Input");
-            if(family=="Structure")InitializeStructureNativeMetadata();
+            if(family=="Structure" || family==null && !preparationOnly)InitializeStructureNativeMetadata();
             NativeToolExecutionChecks.Initialize(context,null);
             Require((bool)Get(tools,"Available"),"construction native hooks initialized: "+GetOptional(tools,"SetupError"));
             Framing.Initialize();Main.SetupTileMerge();TorchID.Initialize();
@@ -43,6 +43,13 @@ namespace NativeWorldTextProbe
                 NativeQuickItemChecks.Until(()=>{Call(context,"UpdateRuntime");return (bool)Get(host,"ControlsEnabled");});
                 using(NativeBlueprintWorldMatchChecks.EmptyWorld(host,200,160))
                 {
+                    // Bind the actual isolated scene store to the finite
+                    // world's dimensions before its first red/blue commit.
+                    if (family == null && !preparationOnly)
+                    {
+                        Call(host, "EndProjectionSession"); Call(host, "BeginProjectionSession");
+                        NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Get(host,"RedSceneReady");});
+                    }
                     Exception first=null;
                     Action<string,Action> check=(name,body)=>
                     {
@@ -55,6 +62,12 @@ namespace NativeWorldTextProbe
                         ConstructionChristmasTree(context, host, tools, input);
                         Console.WriteLine("PASS BlueprintChristmasTree: automatic held-item body placement and four native ornament uses.");
                         return;
+                    }
+                    if (family == null && !preparationOnly)
+                    {
+                        check("red smart cursor cadence",()=>RedTerrainCadence(context,host,tools,input));
+                        check("red area and real obstruction demolition",()=>ConstructionDemolition(context,host,tools,input));
+                        check("nearby companion orders and construction",()=>CompanionConstruction(context,host,tools,input));
                     }
                     check("finite original inventory input preparation",()=>ConstructionMaterialPreparation(context,host,tools,input));
                     // Explicit local fixture diagnosis only; formal Appearance

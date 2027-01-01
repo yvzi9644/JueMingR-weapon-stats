@@ -102,10 +102,16 @@ namespace NativeWorldTextProbe
                 Require(WorldGen.SlopeTile(40, 40, 1, true), "actual shape mutation admitted");
                 Require(Main.tile[40, 40].slope() == 1, "actual original shape remains sloped after native framing");
                 NativeQuickItemChecks.Until(() => { visible(); return (Result(first, 0, 0).ConflictBits & 1) != 0; });
-                AssertCommand(first, 1, true, true);
-                if (graphics != null) { var redPixels = Pixels(context, host, graphics, output, "blueprint-match-conflict-red"); Require(!hiddenPixels.SequenceEqual(redPixels) && redPixels.Count(c => c.R > c.G * 2 && c.R > 100) > hiddenPixels.Count(c => c.R > c.G * 2 && c.R > 100), "actual conflict tint adds red Tile pixels through production WorldLayer.Draw"); }
+                Require(Result(first, 0, 0).ReplacementBits == 0, "a missing hammer step must not authorize body removal");
+                AssertCommand(first, 1, true, false);
+                if (graphics != null) Require(ordinaryPixels.SequenceEqual(Pixels(context,host,graphics,output,"blueprint-match-shape")), "unfinished shape shows the ordinary tile");
                 Require(WorldGen.SlopeTile(40, 40, 0, true), "shape restored through original consumer");
                 NativeQuickItemChecks.Until(() => { visible(); return (Result(first, 0, 0).MatchBits & 1) != 0; });
+                WorldGen.KillTile(40, 40, false, false, true);
+                Require(WorldGen.PlaceTile(40, 40, 0, true, true), "real dirt obstruction replaces stone");
+                NativeQuickItemChecks.Until(() => { visible(); return (Result(first, 0, 0).ReplacementBits & 1) != 0; });
+                AssertCommand(first, 1, true, true);
+                if (graphics != null) { var redPixels = Pixels(context, host, graphics, output, "blueprint-match-conflict-red"); Require(!hiddenPixels.SequenceEqual(redPixels) && redPixels.Count(c => c.R > c.G * 2 && c.R > 100) > hiddenPixels.Count(c => c.R > c.G * 2 && c.R > 100), "actual conflict tint adds red Tile pixels through production WorldLayer.Draw"); }
                 WorldGen.KillTile(40, 40, false, false, true);
                 NativeQuickItemChecks.Until(() => { visible(); return Matches(first) == 0 && Result(first, 0, 0).ConflictBits == 0; });
                 AssertCommand(first, 1, true, false);
@@ -248,6 +254,10 @@ namespace NativeWorldTextProbe
                 AssertCommand(first, 1, true, false); image("blueprint-original-match-restored");
                 Require(WorldGen.PlaceTile(x, y, 1, true, true), "initialized original rebuild"); WorldGen.paintTile(x, y, Terraria.ID.PaintID.DeepGreenPaint, false, false); WorldGen.SlopeTile(x, y, 1);
                 NativeQuickItemChecks.Until(() => { step(); return Result(first, 0, 0).ConflictBits == 1; });
+                AssertCommand(first, 1, true, false);
+                WorldGen.KillTile(x, y, false, false, true);
+                Require(WorldGen.PlaceTile(x, y, 0, true, true), "initialized real obstruction on the deep-green target");
+                NativeQuickItemChecks.Until(() => { step(); return Result(first, 0, 0).ReplacementBits == 1; });
                 NativeQuickItemChecks.Until(() => { step(); return Main.instance.TilePaintSystem.TryGetTileAndRequestIfNotReady(1,0,Terraria.ID.PaintID.DeepGreenPaint) != null; });
                 AssertCommand(first, 1, true, true); image("blueprint-original-match-conflict");
                 var layerPixels = OriginalLayerPixels(context, host);
@@ -257,7 +267,10 @@ namespace NativeWorldTextProbe
                 { var color = layerPixels[py * Main.screenWidth + px]; if (color.R > color.G * 2 && color.R > color.B * 2 && color.R > 40) red++; }
                 Console.WriteLine("BlueprintWorldMatch initialized deep-green target conflict actual red pixels=" + red);
                 Require(red >= 8, "conflicting deeply painted Tile still produces visible red pixels through the real original paint texture and WorldLayer.Draw");
-                WorldGen.SlopeTile(x, y, 0); WorldGen.PlaceWall(x, y, 7, true);
+                WorldGen.KillTile(x, y, false, false, true);
+                Require(WorldGen.PlaceTile(x, y, 1, true, true), "restored original body");
+                WorldGen.paintTile(x, y, Terraria.ID.PaintID.DeepGreenPaint, false, false);
+                WorldGen.PlaceWall(x, y, 7, true);
                 NativeQuickItemChecks.Until(() => { step(); return Result(first, 0, 0).MatchBits == 3; });
                 WorldGen.PlaceWire4(x + 12, y); string before = Snapshot(left, top, width, height); int materials = Main.LocalPlayer.inventory.Sum(i => i == null ? 0 : i.stack);
                 NativeQuickItemChecks.Until(() => { step(); return !Scene(host).Contains(first); });

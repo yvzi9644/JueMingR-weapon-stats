@@ -425,7 +425,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             BlueprintWorldMatchSample actual;
             if (!ReadBuildCell(flight.Target.WorldX, flight.Target.WorldY, out actual)) return false;
             var operation = flight.Operation;
-            if (operation.Kind == BlueprintBuildOperationKind.Hammer && operation.Structure) return StructureApplied(flight, actual);
+            if (operation.Kind == BlueprintBuildOperationKind.Hammer && operation.Structure) return StructureApplied(flight.Target,operation.Mode,actual);
             if (operation.Kind == BlueprintBuildOperationKind.Hammer)
                 return (actual.Cell.Layers & CaptureLayer.Tile) != 0 && actual.Cell.TileType == flight.Target.Cell.TileType &&
                     (actual.Cell.Slope | (actual.Cell.HalfBrick ? 8 : 0)) != operation.Mode;

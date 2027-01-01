@@ -168,7 +168,8 @@ namespace NativeWorldTextProbe
                 Call(window, "SelectPage", 3);
                 Call(window, "PrepareLayout", Matrix.Identity, new Vector2(900, 640));
                 var keys = ((IEnumerable)Get(window, "controls")).Cast<object>().Select(control => (string)Get(control, "Key")).ToArray();
-                Require(keys.Any(key => key.StartsWith("inventory/", StringComparison.Ordinal)) && keys.Any(key => key.StartsWith("configuration/", StringComparison.Ordinal)) &&
+                Require(keys.Any(key => key.StartsWith("inventory/", StringComparison.Ordinal)) && new[] { "configuration-general/", "configuration-action/", "configuration-fishing/" }
+                    .All(tabKey => keys.Any(key => key.StartsWith(tabKey, StringComparison.Ordinal))) &&
                     !keys.Any(key => key.StartsWith("chat/", StringComparison.Ordinal) || key.StartsWith("model/", StringComparison.Ordinal)) && (int)Get(window, "page") == 0,
                     "Special starts with only ordinary companion entry points and rejects indirect opening of the hidden pages");
                 for (int i = 0; i < 32; i++) { NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime"); }
@@ -1366,7 +1367,7 @@ namespace NativeWorldTextProbe
                 Call(window, "Toggle", Get(layout, "Viewport"));
                 Prepare();
                 Require(((IEnumerable)Get(host, "Profiles")).Cast<object>().Count() == 0, "the model page starts without any owned companion");
-                Require(new[] { "inventory", "configuration", "chat", "model" }.All(key => Control(key) != null), "all four top-level controls are real hit targets");
+                Require(new[] { "inventory", "configuration-general", "configuration-action", "configuration-fishing", "chat", "model" }.All(key => Control(key) != null), "all top-level controls are real hit targets");
                 Click("model");
                 Require(GetOptional(window, "modelDraft") != null &&
                     new[] { "model-provider", "model-field-base-setup", "model-field-api-key", "model-field-model-id", "model-test-chat", "model-save-use" }

@@ -194,6 +194,21 @@ namespace NativeWorldTextProbe
             Until(context,input,()=>Scene(host).Length==0);
             Require(Main.tile[44,42].active() && Main.tile[44,42].frameY==SubstitutionItem(ItemID.BonePlatform).placeStyle*18 &&
                 SubstitutionHeld(p,ItemID.BonePlatform)==0 && p.position==position,"only replacement replenishment wakes and really consumes with stationary player and unchanged support");
+            SetAutomatic(host,input,false);
+            Call(host,"SetSameTypeReplacement",false);
+            Place(context,host,input,Asset(host,new CaptureCell{Layers=CaptureLayer.Tile,TileType=TileID.Platforms,
+                FrameY=(short)(material.placeStyle*18)}),45,42);
+            SetAutomatic(host,input,true);
+            for(int i=0;i<100;i++)Step(context,input);
+            p.inventory[13].SetDefaults(ItemID.BonePlatform);p.inventory[13].stack=1;
+            for(int i=0;i<100;i++)Step(context,input);
+            Require(!Main.tile[45,42].active() && SubstitutionHeld(p,ItemID.BonePlatform)==1,
+                "when substitution is off, restocking the alternative cannot consume it");
+            p.inventory[14].SetDefaults(ItemID.WoodPlatform);p.inventory[14].stack=1;
+            Until(context,input,()=>Scene(host).Length==0);
+            Require(Main.tile[45,42].active() && Main.tile[45,42].frameY==material.placeStyle*18 &&
+                SubstitutionHeld(p,ItemID.WoodPlatform)==0 && SubstitutionHeld(p,ItemID.BonePlatform)==1,
+                "exact replenishment wakes the same stationary builder with substitution disabled");
         }
 
         private static void SubstitutionMaterialLayout(object context,BlueprintMaterialSnapshot bill)

@@ -70,7 +70,7 @@ namespace NativeWorldTextProbe
             var shellRenderer=Get(shell,"renderer");Call(shellRenderer,"RefreshResources");Call(shellRenderer,"Prepare",Get(shell,"State"),1280f,800f,1f);
             Set(window,"selected",id);Call(shell,"OpenCompanions",Get(Get(Get(shell,"State"),"Layout"),"Viewport"));
             NativeToolsUiChecks.UiFrame(context,Vector2.Zero,false);NativeToolsUiChecks.UiFrame(context,Vector2.Zero,false);
-            NativeToolsUiChecks.Click(context,NativeToolsUiChecks.Point(Get(Control(window,"configuration/"),"Rect")));
+            NativeToolsUiChecks.Click(context,NativeToolsUiChecks.Point(Get(Control(window,"configuration-general/"),"Rect")));
             var renderer=Get(window,"renderer");var oracle=Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.F5.BlueprintLibraryRenderer"),true);Call(oracle,"Refresh");
             var harmony=new Harmony("JueMingR.Tests.CompanionFont");var flags=BindingFlags.Static|BindingFlags.NonPublic;
             var begin=typeof(SpriteBatch).GetMethods().Single(m=>m.Name=="Begin"&&m.GetParameters().Length==7);

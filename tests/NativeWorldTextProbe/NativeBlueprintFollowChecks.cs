@@ -26,9 +26,14 @@ namespace NativeWorldTextProbe
         private const BindingFlags F = BindingFlags.Instance|BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;
         private static int crosses, sprites;
         private static Texture2D tile;
+        private static List<Rectangle> trackDraws;
         private static bool Draw(object[] __args)
         {
-            if (__args[0] == tile && tile != null) sprites++;
+            if (__args[0] == tile && tile != null)
+            {
+                sprites++;
+                if (trackDraws != null && __args[2] is Rectangle source) trackDraws.Add(source);
+            }
             if (__args[1] is Rectangle rect && rect.Width == 13 && rect.Height == 2) crosses++;
             return false;
         }
@@ -193,6 +198,56 @@ namespace NativeWorldTextProbe
                     }
                     Console.WriteLine("PASS Follow 641 cold owner + both remote source endpoints");
                 }
+                Call(host,"ClearProjection");
+                typeof(NativeLegacyPlacementIdentityChecks).GetMethod("PrepareTrackMetadata",F).Invoke(null,null);
+                // Run through a genuine Following -> Committing -> Fixed cycle.
+                // Only the texture and final graphics calls are stand-ins. A
+                // lit center stone must not excuse a missing rail at the edge.
+                var tiny=NativeTargetMotionInputChecks.CpuTexture(16,16);
+                mouse=30*16+8;
+                foreach (int mode in new[]{0,1,2})
+                {
+                    var cells=new CaptureCell[9];
+                    var expected=new List<Rectangle>();
+                    for(int i=0;i<cells.Length;i++)
+                    {
+                        bool stone=mode==1 && i<8;
+                        short frame=(short)(stone?0:i==0?2:i==8?3:mode==2 && i==2?21:mode==2 && i==3?30:1);
+                        short back=(short)(mode==2 && i==4?5:-1);
+                        cells[i]=new CaptureCell{X=30+i,Y=40,Layers=CaptureLayer.Tile,TileType=(ushort)(stone?1:314),
+                            FrameX=frame,FrameY=stone?(short)0:back};
+                        if(back>=0)expected.Add(Minecart.GetSourceRect(back));
+                        expected.Add(stone?new Rectangle(0,0,16,16):Minecart.GetSourceRect(frame,Main.tileFrame[314]));
+                        if(back==5)expected.Add(Minecart.GetSourceRect(37));
+                        if(frame==2 || frame==3)expected.Add(Minecart.GetSourceRect(39));
+                    }
+                    var entry=NativeBlueprintPlacementChecks.Seed(library,9,1,"铁轨"+mode,cells);
+                    NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());
+                    Require((bool)Call(host,"Place",entry),"open saved tracks");
+                    NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return Mode()=="Following";});
+                    var candidate=Get(host,"ProjectionCandidate");var renderer=Get(candidate,"Renderer");
+                    tile=tiny.Value;
+                    NativeQuickItemChecks.Until(()=>{Call(host,"Poll");Frame(false);return GetOptional(candidate,"Window")!=null && !(bool)Get(candidate,"WindowPending");});
+                    Frame(false);sprites=0;Frame(true);Frame(true);
+                    Require(Mode()=="Following" && !(bool)Get(renderer,"PreviewComplete") && (mode!=1 || sprites==16),
+                        "even an otherwise visible mixed preview cannot confirm an unseen track");
+                    Require(((string)Get(renderer,"PreviewIssue")).Contains("贴图"), "missing atlas has a specific explanation");
+                    tile=loaded.Value;Frame(true);Frame(true);
+                    Require(Mode()=="Following","restoring the track atlas does not replay a held click");
+                    Frame(false);Frame(false);
+                    long builds=(long)Get(renderer,"BuildCount");
+                    trackDraws=new List<Rectangle>();Frame(true);
+                    Require((bool)Get(renderer,"PreviewComplete") && expected.SequenceEqual(trackDraws) &&
+                        (long)Get(host,"ProjectionCommandBytes")==expected.Count*80L,
+                        "complete native back/front/decoration order and exact admitted command count");
+                    trackDraws=null;Frame(false,false);
+                    Require(Mode()=="Committing" && (long)Get(renderer,"BuildCount")==builds,"fresh click without rebuilding tracks");
+                    NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return Mode()=="Fixed";});
+                    Require(ReferenceEquals(Scene().Single(),candidate) && (int)Get(candidate,"OriginX")==526 &&
+                        (int)Get(candidate,"OriginY")==40,"the same centered track projection committed once");
+                    Console.WriteLine($"PASS Follow tracks mode={mode} commands={expected.Count} missing/held refused, fixed=526,40");
+                    Call(host,"ClearProjection");
+                }
                 NativeCompanionZoneInputChecks.Run(context);
                 Call(host,"ClearProjection");
                 Main.screenPosition=new Vector2(500*16,190*16);
@@ -243,7 +298,7 @@ namespace NativeWorldTextProbe
             }
             finally
             {
-                patch.UnpatchAll(patch.Id);tile=null;Main.spriteBatch=batch;TextureAssets.MagicPixel=pixel;
+                patch.UnpatchAll(patch.Id);tile=null;trackDraws=null;Main.spriteBatch=batch;TextureAssets.MagicPixel=pixel;
                 field.SetValue(null,original);Main.screenPosition=position;Main.GameViewMatrix=zoom;PlayerInput.RawMouseScale=scale;
                 Main.screenWidth=sw;Main.screenHeight=sh;Main.LocalPlayer.gravDir=gravity;Menu();
                 Set("projectionHistory",oldHistory);Set("<Library>k__BackingField",oldLibrary);Main.ActiveWorldFileData=world;

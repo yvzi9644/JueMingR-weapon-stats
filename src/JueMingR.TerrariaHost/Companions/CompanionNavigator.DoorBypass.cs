@@ -3,13 +3,15 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
         // Keep this local turn across frames even when the door leaves the
         // rider's row. All corners are top-left body positions, not feet.
-        private struct DoorBypass
+        internal struct DoorBypass
         {
             internal Vector2 Goal, Corner, End;
             internal float Hinge, Remaining;
@@ -17,40 +19,31 @@ namespace JueMingR.TerrariaHost.Companions
             internal uint Last, Since;
             internal bool ViaDoor;
         }
-        private DoorBypass doorBypass;
-        private Point? blockedDoor;
-        private int nextDoorProbe;
-        private uint doorProbedAt;
 
         private bool CanTurnAtDoor(Player body, CompanionMobilityState native)
         {
             var state = native.Observed;
-            return walkDoors && body.mount.Active && body.mount.Type != MountID.DarkMageBook &&
+            return leg.walkDoors && body.mount.Active && body.mount.Type != MountID.DarkMageBook &&
                 state.MountHover && state.UnlimitedMountHover && !native.AwaitingEquipmentObservation &&
                 !state.DashActive && !state.GrappleAttached && !state.GrappleInFlight && !state.Pulley &&
-                !committed && !missingContact.HasValue;
+                !leg.committed && !leg.missingContact.HasValue;
         }
 
         private void TryDoorBypass(Player body, CompanionMobilityState native, CompanionDoor door, int side,
-            ref CompanionMobilityFrame frame)
+            ref MotionSuggestion frame)
         {
             uint now = Main.GameUpdateCount;
-            if (doorBypass.Side != 0 || !CanTurnAtDoor(body, native) || (lastGoal.X - door.Target.X) * side <= 0 ||
+            if (doorBypass.Side != 0 || !CanTurnAtDoor(body, native) || (leg.lastGoal.X - door.Target.X) * side <= 0 ||
                 blockedDoor == door.Hinge && now - doorProbedAt < RouteCooldown) return;
             if (blockedDoor != door.Hinge) nextDoorProbe = 0;
             blockedDoor = door.Hinge;
             doorProbedAt = now;
             if (!FindDoorBypass(body, door.Aperture, side, out var corner, out var end, out bool viaDoor)) return;
-            ClearProgram();
-            DiscardRoute();
-            ridge = default;
-            liftDeck = null;
-            ResetRideLanding();
-            doorBypass = new DoorBypass { Goal = lastGoal, Hinge = door.Target.X, Mount = body.mount.Type,
+            doorBypass = new DoorBypass { Goal = leg.lastGoal, Hinge = door.Target.X, Mount = body.mount.Type,
                 Side = side, Corner = corner, End = end, ViaDoor = viaDoor, Last = now, Since = now };
             // The first impulse must still be able to check its stopping
             // space. A search that used the last cell can start next tick.
-            if (ExitCells < ExitReadBudget) ContinueDoorBypass(body, native, lastGoal, ref frame);
+            if (ExitCells < ExitReadBudget) ContinueDoorBypass(body, native, leg.lastGoal, ref frame);
         }
 
         // A closed leaf has a lintel and a sill. Try both sides of that
@@ -111,7 +104,7 @@ namespace JueMingR.TerrariaHost.Companions
                     // Under a floor, crossing the door's X alone would
                     // leave the rider pinned beneath the same obstacle.
                     float doorY = aperture.Bottom - body.height - pad;
-                    float returnY = MathHelper.Clamp(lastGoal.Y - body.height, Math.Min(y, doorY), Math.Max(y, doorY));
+                    float returnY = MathHelper.Clamp(leg.lastGoal.Y - body.height, Math.Min(y, doorY), Math.Max(y, doorY));
                     for (int n = 0; n < ExitColumns; n++, far += step)
                     {
                         if (far.X < Main.leftWorld + 640f || far.X + body.width > Main.rightWorld - 640f) break;
@@ -155,15 +148,15 @@ namespace JueMingR.TerrariaHost.Companions
 
         // Coasting into a closed leaf forfeits the takeoff column. Apply
         // opposite input only while it still reduces forward momentum.
-        private static bool BrakeBlockedDoor(Player body, int side, ref CompanionMobilityFrame frame)
+        private static bool BrakeBlockedDoor(Player body, int side, ref MotionSuggestion frame)
         {
             if (body.velocity.X * side <= body.runSlowdown + body.runAcceleration) return false;
             frame.Move = -side;
             return true;
         }
 
-        private bool ContinueDoorBypass(Player body, CompanionMobilityState native, Vector2 goal,
-            ref CompanionMobilityFrame frame)
+        internal bool ContinueDoorBypass(Player body, CompanionMobilityState native, Vector2 goal,
+            ref MotionSuggestion frame)
         {
             uint now = Main.GameUpdateCount;
             ref var turn = ref doorBypass;
@@ -217,12 +210,11 @@ namespace JueMingR.TerrariaHost.Companions
                     if (vertical)
                     {
                         frame.Vertical = sign;
-                        frame.Jump = sign < 0 && supported && !body.releaseUp && native.Observed.ReleaseJump;
+                        frame.Jump = sign < 0 && leg.supported && !body.releaseUp && native.Observed.ReleaseJump;
                     }
                     else frame.Move = sign;
                 }
-                frame.ActionId = pendingAction = ++actionId;
-                GuardBoundary(body, ref frame);
+                frame.ActionId = leg.nextAction;
                 return true;
             }
             if (turn.ViaDoor)

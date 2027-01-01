@@ -157,7 +157,7 @@ namespace NativeWorldTextProbe
             Require(!Behavior.HealthRecoveryEnabled && Behavior.AllowNurse && Behavior.FurnitureEnabled, "nurse and furniture have independent parent rows beside potion recovery");
             click("config-Nurse/关闭/"); click("config-Furniture/关闭/");
             click("config-Life/快速/"); click("config-Life/配置/");
-            Require((bool)Get(window, "SupplyPopupVisible") && (float)Get(Get(window, "supplyPanel"), "Width") < (float)Get(panel, "Width") / 2 &&
+            Require((bool)Get(window, "SupplyPopupVisible") && (float)Get(Get(window, "supplyPanel"), "Width") < (float)Get(panel, "Width") - 40 &&
                 Get(window, "bodyMaximum").Equals(parentMaximum), "a compact independent icon menu leaves parent height and scroll extent untouched");
             Require(Behavior.HealthRecoveryMode == CompanionHealthRecoveryMode.Fast && !Behavior.AllowNurse &&
                 Get(Get(Get(window, "supplyAvailable"), "View"), "Y").Equals(Get(Get(window, "supplyTitleRect"), "Bottom")) &&

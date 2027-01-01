@@ -518,7 +518,8 @@ namespace NativeWorldTextProbe
             var itemRules=host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionItemRules",true);
             Func<int,bool> eligible=type=>(bool)itemRules.GetMethod("WeaponEligible",Flags).Invoke(null,new object[]{new Item(type)});
             Require(eligible(ItemID.CoinGun) && eligible(5519) && eligible(ItemID.BlandWhip) && !eligible(ItemID.WoodenArrow) && !eligible(ItemID.CopperPickaxe),
-                "shared native eligibility distinguishes coin-ammo weapon, projectile axe and whip from ammunition and tools");
+                "main-weapon preferences distinguish coin-ammo weapon, projectile axe and whip from ammunition and tools");
+            CheckAutomaticTools(host,body,itemRules);
             try
             {
                 for(int x=80;x<148;x++)TileAt(x,73,TileID.Stone);
@@ -623,6 +624,31 @@ namespace NativeWorldTextProbe
                 wallTarget.active=openTarget.active=false;
                 Array.Copy(items,body.inventory,items.Length);
                 foreach(var shot in Main.projectile)if(shot.active && shot.owner==body.whoAmI)shot.active=false;
+            }
+        }
+
+        private static void CheckAutomaticTools(object host,Player body,Type itemRules)
+        {
+            var automatic=itemRules.GetMethod("AutomaticWeapon",Flags);
+            bool Admitted(Item item) => (bool)automatic.Invoke(null,new object[]{item});
+            Require(!Admitted(new Item(ItemID.AdamantiteDrill)) && !Admitted(new Item(ItemID.WoodenArrow)),
+                "channel tools and ammo are not automatic contact swings");
+            var aim=host.GetType().GetMethod("TryToolSwingAim",Flags);
+            var reach=(TileReachCheckSettings)Call(host,"ActorTileReach",body);
+            foreach(int type in new[]{ItemID.CopperPickaxe,2786,3522})
+            {
+                var item=new Item(type);
+                Require(Admitted(item),"automatic contact weapon available "+type);
+                foreach(int side in new[]{-1,1})
+                {
+                    object[] args={body,item,body.Center+new Vector2(side*16,0),null};
+                    Require((bool)aim.Invoke(host,args),"loaded cursor outside tool reach "+type);
+                    var point=((Vector2)args[3]).ToTileCoordinates();
+                    Require(Main.tile[point.X,point.Y]!=null && Math.Sign(point.X*16+8-body.Center.X)==side &&
+                        !body.IsInTileInteractionRange(point.X,point.Y,TileReachCheckSettings.Simple,item.tileBoost) &&
+                        !body.IsInTileInteractionRange(point.X,point.Y,reach,item.tileBoost),
+                        "a nearby enemy keeps facing while neither native nor personal range can mine "+type);
+                }
             }
         }
 

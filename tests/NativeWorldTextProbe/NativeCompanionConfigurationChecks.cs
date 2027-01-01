@@ -122,7 +122,7 @@ namespace NativeWorldTextProbe
             Require(!owner.dead && !body.dead && (string)Get(Control(window, "actor-state/"), "Text") == "退出",
                 "the physical 1920x1080 specimen is the same live-owner and joined-actor topology");
             void Click(string prefix) => NativeToolsUiChecks.Click(context, NativeToolsUiChecks.Point(Get(Control(window, prefix), "Rect")) * Main.UIScale);
-            Click("configuration/"); Click("inventory/");
+            Click("configuration-general/"); Click("inventory/");
             const int sampleSlot = 41;
             var ownerItem = owner.inventory[sampleSlot]; var actorItem = body.inventory[sampleSlot];
             graphics.LoadItemTextures(new[] { (int)ItemID.Gel });
@@ -186,6 +186,12 @@ namespace NativeWorldTextProbe
             };
             Action rest=()=>frame(Vector2.Zero,false,neutral,0);
             Action<string> click=prefix=>{
+                if (prefix == "rename/" && (int)Get(window,"page") == 1)
+                {
+                    for (int n = 0; n < 40 && !Controls(window).Cast<object>().Any(c => ((string)Get(c,"Key")).StartsWith(prefix,StringComparison.Ordinal)) &&
+                        (int)Get(window,"bodyOffset") < (int)Get(window,"bodyMaximum"); n++)
+                        frame(NativeToolsUiChecks.Point(Get(window,"configurationViewport")),false,neutral,-120);
+                }
                 var point=NativeToolsUiChecks.Point(Get(Control(window,prefix),"Rect"));
                 frame(point,false,neutral,0);frame(point,true,neutral,0);frame(point,false,neutral,0);
                 PlayerInput.Triggers.Current.CopyInto(owner);Require(!owner.controlUseItem&&!owner.controlUseTile&&!Main.mouseLeft,"configuration click has no native world-use pulse");
@@ -195,8 +201,9 @@ namespace NativeWorldTextProbe
             Action<string> scrollTo=prefix=>{
                 int budget=40;
                 while(!Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith(prefix,StringComparison.Ordinal))) {
-                    Require(budget-->0&&(int)Get(window,"bodyOffset")<(int)Get(window,"bodyMaximum"),"requested configuration control is scroll reachable: "+prefix);
-                    frame(NativeToolsUiChecks.Point(Get(window,"configurationViewport")),false,neutral,-120);
+                    Require(budget-->0&&(int)Get(window,"bodyOffset")<(int)Get(window,"bodyMaximum"),"requested configuration control is scroll reachable: "+prefix+" y="+Get(window,"bodyOffset")+"/"+Get(window,"bodyMaximum")+" tail="+string.Join(",",Controls(window).Cast<object>().Select(row => Get(row,"Key").ToString().Split('/')[0]).Reverse().Take(6)));
+                    var scrollPoint = NativeToolsUiChecks.Point(Get(window,"configurationViewport"));
+                    frame(scrollPoint,false,neutral,-120);
                 }
             };
             Action<string> scrollInventoryTo=prefix=>{
@@ -233,7 +240,7 @@ namespace NativeWorldTextProbe
                 image("companion-inventory-tools");
                 var heldGun = body.inventory[10];
                 click("slot:False:Inventory:10/");
-                click("configuration/");
+                click("configuration-general/");
                 Require((int)Get(window,"page") == 1 && (bool)Get(host,"HasItemGesture") &&
                     ((Item)Get(host,"CursorItem")).type == heldGun.type, "configuration retains this teammate's preview");
                 click("inventory/");
@@ -261,27 +268,32 @@ namespace NativeWorldTextProbe
                 Require(GetOptional(window,"onceSelection")!=null&&GetOptional(window,"weaponDraft")==null&&Get(window,"storage").ToString()=="Inventory",
                     "once mode goes back to the main inventory without a weapon draft");
                 click("once-cancel/");
-                click("configuration/");
+                click("configuration-general/");
                 Require((float)Get(Get(Control(window,"config-Life/配置/"),"Rect"),"X") <
                     (float)Get(Get(Control(window,"config-Life/智能/"),"Rect"),"X"), "life setup precedes the mode buttons");
                 var bindingIds = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
                 var generalActions = new[] { "attack", "life", "mana", "nurse", "buff", "furniture", "growth", "respawn", "capture" };
-                Require(Get(window,"panel").Equals(panel) && bindingIds.Length == generalActions.Length &&
+                var settingsPanel = Get(window,"panel");
+                Require((float)Get(settingsPanel,"Width") == ((float)Get(panel,"Width") + 80)/2 &&
+                    (float)Get(settingsPanel,"Right") == (float)Get(panel,"Right") && bindingIds.Length == generalActions.Length &&
                     generalActions.All(action => bindingIds.Any(key => key.EndsWith("." + action, StringComparison.Ordinal))) &&
                     !Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("config-tab:",StringComparison.Ordinal)),
-                    "every general toggle stays inside the original fixed envelope: " + String.Join(", ", bindingIds));
+                    "every general toggle stays inside the folded envelope: " + String.Join(", ", bindingIds));
                 Require(!Controls(window).Cast<object>().Any(c=>((string)Get(c,"Key")).StartsWith("actor-state/",StringComparison.Ordinal)||((string)Get(c,"Key")).StartsWith("team:",StringComparison.Ordinal)),"team and membership actions stay on the backpack page");
+                object NameLabel() => ((IEnumerable)Get(window,"labels")).Cast<object>().Single(label =>
+                    GetOptional(label,"Description") is object description && (string)Get(description,"Id") == "profile-name");
                 void CheckNameFit()
                 {
-                    object name = Control(window, "rename/");
-                    Require((float)Get(Get(Get(name, "Element"), "TextSize"), "Width") <= (float)Get(Get(name, "Rect"), "Width") - 12 &&
-                        ((string)Get(name, "Hint")).Contains(profileName), "full name stays in hint, measured caption fits within its own field");
+                    object name = NameLabel();
+                    Require(Terraria.GameContent.FontAssets.MouseText.Value.MeasureString((string)Get(name,"Text")).X*.7f <=
+                        (float)Get(Get(name,"Rect"),"Width") && ((string)Get(Get(name,"Description"),"Text")).Contains(profileName),
+                        "read-only name fits its field and exposes the full name");
                 }
                 CheckNameFit();
                 image("companion-config-behavior");
                 click("configuration-action/");
                 var actionBindings = Controls(window).Cast<object>().Select(c => (string)GetOptional(c, "HotkeyId")).Where(key => key != null).ToArray();
-                Require(Get(window, "panel").Equals(panel) && actionBindings.Count(key => key.StartsWith("companions.profile.", StringComparison.Ordinal)) == 4 &&
+                Require(Get(window, "panel").Equals(settingsPanel) && actionBindings.Count(key => key.StartsWith("companions.profile.", StringComparison.Ordinal)) == 4 &&
                     new[] { "follow", "auto-warp", "path-line", "wormhole" }.All(action =>
                         actionBindings.Any(key => key.EndsWith("." + action, StringComparison.Ordinal))),
                     "the four personal bindings keep their original identities alongside the new world actions");
@@ -307,11 +319,12 @@ namespace NativeWorldTextProbe
                     click("configuration-action/");
                     CheckRenamePopupHandoff(context, window, host, other, click, rest);
                     click("configuration-general/");
-                    click("rename/");
-                    Require(GetOptional(window, "Editor") == null, "one click never captures keyboard input");
+                    NativeToolsUiChecks.Click(context,NativeToolsUiChecks.Point(Get(NameLabel(),"Rect")));
+                    NativeToolsUiChecks.Click(context,NativeToolsUiChecks.Point(Get(NameLabel(),"Rect")));
+                    Require(GetOptional(window, "Editor") == null, "the top name stays read-only on double-click");
                     click("rename/");
                     var edit = Get(window, "Editor");
-                    Require((string)Get(edit, "SelectedText") == "另一位队友", "double click selects the exact original name");
+                    Require((string)Get(edit, "SelectedText") == "另一位队友", "one management click selects the exact original name");
                     Call(edit, "Insert", profileName);
                     prepare();
                     var view = Get(Get(window, "rename"), "view");
@@ -332,7 +345,7 @@ namespace NativeWorldTextProbe
                     object oldTarget = Get(window,"deletionTarget");
                     scrollTo("cancel-delete/"); click("cancel-delete/");
                     clipboard.SetValue(renameInput, new UnavailableClipboard(clipboard.FieldType).GetTransparentProxy());
-                    click("rename/"); click("rename/");
+                    click("rename/");
                     edit = Get(window, "Editor");
                     frame(Vector2.Zero, false, new[] { Keys.LeftControl, Keys.V }, 0);
                     Require(GetOptional(renameInput, "Error") != null && (string)Get(edit, "SelectedText") == "另一位队友",
@@ -385,13 +398,12 @@ namespace NativeWorldTextProbe
                         Profile(host, other).Behavior.AutoTeleportBlockedSeconds == 30 &&
                         (Guid)Get(window, "selected") == other, "manual rename preserves the selection and saved teleport threshold");
                     CheckRenameFishingHandoff(context, window, host, other, id, click, rest);
-                    click("configuration-action/");
                     CheckRenameRejection(window, host, other, id, click, rest);
                 }
                 finally { imeField.SetValue(renameInput, priorIme); clipboard.SetValue(renameInput, priorClipboard); }
                 click("profile:" + id + "/");
                 click("configuration-fishing/");
-                Require(Get(window,"panel").Equals(panel) &&
+                Require(Get(window,"panel").Equals(settingsPanel) &&
                     Controls(window).Cast<object>().Count(c=>GetOptional(c,"HotkeyId")!=null)==7,
                     "seven actual fishing bindings render inside the same companion envelope");
                 image("companion-config-fishing");
@@ -446,25 +458,27 @@ namespace NativeWorldTextProbe
                 Require(Profile(host,id).Behavior.MainWeapons.Length==2&&GetOptional(window,"weaponDraft")==null,"cancel keeps the previously saved pair");
                 click("weapon-select/");click("profile:"+other+"/");
                 Require(GetOptional(window,"weaponDraft")==null&&(Guid)Get(window,"selected")==other,"changing the selected character retires the whole draft");click("profile:"+id+"/");
-                click("configuration/");scrollTo("restore-behavior/");click("restore-behavior/");var restored=Profile(host,id).Behavior;
+                click("configuration-general/");scrollTo("restore-behavior/");click("restore-behavior/");var restored=Profile(host,id).Behavior;
                 Require(restored.Follow&&restored.AttackEnabled&&restored.AutoRespawn&&restored.MainWeapons.Length==0&&restored.AllowedGrowthTypes.Length==0&&
                     restored.HealthRecoveryMode==CompanionHealthRecoveryMode.Smart&&restored.ManaRecoveryEnabled&&restored.AllowNurse&&!restored.FurnitureEnabled&&
                     restored.BuffEnabled&&restored.GrowthEnabled&&restored.AllowedBuffTypes.Length==0&&Profile(host,id).DataEpoch==epoch,
                     "restore resets the full configuration while preserving character archive identity");
-                click("configuration/");
+                click("configuration-action/"); click("configuration-general/");
                 CheckPressIdentity(window,host,id,body,matrix,screen);
                 // Vanilla clamps its real UI scale. Independently exercise this
                 // window's explicit narrow-matrix contract with direct window
                 // input; this is not an accepted native scale/OS-input claim.
                 screen=new Vector2(840,560);matrix=Matrix.CreateScale(1.5f);projected=true;Main.screenWidth=840;Main.screenHeight=560;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1;prepare();
-                var nameRect=Get(window,"configurationNameRect");
+                var nameRect=Get(NameLabel(),"Rect");
                 CheckNameFit();
                 Require(Terraria.GameContent.FontAssets.MouseText.Value.MeasureString(profileName).X*.7f>(float)Get(nameRect,"Width"),"the measured field must ellipsize this actual twenty-character narrow name");
                 frame(NativeToolsUiChecks.Point(nameRect),false,neutral,0);var nameHint=Get(window,"hint");
                 var hintText = String.Concat(((IEnumerable)Get(nameHint,"Lines")).Cast<object>().Select(line=>(string)Get(line,"Text")));
-                Require(!(bool)Get(Control(window,"rename/"),"Enabled") && (bool)Get(nameHint,"Visible") && hintText.Contains(profileName) &&
-                    hintText.Contains("需要AI退出世界"), "narrow disabled field preserves full name and explains presence requirement");
+                Require((bool)Get(nameHint,"Visible") && hintText.Contains(profileName),"narrow read-only name exposes the full caption");
                 graphics.Image(Path.Combine(output,"companion-config-narrow-name.png"),()=>Call(window,"Draw"),matrix,(int)screen.X,(int)screen.Y);
+                scrollTo("rename/");
+                Require(!(bool)Get(Control(window,"rename/"),"Enabled") && ((string)Get(Control(window,"rename/"),"Hint")).Contains("需要AI退出世界"),
+                    "management explains why a live actor cannot be renamed");
                 click("configuration-action/");
                 scrollTo("zone-None/开始/");
                 image("companion-config-narrow-action");
@@ -472,7 +486,7 @@ namespace NativeWorldTextProbe
                 image("companion-config-narrow-zones");
                 click("zone-Move/配置/"); rest();
                 Require(Get(window, "tintEditor").ToString() == "Move" &&
-                    (bool)Get(Control(window, "zone-slider-0/"), "Enabled"), "the last narrow half-row opens its sliders");
+                    (bool)Get(Control(window, "zone-slider-0/"), "Enabled"), "the last narrow row opens its sliders");
                 scrollTo("zone-discard/");
                 image("companion-config-narrow-zone-tint");
                 click("zone-discard/"); rest();
@@ -651,8 +665,8 @@ namespace NativeWorldTextProbe
                 var initial = Profile(host, id);
                 Require(!(bool)Call(host, "IsJoined", id) && initial.Fishing.FilterMode == 1 && initial.Fishing.Match == 1,
                     "saved offline companion uses the real keyword filter");
-                click("rename/"); click("rename/");
-                Require((string)Get(Get(window, "Editor"), "SelectedText") == initial.Name, "fishing page selects the name");
+                Require(!Controls(window).Cast<object>().Any(c => ((string)Get(c,"Key")).StartsWith("rename/",StringComparison.Ordinal)),
+                    "fishing has no rename hotspot");
                 Press("Plus"); rest();
                 bool ownsKeyword = (bool)Get(pane, "OwnsTextToken") && GetOptional(Get(window, "rename"), "Editor") == null;
                 Queue("鲈鱼"); rest();
@@ -662,19 +676,22 @@ namespace NativeWorldTextProbe
                 Console.WriteLine($"Fishing handoff: keywordToken={ownsKeyword}, name={initial.Name}->{after.Name}, keywords={String.Join(",", after.Fishing.List(1, 1).Keywords)}");
                 Require(ownsKeyword && after.Name == initial.Name && after.Fishing.List(1, 1).Keywords.SequenceEqual(new[] { "鲈鱼" }),
                     "the keyword editor receives typed text and Enter without renaming the offline companion");
-                click("rename/"); Press("Plus"); rest();
-                click("rename/"); click("rename/");
-                Require(GetOptional(window, "Editor") == null, "the fishing popup and its dismissal interrupt a name double-click");
-                click("rename/");
-                Require((string)Get(Get(window, "Editor"), "SelectedText") == initial.Name, "a fresh double-click still selects the name");
-                Press("Clear"); Saved();
-                Require(GetOptional(window, "Editor") == null && Profile(host, id).Fishing.List(1, 1).Keywords.Count == 1,
-                    "dismissing a rename cannot also clear the fishing list");
-                click("rename/"); click("rename/");
+                Press("Plus"); rest();
+                click("configuration-general/"); rest();
+                Require((int)Get(window,"page") == 5 && !(bool)Get(pane,"Visible") && GetOptional(window,"Editor") == null,
+                    "a fishing popup consumes its dismissal before a page switch");
+                click("configuration-general/"); click("rename/");
+                Require((string)Get(Get(window,"Editor"),"SelectedText") == initial.Name,"management now owns the exact name");
+                click("configuration-fishing/"); Saved();
+                Require(GetOptional(window,"Editor") == null && Profile(host,id).Fishing.List(1,1).Keywords.Count == 1,
+                    "retiring a name draft leaves the fishing list unchanged");
+                click("configuration-general/"); click("rename/");
                 Queue("钓鱼队友"); rest();
                 lock (Get(Get(archive, "manager"), "gate"))
                 {
                     click("rename-confirm/"); rest();
+                    click("configuration-fishing/"); rest();
+                    pane = Get(window,"fishingPane");
                     Press("Plus"); rest();
                     Require((bool)Call(host, "Renaming", id) && !(bool)Get(pane, "Visible") && GetOptional(window, "Editor") == null,
                         "the fishing popup cannot take over during a pending rename");
@@ -688,7 +705,7 @@ namespace NativeWorldTextProbe
                 Saved();
                 Require(Profile(host, id).Name == "钓鱼队友" && Profile(host, id).Fishing.List(1, 1).Keywords.Single() == "鲈鱼" &&
                     Profile(host, id).Behavior.AutoTeleportBlockedSeconds == 30 && Profile(host, id).Revision == after.Revision + 1,
-                    "a valid rename on the fishing page preserves the keyword list");
+                    "a valid management rename preserves the keyword list");
             }
             finally { ime.SetValue(text, originalIme); }
             click("configuration-general/");
@@ -711,15 +728,15 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Call(host, "IsJoined", id) && (bool)Call(archive, "IsSaved", id) &&
                     initial.Behavior.AutoTeleportBlockedSeconds == 5, "offline saved profile has the default threshold");
                 click(entry);
-                click("rename/");
-                NativeToolsUiChecks.Click(context, NativeToolsUiChecks.Point(Get(popup, "title")));
-                click("rename/");
-                Require((bool)Get(popup, "Visible") && GetOptional(window, "Editor") == null,
-                    "a popup press breaks the name double-click and a single name click leaves the popup alone");
                 var oldField = Field();
+                NativeToolsUiChecks.Click(context, NativeToolsUiChecks.Point(Get(popup,"title")));
+                Require((bool)Get(popup,"Visible") && GetOptional(window,"Editor") == null,
+                    "the numeric popup retains its own input");
+                click("configuration-general/"); rest();
+                if ((int)Get(window,"page") != 1) click("configuration-general/");
                 click("rename/");
-                Require(!(bool)Get(popup, "Visible") && (string)Get(Get(window, "Editor"), "SelectedText") == initial.Name,
-                    "entering rename retires the popup that would intercept a click outside the name");
+                Require(!(bool)Get(popup,"Visible") && (string)Get(Get(window,"Editor"),"SelectedText") == initial.Name,
+                    "entering management retires the action popup");
 
                 // Replay the old field position. The dismissal must not submit
                 // the following numeric text as a new name on Enter.
@@ -731,7 +748,7 @@ namespace NativeWorldTextProbe
                     !(bool)Call(host, "Renaming", id) && Profile(host, id).Revision == initial.Revision &&
                     Profile(host, id).Name == initial.Name, "clicking away retires the name draft without a write");
 
-                click(entry);
+                click("configuration-action/"); click(entry);
                 NativeToolsUiChecks.Click(context, Field()); rest();
                 Require((bool)Get(popup, "OwnsTextToken"), "the reopened seconds field owns the native text token");
                 Queue("30"); rest();
@@ -742,10 +759,10 @@ namespace NativeWorldTextProbe
                 NativeToolsUiChecks.Click(context, Field()); rest();
                 Queue("99"); rest();
                 Require((string)Get(Get(popup, "Editor"), "Text") == "99", "the seconds field starts a fresh draft");
-                click("rename/");
+                click("configuration-general/");
                 Require((bool)Get(popup, "Visible") && GetOptional(window, "Editor") == null &&
                     Profile(host, id).Behavior.AutoTeleportBlockedSeconds == 30,
-                    "leaving a numeric draft consumes the whole click before a fresh name double-click");
+                    "leaving a numeric draft consumes the whole click before a page switch");
             }
             finally { ime.SetValue(text, originalIme); }
         }
@@ -774,7 +791,7 @@ namespace NativeWorldTextProbe
             try
             {
                 ime.SetValue(imeInput, new PreviewIme(ime.FieldType).GetTransparentProxy());
-                var label = ((IEnumerable)Get(window, "labels")).Cast<object>().Single(e => (string)Get(e, "Text") == "自动传送");
+                var label = ((IEnumerable)Get(window, "labels")).Cast<object>().Single(e => (string)GetOptional(e, "Text") == "自动传送");
                 Step(NativeToolsUiChecks.Point(Get(label, "HintRect")), false, held);
                 Require((bool)Get(Get(window, "hint"), "Visible") &&
                     (string)Get(Get(label, "Description"), "Text") == "到达条件后AI尝试自动传送到玩家",
@@ -870,7 +887,7 @@ namespace NativeWorldTextProbe
             var retainedRows = bindings.StoredEntries.Where(row => !row.Key.StartsWith(deletedKeys, StringComparison.Ordinal)).ToArray();
             Require(retainedRows.Any(row => row.Key.StartsWith(otherKeys, StringComparison.Ordinal)), "test has another actual companion binding on disk");
             Call(shell,"OpenCompanions",Get(Get(Get(shell,"State"),"Layout"),"Viewport")); rest();
-            click("profile:"+id+"/"); click("configuration/");
+            click("profile:"+id+"/"); click("configuration-general/");
             Require(bindings.TrySet(deletedKeys+"buff",null,null,out _,out _), "actual deletion includes an explicit empty shortcut row");
             NativeQuickItemChecks.Until(() => { rest(); return !bindings.Busy; });
             Require(bindings.Get(deletedKeys+"wormhole")?.MainKey==(int)NativeCompanionHotkeyFeedbackChecks.WormholeKey,
@@ -937,7 +954,7 @@ namespace NativeWorldTextProbe
                 Require(((IEnumerable)Get(host,"Deletions")).Cast<CompanionDeletion>().Single().Error!=null,
                     "a wrong physical owner cannot start a retry even with the correct profile ID");
                 Call(shell,"OpenCompanions",Get(Get(Get(shell,"State"),"Layout"),"Viewport")); rest();
-                click("configuration/"); scroll("retry-delete-"+id); image("companion-config-delete-retry"); click("retry-delete-"+id);
+                click("configuration-general/"); scroll("retry-delete-"+id); image("companion-config-delete-retry"); click("retry-delete-"+id);
                 Call(window,"Close");
                 Main.gameMenu=true;
                 NativeQuickItemChecks.Until(() => { rest(); return !((IEnumerable)Get(host,"Deletions")).Cast<CompanionDeletion>().Any(); });
@@ -958,7 +975,7 @@ namespace NativeWorldTextProbe
             Call(shell,"OpenCompanions",Get(Get(Get(shell,"State"),"Layout"),"Viewport")); rest();
             foreach (Guid target in new[]{challenge.Id,other,replacement})
             {
-                click("profile:"+target+"/"); click("configuration/");
+                click("profile:"+target+"/"); click("configuration-general/");
                 scroll("request-delete/"); click("request-delete/"); scroll("confirm-delete/"); click("confirm-delete/");
                 NativeQuickItemChecks.Until(() => { rest(); return !((IEnumerable)Get(host,"Deletions")).Cast<CompanionDeletion>().Any(); });
             }

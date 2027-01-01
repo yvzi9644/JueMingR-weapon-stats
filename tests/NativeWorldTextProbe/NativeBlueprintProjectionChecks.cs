@@ -227,6 +227,20 @@ namespace NativeWorldTextProbe
                 Require((bool)renderer.GetMethod("TryTakeError", F).Invoke(instance, error) && !String.IsNullOrEmpty((string)error[0]) &&
                     (int)Get(instance, "CommandCount") == 0 && !(bool)renderer.GetMethod("TryTakeError", F).Invoke(instance, new object[] { null }),
                     "unsupported native type retires only projection commands and emits one explicit local failure, never a silently missing layer");
+                unsupported.TileType=TileID.MinecartTrack;
+                foreach (short bad in new short[]{-2,36})
+                {
+                    // Reopening is explicit. A failed renderer otherwise
+                    // ignores every queued window for the retired identity.
+                    Call(instance,"Clear");
+                    unsupported.FrameX=1;unsupported.FrameY=bad;
+                    Call(instance,"SetWindow",new BlueprintProjectionWindow(identity,5,summary,
+                        new BlueprintProjectionBounds(0,0,20,20),new[]{unsupported},Array.Empty<CaptureObject>()));
+                    Require(Get(instance,"Failure") is System.IO.InvalidDataException &&
+                        (bool)renderer.GetMethod("TryTakeError",F).Invoke(instance,error) &&
+                        (int)Get(instance,"CommandCount")==0 && !(bool)renderer.GetMethod("TryTakeError",F).Invoke(instance,error),
+                        "invalid back rail fails locally exactly once, with no incomplete preview commands");
+                }
             }
             finally { ((IDisposable)instance).Dispose(); }
         }

@@ -19,10 +19,11 @@ namespace JueMingR.TerrariaHost.Blueprint
             internal BlueprintProjectionIdentity Identity;
             internal BlueprintProjectionMask Mask;
             internal int Type, Wanted;
+            internal int? LastResult;
             internal readonly HashSet<int> Seen = new HashSet<int>();
         }
         private readonly Dictionary<long, StructureCycle> structureCycles = new Dictionary<long, StructureCycle>();
-        private bool TryPlanStructure(BlueprintBuildTarget target, BlueprintWorldMatchSample actual, out BlueprintBuildOperation operation)
+        private bool TryPlanStructure(BlueprintBuildTarget target, BlueprintWorldMatchSample actual, out BlueprintBuildOperation operation, bool companion = false)
         {
             operation = null;
             if (!BlueprintStructureSemantics.Special(target.Cell.TileType) || !BuildOperationBodySame(target, actual) ||
@@ -36,19 +37,20 @@ namespace JueMingR.TerrariaHost.Blueprint
             StructureCycle cycle;
             if (!structureCycles.TryGetValue(key, out cycle)) structureCycles[key] = cycle = new StructureCycle { Environment = environment };
             int wanted = BlueprintStructureSemantics.State(target.Cell);
+            int state = BlueprintStructureSemantics.State(actual.Cell);
             if (cycle.Environment != environment || cycle.Identity?.Equals(target.Identity) != true || !ReferenceEquals(cycle.Mask,target.Mask) ||
-                cycle.Type != target.Cell.TileType || cycle.Wanted != wanted)
+                cycle.Type != target.Cell.TileType || cycle.Wanted != wanted ||
+                cycle.LastResult.HasValue && cycle.LastResult.Value != state)
             {
                 cycle.Environment = environment; cycle.Identity = target.Identity; cycle.Mask = target.Mask;
-                cycle.Type = target.Cell.TileType; cycle.Wanted = wanted; cycle.Seen.Clear();
+                cycle.Type = target.Cell.TileType; cycle.Wanted = wanted; cycle.LastResult = null; cycle.Seen.Clear();
             }
-            int state = BlueprintStructureSemantics.State(actual.Cell);
             // An observed full cycle under identical local conditions is a
             // local dependency wait. Neighbor changes wake it; no magic count
             // or synthetic frame write can turn that wait into completion.
             if (cycle.Seen.Contains(state))
             {
-                projectionFeedback = target.Cell.TileType == TileID.DisplayDoll && target.Cell.Payload.Pose > 3 ?
+                if (!companion) projectionFeedback = target.Cell.TileType == TileID.DisplayDoll && target.Cell.Payload.Pose > 3 ?
                     "人体模型的目标姿态需要对应的手持装备，当前保留姿态待办。" : "此处结构暂不能达到图纸状态，相邻结构变化后会重新尝试。";
                 return false;
             }
@@ -56,6 +58,25 @@ namespace JueMingR.TerrariaHost.Blueprint
                 Structure = true, Mode = state, PrimaryMaximum = 0, HeldMaximum = 0 };
             return true;
         }
+        internal bool TryCompanionTrackHammer(BlueprintProjectionPlacement placement, CaptureCell cell, out BlueprintBuildTarget target)
+        {
+            target = new BlueprintBuildTarget { Cell = cell, Identity = placement.Identity, Mask = placement.Mask,
+                TargetX = placement.OriginX + cell.X, TargetY = placement.OriginY + cell.Y };
+            if (!DemolitionSource.TryRead(target.WorldX,target.WorldY,out var actual) ||
+                !TryPlanStructure(target,actual,out var operation,companion:true)) return false;
+            target.Operation = operation;
+            return true;
+        }
+
+        internal bool CompanionTrackReady(BlueprintBuildTarget target, Player player) =>
+            TrackLocalBodiesReady(target) && TerrainKnown(target.WorldX,target.WorldY-1) && TerrainKnown(target.WorldX,target.WorldY+1) &&
+            !WorldGen.IsLockedDoor(Main.tile[target.WorldX,target.WorldY-1]) && !WorldGen.IsLockedDoor(Main.tile[target.WorldX,target.WorldY+1]) &&
+            SpecialShapePoundable(player, Main.tile[target.WorldX,target.WorldY]);
+
+        internal bool CompanionTrackChanged(BlueprintBuildTarget target) =>
+            DemolitionSource.TryRead(target.WorldX,target.WorldY,out var actual) &&
+            StructureApplied(target,target.Operation.Mode,actual);
+
         private bool TrackLocalBodiesReady(BlueprintBuildTarget target)
         {
             // A target slot's actual native connections identify at most four
@@ -101,18 +122,33 @@ namespace JueMingR.TerrariaHost.Blueprint
             foreach (var pair in structureCycles) if (pair.Value.Identity?.Equals(identity) == true) retired.Add(pair.Key);
             foreach (long key in retired) structureCycles.Remove(key);
         }
-        private bool StructureApplied(BuildFlight flight, BlueprintWorldMatchSample actual)
+        private bool StructureApplied(BlueprintBuildTarget target, int before, BlueprintWorldMatchSample actual)
         {
-            long key = (long)flight.Target.WorldY << 32 | (uint)flight.Target.WorldX; StructureCycle cycle;
-            if (structureCycles.TryGetValue(key, out cycle)) cycle.Seen.Add(flight.Operation.Mode);
-            return (actual.Cell.Layers & CaptureLayer.Tile) != 0 && actual.Cell.TileType == flight.Target.Cell.TileType &&
-                BlueprintStructureSemantics.State(actual.Cell) != flight.Operation.Mode;
+            if ((actual.Cell.Layers & CaptureLayer.Tile) == 0 || actual.Cell.TileType != target.Cell.TileType) return false;
+            long key = (long)target.WorldY << 32 | (uint)target.WorldX;
+            if (structureCycles.TryGetValue(key,out var cycle) && cycle.Identity.Equals(target.Identity) &&
+                ReferenceEquals(cycle.Mask,target.Mask) && cycle.Wanted == BlueprintStructureSemantics.State(target.Cell))
+            {
+                // The cycle ends on this cell, not when the entire projection
+                // retires. A later wire switch must be allowed to turn it back.
+                if (BlueprintStructureSemantics.Same(target.Cell,actual.Cell)) structureCycles.Remove(key);
+                else { cycle.Seen.Add(before); cycle.LastResult = BlueprintStructureSemantics.State(actual.Cell); }
+            }
+            return BlueprintStructureSemantics.State(actual.Cell) != before;
         }
     }
 
     internal static class BlueprintTrackMirror
     {
-        private static int[] connectionLeft, connectionRight;
+        private static int[] connectionLeft, connectionRight, boostFacing;
+        // The native initial booster style depends on player direction.
+        // An isolated booster has no hammer alternative after placement.
+        internal static int Facing(int frame, int fallback = 0)
+        {
+            if (boostFacing == null) Capture();
+            return boostFacing != null && frame >= 0 && frame < boostFacing.Length && boostFacing[frame] != 0
+                ? boostFacing[frame] : fallback;
+        }
         internal static bool Connection(int frame,bool left,out int connection)
         {
             connection=-1; var values=left?connectionLeft:connectionRight;
@@ -146,6 +182,8 @@ namespace JueMingR.TerrariaHost.Blueprint
             }
             for (int a = 0; a < 36; a++) if (result[result[a]] != a) return null;
             connectionLeft=(int[])left.Clone(); connectionRight=(int[])right.Clone();
+            boostFacing = new int[36];
+            for (int i = 0; i < 36; i++) if (kind[i] == 2) boostFacing[i] = boost[i] ? -1 : 1;
             return result;
         }
     }

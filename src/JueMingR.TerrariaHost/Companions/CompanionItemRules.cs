@@ -1,6 +1,7 @@
 using System;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Items;
+using JueMingR.TerrariaHost.Combat;
 using Terraria;
 using Terraria.ID;
 using Terraria.UI;
@@ -24,6 +25,18 @@ namespace JueMingR.TerrariaHost.Companions
                 (item.axe == 0 || item.type == 5519 && item.shoot == 1052) &&
                 (!item.noMelee || item.shoot > 0);
         }
+
+        // Ordinary hand swings can deal contact damage with the cursor
+        // outside mining range. Drills, channels and shot-driven tools do
+        // not share that guarantee. Keep panel preferences and manual use
+        // on their existing WeaponEligible contract.
+        internal static bool MeleeTool(Item item) => item != null && !item.IsAir &&
+            (item.pick > 0 || item.axe > 0 || item.hammer > 0) && item.damage > 0 &&
+            item.useStyle == 1 && item.useTime > 0 && item.useAnimation > 0 && !item.noMelee &&
+            item.shoot <= 0 && !item.channel && !item.consumable && item.createTile < 0 && item.createWall < 0;
+
+        internal static bool AutomaticWeapon(Item item) => WeaponEligible(item) || MeleeTool(item);
+        internal static bool ContactSwing(Item item) => item.shoot <= 0 && (HostSwingAttack.Handles(item) || MeleeTool(item));
 
         internal static bool ValidSlot(Player body, CompanionInventoryArea area, int slot)
         {

@@ -48,10 +48,10 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(window, "Visible"), "real manager opens");
                 // The header is built from its right edge. Inspect visible order,
                 // excluding the separate configuration actions inside the page.
-                string[] tabs = Controls(window).Where(c => new[] { "inventory", "configuration", "chat", "model" }
+                string[] tabs = Controls(window).Where(c => new[] { "inventory", "configuration-general", "configuration-action", "configuration-fishing", "chat", "model" }
                     .Contains(((string)Get(c, "Key")).Split('/')[0])).OrderBy(c => (float)Get(Get(c, "Rect"), "X"))
                     .Select(c => (string)Get(c, "Text")).ToArray();
-                Require(tabs.SequenceEqual(new[] { "背包", "配置" }), "first batch exposes exactly the two actual tabs");
+                Require(tabs.SequenceEqual(new[] { "背包", "常规", "行动", "钓鱼" }), "only the four ordinary pages are live");
                 var list = Get(window, "listView"); var plus = Get(Controls(window).Single(c => (string)Get(c, "Text") == "＋"), "Rect");
                 Require((float)Get(plus, "Y") >= (float)Get(list, "Bottom"), "create plus remains below the persistent left list");
                 int actors = ((IDictionary)Get(host, "actors")).Count;
@@ -83,12 +83,25 @@ namespace NativeWorldTextProbe
                     Get(window, "listView").Equals(beforeList) && (bool)Get(window, "ConsumeWheel"),
                     "actual right inventory scroll consumes the wheel while retaining the left list geometry");
                 var previousPanel = Get(window, "panel");
-                click("configuration");
+                click("configuration-general");
                 var configList = Get(window, "listView");
                 Require((int)Get(window, "page") == 1 && (Guid)Get(window, "selected") == other &&
-                    (float)Get(configList, "X") == (float)Get(beforeList, "X") && (float)Get(configList, "Width") == (float)Get(beforeList, "Width"),
+                    (float)Get(configList, "X") > (float)Get(beforeList, "X") && (float)Get(configList, "Width") == (float)Get(beforeList, "Width"),
                     "configuration keeps the same selected character in the left rail");
-                Require(Get(window,"panel").Equals(previousPanel),"inventory and configuration preserve the same outer rectangle");
+                var compact = Get(window,"panel");
+                Require((float)Get(compact,"Right") == (float)Get(previousPanel,"Right") &&
+                    (float)Get(compact,"Width") == ((float)Get(previousPanel,"Width") + 80)/2 && !(bool)Get(window,"hideOwner"),
+                    "general uses the folded width without changing the backpack preference");
+                click("configuration-action");
+                Require(Get(window,"panel").Equals(compact) && (int)Get(window,"page") == 4, "action stays narrow");
+                click("configuration-fishing");
+                Require(Get(window,"panel").Equals(compact) && (int)Get(window,"page") == 5, "fishing stays narrow");
+                click("inventory");
+                Require(Get(window,"panel").Equals(previousPanel) && (int)Get(window,"bodyOffset") > 0,
+                    "returning restores the full backpack and its own scroll");
+                click("toggle-owner"); click("configuration-general"); click("inventory");
+                Require(Get(window,"panel").Equals(compact) && (bool)Get(window,"hideOwner"),"folded preference survives settings");
+                click("toggle-owner"); click("configuration-general");
                 screen=new Vector2(1280,360);prepare();body=Get(window,"configurationViewport");bodyPoint=NativeToolsUiChecks.Point(body);
                 Action scrollBottom = () =>
                 {
@@ -115,14 +128,14 @@ namespace NativeWorldTextProbe
                     "the next stable frame retains the corrected geometry and cancellation never performs reset");
                 screen=new Vector2(1280,900);prepare();
                 click("inventory");
-                var config = Controls(window).Single(c => ((string)Get(c, "Key")).StartsWith("configuration/", StringComparison.Ordinal));
+                var config = Controls(window).Single(c => ((string)Get(c, "Key")).StartsWith("configuration-general/", StringComparison.Ordinal));
                 var oldPoint = NativeToolsUiChecks.Point(Get(config, "Rect"));
                 sample(oldPoint, false, true, 0); sample(oldPoint, true, true, 0);
                 matrix = Matrix.CreateScale(1.5f); screen = new Vector2(1280, 720);
                 sample(oldPoint, false, true, 0);
                 Require((int)Get(window, "page") == 0, "a release after native UI-matrix/viewport change cannot execute the old tab press");
                 prepare();
-                config = Controls(window).Single(c => ((string)Get(c, "Key")).StartsWith("configuration/", StringComparison.Ordinal));
+                config = Controls(window).Single(c => ((string)Get(c, "Key")).StartsWith("configuration-general/", StringComparison.Ordinal));
                 var point2 = NativeToolsUiChecks.Point(Get(config, "Rect"));
                 sample(point2, true, true, 0); sample(point2, false, false, 0);
                 Require(!(bool)Get(window, "Visible") && (int)Get(window, "page") == 0, "focus loss closes the view without submitting its armed tab");
@@ -138,7 +151,7 @@ namespace NativeWorldTextProbe
                 for (int i = 0; i < 120; i++) prepare();
                 Require((int)Get(window, "LayoutBuilds") == builds && (int)Get(layout, "MeasurementCount") == measurements,
                     "closed window performs no layout or font work");
-                Console.WriteLine("PASS companion actual two-page layout, native profile selection, stable/closed work, independent scroll, changed matrix/focus gesture retirement and real close release tail; no Draw, Windows IME, owner input or FPS claim.");
+                Console.WriteLine("PASS companion actual four-page layout, native profile selection, stable/closed work, independent scroll, changed matrix/focus gesture retirement and real close release tail; no Draw, Windows IME, owner input or FPS claim.");
             }
             finally { Call(window, "Close"); NativeToolsUiChecks.Mouse(origin, false); }
         }

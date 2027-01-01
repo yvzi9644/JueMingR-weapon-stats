@@ -12,14 +12,14 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeBlueprintPlacementChecks
     {
-        internal static LibraryEntry Seed(LibraryState library, int width, int height, string name)
+        internal static LibraryEntry Seed(LibraryState library, int width, int height, string name, CaptureCell[] content = null)
         {
             Guid id = Guid.NewGuid(); var token = new CaptureToken(id, 1, 1, 1); var handle = new ContentHandle(id);
             Action<bool> complete = accepted => { Require(accepted, "isolated projection asset command accepted"); LibraryReceipt receipt = null; NativeQuickItemChecks.Until(() => { library.Pump(); return library.TryTakeReceipt(out receipt); }); Require(receipt.Status == LibraryStatus.Completed || receipt.Status == LibraryStatus.Saved, "isolated reliable asset: " + receipt.Error); };
             complete(library.TryBeginStage(token));
-            var cells = new[] { new CaptureCell { X = 30, Y = 40, Layers = CaptureLayer.Tile, TileType = 1 }, new CaptureCell { X = 30 + width - 1, Y = 40 + height - 1, Layers = CaptureLayer.Wire, Wires = 1 } };
-            complete(library.TryAppendChunk(handle, new CaptureChunk(cells, 2)));
-            complete(library.TrySealDraft(handle, new CaptureSummary { Left = 30, Top = 40, Width = width, Height = height, ContentCount = 2, StartTick = 1, EndTick = 2 }));
+            var cells = content ?? new[] { new CaptureCell { X = 30, Y = 40, Layers = CaptureLayer.Tile, TileType = 1 }, new CaptureCell { X = 30 + width - 1, Y = 40 + height - 1, Layers = CaptureLayer.Wire, Wires = 1 } };
+            complete(library.TryAppendChunk(handle, new CaptureChunk(cells, cells.Length)));
+            complete(library.TrySealDraft(handle, new CaptureSummary { Left = 30, Top = 40, Width = width, Height = height, ContentCount = cells.Length, StartTick = 1, EndTick = 2 }));
             complete(library.TryCreate(handle, name, token));
             Require(library.TryList(7700, 0, id), "isolated projection asset list accepted");
             NativeBlueprintLibraryWait.AcceptedList(library, "placement seed selected=" + id);

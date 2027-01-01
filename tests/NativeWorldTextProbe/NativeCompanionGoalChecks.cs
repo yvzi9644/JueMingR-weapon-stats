@@ -528,6 +528,7 @@ namespace NativeWorldTextProbe
             try
             {
                 int contact = -1, away = -1, retry = -1;
+                float contactX = 0, retreat = 0;
                 CompanionTaskSnapshot recovery = null;
                 for (int frame = 0; frame < 300; ++frame)
                 {
@@ -535,8 +536,16 @@ namespace NativeWorldTextProbe
                     recovery = card();
                     Require(recovery?.TaskId == taskId && body.Right.X <= wall * 16 + .1f && !body.dead,
                         "the obstruction leaves the actor and original MoveTo intact");
-                    if (contact < 0 && body.Right.X >= wall * 16 - 1) contact = frame;
+                    if (contact < 0 && body.Right.X >= wall * 16 - 1)
+                    {
+                        contact = frame;
+                        contactX = body.Right.X;
+                    }
                     if (contact >= 0 && body.controlLeft && body.velocity.X < 0 && away < 0) away = frame;
+                    // A new reply can stop the first retreat after just 0.08 px.
+                    // Keep the greatest actual clearance even if the actor has
+                    // already approached the wall again by the time we observe it.
+                    if (away >= 0) retreat = Math.Max(retreat, contactX - body.Right.X);
                     if (recovery.State == "blocked" && recovery.Attempts.LastOrDefault()?.Reason == "route_recovery")
                     {
                         retry = frame;
@@ -544,9 +553,10 @@ namespace NativeWorldTextProbe
                     }
                     if (recovery.State == "failed") break;
                 }
-                Console.WriteLine($"GOAL RETRY contact={contact} away={away} retry={retry} feet={body.Bottom} " +
+                Console.WriteLine($"GOAL RETRY contact={contact} away={away} retry={retry} feet={body.Bottom} retreat={retreat} " +
                     $"state={recovery?.State} last={recovery?.Attempts.LastOrDefault()?.Reason} detail={recovery?.Detail}");
-                Require(contact >= 0 && away > contact && retry >= away && recovery?.TaskId == taskId && recovery.State == "blocked" &&
+                Require(contact >= 0 && away > contact && retry > away && retreat >= 8f &&
+                    recovery?.TaskId == taskId && recovery.State == "blocked" &&
                     recovery.Attempts.LastOrDefault()?.Reason == "route_recovery",
                     "the real task observes a local route retry under the same native identity: " + recovery?.Detail);
             }

@@ -185,6 +185,24 @@ namespace NativeWorldTextProbe
             Set(state, "Ready", true); Call(state, "Navigate", 6); Call(state, "RestoreVisible");
             var popup = Get(shell, "BlueprintReplacementPopup");
             PhysicalFrame(input, shell, Vector2.Zero, false);
+            var build = Objects(Get(layout, "Elements")).Single(e => Get(e, "Command").ToString() == "BlueprintConfigureBuild");
+            Reveal(state, build); var buildPoint = MainPoint(state, build);
+            PhysicalFrame(input, shell, buildPoint, false); PhysicalFrame(input, shell, buildPoint, true); PhysicalFrame(input, shell, buildPoint, false);
+            var option = PopupCells(popup).Single(); var card = Get(option, "Rect");
+            Require((bool)Get(popup, "Build") && (string)Get(option, "Text") == "自动拆除不符部分" &&
+                W(Get(popup, "Panel")) == 176 && H(Get(popup, "Panel")) == 78, "build configuration opens only its single compact card");
+            int buildGeneration = (int)Get(popup, "Generation"); var original = preferences.Snapshot.Value;
+            foreach (bool toggle in new[] { true, false })
+            {
+                Call(shell, "PrepareBlueprintReplacement", Matrix.CreateScale(1.5f, 1.5f, 1f), new Vector2(1280, 720), false);
+                var edge = new Vector2(X(card) + 3, Y(card) + H(card) / 2);
+                PhysicalFrame(input, shell, edge, false); PhysicalFrame(input, shell, edge, true); PhysicalFrame(input, shell, edge, false);
+                Require(preferences.Snapshot.Value.Equals(original.WithRemoveConflicts(toggle ^ original.RemoveConflicts)) &&
+                    (int)Get(popup, "Generation") == buildGeneration && Get(PopupCells(popup).Single(), "Rect").Equals(card),
+                    "entire card toggles only conflict removal, with no geometry shift. Changed=" + toggle + " state=" + preferences.Snapshot.Value.RemoveConflicts + " initial=" + original.RemoveConflicts + " generation=" + buildGeneration + "/" + Get(popup, "Generation"));
+            }
+            Call(shell, "CloseBlueprintReplacementConfiguration");
+            PhysicalFrame(input, shell, Vector2.Zero, false);
             var configure = Objects(Get(layout, "Elements")).Single(e => Get(e, "Command").ToString() == "BlueprintSubstitutionConfigure");
             Reveal(state, configure); var configurePoint = MainPoint(state, configure);
             PhysicalFrame(input, shell, configurePoint, false); PhysicalFrame(input, shell, configurePoint, true); PhysicalFrame(input, shell, configurePoint, false);
@@ -369,6 +387,19 @@ namespace NativeWorldTextProbe
                         homeGeneration == (int)Get(layout, "Generation") && homeCount == (int)Get(layout, "MeasurementCount") && !(bool)Get(shell, "Failed"),
                         "real popup/checkmark/hint Draws retain both fixed layout caches and the healthy shell");
                     Require(Main.UIScale == scale && Main.UIScaleMatrix == expectedMatrix, "actual main/popup Draws retain the requested presentation scale and full UI matrix");
+                    Call(shell, "CloseBlueprintReplacementConfiguration");
+                    Call(shell, "OpenBlueprintConfiguration", true);
+                    Call(shell, "PrepareBlueprintReplacement", Main.UIScaleMatrix, new Vector2(1280, Main.screenHeight), true);
+                    var card = Get(PopupCells(popup).Single(), "Rect");
+                    foreach (bool enabled in new[] { false, true })
+                    {
+                        Call(host, "SetRemoveConflicts", enabled);
+                        var buildPixels = graphics.Pixels(draw, Main.UIScaleMatrix, 1280, Main.screenHeight);
+                        Require(SelectedPixels(buildPixels, card, Main.UIScaleMatrix, 1280, Main.screenHeight) == enabled &&
+                            Get(PopupCells(popup).Single(), "Rect").Equals(card), "build card check changes independently at the same position");
+                        graphics.Image(Path.Combine(output, "blueprint-build-" + suffix + (enabled ? "-on.png" : "-off.png")), draw, Main.UIScaleMatrix, 1280, Main.screenHeight);
+                    }
+                    Call(host, "SetRemoveConflicts", original.RemoveConflicts);
                     Call(shell, "CloseAndSubmitPosition");
                 }
                 Console.WriteLine("PASS Blueprint substitution F5 GPU: actual retained home and independent Recovery-style four-by-three popup Draw/checkmarks/three hints at 1280x900/100% native setter and 1280x720/150% explicit presentation fixture, requested/native-effective/presentation-effective scale samples, complete twelve-category popup snapshots, stable page metrics. Hidden isolated XNA; OS/IME/FPS/multiplayer/owner acceptance NOT_EXECUTED.");

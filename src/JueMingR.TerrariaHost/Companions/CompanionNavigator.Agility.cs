@@ -2,26 +2,15 @@ using System;
 using Microsoft.Xna.Framework;
 using Terraria;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
-        private enum Traverse { None, Bank, Gap, Platform }
-        private Traverse traverse;
-        private Vector2 traverseGoal;
-        private Point landing;
-        private float traverseBest, landingX;
-        private int traverseDirection;
-        private uint lastGain, lastFailure, dashChecked;
-        private int dashBrake;
-        private bool cooling;
-        private Point? shaftLiquid;
-        private Vector2 blockedLaunch, blockedShaftGoal;
-        // Sum of probe rectangles (including border cells) and individual
-        // candidate cells. Native collision internals are not tile probes.
-        internal int AgilityCells { get; private set; }
+        internal enum Traverse { None, Bank, Gap, Platform, Overhang, Step, Relay }
 
-        private void ResetAgility()
+        internal void ResetAgility()
         {
             dashBrake = 0;
             traverse = Traverse.None;
@@ -53,8 +42,8 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!CompanionMobilityGeometry.Known(col, row) || Main.tile[col, row].liquid == 0) continue;
                     shaftLiquid = new Point(col, row);
                     blockedLaunch = new Vector2(x, body.Bottom.Y);
-                    blockedShaftGoal = lastGoal;
-                    DiscardRoute();
+                    blockedShaftGoal = leg.lastGoal;
+                    wetFooting = true;
                     return true;
                 }
             return false;
@@ -64,7 +53,7 @@ namespace JueMingR.TerrariaHost.Companions
         // opposite side when reversing. Hook, wing and mount approaches
         // share the same supported strip, including the next acceleration.
         private bool AlignShaft(Player body, CompanionMobilitySnapshot state, float x, float tolerance,
-            bool rememberWet, ref CompanionMobilityFrame frame)
+            bool rememberWet, ref MotionSuggestion frame, float maxSpan = 64f)
         {
             if (state.RunSlowdown <= 0f) return false;
             float gap = x - body.Center.X;
@@ -73,7 +62,7 @@ namespace JueMingR.TerrariaHost.Companions
             float next = body.velocity.X + move * state.RunAcceleration;
             float stop = next + CompanionStepSelector.RestDrift(next, state.RunSlowdown);
             float left = Math.Min(0f, Math.Min(gap, stop)), right = Math.Max(0f, Math.Max(gap, stop));
-            if (right - left > 64f || !DirectApproach(body, left) || !DirectApproach(body, right)) return false;
+            if (right - left > maxSpan || !DirectApproach(body, left) || !DirectApproach(body, right)) return false;
             if (!ExitStrip(body, body.position + new Vector2(left, 0), body.position + new Vector2(right, 0), true))
             {
                 if (!rememberWet || !WetLaunch(body, x)) return false;
@@ -86,67 +75,48 @@ namespace JueMingR.TerrariaHost.Companions
         // Only a real, local opening can supersede the ground selector.
         // Preserve the route and its cursor during an approach. A reversal,
         // failed real ascent or blocked edge returns control to it.
-        private bool TryAgility(Player body, CompanionMobilityState native, float dx, float rise, bool wings,
-            ref CompanionMobilityFrame frame)
+        internal bool TryAgility(Player body, CompanionMobilityState native, float dx, float rise, bool wings,
+            ref MotionSuggestion frame)
         {
             var state = native.Observed;
             uint now = Main.GameUpdateCount;
             if (body.gravDir != 1f || body.mount.Active || state.Wet || state.Pulley || native.AwaitingEquipmentObservation ||
-                missingContact.HasValue || routeMissing.HasValue || CompanionZoneMotion.AtFeet(body, lastGoal)) return false;
+                leg.missingContact.HasValue || leg.routeMissing.HasValue || CompanionZoneMotion.AtFeet(body, leg.lastGoal)) return false;
             if (traverse != Traverse.None)
             {
-                if (!LandingPresent() || Vector2.DistanceSquared(lastGoal, traverseGoal) > RouteGoalShift * RouteGoalShift ||
-                    dx * traverseDirection < -16f || supported && (traverse == Traverse.Gap && (body.Center.X - landingX) * traverseDirection >= 0 ||
+                // A step may brake against the goal. Descending onto it
+                // through a web is still progress towards real support.
+                if (!LandingPresent() || Vector2.DistanceSquared(leg.lastGoal, traverseGoal) > RouteGoalShift * RouteGoalShift ||
+                    traverse != Traverse.Step && dx * traverseDirection < -16f ||
+                    leg.supported && (traverse == Traverse.Gap && (body.Center.X - landingX) * traverseDirection >= 0 ||
                     traverse != Traverse.Gap && body.Bottom.Y - landing.Y * 16 < 24f))
                     ResetAgility();
-                else if (traverse != Traverse.Gap ? body.Bottom.Y < traverseBest - 5f :
+                else if (traverse != Traverse.Gap ? body.Bottom.Y < traverseBest - 5f ||
+                    traverse == Traverse.Step && body.Bottom.Y < landing.Y * 16f && body.Bottom.Y > traverseBest + 5f :
                     (body.Center.X - traverseBest) * traverseDirection > 5f)
                 {
                     traverseBest = traverse == Traverse.Gap ? body.Center.X : body.Bottom.Y;
                     lastGain = now;
                 }
-                else if (now - lastGain > 55 || supported && traverse != Traverse.Gap &&
+                else if (now - lastGain > 55 || leg.supported && traverse != Traverse.Gap &&
                     now - lastGain > 8 && body.Bottom.Y > traverseBest + 16f)
                     MissedTraverse(now);
             }
             if (traverse == Traverse.None)
             {
-                if (cooling && now - lastFailure < RouteAbandonFrames || committed) return false;
                 int side = Math.Sign(dx);
+                // The spent jump still owns the air. An actual swept shot
+                // onto the adjacent lip is the only transfer it can offer.
+                if (leg.committed)
+                    return !leg.supported && !leg.routed && leg.routeJobId < 0 && !wings &&
+                        rise > CompanionRouteGrid.JumpRise(state) && StepPull(body, state, side, now, ref frame);
+                if (cooling && now - lastFailure < RouteAbandonFrames) return false;
                 bool boost = state.ExtraJumps > 0 || state.RocketAvailable;
-                if (shaftLiquid is Point tile)
+                if (leg.routed)
                 {
-                    // Leave alternative routes and new abilities in charge.
-                    // At the blocked mouth, recheck only the observed cell
-                    // and use the ordinary capture cadence for alternatives.
-                    AgilityCells++;
-                    if (Vector2.DistanceSquared(lastGoal, blockedShaftGoal) > GoalShift * GoalShift ||
-                        Vector2.DistanceSquared(body.Bottom, blockedLaunch) > 24f * 24f ||
-                        !CompanionMobilityGeometry.Known(tile.X, tile.Y) || Main.tile[tile.X, tile.Y].liquid == 0)
-                    {
-                        shaftLiquid = null;
-                        if (route == null)
-                        {
-                            DiscardRoute();
-                            retryDelay = RouteCooldown;
-                            routeFailed = false;
-                            windowRequests = replans = 0;
-                        }
-                    }
-                    else if (route == null && supported && !wings && !boost)
-                    {
-                        RequestRoute(body, state, body.Bottom, lastGoal, now);
-                        ClearProgram();
-                        frame.ActionId = pendingAction = ++actionId;
-                        GuardBoundary(body, ref frame);
-                        return true;
-                    }
-                }
-                if (route != null)
-                {
-                    if (!supported || !CanClimbPlatform(body, state) ||
-                        Vector2.DistanceSquared(lastGoal, route.RequestGoal) > RouteGoalShift * RouteGoalShift ||
-                        !route.TryPlatformRise(body.Bottom, out var deck)) return false;
+                    if (!leg.supported || !CanClimbPlatform(body, state) ||
+                        Vector2.DistanceSquared(leg.lastGoal, leg.endpoint) > RouteGoalShift * RouteGoalShift ||
+                        !leg.Platform(out var deck)) return false;
                     // The pull converges on a tile centre. Leave space for
                     // that drift on both sides before firing up a narrow slot,
                     // even if we have just landed from another pull.
@@ -154,10 +124,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (Math.Abs(gap) > .6f || Math.Abs(body.velocity.X) > .01f)
                     {
                         if (!AlignShaft(body, state, deck.X, .6f, !wings && !boost, ref frame)) return false;
-                        StopFlight();
-                        ClearProgram();
-                        frame.ActionId = pendingAction = ++actionId;
-                        GuardBoundary(body, ref frame);
+                        frame.ActionId = leg.nextAction;
                         return true;
                     }
                     if (!PlatformAbove(body, deck.Y)) return false;
@@ -165,15 +132,33 @@ namespace JueMingR.TerrariaHost.Companions
                     side = 0;
                     traverseBest = body.Bottom.Y;
                 }
-                else if (routeJobId >= 0) return false;
-                else if ((!wings || !supported && state.WingTime <= 0f) &&
-                    (boost || state.WallGrip > 0 || state.HookRange > 0) && (supported || body.velocity.Y >= -1f) &&
-                    (rise >= LiftHeight || supported && Math.Abs(dx) > body.width + 16f &&
+                else if (leg.routeJobId >= 0) return false;
+                else if ((boost || state.WallGrip > 0 || state.HookRange > 0) && (leg.supported || body.velocity.Y >= -1f) &&
+                    (rise >= LiftHeight || leg.supported && Math.Abs(dx) > body.width + 16f &&
                     CompanionTerrain.TryStride(body, side, 16, out var face) && face.Wall))
                 {
-                    if (supported && rise >= LiftHeight && (boost || state.HookRange > 0) &&
-                        PlatformAbove(body, lastGoal.Y) && ReachableHeight(state, rise))
+                    if (leg.supported && rise >= LiftHeight && (boost || state.HookRange > 0) &&
+                        PlatformAbove(body, leg.lastGoal.Y) && ReachableHeight(state, rise))
                         traverse = Traverse.Platform;
+                    else if (leg.supported && CanClimbPlatform(body, state) &&
+                        rise > CompanionRouteGrid.JumpRise(state) && FindCrest(body, state, out int bankSide, out float stance, out var roof))
+                    {
+                        float gap = stance - body.Center.X;
+                        frame.Launch = new Vector2(stance, body.Bottom.Y);
+                        if (Math.Abs(gap) > .9f || Math.Abs(body.velocity.X) > .01f)
+                        {
+                            if (!AlignShaft(body, state, stance, .7f, false, ref frame, maxSpan: RouteGoalShift)) return false;
+                            frame.ActionId = leg.nextAction;
+                            return true;
+                        }
+                        if (roof.HasValue)
+                        {
+                            BeginStep(body, landing, bankSide, roof.Value, now, ref frame);
+                            return true;
+                        }
+                        side = bankSide;
+                        traverse = landingX == stance ? Traverse.Overhang : Traverse.Relay;
+                    }
                     else if (side != 0 && CompanionTerrain.TryStride(body, side, 16, out var step) && step.Wall && Headroom(body))
                     {
                         if (!BankAbove(body, state, side, step.Position))
@@ -186,20 +171,25 @@ namespace JueMingR.TerrariaHost.Companions
                     else return false;
                     traverseBest = body.Bottom.Y;
                 }
-                else if (supported && (state.CarpetAvailable || boost) && Math.Abs(rise) < 16f && Math.Abs(dx) > 80f &&
+                else if (leg.supported && (state.CarpetAvailable || boost) && Math.Abs(rise) < 16f && Math.Abs(dx) > 80f &&
                     GapLane(body, state, side, Math.Abs(dx)))
                 {
                     traverse = Traverse.Gap;
                     traverseBest = body.Center.X;
                 }
                 else return false;
-                StopFlight();
-                ClearProgram();
-                traverseGoal = lastGoal;
+                traverseGoal = leg.lastGoal;
                 traverseDirection = side;
                 lastGain = now;
             }
             frame.Move = traverseDirection;
+            if (traverse == Traverse.Step)
+            {
+                // The pull cleared the lip. Steer onto its top until real
+                // support takes over. Do not chain a shot from a projected pose.
+                frame.ActionId = leg.nextAction;
+                return true;
+            }
             if (traverse == Traverse.Gap)
             {
                 if ((body.Center.X - landingX) * traverseDirection >= 0)
@@ -208,7 +198,7 @@ namespace JueMingR.TerrariaHost.Companions
                     frame.Move = 0;
                     return false;
                 }
-                frame.Jump = supported ? body.releaseJump : body.jump > 0 || state.CarpetReady ||
+                frame.Jump = leg.supported ? body.releaseJump : body.jump > 0 || state.CarpetReady ||
                     (state.ExtraJumps > 0 ? state.ReleaseJump && body.velocity.Y >= .5f : state.RocketReady);
             }
             else
@@ -219,12 +209,50 @@ namespace JueMingR.TerrariaHost.Companions
                 // Start a routed pull from the aligned stance. Jumping
                 // first can spend the boot reserve on wings and leave too
                 // little pull distance to coast above the very same deck.
-                bool launchPull = traverse == Traverse.Platform && supported && route != null;
+                bool relay = traverse == Traverse.Relay;
+                bool approachFace = (relay || traverse == Traverse.Overhang) && state.HookRange > 0 &&
+                    body.Bottom.Y > landing.Y * 16 + body.height && climbShot == 0 &&
+                    (relay || body.Center.Y - landing.Y * 16 <= state.HookRange);
+                if (approachFace && body.Top.Y >= landing.Y * 16)
+                {
+                    int row = (int)Math.Floor(body.Top.Y / 16);
+                    AgilityCells++;
+                    var shoulder = CompanionRouteGrid.Classify(landing.X, row);
+                    if (relay && (shoulder == CompanionRouteGrid.Air ||
+                        Math.Abs(body.velocity.X) > .1f || Math.Abs(body.Center.X - landingX) > 1f))
+                    {
+                        float drift = CompanionStepSelector.RestDrift(body.velocity.X, state.RunSlowdown * .5f);
+                        float correction = landingX - body.Center.X - drift;
+                        frame.Move = Math.Abs(correction) > .6f ? Math.Sign(correction) : 0;
+                        frame.Jump = leg.supported ? body.releaseJump : body.jump > 0;
+                        frame.ActionId = leg.nextAction;
+                        return true;
+                    }
+                    if (shoulder == CompanionRouteGrid.Air && (leg.supported || body.jump > 0))
+                    {
+                        // Below a lip the first pull would draw the shoulder
+                        // under it. Rise in the verified clear column until
+                        // the live shoulder can slide along the face.
+                        frame.Move = 0;
+                        frame.Jump = leg.supported ? body.releaseJump : body.jump > 0;
+                        frame.ActionId = leg.nextAction;
+                        return true;
+                    }
+                    approachFace = shoulder == CompanionRouteGrid.Solid;
+                }
+                bool launchPull = traverse == Traverse.Platform && leg.supported && leg.routed ||
+                    approachFace && !leg.supported && body.velocity.Y < -1f;
                 if (rise >= LiftHeight && state.HookRange > 0 && (state.WallGrip == 0 || traverse == Traverse.Platform) &&
-                    (launchPull || state.ExtraJumps == 0 && !state.RocketAvailable && (supported || body.velocity.Y >= -1f)))
+                    (launchPull || state.ExtraJumps == 0 && !state.RocketAvailable && (leg.supported || body.velocity.Y >= -1f)))
                 {
                     if (StartClimb(body, native, now, ref frame)) return true;
-                    if (supported && Math.Abs(body.velocity.X) < .01f)
+                    // A bank with no jump source needs an actual shot.
+                    // A failed launch while still running is not a new
+                    // traversal, and cannot reserve the next turn either.
+                    if (leg.supported && state.ExtraJumps == 0 && !state.RocketAvailable &&
+                        state.WallGrip == 0 && Math.Abs(body.velocity.X) >= .01f)
+                        return false;
+                    if (leg.supported && Math.Abs(body.velocity.X) < .01f)
                     {
                         MissedTraverse(now);
                         frame.Move = 0;
@@ -234,15 +262,12 @@ namespace JueMingR.TerrariaHost.Companions
                 // Vanilla resolves the order (wall, jump options, boots).
                 // Release between impulses; never advance the state machine
                 // from a requested key or an estimated number of jumps.
-                if (supported) frame.Jump = body.releaseJump && (state.ExtraJumps > 0 || state.RocketAvailable || state.WallGrip > 0);
+                if (leg.supported) frame.Jump = body.releaseJump && (state.ExtraJumps > 0 || state.RocketAvailable || state.WallGrip > 0);
                 else if (body.jump > 0) frame.Jump = rise > 0;
-                else if (rise > 0 && state.Sliding) frame.Jump = state.ReleaseJump;
-                else if (rise > 0 && state.ExtraJumps > 0) frame.Jump = state.ReleaseJump && body.velocity.Y >= -1.25f;
-                else if (rise > 0 && state.RocketAvailable) frame.Jump = state.RocketReady;
+                else if (rise > 0) frame.Jump = ContinueAscent(body,state);
                 if (Math.Abs(dx) < 16f || traverse == Traverse.Platform && rise > 0) frame.Move = 0;
             }
-            frame.ActionId = pendingAction = ++actionId;
-            GuardBoundary(body, ref frame);
+            frame.ActionId = leg.nextAction;
             return true;
         }
 
@@ -256,6 +281,12 @@ namespace JueMingR.TerrariaHost.Companions
             return ClearLane(body, new Vector2(body.position.X, y * 16 - body.height));
         }
 
+        // Called only after the native jump hold ends. The same release
+        // edges govern a route to a ledge and a pass through tool range.
+        internal static bool ContinueAscent(Player body,CompanionMobilitySnapshot state) =>
+            state.Sliding ? state.ReleaseJump : state.ExtraJumps>0
+                ? state.ReleaseJump && body.velocity.Y>=-1.25f : state.RocketAvailable && state.RocketReady;
+
         private bool LandingPresent()
         {
             AgilityCells++;
@@ -265,7 +296,7 @@ namespace JueMingR.TerrariaHost.Companions
 
         // ExtraJumps is a native option mask, not a jump count. This upper
         // limit rejects impossible climbs; it never grants an actual edge.
-        private static bool ReachableHeight(CompanionMobilitySnapshot state, float rise)
+        internal static bool ReachableHeight(CompanionMobilitySnapshot state, float rise)
         {
             if (state.HookRange > 0 || state.WallGrip > 0 || state.RocketAvailable) return true;
             float jump = CompanionRouteGrid.JumpRise(state);
@@ -275,6 +306,98 @@ namespace JueMingR.TerrariaHost.Companions
             return rise <= available + 8f;
         }
 
+        // An overhang needs a clear shaft to reach its lower edge.
+        // On a continuous wall, look for a covered entrance before
+        // committing to the ordinary tangent pull up the outside.
+        private bool FindCrest(Player body, in CompanionMobilitySnapshot state, out int side, out float stance,
+            out Vector2? roof)
+        {
+            roof = null;
+            side = 0;
+            stance = 0;
+            int row = (int)Math.Round(leg.lastGoal.Y / 16);
+            int target = (int)(leg.lastGoal.X / 16);
+            float top = row * 16f, rise = body.Bottom.Y - top;
+            if (Math.Abs(top - leg.lastGoal.Y) > 1 || rise > 2 * state.HookRange ||
+                Math.Abs(leg.lastGoal.X - body.Center.X) > 160f) return false;
+            int toward = body.Center.X < leg.lastGoal.X ? -1 : 1;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                int outside = pass == 0 ? toward : -toward;
+                int x = target;
+                for (int distance = 0; distance <= 10 && AgilityCells < 1024; distance++, x += outside)
+                {
+                    AgilityCells++;
+                    byte cell = CompanionRouteGrid.Classify(x, row);
+                    if (cell == CompanionRouteGrid.Solid) continue;
+                    if (distance == 0 || cell != CompanionRouteGrid.Air) break;
+                    int face = x - outside;
+                    int shoulder = (int)Math.Floor(body.Top.Y / 16f);
+                    if (shoulder <= row || AgilityCells + shoulder - row + 1 > 1024) break;
+                    int contact = shoulder;
+                    AgilityCells++;
+                    byte wall = CompanionRouteGrid.Classify(face, contact);
+                    if (wall != CompanionRouteGrid.Air)
+                    {
+                        if (wall != CompanionRouteGrid.Solid ||
+                            !CoveredStep(body, state, face, row, outside, out stance, out roof)) break;
+                        landing = new Point(face, row);
+                        side = -outside;
+                        return true;
+                    }
+                    while (wall == CompanionRouteGrid.Air && contact > row)
+                    {
+                        AgilityCells++;
+                        wall = CompanionRouteGrid.Classify(face, --contact);
+                    }
+                    if (wall != CompanionRouteGrid.Solid ||
+                        body.Top.Y - (contact + 1) * 16f >= CompanionRouteGrid.JumpRise(state)) break;
+                    // The jump first brings the shoulder alongside this
+                    // face. At that instant even the highest tile may be
+                    // too close for StartClimb. A thin lip then offers no
+                    // hook relay; keep independent boosts and wall jumps.
+                    bool needsHook = state.ExtraJumps == 0 && !state.RocketAvailable && state.WallGrip == 0;
+                    if (needsHook &&
+                        (contact + 1 - row) * 16f + body.height * .5f - 8f <= WallHookRise) break;
+                    float lane = (outside > 0 ? x : x + 1) * 16f + outside * (body.width * .5f + 1);
+                    var anchor = new Point(face, row);
+                    var start = new Vector2(lane - body.width * .5f, body.position.Y);
+                    int cost = (body.width / 16 + 2) * ((int)rise / 16 + body.height / 16 + 3);
+                    if (leg.anchor == anchor || Math.Abs(lane - body.Center.X) > RouteGoalShift || AgilityCells + cost > 1024 ||
+                        Main.tile[face, row].slope() != 0) break;
+                    stance = lane;
+                    if (!DirectApproach(body, lane - body.Center.X))
+                    {
+                        // A matching floor edge leaves the tangent a pixel
+                        // beyond support. Start a short jump beside it and
+                        // brake in air before firing along the face.
+                        stance -= outside * 4f;
+                        if (state.RunSlowdown <= 0 || state.RunAcceleration <= 0 ||
+                            !DirectApproach(body, stance - body.Center.X) ||
+                            !ExitStrip(body, new Vector2(stance - body.width * .5f, body.position.Y), start, true)) break;
+                    }
+                    else if (rise > state.HookRange) break;
+                    AgilityCells += cost;
+                    var above = new Vector2(start.X, top - body.height);
+                    // Do not jump into a marked lane only to discover a
+                    // cuttable obstacle on the next pull. At launch each
+                    // actual segment is rechecked from the live body.
+                    if ((stance != lane || needsHook) &&
+                        !ClearHookLane(body, state.HookType,
+                            new Vector2(face * 16 + 8, top + 40), true, new Vector2(lane, body.Center.Y)) ||
+                        CompanionZoneMotion.Swept(body, start, above) ||
+                        !CompanionMobilityGeometry.TransportSpace(above, body.width, body.height + (int)Math.Ceiling(rise)) ||
+                        !ExitStrip(body, above,
+                            leg.lastGoal - new Vector2(body.width * .5f, body.height), true)) break;
+                    landing = anchor;
+                    side = -outside;
+                    landingX = lane;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // Do not spend all the jumps against a blank shaft. Find a real
         // crest and the clear stance on it before lifting. Only inspect the
         // contacted face; a tunnel or distant ledge belongs to the router.
@@ -282,7 +405,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             int x = (int)Math.Floor((contact.X + (side > 0 ? body.width + 1 : -1)) / 16f);
             int first = (int)Math.Floor((body.Bottom.Y - 1) / 16f);
-            for (int y = first; y >= first - 48; y--)
+            for (int y = first; y >= first - 48 && AgilityCells < 1024; y--)
             {
                 AgilityCells++;
                 byte cell = CompanionRouteGrid.Classify(x, y);
@@ -294,7 +417,9 @@ namespace JueMingR.TerrariaHost.Companions
                 var top = new Vector2(body.position.X, floor * 16 - body.height);
                 var across = new Vector2(x * 16 + 8 - body.width * .5f, top.Y);
                 if (!ClearLane(body, top) || CompanionZoneMotion.Swept(body, top, across)) return false;
-                AgilityCells += (body.width / 16 + 2) * (body.height / 16 + 2);
+                int cost = (body.width / 16 + 2) * (body.height / 16 + 2);
+                if (AgilityCells + cost > 1024) return false;
+                AgilityCells += cost;
                 if (!CompanionMobilityGeometry.ClearBody(across, body.width, body.height)) return false;
                 landing = new Point(x, floor);
                 return true;
@@ -388,22 +513,27 @@ namespace JueMingR.TerrariaHost.Companions
             return distance > 47 * 16 ? 0 : (int)Math.Ceiling(distance / 16);
         }
 
-        private void OfferDash(Player body, CompanionMobilitySnapshot state, float dx, ref CompanionMobilityFrame frame)
+        internal void OfferDash(Player body, CompanionMobilitySnapshot state, float dx, ref MotionSuggestion frame)
         {
             if (!state.DashReady || frame.ActionId == 0 || frame.Move == 0 || frame.Move * dx < (state.DashType == 2 ? 224f : 300f) ||
                 frame.Move * body.velocity.X < -.5f || body.gravDir != 1f || state.Wet || state.Pulley ||
-                missingContact.HasValue || routeMissing.HasValue || frame.Activation != CompanionMovementActivation.None ||
-                Main.GameUpdateCount - dashChecked < 10 || !supported && !Flying && body.velocity.Y <= 0f) return;
+                leg.missingContact.HasValue || leg.routeMissing.HasValue || frame.Activation != CompanionMovementActivation.None ||
+                Main.GameUpdateCount - dashChecked < 10 || !leg.supported && !Flying && body.velocity.Y <= 0f) return;
             dashChecked = Main.GameUpdateCount;
             int side = frame.Move;
-            int span = DashSpan(body, state, supported);
-            if (span == 0 || Math.Abs(dx) < span * 8f) return;
+            int span = DashSpan(body, state, leg.supported);
+            // A long final approach can allow a running arrival. An earlier
+            // launch or turn needs the entire stopping distance reserved.
+            if (span == 0 || Math.Abs(dx) < span * 8f ||
+                leg.dashBoundary.HasValue && (leg.dashBoundary.Value - body.Center.X) * side < span * 16f + body.width ||
+                !leg.routed && leg.routeJobId >= 0 && Math.Abs(leg.lastGoal.Y - body.Bottom.Y) > leg.acceptance.Vertical)
+                return;
             var end = body.position + new Vector2(side * span * 16, Flying ? -32 : 0);
             if (!ClearLane(body, end)) return;
             if (!Flying)
             {
                 int x = (int)(body.Center.X / 16f), floor = (int)Math.Ceiling(body.Bottom.Y / 16f);
-                int depth = supported ? 0 : 12;
+                int depth = leg.supported ? 0 : 12;
                 if (span + depth + 1 > 1024 - AgilityCells) return;
                 for (int n = 0; n <= depth; n++)
                 {
@@ -420,12 +550,12 @@ namespace JueMingR.TerrariaHost.Companions
                     byte cell = CompanionRouteGrid.Classify(x + side * i, floor);
                     if (cell == CompanionRouteGrid.Air || cell == CompanionRouteGrid.Unknown) return;
                 }
-                if (!supported && !ClearLane(body, new Vector2(end.X, floor * 16 - body.height))) return;
+                if (!leg.supported && !ClearLane(body, new Vector2(end.X, floor * 16 - body.height))) return;
             }
             frame.Dash = side;
         }
 
-        private void BrakeDash(Player body, CompanionMobilitySnapshot state, float dx, ref CompanionMobilityFrame frame)
+        internal void BrakeDash(Player body, CompanionMobilitySnapshot state, float dx, ref MotionSuggestion frame)
         {
             int side = Math.Sign(body.velocity.X);
             if (side != dashBrake || Math.Abs(body.velocity.X) <= state.RunSlowdown + state.RunAcceleration)
@@ -438,6 +568,13 @@ namespace JueMingR.TerrariaHost.Companions
             }
             if (!state.DashActive || Math.Abs(body.velocity.X) <= body.maxRunSpeed) return;
             int span = DashSpan(body, state, true, Math.Abs(body.velocity.X));
+            if (leg.dashBoundary.HasValue && (leg.dashBoundary.Value - body.Center.X) * side < span * 16f + body.width)
+            {
+                dashBrake = side;
+                frame.Move = -side;
+                frame.Jump = false;
+                return;
+            }
             if (span == 0 || span > 1024 - AgilityCells)
             {
                 frame.Move = -side;

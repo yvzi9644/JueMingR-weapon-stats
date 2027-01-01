@@ -68,13 +68,13 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(host,"editorPickPending"),"cold mirror pick freezes one request before data arrival");
                 Call(host,"CancelProjection");NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());Call(host,"TrimProjection");
                 for(int i=0;i<8;i++)step();
-                Require(Get(host,"ProjectionMode").ToString()=="SelectingTrim" && GetOptional(host,"editorTarget")==null && !(bool)Get(target,"MirroredHorizontally"),"late mirror pick cannot select or publish in the next trim request");
+                Require(Get(host,"ProjectionMode").ToString()=="TrimReady" && GetOptional(host,"editorTarget")==null && !(bool)Get(target,"MirroredHorizontally"),"late mirror pick cannot select or publish in the next trim request");
                 Call(host,"CancelProjection");
                 // This controlled scene publication changes only the epoch;
-                // it is sufficient to distinguish a stale worker point reply.
+                // it must invalidate a cold trim even before the first release.
                 Call(host,"DropProjectionWindows",target);NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());Call(host,"TrimProjection");
                 Pointer(host,false,100,40);Pointer(host,true,100,40);
-                Require((bool)Get(host,"editorPickPending"),"cold trim pick freezes one request before data arrival");
+                Require((bool)Get(host,"TrimDragging") && !(bool)Get(host,"editorPickPending"),"cold trim starts immediately without a preliminary pick");
                 Set(host,"projectionSceneRevision",(long)Get(host,"projectionSceneRevision")+1);
                 NativeQuickItemChecks.Until(()=>{step();return !(bool)Get(host,"ProjectionEditing");});
                 Require(!(bool)Get(target,"MirroredHorizontally") && ((BlueprintProjectionMask)Get(target,"Mask")).RemovedLayerCount==0,"scene publication invalidates the old cold trim request without mutation");
@@ -146,8 +146,8 @@ namespace NativeWorldTextProbe
         private static void BeginTrim(object host,object input,object target,int x,int y,Action step,bool cold=false)
         {
             if(cold)Call(host,"DropProjectionWindows",target);else Load(host,target,step);
-            NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());Call(host,"TrimProjection");Pointer(host,false,x,y);Pointer(host,true,x,y);
-            if(cold)Require((bool)Get(host,"editorPickPending"),"cold trim waits on the original accepted pick");
+            NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());Call(host,"TrimProjection");Pointer(host,false,x,y);
+            if(cold)Require(!(bool)Get(host,"editorPickPending"),"trim begins without a preliminary point read");
             NativeQuickItemChecks.Until(()=>{step();return Get(host,"ProjectionMode").ToString()=="TrimReady";});
             Require(((BlueprintProjectionMask)Get(target,"Mask")).RemovedLayerCount==0,"target selection alone cannot delete");
         }

@@ -116,7 +116,7 @@ namespace NativeWorldTextProbe
                     case "CompanionSwitchCpu": leaf = "companions-switch"; check = context => RunCompanionWorldReceipt(context, craft: false); break;
                     default:
                         leaf = "blueprint-authority";
-                        check = _ => { NativeFishingChecks.InitializeNativeEnvironment(); NativeCompanionWorldReceiptChecks.RunBlueprintAuthority(); };
+                        check = context => { NativeFishingChecks.InitializeNativeEnvironment(); NativeCompanionWorldReceiptChecks.RunBlueprintAuthority(context); };
                         break;
                 }
                 NativeQuickItemChecks.Run(check, processing: true, shortFeedback: true);

@@ -4,10 +4,8 @@ using Terraria;
 
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
-        private float? railExitX;
-        private int sampledRail, retreatRail;
 
         private void ForgetRailExit()
         {
@@ -22,9 +20,9 @@ namespace JueMingR.TerrariaHost.Companions
             return CompanionMobilityGeometry.Rail(x, y);
         }
 
-        private bool BoardRail(Player body, Vector2 delta, ref CompanionMobilityFrame frame)
+        private bool BoardRail(Player body, Vector2 delta, ref MotionSuggestion frame)
         {
-            if (!supported || Math.Abs(delta.X) < 176 || Math.Abs(delta.Y) > 64 ||
+            if (!leg.supported || Math.Abs(delta.X) < 176 || Math.Abs(delta.Y) > 64 ||
                 CompanionMobilityGeometry.CartType(body) < 0) return false;
             int side = Math.Sign(delta.X), column = (int)body.Center.X / 16;
             int baseline = (int)body.Bottom.Y / 16 - 2;
@@ -45,7 +43,7 @@ namespace JueMingR.TerrariaHost.Companions
             return false;
         }
 
-        private bool RideRail(Player body, CompanionMobilitySnapshot state, Vector2 delta, ref CompanionMobilityFrame frame)
+        private bool RideRail(Player body, CompanionMobilitySnapshot state, Vector2 delta, ref MotionSuggestion frame)
         {
             int side = Math.Sign(delta.X);
             int direction = Math.Abs(body.velocity.X) > .1f ? Math.Sign(body.velocity.X) : side;
@@ -94,7 +92,7 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private bool BackToRailExit(Player body, CompanionMobilitySnapshot state, int x, int y, ref CompanionMobilityFrame frame)
+        private bool BackToRailExit(Player body, CompanionMobilitySnapshot state, int x, int y, ref MotionSuggestion frame)
         {
             float speed = body.velocity.X * retreatRail;
             // Once the owner has been passed, normal steering would brake

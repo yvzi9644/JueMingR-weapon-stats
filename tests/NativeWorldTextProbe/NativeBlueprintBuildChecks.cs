@@ -209,6 +209,14 @@ namespace NativeWorldTextProbe
             var library = (LibraryState)Get(host, "Library");
             NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return (bool)Get(host, "ControlsEnabled") && !library.Snapshot.Busy &&
                 !(bool)Get(host, "deletePending") && !(bool)Get(host, "discardPending"); });
+            // A synthetic connection change can restore the previous case's
+            // confirmed placements after the first ClearProjection. Reset
+            // the finite scene only after that incoming read has finished.
+            if (constructionChecksActive && (bool)Get(host,"projectionScopeBound"))
+            {
+                NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Get(host,"ProjectionPersistenceReady");});
+                if (Scene(host).Length!=0) Call(host,"ClearProjection");
+            }
             return player;
         }
         private static void Step(object context, object input)

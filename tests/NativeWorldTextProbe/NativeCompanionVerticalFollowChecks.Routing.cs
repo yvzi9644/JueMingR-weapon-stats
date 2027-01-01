@@ -77,7 +77,7 @@ namespace NativeWorldTextProbe
             var assembly = actor.GetType().Assembly;
             var observed = Get(Get(actor, "Mobility"), "Observed");
             var grid = NavigationType(assembly, "CompanionRouteGrid").GetMethod("Capture", ReflectionMembers)
-                .Invoke(null, new object[] { body, observed, feet, goal, Main.GameUpdateCount, false });
+                .Invoke(null, new object[] { body, observed, feet, goal, false });
             if (trail != null) Call(trail, "CopyEntrances", grid, feet, 0L);
             var result = NavigationType(assembly, "CompanionRoutePlanner").GetMethod("Search", ReflectionMembers)
                 .Invoke(null, new[] { grid });
@@ -125,6 +125,7 @@ namespace NativeWorldTextProbe
                 var clear = SearchRun(run, start, goal, trail);
                 Require(Get(clear, "Status").ToString() == "Reached" && (long)Get(clear, "EntranceSequence") == 0,
                     $"a known walk takes precedence over an old turn, status={Get(clear, "Status")} entrance={Get(clear, "EntranceSequence")} start={start} goal={goal}");
+                CheckRouteRetirement(run, start, goal);
                 for (int y = ceiling + 1; y < floor; y++) Fill(65, 65, y, TileID.Stone);
                 var turn = SearchRun(run, start, goal, trail);
                 var points = (Vector2[])GetOptional(turn, "FootPoints");
@@ -153,7 +154,79 @@ namespace NativeWorldTextProbe
                     InvertedOpening(run, start, ceiling);
                 }
                 finally { run.Body.gravDir = 1f; }
+                // Keep this footing inside both captures. An open map edge
+                // asks for a neighbour capture before any side-shelf prefix.
+                for (int x = 23; x <= 107; x++)
+                    if (x < 42 || x > 78) Main.tile[x, floor].active(false);
+                SideShelf(run, floor, -1);
+                SideShelf(run, floor, 1);
             }
+        }
+
+        // The real actor and capture are the same as in the Follow checks.
+        // Vary only the opening and shelf. SearchNative also checks that no
+        // extra nodes are expanded to propose the intermediate footing.
+        private static void SideShelf(Scenario run, int floor, int side)
+        {
+            int lip = 60 + 4 * side, near = lip + side, far = near + side, shelf = far + side;
+            int bottom = floor + 10;
+            var goal = new Vector2(RoomX(shelf), bottom * 16);
+            object Search() => SearchRun(run, run.Body.Bottom, goal);
+            void Blocked()
+            {
+                string status = Get(Search(), "Status").ToString();
+                Require(status != "Partial" && status != "Reached", "a blocked shaft cannot offer an entrance or a landing");
+            }
+
+            Main.tile[near, floor].active(false);
+            Main.tile[far, floor].active(false);
+            Require(Get(Search(), "Status").ToString() == "NoGoal", "a bottomless opening alone has no receiving shelf");
+            Fill(shelf, shelf, bottom, TileID.Stone);
+            var result = Search();
+            var nodes = (Point[])Get(result, "Nodes");
+            Require(Get(result, "Status").ToString() == "Partial" && (Vector2)Get(result, "RequestGoal") == goal &&
+                nodes.Length > 0 && nodes[nodes.Length - 1] == new Point(lip, floor) && Array.TrueForAll(nodes, p => p.Y == floor),
+                "the two-column shaft leads only to the near lip, never a promised fall to the side shelf");
+            Fill(far, far, floor, TileID.Stone);
+            Blocked();
+            Main.tile[far, floor].active(false);
+            Tile known = Main.tile[near, floor + 4];
+            Main.tile[near, floor + 4] = null;
+            try { Blocked(); }
+            finally { Main.tile[near, floor + 4] = known; }
+            Fill(near, near, bottom, TileID.Stone);
+            Fill(far, far, bottom, TileID.Stone);
+            Require(Get(Search(), "Status").ToString() == "Reached", "a direct supported landing still wins");
+            Fill(near, near, floor, TileID.Stone);
+            Fill(far, far, floor, TileID.Stone);
+            for (int i = 1; i <= 3; i++) Main.tile[lip + i * side, bottom].active(false);
+        }
+
+        // Hold the observed pose fixed without delivering any input. This
+        // exercises the real timeout and worker, separate from EscapeMemory's
+        // physically blocked attempts. A timed-out route is not a closed edge.
+        private static void CheckRouteRetirement(Scenario run, Vector2 start, Vector2 goal)
+        {
+            object nav = Navigator(run.Actor);
+            var assembly = nav.GetType().Assembly;
+            var observed = Get(Get(run.Actor, "Mobility"), "Observed");
+            var grid = NavigationType(assembly, "CompanionRouteGrid").GetMethod("Capture", ReflectionMembers)
+                .Invoke(null, new object[] { run.Body, observed, start, goal, false });
+            var search = NavigationType(assembly, "CompanionRoutePlanner").GetMethod("Search", ReflectionMembers);
+            var build = NavigationType(assembly, "CompanionRoutePath").GetMethod("From", ReflectionMembers);
+            object Search() => search.Invoke(null, new[] { grid });
+            var first = Search();
+            var original = (Point[])Get(first, "Nodes");
+            Require(original.Length > 0 && Get(first, "Status").ToString() == "Reached", "open stretch before timeout");
+            int prior = (int)Get(nav, "routeLostAt");
+            Set(nav, "route", build.Invoke(null, new[] { first }));
+            Set(nav, "routeLostAt", (int)Get(nav, "NoProgressFrames") - 90);
+            Call(nav, "TrackRoute", start, goal);
+            Set(nav, "routeLostAt", prior);
+            var next = Search();
+            Require(GetOptional(nav, "route") == null && Get(next, "Status").ToString() == "Reached" &&
+                System.Linq.Enumerable.SequenceEqual(original, (Point[])Get(next, "Nodes")),
+                "retire the unproductive route without rejecting another method between the same feet");
         }
 
         private static void InvertedOpening(Scenario run, Vector2 feet, int ceiling)

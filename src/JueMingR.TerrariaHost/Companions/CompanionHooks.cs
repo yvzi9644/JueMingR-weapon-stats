@@ -24,6 +24,7 @@ namespace JueMingR.TerrariaHost.Companions
         [ThreadStatic] private static PlayerStep playerStep;
         [ThreadStatic] private static HostCompanions.TaskExecution extractionProductOwner;
         internal static HostCompanions.Actor CurrentActor => current?.Actor;
+        internal static HostCompanions ConstructionHost => host;
         internal static HostCompanions.Actor SupplyActor(Player player) => host?.Owned(player);
         private static readonly MethodInfo enemyDamage=AccessTools.Method(typeof(Projectile),"Damage_EVP");
         private static readonly Func<Projectile, bool> canDamage=(Func<Projectile, bool>)Delegate.CreateDelegate(typeof(Func<Projectile, bool>),
@@ -43,7 +44,7 @@ namespace JueMingR.TerrariaHost.Companions
             InstallAchievements();
             InstallResearch();
             InstallHeldSlots();
-            Patch(typeof(Player),"PlaceThing",nameof(PlaceBefore),args:new[]{typeof(bool),typeof(Player.ItemCheckContext).MakeByRefType()});
+            Patch(typeof(Player),"PlaceThing",nameof(PlaceBefore),nameof(PlaceAfter),args:new[]{typeof(bool),typeof(Player.ItemCheckContext).MakeByRefType()});
             Patch(typeof(Player),"ItemCheck_UseWiringTools",nameof(WiringBefore));
             Patch(typeof(Player),"UpdatePlacementPreview",nameof(PreviewBefore));
             Harmony.Patch(AccessTools.PropertyGetter(typeof(PlayerInput),"ShouldFastUseItem"),postfix:Hook(nameof(FastUse)));
@@ -140,7 +141,7 @@ namespace JueMingR.TerrariaHost.Companions
         private static void CompanionSwingFrame(Player __instance, float mountOffset, Item sItem, Rectangle __result)
         {
             var actor = current?.Actor;
-            if (actor != null && ReferenceEquals(actor.Body, __instance) && sItem.shoot <= 0 && HostSwingAttack.Handles(sItem))
+            if (actor != null && ReferenceEquals(actor.Body, __instance) && CompanionItemRules.ContactSwing(sItem))
                 actor.Behavior.Swing.Observe(sItem, __result, mountOffset);
         }
         internal static bool ProjectileCanDealDamage(Projectile projectile) => canDamage(projectile);
@@ -256,6 +257,13 @@ namespace JueMingR.TerrariaHost.Companions
             private readonly uint[,] staticHits;
             private readonly IDisposable personalView;
             private readonly bool exactWorldUse, autoPaint, autoActuator;
+            private readonly bool smartMouse, smartPad;
+            private int paintSlot = -1, firstPaint;
+            private int? priorCycle;
+            private int priorSeed;
+            private Point priorTarget;
+            private readonly bool constructionReach;
+            private readonly int rangeX, rangeY;
             private readonly BiomeScope scene;
             internal int HumanIndex => previous == null ? oldPlayer : previous.HumanIndex;
             internal List<ShieldImpact> HumanShieldHits;
@@ -291,12 +299,58 @@ namespace JueMingR.TerrariaHost.Companions
                     // resource intent. Native builder accessory side effects
                     // must not consume other paint, wire, or actuators.
                     actor.Body.autoPaint = actor.Body.autoActuator = false;
+                    // SpinSmartPlatform otherwise inherits the human's input
+                    // and can slope existing neighbors outside the order.
+                    smartMouse = Main.SmartCursorWanted_Mouse;
+                    smartPad = Main.SmartCursorWanted_GamePad;
+                    Main.SmartCursorWanted_Mouse = Main.SmartCursorWanted_GamePad = false;
+                    // The native mining leaf reads Simple's static ranges
+                    // even though this ItemCheck belongs to a remote body.
+                    // Use the very same actor reach as the construction gate.
+                    if (host.Constructing(actor.Profile.Id))
+                    {
+                        var reach = host.ActorTileReach(actor.Body);
+                        constructionReach = true;
+                        rangeX = Player.tileRangeX; rangeY = Player.tileRangeY;
+                        reach.GetRanges(out Player.tileRangeX,out Player.tileRangeY);
+                    }
                 }
+            }
+            // Vanilla paints with its first stack. Both real, movable stacks
+            // have been checked at the hand. Lend the priority slot for this
+            // ItemCheck only, then return the same objects with native debits
+            // (including an exhausted stack) intact, before observing changes.
+            internal void SelectMaterial(HostCompanions.TaskWorldHand hand)
+            {
+                // ModifyFlexibleWandPlacementInfo also writes a per-cursor
+                // seed and last target. Keep all three with their owner.
+                if (hand.PlacementCycle is int cycle)
+                {
+                    priorCycle = Player.FlexibleWandCycleOffset;
+                    priorSeed = Player.FlexibleWandRandomSeed;
+                    priorTarget = Player.FlexibleWandLastPosition;
+                    Player.FlexibleWandCycleOffset = cycle;
+                }
+                if (hand.FirstPaintSlot < 0 || hand.FirstPaintSlot == hand.AuxiliarySlot) return;
+                firstPaint = hand.FirstPaintSlot;
+                paintSlot = hand.AuxiliarySlot;
+                SwapPaint();
+            }
+            private void SwapPaint()
+            {
+                var items = Actor.Body.inventory;
+                var displaced = items[firstPaint];
+                items[firstPaint] = items[paintSlot];
+                items[paintSlot] = displaced;
             }
             public void Dispose()
             {
                 if(ended)return;ended=true;
-                try{if(life!=Actor.Body.statLife || mana!=Actor.Body.statMana || inventory && resources!=Resources(Actor.Body))Actor.Dirty=true;}
+                try
+                {
+                    if (paintSlot >= 0) SwapPaint();
+                    if(life!=Actor.Body.statLife || mana!=Actor.Body.statMana || inventory && resources!=Resources(Actor.Body))Actor.Dirty=true;
+                }
                 finally
                 {
                     // Resource observation must not strand the temporary actor
@@ -307,7 +361,18 @@ namespace JueMingR.TerrariaHost.Companions
                     try{try{personalView?.Dispose();}finally{try{host.LeaveNpcObservation(npcTable);}finally{host.LeaveObservedNpcHitState(staticHits);}}}
                     finally
                     {
-                        if (exactWorldUse) { Actor.Body.autoPaint = autoPaint; Actor.Body.autoActuator = autoActuator; }
+                        if (constructionReach) { Player.tileRangeX = rangeX; Player.tileRangeY = rangeY; }
+                        if (priorCycle.HasValue)
+                        {
+                            Player.FlexibleWandCycleOffset = priorCycle.Value;
+                            Player.FlexibleWandRandomSeed = priorSeed;
+                            Player.FlexibleWandLastPosition = priorTarget;
+                        }
+                        if (exactWorldUse)
+                        {
+                            Actor.Body.autoPaint = autoPaint; Actor.Body.autoActuator = autoActuator;
+                            Main.SmartCursorWanted_Mouse = smartMouse; Main.SmartCursorWanted_GamePad = smartPad;
+                        }
                         scene.Dispose();
                         Main.myPlayer=oldPlayer;Main.mouseX=x;Main.mouseY=y;Player.tileTargetX=tileX;Player.tileTargetY=tileY;Main.mapFullscreen=map;Main.mouseItem=mouse;current=previous;
                         ApplyHumanShieldHits(HumanShieldHits);
@@ -328,6 +393,7 @@ namespace JueMingR.TerrariaHost.Companions
         }
         private static bool PlayerBefore(Player __instance,ref PlayerStep __state)
         {
+            if (__instance.grapCount>0) host?.RememberAttachedHooks(__instance);
             var a=host?.Owned(__instance);if(a==null)return true;
             if(!a.Ready || a.Closing || a.Faulted)return false;
             if(a.LastUpdate==Main.GameUpdateCount)return false;
@@ -405,6 +471,17 @@ namespace JueMingR.TerrariaHost.Companions
             if(use && host.PrepareWorldTaskItem(a,out Vector2 taskAim))
             {
                 __state=new Scope(a,taskAim,true,false,exactWorldUse:true);
+                __state.SelectMaterial(a.TaskWorldHand);
+                return true;
+            }
+            if (use && a.TaskWorldHand is HostCompanions.TaskWorldHand tail && tail.Previous >= 0 &&
+                tail.Execution?.Operation == "local_construction" && (tail.Submitted || tail.InheritedSwing) &&
+                __instance.selectedItem == tail.Slot && __instance.itemAnimation > 0)
+            {
+                // Keep an already-issued animation off the owner's cursor.
+                // The release must never stage a second placement.
+                __instance.controlUseItem = false;
+                __state = new Scope(a,new Vector2(tail.Point.X*16+8,tail.Point.Y*16+8),true,false,exactWorldUse:true);
                 return true;
             }
             if(use)
@@ -440,8 +517,16 @@ namespace JueMingR.TerrariaHost.Companions
             if(current==null || !ReferenceEquals(current.Actor.Body,__instance))return true;
             var hand=current.Actor.Supplies;
             return !current.Actor.DrainingActions && current.TileInteractionReady && current.Manual?.Place!=false &&
+                HostCompanions.AllowConstructionPlace(__instance) &&
                 hand.HeldOnce==null && hand.RestoreSelection<0 &&
                 (current.Actor.Mobility.PreviousSelection<0 || host.AllowStepPlacement(current.Actor));
+        }
+        private static void PlaceAfter(Player __instance, bool __runOriginal)
+        {
+            if (!__runOriginal || current==null || Main.netMode!=0 || !ReferenceEquals(current.Actor.Body,__instance)) return;
+            if (current.Actor.Mobility.Action == CompanionMovementActivation.PlaceStep)
+                HostCompanions.CaptureTemporaryStep(current.Actor,null);
+            HostCompanions.CaptureScaffold(current.Actor,null);
         }
         private static bool PreviewBefore(Player __instance)
         {
@@ -698,6 +783,15 @@ namespace JueMingR.TerrariaHost.Companions
                 messageType == 64 || messageType == 79 ? 1 : -1;
             if (__instance.whoAmI == 256 && ReferenceEquals(__instance, NetMessage.buffer[256]))
             {
+                var data = __instance.readBuffer;
+                if (messageType == MessageID.SyncItem && __state == 6 &&
+                    (data[start+22] & 3) == (byte)NewItemOwnership.ReserveForLocalPlayer)
+                    host.TaskBlueprint()?.ObserveDemolitionDrop(BitConverter.ToInt16(data,start+1),true);
+                if (messageType == 22 && length >= 4)
+                    host.TaskBlueprint()?.ObserveDemolitionDrop(BitConverter.ToInt16(data,start+1),false);
+                if (messageType == 34 && length >= 10 && (data[start+1] == 1 || data[start+1] == 3 || data[start+1] == 5) ||
+                    messageType == MessageID.TileManipulation && length >= 9 && data[start+1] == 20 && BitConverter.ToInt16(data,start+6) == 0)
+                    host.ObserveContainerRemoval(data[start+1],BitConverter.ToInt16(data,start+2),BitConverter.ToInt16(data,start+4));
                 if (messageType == MessageID.TileManipulation || messageType == MessageID.PlaceObject)
                     host.ObserveStepEcho(__instance.readBuffer, start, length);
                 else if (messageType == MessageID.AreaTileChange && length >= 8)

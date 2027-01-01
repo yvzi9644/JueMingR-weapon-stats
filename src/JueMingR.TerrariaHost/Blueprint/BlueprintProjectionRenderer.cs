@@ -45,6 +45,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool Submitted { get; private set; }
         internal bool SubmittedPoint { get; private set; }
         internal bool PreviewComplete { get; private set; }
+        internal string PreviewIssue { get; private set; }
         private int observeX, observeY;
         private int hiddenBits;
         internal void ObservePoint(int x, int y) { observeX = x; observeY = y; hiddenBits = 0; }
@@ -254,7 +255,7 @@ namespace JueMingR.TerrariaHost.Blueprint
 
         internal void Draw(int originX, int originY, int width = 0, bool mirrored = false)
         {
-            Submitted = SubmittedPoint = false; hiddenBits = 0;
+            Submitted = SubmittedPoint = false; hiddenBits = 0; PreviewIssue = null;
             PreviewComplete = commands != null && (commands.Count != 0 || segments.Count == 0);
             SetPose(width,mirrored);
             try { DrawCore(originX, originY); }
@@ -269,7 +270,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             // refreshed from original resource owners and are never disposed.
             for (int i = 0; i < textureKeys.Count; i++) textures[i] = Resolve(textureKeys[i]);
             Vector2 offset = new Vector2(originX * 16f, originY * 16f);
-            bool conflictMarkers = false;
+            bool conflictMarkers = false, missingPoint = false;
             for (int i = 0; i < commands.Count; i++)
             {
                 var command = commands[i]; var texture = textures[commandSlots[i]];
@@ -277,8 +278,17 @@ namespace JueMingR.TerrariaHost.Blueprint
                 bool observed = command.CellX == observeX && command.CellY == observeY;
                 if (!observed && !ResolveMatch(ref command, out matched)) continue;
                 if (texture == null || texture.IsDisposed || !ReferenceEquals(texture.GraphicsDevice, Main.spriteBatch.GraphicsDevice))
-                { if (PreviewComplete && MissingInView(command, offset)) PreviewComplete = false; continue; }
+                {
+                    if ((PreviewComplete || observed) && MissingInView(command, offset))
+                    {
+                        PreviewComplete = false; missingPoint |= observed;
+                        PreviewIssue = "蓝图贴图尚未就绪，请等预览显示完整后重新点击。";
+                    }
+                    continue;
+                }
                 Rectangle source = command.Source; Vector2 position = command.Position + offset;
+                if (command.AnimatedTrack != 0)
+                    source = Minecart.GetSourceRect(command.AnimatedTrack, Main.tileFrame[command.Type]);
                 if (command.Texture == BlueprintProjectionTexture.ChristmasTree && command.Type == 4)
                     source.Y = 130 * Main.tileFrame[BlueprintChristmasTreeMembers.TileType];
                 Vector2 scale = Vector2.One;
@@ -291,7 +301,14 @@ namespace JueMingR.TerrariaHost.Blueprint
                     if (command.Centered) position -= new Vector2(width / 2f, height / 2f);
                 }
                 if (source.X < 0 || source.Y < 0 || source.Width <= 0 || source.Height <= 0 || source.Right > texture.Width || source.Bottom > texture.Height)
-                { if (PreviewComplete && MissingInView(command, offset)) PreviewComplete = false; continue; }
+                {
+                    if ((PreviewComplete || observed) && MissingInView(command, offset))
+                    {
+                        PreviewComplete = false; missingPoint |= observed;
+                        PreviewIssue = "蓝图和当前贴图不匹配，无法完整预览。可按 Esc 取消。";
+                    }
+                    continue;
+                }
                 var effects = command.Effects;
                 // Reflect the complete SOURCE pixel rectangle, after native
                 // texture-sized bodies and offsets are resolved. Semantic
@@ -315,15 +332,16 @@ namespace JueMingR.TerrariaHost.Blueprint
                 Main.spriteBatch.Draw(texture, position, source, command.Color, 0, Vector2.Zero, scale, effects, 0);
                 Submitted = true;
                 if (observed) SubmittedPoint = true;
-                conflictMarkers |= command.ConflictMarker && (matched.ConflictBits & command.SemanticBits) != 0;
+                conflictMarkers |= command.ConflictMarker && (matched.ReplacementBits & command.SemanticBits) != 0;
             }
+            if (missingPoint) SubmittedPoint = false;
             // Keep all pixel edges in one texture pass. Interleaving a white
             // pixel after each painted Tile would force a texture switch for
             // every conflict in the existing deferred SpriteBatch.
             if (conflictMarkers) for (int i = 0; i < commands.Count; i++)
             {
                 var command = commands[i]; BlueprintWorldMatchResult value;
-                if (command.ConflictMarker && TryGetMatch(command.CellX, command.CellY, out value) && (value.ConflictBits & command.SemanticBits) != 0)
+                if (command.ConflictMarker && TryGetMatch(command.CellX, command.CellY, out value) && (value.ReplacementBits & command.SemanticBits) != 0)
                     DrawConflictMarker(originX + (mirroredHorizontally ? poseWidth - 1 - command.CellX : command.CellX), originY + command.CellY);
             }
         }
@@ -379,7 +397,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (TryGetMatch(command.CellX, command.CellY, out value))
             {
                 if ((value.MatchBits & command.SemanticBits) != 0) return false;
-                if ((value.ConflictBits & command.SemanticBits) != 0) command.Color = new Color(255, 48, 48, command.Color.A);
+                if ((value.ReplacementBits & command.SemanticBits) != 0) command.Color = new Color(255, 48, 48, command.Color.A);
             }
             return true;
         }
@@ -429,7 +447,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             window = null; mask = null; matchView = null; commands = null; slots.Clear(); textureKeys.Clear(); segments.Clear(); hasChristmasTree = false;
             commandSlots = Array.Empty<int>(); textures = Array.Empty<Texture2D>();
-            pendingError = null; Failure = null;
+            pendingError = PreviewIssue = null; Failure = null;
         }
         internal bool TryTakeError(out string error) { error = pendingError; pendingError = null; return error != null; }
         private void Fail(Exception failure, string error) { Clear(); Failure = failure; pendingError = error; }

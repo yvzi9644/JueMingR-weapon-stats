@@ -3,23 +3,22 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
         // This is only a local approach. The mobility receipt remains the
         // sole owner of the eventual close, including a delayed client ACK.
-        private Point hatch;
-        private int hatchDirection;
-        private uint hatchStart;
 
-        private bool CrossHatch(Player body, CompanionMobilityState native, Vector2 goal,
-            ref CompanionMobilityFrame frame)
+        internal bool CrossHatch(Player body, CompanionMobilityState native, Vector2 goal,
+            ref MotionSuggestion frame)
         {
             int side = hatchDirection;
             hatchDirection = 0;
             var state = native.Observed;
-            if (!walkDoors || committed || body.mount.Active || state.Pulley || state.GrappleAttached ||
+            if (!leg.walkDoors || leg.committed || body.mount.Active || state.Pulley || state.GrappleAttached ||
                 state.GrappleInFlight || state.DashActive || native.AwaitingEquipmentObservation) return false;
             CompanionDoor door;
             uint now = Main.GameUpdateCount;
@@ -36,7 +35,7 @@ namespace JueMingR.TerrariaHost.Companions
                 float dy = goal.Y - body.Bottom.Y;
                 if (Math.Abs(dy) < 32f || Math.Abs(goal.X - body.Center.X) > 128f) return false;
                 side = Math.Sign(dy);
-                if (side > 0 && !supported) return false;
+                if (side > 0 && !leg.supported) return false;
                 if (!FindHatch(body, goal, side, CanFly(body, native), out door)) return false;
                 hatchStart = now;
                 hatch = door.Hinge;
@@ -45,7 +44,7 @@ namespace JueMingR.TerrariaHost.Companions
             // Once the body has really fallen through, hand steering and
             // rescue back to the airborne controller. While still supported,
             // even an already-open hatch needs a fresh landing check.
-            if (side > 0 && !supported) return false;
+            if (side > 0 && !leg.supported) return false;
             float center = aperture.Center.X;
             float dx = center - body.Center.X;
             if (body.width > aperture.Width || Math.Abs(dx) > 48f ||
@@ -59,9 +58,8 @@ namespace JueMingR.TerrariaHost.Companions
             if (!door.Open && !door.SwingClear(side) && !door.SwingClear(-side)) return false;
             if (!HatchPath(body, state, aperture, door.Tiles, side, lift))
             {
-                if (!supported) { awaitingCell = null; return false; }
+                if (!leg.supported) { awaitingCell = null; return false; }
                 if (!awaitingCell.HasValue) return false;
-                GuardBoundary(body, ref frame);
                 return true;
             }
             // A borrowed opening has no floor under its center. Prove the
@@ -69,12 +67,11 @@ namespace JueMingR.TerrariaHost.Companions
             // Requiring ground across the hole would force a blind jump.
             float approach = door.Open && side > 0 ? Math.Sign(dx) *
                 Math.Max(0f, Math.Abs(dx) - (aperture.Width - body.width) * .5f - .5f) : dx;
-            if (!aligned && (!supported || !DirectApproach(body, approach))) return false;
+            if (!aligned && (!leg.supported || !DirectApproach(body, approach))) return false;
 
             passage = 0;
             hatchDirection = side;
-            ClearProgram();
-            frame.ActionId = pendingAction = ++actionId;
+            frame.ActionId = leg.nextAction;
             if (!aligned)
             {
                 float brake = CompanionStepSelector.RestDrift(body.velocity.X, state.RunSlowdown);
@@ -89,14 +86,13 @@ namespace JueMingR.TerrariaHost.Companions
                     frame.WorldY = door.Target.Y;
                     frame.DoorFamily = door.Family;
                     frame.DoorPass = side;
-                    frame.Sequence = ++sequence;
+                    frame.Sequence = leg.nextSequence;
                 }
                 // Use the same delivered jump/wing key to reach a high
                 // hatch and to finish rising after its real opening.
-                if (side < 0 && (door.Open || !near || !supported))
-                    frame.Jump = supported ? state.ReleaseJump : body.jump > 0 || lift;
+                if (side < 0 && (door.Open || !near || !leg.supported))
+                    frame.Jump = leg.supported ? state.ReleaseJump : body.jump > 0 || lift;
             }
-            GuardBoundary(body, ref frame);
             return true;
         }
 
@@ -149,7 +145,7 @@ namespace JueMingR.TerrariaHost.Companions
         {
             var position = new Vector2(opening.Center.X - body.width * .5f, body.position.Y);
             float rise = body.Bottom.Y - opening.Top + 5f;
-            if (side < 0 && supported && !lift && CompanionRouteGrid.JumpRise(state) < rise) return false;
+            if (side < 0 && leg.supported && !lift && CompanionRouteGrid.JumpRise(state) < rise) return false;
             var contact = CompanionNativeContact.PlatformContact.Native(body, false, false);
             using (new CompanionDoorCollision.Fixture(tiles))
                 for (int i = 0; i < CompanionFallSafety.UnboundedDrop; i++)

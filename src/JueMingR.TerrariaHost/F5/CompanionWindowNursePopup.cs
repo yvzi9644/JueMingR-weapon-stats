@@ -67,7 +67,7 @@ namespace JueMingR.TerrariaHost.F5
             internal void Prepare()
             {
                 if (!Visible) return;
-                if (!window.Visible || !window.ready || window.page != 1 || window.fishingPage ||
+                if (!window.Visible || !window.ready || window.page != GeneralPage ||
                     window.nursePaymentAnchor == null || !Matches(window.CurrentProfile()))
                 {
                     Close();

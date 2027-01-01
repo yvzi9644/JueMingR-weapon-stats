@@ -33,8 +33,7 @@ namespace NativeWorldTextProbe
                     Require(body.Center.X > start.X, "empty rules preserve the real follow input before editing");
                     Publish(wall, floor - 25, wall, floor - 1, "Move");
                     var grid = NavigationType(assembly, "CompanionRouteGrid").GetMethod("Capture", ReflectionMembers)
-                        .Invoke(null, new object[] { body, Get(Get(run.Actor, "Mobility"), "Observed"), body.Bottom, owner,
-                            (uint)Main.GameUpdateCount, true });
+                        .Invoke(null, new object[] { body, Get(Get(run.Actor, "Mobility"), "Observed"), body.Bottom, owner, true });
                     Require(!(bool)Call(grid, "Support", wall, floor - 1) && !(bool)Call(grid, "Standable", wall, floor),
                         "marked air blocks body clearance without creating a floor");
                     var search = NavigationType(assembly, "CompanionRoutePlanner").GetMethod("Search", ReflectionMembers);

@@ -1,6 +1,8 @@
 using System;
 using Terraria;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class CompanionNavigator
@@ -17,13 +19,6 @@ namespace JueMingR.TerrariaHost.Companions
             float drift = CompanionStepSelector.RestDrift(body.velocity.X, state.RunSlowdown);
             if ((drift - dx) * drift > 0f && !DirectApproach(body, drift))
                 frame.Move = -Math.Sign(body.velocity.X);
-        }
-
-        private static bool SolidLanding(Player body, Microsoft.Xna.Framework.Vector2 position)
-        {
-            int row = (int)((position.Y + (body.gravDir > 0 ? body.height + 1 : -1)) / 16f);
-            return CompanionRouteGrid.Classify((int)((position.X + body.width * .5f) / 16f), row)
-                == CompanionRouteGrid.Solid;
         }
 
         // The first frame was selected from this exact body. A later launch

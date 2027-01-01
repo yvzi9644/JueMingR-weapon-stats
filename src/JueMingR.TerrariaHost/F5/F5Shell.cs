@@ -76,7 +76,8 @@ namespace JueMingR.TerrariaHost.F5
             State.Layout.BlueprintAttached = owner != null;
             State.Layout.SetBlueprintMode(owner != null && owner.State.Active);
         }
-        internal void OpenBlueprintReplacementConfiguration()
+        internal void OpenBlueprintReplacementConfiguration() => OpenBlueprintConfiguration(false);
+        internal void OpenBlueprintConfiguration(bool build)
         {
             if (!State.Visible || State.Page != 6 || blueprint == null || !blueprint.ControlsEnabled ||
                 BlueprintUi != null && !BlueprintUi.RequestLeave()) return;
@@ -84,9 +85,9 @@ namespace JueMingR.TerrariaHost.F5
             FishingUi?.CloseOverlay(); CaptureUi?.Close(); CompanionUi?.Close(); RecoveryUi?.PotionPopup.Close(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel();
             State.Layout.SetBlueprintLibraryVisible(false);
             renderer.Prepare(State, PlayerInput.OriginalScreenSize.X, PlayerInput.OriginalScreenSize.Y, Main.UIScaleMatrix.M11);
-            var anchor = PopupAnchor(F5Command.BlueprintSubstitutionConfigure);
+            var anchor = PopupAnchor(build ? F5Command.BlueprintConfigureBuild : F5Command.BlueprintSubstitutionConfigure);
             State.CancelControlCapture();
-            BlueprintReplacementPopup.Open(anchor);
+            BlueprintReplacementPopup.OpenConfiguration(anchor, build);
             PrepareBlueprintReplacement(Main.UIScaleMatrix, PlayerInput.OriginalScreenSize, false);
         }
         internal void CloseBlueprintReplacementConfiguration()
@@ -95,7 +96,7 @@ namespace JueMingR.TerrariaHost.F5
         {
             if (BlueprintReplacementPopup?.Visible != true) return;
             foreach (var element in State.Layout.Elements)
-                if (element.Command == F5Command.BlueprintSubstitutionConfigure)
+                if (element.Command == (BlueprintReplacementPopup.Build ? F5Command.BlueprintConfigureBuild : F5Command.BlueprintSubstitutionConfigure))
                 {
                     BlueprintReplacementPopup.Prepare(transform, screen, ControlRect(element), renderer.FontIdentity,
                         renderer.SkinGeneration, State.Layout.Generation, resources);
@@ -118,7 +119,7 @@ namespace JueMingR.TerrariaHost.F5
         internal void RequestBlueprintEditLeave(string actionId, Action acceptedExecute)
         {
             if (blueprint == null || blueprintLeavePending || acceptedExecute == null ||
-                actionId != BlueprintControls.MirrorAction && actionId != BlueprintControls.TrimAction) return;
+                actionId != BlueprintControls.MirrorAction && actionId != BlueprintControls.TrimAction && actionId != BlueprintControls.CreateRedAction) return;
             var owner = blueprint;
             long session = owner.UiSession, request = ++blueprintLeaveRequest;
             blueprintLeavePending = true; blueprintLeaveAction = actionId;
@@ -656,7 +657,7 @@ namespace JueMingR.TerrariaHost.F5
             BlueprintUi?.PauseForMaterials(); BlueprintMaterialsUi.OpenAsset(entry, anchor);
         }
         internal void BeforeBlueprintLibraryOpen() { BlueprintPlacedUi?.Close(); }
-        internal void OpenBlueprintPlacedList(HotkeyChord gesture)
+        internal void OpenBlueprintPlacedList(HotkeyChord gesture, bool red = false)
         {
             if (blueprint == null || BlueprintPlacedUi == null || blueprintPlacedLeavePending || !blueprint.CanOpenPlacedList) return;
             var owner = blueprint; long session = owner.UiSession;
@@ -672,7 +673,7 @@ namespace JueMingR.TerrariaHost.F5
                 BlueprintUi?.RequestLeave(); BlueprintMaterialsUi?.Close(); CloseBlueprintReplacementConfiguration();
                 HotkeyPopup?.Close(); StylePopup?.Close(); DeathPopup?.Close(); MapPopup?.Suspend(); FootprintPopup?.Close();
                 CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel(); ThemePicker?.Close();
-                State.Navigate(6); State.RestoreVisible(); State.CancelControlCapture(); BlueprintPlacedUi.Open();
+                State.Navigate(6); State.RestoreVisible(); State.CancelControlCapture(); BlueprintPlacedUi.OpenDirectory(red);
                 State.Layout.SetBlueprintLibraryVisible(true);
             };
             // Toolbar navigation observes the same Notes safe-leave boundary as
@@ -1534,9 +1535,11 @@ namespace JueMingR.TerrariaHost.F5
             if(action.Id==CompanionWindow.ActionId)return dispatchCompanion && CompanionHotkeyPointerFree(chord);
             if (blueprint != null && blueprint.ProjectionEditing && blueprint.CanRetainEdit &&
                 (chord.MainKey == 256 || chord.MainKey == 257))
-                return dispatchBlueprint && action.Id == BlueprintControls.ConfirmTrimAction &&
-                    blueprint.CanInvokeConfirmTrim && blueprint.AcceptsWorldEditMousePrimary(chord);
-            if (action.Id == BlueprintControls.MirrorAction || action.Id == BlueprintControls.TrimAction || action.Id == BlueprintControls.ConfirmTrimAction)
+                return dispatchBlueprint && blueprint.AcceptsWorldEditMousePrimary(chord) &&
+                    (action.Id == BlueprintControls.ConfirmTrimAction && blueprint.CanInvokeConfirmTrim ||
+                     action.Id == BlueprintControls.ConfirmRedAction && blueprint.CanConfirmRed);
+            if (action.Id == BlueprintControls.MirrorAction || action.Id == BlueprintControls.TrimAction || action.Id == BlueprintControls.ConfirmTrimAction ||
+                action.Id == BlueprintControls.CreateRedAction || action.Id == BlueprintControls.ConfirmRedAction)
                 return dispatchBlueprint;
             if (dispatchGameplay) return true;
             // Keyboard-bound feature toggles/commands remain usable while hovering

@@ -68,6 +68,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal IDisposable WriteSeed;
         internal BlueprintProjectionBounds ObjectBounds;
         internal readonly List<BlueprintWorldMatchSample> ObjectSamples = new List<BlueprintWorldMatchSample>();
+        internal HashSet<long> Obstructions;
         // A logical object part owns exactly one complete object. Ordinary
         // parts strip object Tile, so the availability belongs to this read.
         internal bool ObjectWaitingForWorld;
@@ -411,7 +412,11 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (projectionMatchTickSet && projectionMatchTick == updateTick) return;
             projectionMatchTickSet = true; projectionMatchTick = updateTick;
             if (!HasSession || Library == null) return;
-            if (projectionScene.Count == 0) return;
+            if (projectionScene.Count == 0)
+            {
+                if (redWatches.Count != 0) DrainProjectionChanges();
+                return;
+            }
             if (projectionMatchSource == null || !ReferenceEquals(projectionMatchTiles, Terraria.Main.tile) || !ReferenceEquals(projectionMatchSections, Terraria.Main.sectionManager))
             {
                 foreach (var item in projectionScene) ReleaseProjectionMatch(item);
@@ -757,7 +762,8 @@ namespace JueMingR.TerrariaHost.Blueprint
                     // effective member is then counted by the bounded source
                     // cursor, with no second world read or unbounded fan-out.
                     proof = new BlueprintWorldMatchResult(1, objectState == BlueprintWorldMatchState.Match ? (ushort)1 : (ushort)0,
-                        objectState == BlueprintWorldMatchState.Conflict ? (ushort)1 : (ushort)0, objectState == BlueprintWorldMatchState.Unknown ? (ushort)1 : (ushort)0);
+                        objectState == BlueprintWorldMatchState.Conflict ? (ushort)1 : (ushort)0, objectState == BlueprintWorldMatchState.Unknown ? (ushort)1 : (ushort)0,
+                        read.Obstructions?.Contains(MatchKey(cell.X,cell.Y)) == true ? TaskTileBody : (ushort)0);
                     waiting = read.ObjectWaitingForWorld;
                 }
                 else
@@ -785,7 +791,9 @@ namespace JueMingR.TerrariaHost.Blueprint
                 // but cannot veto an otherwise complete world proof.
                 ushort known = (ushort)~selection.UnknownBits;
                 var result = new BlueprintWorldMatchResult(proof.TargetBits, (ushort)(proof.MatchBits & known),
-                    (ushort)(proof.ConflictBits & known), (ushort)(proof.UnknownBits | selection.UnknownBits));
+                    (ushort)(proof.ConflictBits & known), (ushort)(proof.UnknownBits | selection.UnknownBits),
+                    cell.ObjectId > 0 ? proof.ReplacementBits :
+                    ReplacementLayers(read.Owner,cell,null,materialSample,(ushort)(proof.ConflictBits & known)));
                 read.Range.ProgressProofMatched |= proof.MatchBits != 0;
                 if (proof.UnknownBits != 0)
                 {
@@ -885,6 +893,18 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (read.ObjectIndex != total) return false;
             var state = BlueprintWorldMatchComparer.CompareObject(read.ObjectTarget, read.ObjectTargets.Cells, read.ObjectSamples,
                 ProjectionMatchReadCurrent(read.Range,read.Range.ProgressStamp),MaterialCatalog,substitutionPolicy);
+            // A blocked furniture footprint is one final conflict, but the
+            // empty members are not obstructions. Preserve the actual hit set.
+            if (read.ConstructionObjectKnown && state == BlueprintWorldMatchState.Conflict && read.ObjectObserved == null)
+            {
+                foreach (var sample in read.ObjectSamples)
+                {
+                    if (!sample.Available || sample.ObjectUnknown || (sample.Cell.Layers & CaptureLayer.Tile) == 0 ||
+                        SameSubstitutionBody(read.ObjectTarget,sample.Object)) continue;
+                    if (read.Obstructions == null) read.Obstructions = new HashSet<long>();
+                    read.Obstructions.Add(MatchKey(sample.Cell.X-read.Owner.OriginX,sample.Cell.Y-read.Owner.OriginY));
+                }
+            }
             if (read.ConstructionObjectKnown && BlueprintMaterialSteps.SameBody(read.ObjectTarget,read.ObjectTargets.Cells,read.ObjectSamples,
                 ProjectionMatchReadCurrent(read.Range,read.Range.ProgressStamp),MaterialCatalog,substitutionPolicy)==BlueprintBodyState.Same)
                 for (int member=0;member<read.ObjectTargets.Cells.Count && member<read.ObjectSamples.Count;member++)
@@ -939,9 +959,9 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private static int CountMatchBits(ushort bits) { int count = 0; while (bits != 0) { count += bits & 1; bits >>= 1; } return count; }
         private static void RemoveProjectionMatchVisual(BlueprintProjectionMatchState state,long key,ushort bits)
-        { BlueprintWorldMatchResult old;if(!state.Visible.TryGetValue(key,out old))return;var remaining=new BlueprintWorldMatchResult((ushort)(old.TargetBits&~bits),old.MatchBits,old.ConflictBits,old.UnknownBits);if(remaining.TargetBits==0)state.Visible.Remove(key);else state.Visible[key]=remaining; }
+        { BlueprintWorldMatchResult old;if(!state.Visible.TryGetValue(key,out old))return;var remaining=new BlueprintWorldMatchResult((ushort)(old.TargetBits&~bits),old.MatchBits,old.ConflictBits,old.UnknownBits,old.ReplacementBits);if(remaining.TargetBits==0)state.Visible.Remove(key);else state.Visible[key]=remaining; }
         private static void MergeProjectionMatchVisual(BlueprintProjectionMatchState state,long key,BlueprintWorldMatchResult value)
-        { BlueprintWorldMatchResult old;state.Visible.TryGetValue(key,out old);state.Visible[key]=new BlueprintWorldMatchResult((ushort)(old.TargetBits|value.TargetBits),(ushort)(old.MatchBits|value.MatchBits),(ushort)(old.ConflictBits|value.ConflictBits),(ushort)(old.UnknownBits|value.UnknownBits)); }
+        { BlueprintWorldMatchResult old;state.Visible.TryGetValue(key,out old);state.Visible[key]=new BlueprintWorldMatchResult((ushort)(old.TargetBits|value.TargetBits),(ushort)(old.MatchBits|value.MatchBits),(ushort)(old.ConflictBits|value.ConflictBits),(ushort)(old.UnknownBits|value.UnknownBits),(ushort)(old.ReplacementBits|value.ReplacementBits)); }
         private static bool ProjectionMatchCellResident(BlueprintProjectionPlacement item, int x, int y)
         { x=item.View.SourceX(x); foreach (var window in item.Windows.Values) if (window.Bounds.Contains(x, y)) return true; return false; }
         private void DemandProjectionMatchView(BlueprintProjectionPlacement item, BlueprintProjectionBounds bounds)

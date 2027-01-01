@@ -97,7 +97,7 @@ namespace JueMingR.TerrariaHost.Companions
                 state.MountFlightTime > 0 && v.Y > 5f * CompanionNativeContact.FlightImpulse(body);
             bool drop = keepY && frame.Drop;
             if (!TemporaryControl && frame.ActionId != 0 && frame.ActionId == pendingAction)
-                refusedRide = Main.GameUpdateCount;
+                probe.refusedRide = Main.GameUpdateCount;
             StopZoneInput(ref frame);
             if (!canBrake) return;
             frame.Move = move;

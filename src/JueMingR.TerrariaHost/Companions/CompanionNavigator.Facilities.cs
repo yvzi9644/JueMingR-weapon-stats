@@ -76,7 +76,7 @@ namespace JueMingR.TerrariaHost.Companions
             PylonCandidates = 0;
         }
 
-        private void ObserveFacilities(Player body, CompanionMobilityState native, CompanionTravelMethod method,
+        private bool ObserveFacilities(Player body, CompanionMobilityState native, CompanionTravelMethod method,
             Point? source, Point? destination, Guid job, bool hasTravel)
         {
             FacilitySurveys = FacilitySwitchCells = FacilityCircuits = FacilityPortalSlots = FacilityPylonPairs = FacilityPortalLandings = 0;
@@ -101,9 +101,9 @@ namespace JueMingR.TerrariaHost.Companions
                 requiredDestination = destination;
                 facilityJob = job;
             }
-            if (transit.Sequence == 0) return;
+            if (transit.Sequence == 0) return false;
             bool same = transit.Matches(native);
-            if (same && native.Result == CompanionMobilityResult.Started) return;
+            if (same && native.Result == CompanionMobilityResult.Started) return false;
             // A packet in the socket queue, an item animation and another
             // player's warp cannot prove this operation. Only the native hook
             // records completion on a real displacement at the expected exit.
@@ -115,11 +115,9 @@ namespace JueMingR.TerrariaHost.Companions
                 transferOrigin = transit.Link.Entry;
                 transferredAt = Main.GameUpdateCount;
                 pylonRefusals = 0;
-                ClearProgram();
-                ResetRouteTask();
                 ResetFacilities();
-                supported = CompanionNativeContact.ObservedSupport(body);
-                hasSupportedFeetY = false;
+                transit = default;
+                return true;
             }
             else if (!same || native.Result == CompanionMobilityResult.Rejected)
             {
@@ -138,6 +136,7 @@ namespace JueMingR.TerrariaHost.Companions
                 ResetFacilities();
             }
             transit = default;
+            return false;
         }
 
         private bool TryFacilities(Player body, CompanionMobilityState native, ref Vector2 feetGoal,
@@ -191,8 +190,6 @@ namespace JueMingR.TerrariaHost.Companions
                 // keep a prefix leading to an obsolete entrance or endpoint.
                 if (prior.Action != approach.Action || prior.Entry != approach.Entry)
                 {
-                    DiscardRoute();
-                    ClearProgram();
                     lastApproachAt = null;
                 }
             }
@@ -217,8 +214,6 @@ namespace JueMingR.TerrariaHost.Companions
                 if (require) failedTrip = PylonFailure.Approach;
                 refusedAt = now;
                 ResetFacilities();
-                DiscardRoute();
-                ClearProgram();
                 return require;
             }
 
@@ -232,8 +227,6 @@ namespace JueMingR.TerrariaHost.Companions
         private bool SubmitFacility(Facility link, CompanionMobilityState native, ref CompanionMobilityFrame frame)
         {
             if (native.Result == CompanionMobilityResult.Started) return true;
-            StopFlight();
-            ClearProgram();
             frame.Activation = link.Action;
             frame.Sequence = ++sequence;
             frame.ActionId = pendingAction = ++actionId;

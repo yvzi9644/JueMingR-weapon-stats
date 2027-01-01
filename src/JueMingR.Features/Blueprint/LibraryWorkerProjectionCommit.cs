@@ -27,7 +27,7 @@ namespace JueMingR.Features.Blueprint
                 if (request.Kind != BlueprintProjectionEditKind.Trim && projectionTrimLease != null) return ProjectionAdmission.TrimConflict;
                 if (request.Kind == BlueprintProjectionEditKind.Trim)
                 {
-                    if (projectionTrimLease != null && !SameTrimOperation(projectionTrimLease, request)) return ProjectionAdmission.TrimConflict;
+                    if (projectionTrimLease != null && !SameTrimBatch(projectionTrimLease, request)) return ProjectionAdmission.TrimConflict;
                     if (projectionTrimLease == null) projectionTrimLease = request;
                 }
                 projectionCommit = request; Monitor.Pulse(gate); return ProjectionAdmission.Accepted;

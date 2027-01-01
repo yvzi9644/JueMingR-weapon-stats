@@ -131,7 +131,13 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!host.HasTaskBuildPredictions || __1<1 || __0<0 || __0>bytes.Length-__1 ||
                 !ReferenceEquals(__instance,NetMessage.buffer[256])) return;
             int kind=bytes[__0];
-            if (kind==20 && __1>=8)
+            if (kind==17 && __1>=9 && bytes[__0+1]==20)
+            {
+                int x=BitConverter.ToInt16(bytes,__0+2),y=BitConverter.ToInt16(bytes,__0+4);
+                if (!WorldGen.InWorld(x,y,3)) return;
+                __state.Terrain=new TerrainImage{Kind=kind,Bounds=new BlueprintProjectionBounds(x,y,1,1),Socket=Netplay.Connection?.Socket,Bytes=bytes,Start=__0,Length=__1};
+            }
+            else if (kind==20 && __1>=8)
             {
                 int x=BitConverter.ToInt16(bytes,__0+1),y=BitConverter.ToInt16(bytes,__0+3),width=bytes[__0+5],height=bytes[__0+6];
                 if (!WorldGen.InWorld(x,y,3) || width==0 || height==0 || x+width>Main.maxTilesX || y+height>Main.maxTilesY)return;
@@ -163,7 +169,12 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (__exception != null && __state.Receipt!=null)__state.Owner.ReceiveBuildContainer(__state.Receipt, false, __exception);
             if (__exception==null && __runOriginal && terrain!=null && terrain.Kind==__2 && terrain.Bounds.Width!=0)
             {
-                if(terrain.Kind==10)__state.Owner.ReceiveTaskBuildImage(terrain.Bounds,null,terrain.Socket);
+                if(terrain.Kind==17)
+                {
+                    if (ReferenceEquals(terrain.Socket,Netplay.Connection?.Socket))
+                        __state.Owner.ReceiveDemolitionEcho(20,terrain.Bounds.Left,terrain.Bounds.Top,BitConverter.ToInt16(terrain.Bytes,terrain.Start+6));
+                }
+                else if(terrain.Kind==10)__state.Owner.ReceiveTaskBuildImage(terrain.Bounds,null,terrain.Socket);
                 else if(TryReadTaskPaintFields(terrain,out var paint))__state.Owner.ReceiveTaskBuildImage(terrain.Bounds,paint,terrain.Socket);
             }
             return __exception;

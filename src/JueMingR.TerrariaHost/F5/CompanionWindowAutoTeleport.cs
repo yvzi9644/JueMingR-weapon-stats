@@ -115,7 +115,7 @@ namespace JueMingR.TerrariaHost.F5
                 if (!Visible) return;
                 CompanionProfile current = window.CurrentProfile();
                 Control entry = window.autoTeleportAnchor;
-                if (!window.Visible || !window.ready || window.page != 1 || window.pane != Pane.Action || entry == null || !Matches(current))
+                if (!window.Visible || !window.ready || window.page != ActionPage || entry == null || !Matches(current))
                 { Close(); return; }
                 if (revision != current.Revision)
                 {
@@ -348,7 +348,6 @@ namespace JueMingR.TerrariaHost.F5
             // handled sample now and retain only the physical pointer source.
             if (left && !previousLeft)
             {
-                rename.ResetClick();
                 leftTail = true;
                 autoTeleportLeftTail = input.Hotkeys.IsNew(256);
                 input.ClaimUiMousePress(256);

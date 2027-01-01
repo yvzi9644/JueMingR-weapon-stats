@@ -5,10 +5,8 @@ using Terraria.ID;
 
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
-        private uint? ropeDeparture, ropeStarted;
-        private float ropeBest;
 
         // Check the live input at the actual native consumer, after all
         // movement arbitration. A side change always snaps to row*16+22,
@@ -132,13 +130,24 @@ namespace JueMingR.TerrariaHost.Companions
                 !CompanionZones.Current.Intersects(x, y, x, y, ZoneKind.Interact);
         }
 
-        private bool UseRope(Player body, Vector2 delta, ref CompanionMobilityFrame frame)
+        internal bool ProposeRope(Player body, CompanionMobilityState native, Vector2 goal, ref MotionSuggestion frame)
+        {
+            var state = native.Observed;
+            if (body.mount.Active || body.gravDir != 1 || state.Shimmer || state.Wet && !state.Pulley ||
+                native.AwaitingEquipmentObservation || state.GrappleAttached || state.GrappleInFlight ||
+                native.Result == CompanionMobilityResult.Started || body.IsRidingTracks ||
+                !UseRope(body, goal - body.Bottom, ref frame)) return false;
+            frame.ActionId = leg.nextAction;
+            return true;
+        }
+
+        private bool UseRope(Player body, Vector2 delta, ref MotionSuggestion frame)
         {
             uint now = Main.GameUpdateCount;
             int side = Math.Abs(delta.X) > 8 ? Math.Sign(delta.X) : 0;
             if (ropeDeparture.HasValue)
             {
-                if (!body.pulley && !supported && now - ropeDeparture.Value < 42)
+                if (!body.pulley && !leg.supported && now - ropeDeparture.Value < 42)
                 {
                     frame.Jump = body.jump > 0;
                     frame.Move = side;
@@ -177,7 +186,7 @@ namespace JueMingR.TerrariaHost.Companions
             // head reaches a single link at an eight-tile lip only after
             // the initial jump has already closed half the height gap.
             if (delta.Y > (ropeStarted.HasValue ? -12 : -72) || body.ropeCount != 0 || body.grappling[0] >= 0 ||
-                body.portableStoolInfo.IsInUse || !supported && !ropeStarted.HasValue) return false;
+                body.portableStoolInfo.IsInUse || !leg.supported && !ropeStarted.HasValue) return false;
 
             // Approach from either side, then jump to a nearby high link.
             // Input is chosen from the real head cell each frame, so faster
@@ -210,7 +219,7 @@ namespace JueMingR.TerrariaHost.Companions
                         if (!PulleySnap(body, x, y)) return false;
                         frame.Vertical = -1;
                     }
-                    else frame.Jump = supported ? body.releaseJump : body.jump > 0;
+                    else frame.Jump = leg.supported ? body.releaseJump : body.jump > 0;
                     return true;
                 }
                 if (side == 0) break;

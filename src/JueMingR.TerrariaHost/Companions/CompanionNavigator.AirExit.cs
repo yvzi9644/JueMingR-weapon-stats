@@ -2,15 +2,17 @@ using System;
 using Microsoft.Xna.Framework;
 using Terraria;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
-    internal sealed partial class CompanionNavigator
+    internal partial struct CompanionMotionProbe
     {
-        // A local continuation of the same Follow command. The ground graph
+        // A local continuation toward the same destination. The ground graph
         // has no node in empty air outside a cliff. After bumping the ceiling
         // (or finding no takeoff room), try a lateral flight to a real shaft.
         // Do not substitute an airborne manoeuvre for a known walking route.
-        private struct AirExit
+        internal struct AirExit
         {
             internal int Direction, Wings, Stall;
             internal float X, BestX;
@@ -19,13 +21,7 @@ namespace JueMingR.TerrariaHost.Companions
             internal bool Active => Wings != 0;
         }
 
-        private AirExit airExit;
-        private Point previousExitProbe;
-        private int previousExitWings;
-        private float previousExitReserve;
-        private uint exitProbedAt;
-        private const int ExitColumns = 12, ExitRows = 32, ExitReadBudget = 512;
-        internal int ExitCells { get; private set; }
+        internal const int ExitColumns = 12, ExitRows = 32, ExitReadBudget = 512;
 
         // A roof can cover the takeoff column without a wall at foot
         // level. This owns only a supported walk to a verified opening.
@@ -39,14 +35,11 @@ namespace JueMingR.TerrariaHost.Companions
             internal CompanionMountChoice Source;
         }
 
-        private MountExit mountExit;
-        private uint? mountExitProbed;
-
         private bool TryMountExit(Player body, CompanionMobilitySnapshot state, Vector2 delta,
-            CompanionMountChoice source, ref CompanionMobilityFrame frame)
+            CompanionMountChoice source, ref MotionSuggestion frame)
         {
-            if (!supported || committed || state.Wet || state.DashActive || state.Pulley ||
-                acceptance.Kind != NavigationGoalKind.Follow || missingContact.HasValue ||
+            if (!leg.supported || leg.committed || state.Wet || state.DashActive || state.Pulley ||
+                !leg.equipmentTravel || leg.missingContact.HasValue ||
                 liftDeck.HasValue || ridge.Side != 0 || airExit.Active || HasLiftAlternative ||
                 delta.Y >= -MountClimbHeight || -delta.Y > ExitRows * 16) return false;
             int type = body.mount.Active ? body.mount.Type : -1;
@@ -128,7 +121,7 @@ namespace JueMingR.TerrariaHost.Companions
         private void TryAirExit(Player body, CompanionMobilitySnapshot state, float dx, float rise)
         {
             if (!state.UnlimitedWings && state.WingTime <= 0f) return;
-            Point origin = new Point((int)(body.Center.X / 16f), (int)(lastSupportedFeetY / 16f));
+            Point origin = new Point((int)(body.Center.X / 16f), (int)(leg.lastSupportedFeetY / 16f));
             if (origin == previousExitProbe && previousExitWings == state.Wings &&
                 previousExitReserve >= state.WingTime && Main.GameUpdateCount - exitProbedAt < RouteCooldown) return;
             previousExitProbe = origin;
@@ -141,7 +134,7 @@ namespace JueMingR.TerrariaHost.Companions
             // can instead be crossed by walking without burning wing time.
             float jumpRise = state.JumpHeight * state.JumpSpeed +
                 state.JumpSpeed * state.JumpSpeed / (2 * Math.Max(.02f, Math.Abs(state.Gravity)));
-            bool keepHeight = FlightBlocked && !supported && lastSupportedFeetY - body.Bottom.Y > jumpRise;
+            bool keepHeight = FlightBlocked && !leg.supported && leg.lastSupportedFeetY - body.Bottom.Y > jumpRise;
             float climb = Math.Min(rise, ExitRows * 16f);
             if (ExitStrip(body, body.position - new Vector2(0, climb), body.position, false)) return;
             // Share the same read budget in increasing distance order. A
@@ -161,7 +154,7 @@ namespace JueMingR.TerrariaHost.Companions
                     if (!ExitStrip(body, start, next, true)) { stopped |= bit; continue; }
                     // Walk under a broad canopy, but don't mistake one
                     // last patch of support for a continuous floor.
-                    int floor = (int)Math.Floor((lastSupportedFeetY + .05f) / 16f);
+                    int floor = (int)Math.Floor((leg.lastSupportedFeetY + .05f) / 16f);
                     int below = (int)Math.Floor((next.X + body.width * .5f) / 16f);
                     if (ExitCells >= ExitReadBudget) return;
                     ExitCells++;
@@ -171,7 +164,7 @@ namespace JueMingR.TerrariaHost.Companions
                     // not provide a route up. If real ground attempts have
                     // stalled, the same shaft can start with a reverse walk.
                     if (cell != CompanionRouteGrid.Air && !keepHeight &&
-                        (!supported || NoProgressFrames < RetreatAfter)) continue;
+                        (!leg.supported || leg.NoProgressFrames < RetreatAfter)) continue;
                     var top = next - new Vector2(0, climb);
                     if (!ExitStrip(body, top, next, false)) continue;
                     // A second overhang may block this column higher up.
@@ -183,12 +176,10 @@ namespace JueMingR.TerrariaHost.Companions
                         (float)Math.Sqrt(2f * n * 16f / Math.Max(.025f, state.WingAcceleration)));
                     if (!state.UnlimitedWings && state.WingTime < travel +
                         (next.Y - top.Y) / Math.Max(1f, state.JumpSpeed) + 8f) { stopped |= bit; continue; }
-                    ClearProgram();
-                    DiscardRoute();
                     FlightBlocked = false;
-                    FlightId = actionId + 1;
+                    FlightId = leg.nextAction;
                     shaftTop = top.Y;
-                    airExit = new AirExit { Direction = side, X = next.X, BestX = body.position.X, Wings = state.Wings, Goal = lastGoal };
+                    airExit = new AirExit { Direction = side, X = next.X, BestX = body.position.X, Wings = state.Wings, Goal = leg.lastGoal };
                     return;
                 }
             }

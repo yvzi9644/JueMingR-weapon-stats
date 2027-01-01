@@ -8,6 +8,12 @@ namespace JueMingR.TerrariaHost.F5
 {
     internal sealed partial class CompanionWindow
     {
+        private string BackpackStatus()
+        {
+            string status = CompanionHeaderStatus();
+            return string.IsNullOrEmpty(status) && selected != Guid.Empty ? host.Status(selected) : status;
+        }
+
         private void RefreshDynamicPresentation()
         {
             foreach(var c in controls) if(c.ProfileId!=Guid.Empty)
@@ -87,8 +93,9 @@ namespace JueMingR.TerrariaHost.F5
                     UpdateLabel(fishingPowerLabel, power >= 0 ? "渔力 " + power : "");
                 }
             }
+            RefreshConstructionProgress();
             UpdateLabel(selectedStatusLabel,host.Status(selected));
-            UpdateLabel(respawnLabel,rename.Editor == null ? CompanionHeaderStatus() :
+            UpdateLabel(respawnLabel,page == InventoryPage ? BackpackStatus() : rename.Editor == null ? CompanionHeaderStatus() :
                 rename.Input.Error ?? rename.Editor.Error ?? "改名可能影响当天的渔夫任务资格。");
         }
         private void DrawActorControl(Control c)

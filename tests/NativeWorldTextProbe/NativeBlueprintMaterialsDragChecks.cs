@@ -91,14 +91,17 @@ namespace NativeWorldTextProbe
                 float x = X(titleRect) + W(titleRect) / 2, y = Y(titleRect) + H(titleRect) / 2;
                 frame(x, y, false); frame(x, y, true); prepare();
                 check((bool)Get(popup, "Dragging"), "the actual title text belongs to the drag handle");
+                // The materials row now sits in the upper right column. Drive
+                // the real handle to the lower clamp instead of relying on the
+                // former bottom-row anchor to place the window there.
+                frame(x, Main.screenHeight / Main.UIScale - 1, true); prepare();
                 var before = Get(popup, "Panel"); var body = Get(popup, "Body"); float bodyY = Y(body) - Y(before);
                 float cachedBodyTop = (float)Get(popup, "bodyTop");
                 long builds = (long)Get(popup, "LayoutBuilds"), sets = (long)Get(popup, "VisibleSetBuilds");
                 float logicalWidth = Main.screenWidth / Main.UIScale, logicalHeight = Main.screenHeight / Main.UIScale;
                 check(Math.Abs(Y(before) + H(before) - (logicalHeight - 12)) < .1f,
                     "the fixture begins at the actual bottom viewport clamp before testing two-axis movement");
-                // The initial real anchor already clamps this window to the
-                // bottom. Drag above it so both axes must genuinely translate.
+                // Move across the viewport so both axes genuinely translate.
                 float outsideX = logicalWidth - 1, outsideY = 1;
                 frame(outsideX, outsideY, true); PlayerInput.Triggers.Current.CopyInto(player); prepare();
                 var moved = Get(popup, "Panel");

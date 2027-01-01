@@ -69,25 +69,80 @@ namespace JueMingR.TerrariaHost.Companions
                 !CompanionMobilityGeometry.TransportSpace(descent.Position, body.width, body.height)) return false;
             // Only descend far enough to clear the last marked row.
             float clearance = ((float)Math.Floor(body.position.Y / 16f) + 1f) * 16f - body.position.Y;
-            frame.Vertical = HoverDown(body, clearance + 1f) ? 1 : 0;
+            frame.Vertical = CompanionMotionProbe.HoverDown(body, clearance + 1f) ? 1 : 0;
             frame.ActionId = pendingAction = ++actionId;
             TemporaryControl = true;
             GuardBoundary(body, ref frame);
             return true;
         }
 
-        private void ObserveZones(Player body, Vector2 feet, Vector2 goal, uint now)
+        // A brush revision does not revoke a projectile. Recheck the real
+        // approach, pull and accepted descent before giving a live hook to
+        // rescue. Ascent surveys re-read their own required cells on each
+        // turn. The final input is still screened after arbitration.
+        private bool NeedsZoneReplan(Player body, CompanionMobilityState native)
+        {
+            if (!CompanionZones.Current.Ready) return true;
+            var from = body.position;
+            var state = native.Observed;
+            if (state.GrappleAttached || state.GrappleInFlight || probe.climbShot != 0 ||
+                probe.overhead.Active && probe.overhead.Release == 0)
+            {
+                if (!CompanionZoneMotion.Enabled) return false;
+                var target = native.Target;
+                if (probe.overhead.Active)
+                {
+                    target = probe.overhead.Anchor;
+                    if (probe.overheadShot == 0)
+                    {
+                        var launch = new Vector2(probe.overhead.LaunchX - body.width * .5f, from.Y);
+                        if (CompanionZoneMotion.Swept(body, from, launch)) return true;
+                        from = launch;
+                    }
+                }
+                return CompanionZoneMotion.Swept(body, from, target - body.Size * .5f);
+            }
+            if (probe.HasRelease &&
+                (releaseSequence != 0 || probe.overhead.Active))
+            {
+                for (int i = probe.releaseFrame; i < probe.releaseLength; i++)
+                {
+                    var next = probe.ReleasePoint(i);
+                    if (CompanionZoneMotion.Swept(body, from, next)) return true;
+                    from = next;
+                }
+                return false;
+            }
+            if (ascent.Active || recovering) return false;
+            if (program.Predicted != null && programFrame < program.Length)
+            {
+                for (int i = programFrame + 1; i <= program.Length; i++)
+                {
+                    var next = program.Predicted[i];
+                    if (CompanionZoneMotion.Swept(body, from, next)) return true;
+                    from = next;
+                }
+                if (committed) return false;
+            }
+            // Unexecuted worker paths were priced with the old zone map.
+            // They can be replanned without disturbing a physical handoff.
+            return route != null || routeJobId >= 0 || routeMissing.HasValue ||
+                hasGoal && CompanionZoneMotion.AtFeet(body, lastGoal);
+        }
+
+        private void ObserveZones(Player body, CompanionMobilityState native, Vector2 feet, Vector2 goal, uint now)
         {
             var zones = CompanionZones.Current;
             bool inside = zones.Ready && CompanionZoneMotion.Occupied(body, body.position);
             if (zoneRevision != zones.Revision || leavingZone != inside)
             {
+                zoneRevision = zones.Revision;
+                if (!inside && !leavingZone && !NeedsZoneReplan(body, native)) return;
                 // Invalidate a committed program too. Native momentum, gravity
                 // and already submitted network actions remain untouched.
                 ClearProgram();
                 ResetIntent();
                 ResetRescue();
-                zoneRevision = zones.Revision;
                 leavingZone = inside;
                 if (!inside) return;
                 zoneExit = feet;
@@ -141,8 +196,8 @@ namespace JueMingR.TerrariaHost.Companions
                 return;
             }
             var velocity = body.velocity;
-            float brake = Math.Max(.05f, Flying ? state.WingSlowdown : body.runSlowdown);
-            float accel = Math.Max(.05f, Flying ? state.WingAcceleration : body.runAcceleration);
+            float brake = Math.Max(.05f, probe.Flying ? state.WingSlowdown : body.runSlowdown);
+            float accel = Math.Max(.05f, probe.Flying ? state.WingAcceleration : body.runAcceleration);
             int move = frame.Dash != 0 ? frame.Dash : frame.Move;
             float vx = velocity.X + move * accel;
             float dx = vx + CompanionStepSelector.RestDrift(vx, brake);
@@ -152,7 +207,10 @@ namespace JueMingR.TerrariaHost.Companions
             {
                 // Include the ascent after letting go. Ordinary jumps already
                 // have a full native preview, wing controls and emergencies don't.
-                float rise = Math.Max(-dy * body.gravDir, Flying ? 2f : state.JumpSpeed);
+                // The first supported wing take-off is still a vanilla
+                // ground jump. The airborne lift impulse underestimates its
+                // swept head clearance under a marked overhang.
+                float rise = Math.Max(-dy * body.gravDir, probe.Flying && !supported ? 2f : state.JumpSpeed);
                 dy = -body.gravDir * (rise + rise * rise / (2f * Math.Max(.05f, body.gravity)));
             }
             else if (frame.Drop || frame.Vertical > 0) dy += 16f * body.gravDir;
@@ -169,7 +227,7 @@ namespace JueMingR.TerrariaHost.Companions
                     // This is evidence of a blocked approach only. The
                     // rejected key earns no delivery or movement credit.
                     if (body.mount.Active && state.MountHover && !TemporaryControl && frame.ActionId == pendingAction)
-                        refusedRide = Main.GameUpdateCount;
+                        probe.refusedRide = Main.GameUpdateCount;
                     StopZoneInput(ref frame);
                 }
             }
@@ -196,8 +254,8 @@ namespace JueMingR.TerrariaHost.Companions
             ClearProgram();
             // Drop any live wing command, but a rejected ground key does
             // not reopen the ceiling that the real body already struck.
-            if (!FlightBlocked) StopFlight();
-            passage = 0;
+            if (!probe.FlightBlocked) probe.StopFlight();
+            probe.passage = 0;
             frame = Idle();
             frame.Status = "停留";
             frame.TemporaryGoal = TemporaryControl;

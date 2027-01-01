@@ -18,8 +18,8 @@ namespace JueMingR.TerrariaHost.Companions
                 !zones.Intersects(bounds.Left, bounds.Top, bounds.Right - 1, bounds.Bottom - 1, kind);
         }
 
-        // The historical task hand is disabled in ordinary builds. Keep the
-        // admission at the shared held-input outlet as well as its planning
+        // Local construction and historical tasks use this same hand. Keep
+        // admission at the held-input outlet as well as its planning
         // check so a queued or channelled tool cannot spend stale permission.
         private static bool WorldActionPermitted(Point point, string operation, Rectangle? placement)
         {

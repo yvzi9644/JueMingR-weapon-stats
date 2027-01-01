@@ -8,8 +8,6 @@ namespace JueMingR.TerrariaHost.F5
 {
     internal sealed partial class CompanionWindow
     {
-        private enum Pane { General, Action, Fishing }
-        private Pane pane;
         private CompanionZoneMap shownZones;
         private string shownZoneStatus;
         private bool zoneSaving;
@@ -22,22 +20,8 @@ namespace JueMingR.TerrariaHost.F5
         private static readonly string[] ChannelNames = { "红", "绿", "蓝", "不透明度" };
         private static readonly Color[] ChannelInk = { Color.Salmon, Color.LightGreen, Color.LightBlue, Color.White };
 
-        private void SelectPane(Pane value)
+        private void BeginSettings(float x, float y, float width)
         {
-            if (pane == value) return;
-            RetireConfigurationInput();
-            pane = value; bodyOffset = 0; notice = null; Invalidate();
-        }
-
-        private void ConfigurationTabs(float x, float y, float width, float row, bool hasProfile)
-        {
-            // World restrictions outlive the last character. Keep creation and
-            // the world pane accessible without fabricating a personal profile.
-            Button("configuration-general", "常规", new F5Rect(x, y, 64, row), () => SelectPane(Pane.General), true,
-                pane == Pane.General || !hasProfile && fishingPage);
-            Button("configuration-action", "行动", new F5Rect(x + 70, y, 64, row), () => SelectPane(Pane.Action), true, pane == Pane.Action);
-            Button("configuration-fishing", "钓鱼", new F5Rect(x + 140, y, 64, row), () => SelectPane(Pane.Fishing), hasProfile, hasProfile && fishingPage);
-            y += row + 6;
             configurationViewport = new F5Rect(x, y, width, Math.Max(0, bodyView.Bottom - y));
             contentY = y - bodyOffset;
         }
@@ -49,41 +33,32 @@ namespace JueMingR.TerrariaHost.F5
 
         private void BuildActionPage(CompanionProfile profile, float row)
         {
-            ConfigurationText("当前队友", row);
-            var behavior = profile.Behavior;
-            ConfigurationPair(profile, behavior, CompanionSetting.Follow, CompanionSetting.AutoTeleportEnabled);
-            ConfigurationPair(profile, behavior, CompanionSetting.PathLine, null, recall: true);
+            SettingsHeading("当前队友");
+            SettingsRows(profile, CompanionSetting.Follow, CompanionSetting.AutoTeleportEnabled, CompanionSetting.PathLine);
+            ConfigurationRecall(profile, configurationViewport.X, configurationViewport.Width, ref contentY);
+            BuildConstructionRow(profile, row);
             BuildWorldRows(row);
         }
 
         private void BuildWorldRows(float row)
         {
-            ConfigurationText("当前世界", row);
+            SettingsHeading("当前世界");
             shownZones = CompanionZones.Current;
             shownZoneStatus = CompanionZones.Error;
             zoneSaving = CompanionZones.Saving;
             if (!string.IsNullOrEmpty(shownZoneStatus) && !zoneSaving) ConfigurationText(shownZoneStatus, row);
             float top = contentY + bodyOffset - configurationViewport.Y;
-            ZonePair(CompanionZoneAction.Forbid, CompanionZoneAction.Edit, row, ref top);
-            ZonePair(CompanionZoneAction.Build, CompanionZoneAction.Interact, row, ref top);
-            ZonePair(CompanionZoneAction.Move, null, row, ref top);
+            // Scroll targets exclude an open slider. Switching to another
+            // row first collapses the old editor, then scrolls the new one in.
+            foreach (var action in new[] { CompanionZoneAction.Forbid, CompanionZoneAction.Edit,
+                CompanionZoneAction.Build, CompanionZoneAction.Interact, CompanionZoneAction.Move })
+            {
+                float start = contentY;
+                ZoneRow(action, configurationViewport.X, top, ref contentY);
+                top += contentY - start;
+                if (tintEditor != ZoneKind.None && tintEditor == action.Kind) BuildTint(tintEditor, row);
+            }
             FinishConfiguration();
-        }
-
-        private void ZonePair(CompanionZoneAction left, CompanionZoneAction right, float row, ref float top)
-        {
-            float x = configurationViewport.X, leftEnd = contentY, rightEnd = contentY;
-            ZoneRow(left, x, top, ref leftEnd);
-            if (right != null) ZoneRow(right, x + ConfigurationColumnWidth + 8, top, ref rightEnd);
-            // Either column can wrap. Open the shared slider area below both
-            // panels so the opposite column never covers a channel or button.
-            // The next scroll target excludes any currently open sliders:
-            // switching to a lower row first collapses the previous editor.
-            float end = Math.Max(leftEnd, rightEnd);
-            top += end - contentY;
-            contentY = end;
-            if (tintEditor != ZoneKind.None && (tintEditor == left.Kind || tintEditor == right?.Kind))
-                BuildTint(tintEditor, row);
         }
 
         private void ZoneRow(CompanionZoneAction item, float x, float top, ref float y)
@@ -95,7 +70,7 @@ namespace JueMingR.TerrariaHost.F5
             string[] actions = HotkeyClicked == null
                 ? (edit ? StartEdit : kind == ZoneKind.None ? WorldSwitch : Visibility)
                 : (edit ? StartEditWithKey : kind == ZoneKind.None ? SwitchActions : ConfigurableActions);
-            new F5RowLayout(rowElements, measure).Row(ref y, x, ConfigurationColumnWidth, item.Name, actions);
+            new F5RowLayout(rowElements, measure).Row(ref y, x, configurationViewport.Width, item.Name, actions);
             foreach (var element in rowElements)
             {
                 var r = element.Rect;

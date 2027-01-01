@@ -218,28 +218,36 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static bool FollowRope(object host, object profiles, Player human)
+        private static bool FollowRope(object host, object profiles, Player human, bool shortWings = false, bool tall = false)
         {
-            const int floor = 95, upper = 80;
-            using (var run = new Scenario(host, profiles, human, "rope-run", RoomX(60), floor, () =>
+            const int floor = 95;
+            int upper = tall ? 65 : 80;
+            string profile = (shortWings ? "rope-wing" : "rope-run") + (tall ? "-tall" : "");
+            using (var run = new Scenario(host, profiles, human, profile, RoomX(60), floor, () =>
             {
                 Fill(44, 102, floor, TileID.Stone);
                 Fill(64, 110, upper, TileID.Stone);
                 for (int y = upper - 4; y < floor; y++) Fill(62, 62, y, TileID.Rope);
-            }))
+            }, accessory: shortWings ? ItemID.CreativeWings : 0))
             {
                 human.Bottom = new Vector2(RoomX(73), upper * 16);
                 var body = run.Body;
+                if (shortWings) Require(body.wingTimeMax == 25 && body.wingTime > 0, "the rope trial starts with actual short-wing power");
                 int frames = 0;
-                bool landed = false;
-                for (int tick = 0; tick < 240; tick++)
+                bool landed = false, powered = false;
+                // Doubling the climb adds another rope section and its
+                // airborne exit. Keep the original 15-tile deadline intact.
+                for (int tick = 0; tick < (tall ? 360 : 240); tick++)
                 {
                     run.StepOwner(Vector2.Zero);
                     if (body.pulley) frames++;
+                    powered |= body.velocity.Y < 0 && body.wingTime < body.wingTimeMax;
                     if (!body.pulley && OnFloor(body, upper) && body.Center.X > RoomX(65)) { landed = true; break; }
                 }
-                Console.WriteLine($"NAV transport rope frames={frames} landed={landed} feet={body.Bottom}");
-                return frames > 4 && landed;
+                Console.WriteLine($"NAV transport rope frames={frames} landed={landed} feet={body.Bottom} shortWings={shortWings} rise={floor - upper}");
+                // At 15 tiles the native wings can land without a pulley.
+                // The original unequipped climb and both tall climbs need it.
+                return landed && (frames > 4 || shortWings && !tall && powered);
             }
         }
 

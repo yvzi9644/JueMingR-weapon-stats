@@ -89,10 +89,10 @@ namespace JueMingR.Features.Blueprint
                 return value;
             }, BlueprintSceneCodec.Encode, new BlueprintSceneDocument(scope, w, h, 0, Array.Empty<BlueprintSceneRecord>())) };
         }
-        public bool Offer(IReadOnlyList<BlueprintSceneRecord> records)
+        public bool Offer(IReadOnlyList<BlueprintSceneRecord> records, IReadOnlyList<BlueprintSpan> red = null)
         {
             if (stopping || !Loaded || Protected || current == null || latest == null) return false;
-            latest = new BlueprintSceneDocument(requestedScope, width, height, checked(latest.Revision + 1), records); return true;
+            latest = new BlueprintSceneDocument(requestedScope, width, height, checked(latest.Revision + 1), records, red: red ?? latest.RedSpans); return true;
         }
         public void Protect(string error)
         { SetProtected(error, false); }
@@ -173,7 +173,7 @@ namespace JueMingR.Features.Blueprint
                 { Protect(PreferenceStatus.Conflict.ToString()); repair = null; repairFailed = true; return; }
                 if (result.Value.Revision == Int64.MaxValue)
                 { Protect("blueprint-scene-revision-limit"); repair = null; repairFailed = true; return; }
-                var replacement = new BlueprintSceneDocument(requestedScope, width, height, result.Value.Revision + 1, remaining);
+                var replacement = new BlueprintSceneDocument(requestedScope, width, height, result.Value.Revision + 1, remaining, red: result.Value.RedSpans);
                 if (!current.Worker.TrySubmit(++command, replacement))
                 { Protect("blueprint-scene-repair-submit"); repair = null; repairFailed = true; }
                 return;

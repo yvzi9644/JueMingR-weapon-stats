@@ -136,17 +136,25 @@ namespace JueMingR.TerrariaHost.Fishing
             string matchLabel=scopeMatch==0?"精确匹配":"关键词";
             float titleWidth=DynamicMeasure("当前过滤模式：",.7f).Width;
             float buttonMinimum=DynamicMeasure("精确匹配",.7f).Width+16;
-            bool side=view.Width-rightWidth-12>=Math.Max(300,titleWidth+buttonMinimum*2+32);float leftWidth=side?view.Width-rightWidth-12:view.Width;
+            bool side=companion==null && view.Width-rightWidth-12>=Math.Max(300,titleWidth+buttonMinimum*2+32);float leftWidth=side?view.Width-rightWidth-12:view.Width;
             var leftPanel=Panel(new F5Rect(0,top,leftWidth,0));pageParts.Add(leftPanel);
             float toggleWidth=(leftWidth-32-titleWidth)/2;
             float headerHeight=Math.Max(30,DynamicMeasure(matchLabel,.7f).Height+8);
             var heading=Fit("当前过滤模式：",new F5Rect(8,left,titleWidth,headerHeight),.7f,0);
             var headingPart=Make(heading);headingPart.Hint="点击右边按钮切换过滤模式，需要声呐buff";pageParts.Add(headingPart);
-            var filterButton=Make(Element(F5ElementKind.Button,new F5Rect(16+titleWidth,left,toggleWidth,headerHeight),HostFishing.ModeName(5,Value.FilterMode)),Command.Filter);
+            float filterX = 16 + titleWidth;
+            if (companion != null && toggleWidth < buttonMinimum)
+            {
+                left += headerHeight + 4;
+                filterX = 8;
+                toggleWidth = (leftWidth - 20) / 2;
+            }
+            var filterButton=Make(Element(F5ElementKind.Button,new F5Rect(filterX,left,toggleWidth,headerHeight),HostFishing.ModeName(5,Value.FilterMode)),Command.Filter);
             filterButton.Feature=5;filterButton.Selected=Value.FilterMode!=0;pageParts.Add(filterButton);
             filterButton.Hint=Value.FilterMode==1?"仅会尝试钓上名单内的物品":Value.FilterMode==2?"不会钓上名单内的物品":null;
             var matchButton=Make(Element(F5ElementKind.Button,new F5Rect(leftWidth-8-toggleWidth,left,toggleWidth,headerHeight),matchLabel),Command.Match);
             matchButton.Value=1-scopeMatch;matchButton.Hint=scopeMatch==0?"精确匹配名单内的物品":"匹配物品名包含名单内关键词的物品";pageParts.Add(matchButton);left+=headerHeight+6;
+            if (companion != null) CompanionSpecialRules(ref left, leftWidth - 16);
             string[] toolbar=scopeMatch==0?new[]{"添加当前","＋","清空","保存预设","预设列表"}:new[]{"＋","清空","保存预设","预设列表"};
             Command[] actions=scopeMatch==0?new[]{Command.Current,Command.Plus,Command.Clear,Command.Save,Command.PresetList}:new[]{Command.Plus,Command.Clear,Command.Save,Command.PresetList};
             Buttons(pageParts,ref left,8,leftWidth-16,toolbar,actions,configure:p=>{p.Hint=p.Command==Command.Current?"选择添加当前鱼获，需要先抛竿":p.Command==Command.Plus?(scopeMatch==0?"搜索物品并添加":"输入关键词"):p.Command==Command.Clear?"清空当前名单":null;},fill:true);
@@ -163,6 +171,18 @@ namespace JueMingR.TerrariaHost.Fishing
                 for(int i=first;i<last;i++)Card(listParts,new F5Rect(i%columns*(listLocal.Width+4)/columns,i/columns*(cardHeight+4),(listLocal.Width-4*(columns-1))/columns,cardHeight),scopeMatch==0?(FishKey?)list.Exact[i]:null,scopeMatch==0?FishingCatalog.Name(list.Exact[i]):list.Keywords[i],Command.Remove,1);
             }
             left+=bodyHeight+8;
+            if (companion != null)
+            {
+                if (message != null)
+                {
+                    int first = pageParts.Count;
+                    Text(pageParts, message, 8, ref left, leftWidth - 16);
+                    for (int i = first; i < pageParts.Count; i++) { pageParts[i].Name = "page-notice"; pageParts[i].Ink = Color.LightSteelBlue; }
+                }
+                leftPanel.Element = Element(F5ElementKind.Panel, new F5Rect(0, top, leftWidth, left - top));
+                FilterHeight = left + 6;
+                return;
+            }
             float right=side?top+8:left+20,rx=side?leftWidth+12:0,rw=side?rightWidth:view.Width;float rightTop=right-8;
             var rightPanel=Panel(new F5Rect(rx,rightTop,rw,0));pageParts.Add(rightPanel);
             Text(pageParts,"特殊规则",rx+8,ref right,rw-16);
@@ -179,9 +199,39 @@ namespace JueMingR.TerrariaHost.Fishing
                 for(int i=first;i<pageParts.Count;i++){pageParts[i].Name="page-notice";pageParts[i].Ink=Color.LightSteelBlue;}
             }
             float bottom=Math.Max(left,right+8);
-            if (companion == null) { shell.Layout.SetFishingContentHeight(bottom+6);shell.ClampScroll(); }
-            else FilterHeight = bottom + 6;
+            shell.Layout.SetFishingContentHeight(bottom+6);shell.ClampScroll();
         }
+        // The visual order differs from the persisted feature IDs. Use the
+        // longest of all three states so cycling a rule never moves the next.
+        private void CompanionSpecialRules(ref float y, float width)
+        {
+            var names = new[] { "匣子", "怪物", "任务鱼" };
+            var ids = new[] { 7, 9, 8 };
+            var states = new[] { "跟随", "要", "不要" };
+            var samples = new string[3];
+            for (int i = 0; i < names.Length; i++)
+            {
+                float max = 0;
+                foreach (var state in states)
+                {
+                    var label = names[i] + "：" + state;
+                    float w = DynamicMeasure(label, .7f).Width;
+                    if (w > max) { samples[i] = label; max = w; }
+                }
+            }
+            int index = 0;
+            Buttons(pageParts, ref y, 8, width, samples, new[] { Command.Special, Command.Special, Command.Special },
+                configure: part =>
+                {
+                    string name = names[index];
+                    part.Feature = ids[index++];
+                    int state = Value.State(part.Feature);
+                    part.Element = Element(F5ElementKind.Button, part.Element.Rect, name + "：" + states[state]);
+                    part.Hint = state == 0 ? "依照名单过滤" + name + "，需要声呐增益。" :
+                        "忽略名单，" + (state == 1 ? "会" : "不会") + "钓上" + name + "，需要声呐增益。";
+                }, fill: true);
+        }
+
         private void BuildPopup()
         {
             if(!Visible)return;

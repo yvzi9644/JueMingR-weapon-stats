@@ -95,6 +95,12 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Features.AfkMode.AfkPreferences", "JueMingR.Features.AfkMode.AfkPreferenceCodec",
                 "JueMingR.Features.Companions.CompanionProfileManager",
                 "JueMingR.Features.Companions.CompanionRename",
+                "JueMingR.Features.Companions.CompanionMovementPrediction",
+                "JueMingR.Features.Companions.CompanionMovementChoice",
+                "JueMingR.Features.Companions.CompanionAscent",
+                "JueMingR.Features.Companions.AscentPhase",
+                "JueMingR.Features.Companions.AscentBody",
+                "JueMingR.Features.Companions.AscentStep",
                 "JueMingR.Features.Blueprint.BlueprintSelection", "JueMingR.Features.Blueprint.BlueprintSpan",
                 "JueMingR.Features.Blueprint.BlueprintRectangle", "JueMingR.Features.Blueprint.BlueprintCaptureState",
                 "JueMingR.Features.Blueprint.BlueprintPreferenceCodec",
@@ -126,6 +132,7 @@ namespace JueMingR.ArchitectureTests
                 "JueMingR.Features.Blueprint.BlueprintProjectionReceiptKind", "JueMingR.Features.Blueprint.BlueprintProjectionReceipt",
                 "JueMingR.Features.Blueprint.BlueprintProjectionFailureScope", "JueMingR.Features.Blueprint.BlueprintProjectionFailureStage",
                 "JueMingR.Features.Blueprint.BlueprintTemplateKey", "JueMingR.Features.Blueprint.BlueprintProjectionMask", "JueMingR.Features.Blueprint.BlueprintProjectionPlacement",
+                "JueMingR.Features.Blueprint.RedRegion", "JueMingR.Features.Blueprint.RedRegionMap",
                 "JueMingR.Features.Blueprint.BlueprintSceneRecord", "JueMingR.Features.Blueprint.BlueprintSceneDocument", "JueMingR.Features.Blueprint.BlueprintHoikPending",
                 "JueMingR.Features.Blueprint.BlueprintSceneCodec", "JueMingR.Features.Blueprint.BlueprintSceneHistory",
                 "JueMingR.Features.Blueprint.BlueprintProjectionView", "JueMingR.Features.Blueprint.IBlueprintHorizontalMirrorProfile", "JueMingR.Features.Blueprint.IBlueprintImportProfile", "JueMingR.Features.Blueprint.IBlueprintEntityImportProfile", "JueMingR.Features.Blueprint.IBlueprintCapturePayloadSource",
@@ -186,7 +193,8 @@ namespace JueMingR.ArchitectureTests
                 "Terraria",
                 "ReLogic",
                 "Microsoft.Xna.Framework",
-                "0Harmony"
+                "0Harmony",
+                "JueMingR.TerrariaHost"
             };
             foreach (Assembly assembly in new[] { typeof(JueMingR.Platform.Operations.IGameOperationRequest).Assembly, features })
             {

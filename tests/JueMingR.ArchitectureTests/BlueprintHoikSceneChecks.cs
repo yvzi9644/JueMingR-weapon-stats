@@ -20,8 +20,8 @@ namespace JueMingR.ArchitectureTests
             Directory.CreateDirectory(area);
             try
             {
-                Formats(); Archives(area, false); Archives(area, true); MissingPrimaryRecovery(area);
-                Console.WriteLine("BlueprintHoikScene PASS: literal v1/v2 decode; exact v3 pending including final ObjectId; duplicate/out-of-world/future rejection; same-document v1->v2->v3 and direct v2->v3 exact source archives; schema2-only recovery protects missing primary.");
+                Formats(); Regions(); Archives(area, false); Archives(area, true); MissingPrimaryRecovery(area);
+                Console.WriteLine("BlueprintHoikScene PASS: literal v1/v2/v3 decode, sparse red geometry and v4 validation; exact v4 pending including final ObjectId; duplicate/out-of-world/future rejection; same-document v1->v2->v4 and direct v2->v4 exact source archives; schema2-only recovery protects missing primary.");
             }
             catch (Exception error) { failures.Add("BlueprintHoikScene " + error + "; retained=" + area); }
         }
@@ -37,13 +37,13 @@ namespace JueMingR.ArchitectureTests
             Need(one.SourceVersion == 1 && !one.Records[0].MirroredHorizontally && one.Records[0].HoikPending.Count == 0, "literal v1 reads with normal pose and no invented pending");
             Need(two.SourceVersion == 2 && two.Records[0].MirroredHorizontally && two.Records[0].HoikPending.Count == 0, "literal v2 reads with pose and no invented pending");
             byte[] encoded = BlueprintSceneCodec.Encode(Pending(two));
-            Need(BitConverter.ToInt32(encoded, 8) == 3, "only v3 writer after a real pending mutation");
+            Need(BitConverter.ToInt32(encoded, 8) == 4, "only v4 writer after a real pending mutation");
             var restored = BlueprintSceneCodec.Decode(encoded, Scope, Width, Height); var record = restored.Records.Single();
-            Need(restored.SourceVersion == 3 && restored.Revision == 11 && record.MirroredHorizontally && record.Order == 2 && record.OriginX == 100 && record.OriginY == 120 && record.Template.AssetId == two.Records[0].Template.AssetId && record.Template.ContentRevision == two.Records[0].Template.ContentRevision && record.Template.ContentHash == two.Records[0].Template.ContentHash, "pending cannot change template/pose/order/world origin");
+            Need(restored.SourceVersion == 4 && restored.Revision == 11 && record.MirroredHorizontally && record.Order == 2 && record.OriginX == 100 && record.OriginY == 120 && record.Template.AssetId == two.Records[0].Template.AssetId && record.Template.ContentRevision == two.Records[0].Template.ContentRevision && record.Template.ContentHash == two.Records[0].Template.ContentHash, "pending cannot change template/pose/order/world origin");
             Need(record.HoikPending.Count == 2, "two distinct pending facts persist");
             Same(First(), record.HoikPending[0].Expected); Same(Second(), record.HoikPending[1].Expected);
             var masked = new CaptureCell { X = 3, Y = 1, Layers = CaptureLayer.Wall, WallType = 7 };
-            Need(!record.Mask.Apply(masked).HasContent, "existing source-local permanent mask survives v3");
+            Need(!record.Mask.Apply(masked).HasContent, "existing source-local permanent mask survives v4");
             bool duplicateRejected = false;
             try { new BlueprintSceneRecord(record.Template, 100, 120, 2, record.Mask, true, new[] { new BlueprintHoikPending(First()), new BlueprintHoikPending(First()) }); }
             catch (ArgumentException) { duplicateRejected = true; }
@@ -51,8 +51,49 @@ namespace JueMingR.ArchitectureTests
             Protected(Literal(3, new[] { First(), First() }), PreferenceStatus.Invalid);
             CaptureCell outside = First(); outside.X = 900;
             Protected(Literal(3, new[] { outside }), PreferenceStatus.Invalid);
-            byte[] future = v2.Take(12).ToArray(); Buffer.BlockCopy(BitConverter.GetBytes(4), 0, future, 8, 4);
+            byte[] future = v2.Take(12).ToArray(); Buffer.BlockCopy(BitConverter.GetBytes(5), 0, future, 8, 4);
             Protected(future, PreferenceStatus.UnsupportedVersion);
+        }
+        private static void Regions()
+        {
+            var source = BlueprintSceneCodec.Decode(Literal(3, new[] { First() }), Scope, Width, Height);
+            Need(source.SourceVersion == 3 && source.RedSpans.Count == 0 && source.Records[0].HoikPending.Count == 1,
+                "v3 preserves pending without seeding demolition");
+            var selection = new BlueprintSelection();
+            selection.ToggleRectangle(10, 10, 14, 14, Width, Height);
+            selection.ToggleRectangle(11, 11, 13, 13, Width, Height);
+            selection.ToggleRectangle(15, 15, 15, 15, Width, Height);
+            var scene = new BlueprintSceneDocument(Scope, Width, Height, 3, source.Records, red: selection.Freeze().Spans);
+            var bytes = BlueprintSceneCodec.Encode(scene);
+            var restored = BlueprintSceneCodec.Decode(bytes, Scope, Width, Height);
+            Need(restored.SourceVersion == 4 && restored.Records[0].HoikPending.Count == 1 &&
+                restored.RedSpans.SequenceEqual(scene.RedSpans), "shared scene round-trips both colors and pending");
+            var map = new RedRegionMap(); map.Replace(restored.RedSpans);
+            var ring = map.At(10, 10); var point = map.At(15, 15);
+            Need(map.Regions.Count == 2 && ring.Area == 16 && ring.Contains(14, 12) && !ring.Contains(11, 11) &&
+                map.At(11, 11) == null && ring != point, "four-way components keep a hole and separate diagonal");
+            selection.Exclude(new BlueprintRectangle(12, 10, 13, 15)); map.Replace(selection.Freeze().Spans);
+            Need(!map.Current(ring) && map.Current(point) && map.Regions.Count == 3 && map.At(12, 14) == null &&
+                map.At(11, 14) != map.At(13, 14), "blue box permanently splits only the affected component");
+            var left = map.At(10, 10); selection.ToggleRectangle(12, 10, 12, 10, Width, Height); map.Replace(selection.Freeze().Spans);
+            Need(!map.Current(left) && map.Current(point) && map.Regions.Count == 2 && map.At(10, 14) == map.At(14, 14),
+                "bridge merges and invalidates the old fragments only");
+            Need(map.Visible(new BlueprintRectangle(11, 10, 13, 12)).Single().RightExclusive == 13, "viewport emits only clipped spans");
+            foreach (var offsetValue in new[] { (0, int.MaxValue), (4, -1), (8, -1), (12, Width + 1), (16, 9), (32, 11), (0, 0) })
+            {
+                var corrupt = bytes.Take(bytes.Length - 32).ToArray();
+                int start = corrupt.Length - scene.RedSpans.Count * 12 - 4;
+                Buffer.BlockCopy(BitConverter.GetBytes(offsetValue.Item2), 0, corrupt, start + offsetValue.Item1, 4);
+                Protected(corrupt.Concat(Hash(corrupt)).ToArray(), PreferenceStatus.Invalid);
+            }
+            var codec = new BlueprintPreferenceCodec();
+            var old = codec.Decode(Encoding.UTF8.GetBytes("{\"format\":\"JueMingR.Blueprint\",\"version\":1,\"gelToolbar\":true}"));
+            Need(!old.AutoDemolish && !old.RemoveConflicts, "both demolition switches default off");
+            var updated = old.WithAutoDemolish(true).WithRemoveConflicts(true).WithGelToolbar(false).WithAutoBuild(true)
+                .WithSameTypeReplacement(true).WithReplacementCategories(17);
+            Need(codec.Decode(codec.Encode(updated)).Equals(new BlueprintPreferences(false, true, true, 17, true, true)) &&
+                updated.WithAutoDemolish(false).RemoveConflicts && updated.WithRemoveConflicts(false).AutoDemolish,
+                "narrow writes preserve both independent demolition flags");
         }
         private static BlueprintSceneDocument Pending(BlueprintSceneDocument source)
         {
@@ -84,7 +125,7 @@ namespace JueMingR.ArchitectureTests
         }
         private static void Archives(string area, bool directV2)
         {
-            string directory = Path.Combine(area, directV2 ? "direct-v2" : "v1-v2-v3"); Directory.CreateDirectory(directory);
+            string directory = Path.Combine(area, directV2 ? "direct-v2" : "v1-v2-v4"); Directory.CreateDirectory(directory);
             string path = Path.Combine(directory, "scene.bin"); byte[] v1 = Literal(1), v2 = Literal(2);
             File.WriteAllBytes(path, directV2 ? v2 : v1);
             // Same mechanical document instance crosses both version transitions.
@@ -104,21 +145,21 @@ namespace JueMingR.ArchitectureTests
                 }
                 byte[] schema1Hash = directV2 ? null : Hash(File.ReadAllBytes(path + ".schema1-original"));
                 var current = BlueprintSceneCodec.Decode(File.ReadAllBytes(path), Scope, Width, Height);
-                Need(current.SourceVersion == 2, "current source is known v2 before v3 mutation");
-                document.RetainLoadedSource(".schema2-original"); byte[] v3 = BlueprintSceneCodec.Encode(Pending(current));
-                var saved = document.Write(identity, v3); Need(saved.Status == PreferenceWriteStatus.Saved, "real v2 to v3 reliable save");
+                Need(current.SourceVersion == 2, "current source is known v2 before v4 mutation");
+                document.RetainLoadedSource(".schema2-original"); byte[] v4 = BlueprintSceneCodec.Encode(Pending(current));
+                var saved = document.Write(identity, v4); Need(saved.Status == PreferenceWriteStatus.Saved, "real v2 to v4 reliable save");
                 Need(File.ReadAllBytes(path + ".schema2-original").SequenceEqual(v2), "schema2 archive contains exact displaced source, never reencoding");
                 byte[] schema2Hash = Hash(File.ReadAllBytes(path + ".schema2-original"));
                 Need(BlueprintSceneCodec.Decode(File.ReadAllBytes(path), Scope, Width, Height).Records[0].HoikPending.Count == 2, "real reliable primary contains pending");
                 // A later ordinary save rotates .bak, never either source archive.
                 var next = new BlueprintSceneDocument(Scope, Width, Height, 12, Pending(current).Records);
-                Need(document.Write(saved.Identity, BlueprintSceneCodec.Encode(next)).Status == PreferenceWriteStatus.Saved, "normal subsequent v3 write succeeds");
+                Need(document.Write(saved.Identity, BlueprintSceneCodec.Encode(next)).Status == PreferenceWriteStatus.Saved, "normal subsequent v4 write succeeds");
                 Need(Hash(File.ReadAllBytes(path + ".schema2-original")).SequenceEqual(schema2Hash) && (directV2 || Hash(File.ReadAllBytes(path + ".schema1-original")).SequenceEqual(schema1Hash)), "both source archive hashes survive normal backup rotation");
                 if (directV2) Need(!File.Exists(path + ".schema1-original"), "direct v2 upgrade never invents schema1 history");
             }
         }
         // Independently written original schemas. Expected old bytes never come
-        // from the new encoder or from stripping fields out of its v3 result.
+        // from the new encoder or from stripping fields out of its v4 result.
         private static byte[] Literal(int version, IReadOnlyList<CaptureCell> pending = null)
         {
             using (var stream = new MemoryStream())

@@ -30,6 +30,7 @@ namespace JueMingR.TerrariaHost.Companions
                 !BindMobilitySource(actor, body.inventory[chosen], chosen)) return false;
             state.ConstructionTile = state.Source.createTile;
             state.ConstructionSent = state.ConstructionEcho = false;
+            if (Constructing(actor) && !CanRecoverStep(actor)) return false;
             return StepCurrent(actor);
         }
 
@@ -47,6 +48,7 @@ namespace JueMingR.TerrariaHost.Companions
                 SupplyAdmitted(actor, body.inventory, 0, state.SourceSlot, ownsSelected: true) &&
                 ActorTileReachReady(body) && body.IsInTileInteractionRange(cell.X, cell.Y, ActorTileReach(body), state.Source.tileBoost + body.blockRange) &&
                 WorldActionPermitted(cell, "place_tile", null) &&
+                TemporaryStepAllowed(actor,cell) &&
                 actor.Behavior.Navigator.StepSiteCurrent(body, cell, state.ConstructionTile == TileID.Rope) &&
                 Collision.EmptyTile(cell.X, cell.Y);
         }
@@ -79,9 +81,13 @@ namespace JueMingR.TerrariaHost.Companions
 
         internal static void ObserveStepPrediction(Actor actor, byte[] packet)
         {
+            CaptureScaffold(actor,packet);
             var state = actor.Mobility;
             if (state.Started == Main.GameUpdateCount && StepMessage(state, packet, 2, packet.Length - 2))
+            {
+                CaptureTemporaryStep(actor,packet);
                 CompanionPendingSteps.Predict(state.Target.ToTileCoordinates());
+            }
         }
 
         internal static void ObserveStepSend(Actor actor, byte[] packet)
@@ -96,7 +102,10 @@ namespace JueMingR.TerrariaHost.Companions
             foreach (var actor in actors.Values)
             {
                 var state = actor.Mobility;
-                if (state.ConstructionSent && StepMessage(state, packet, start, length)) state.ConstructionEcho = true;
+                bool matches = state.ConstructionSent && StepMessage(state, packet, start, length);
+                OrderOf(actor)?.Exit?.ObserveEdit(packet,start,length,matches && !state.ConstructionEcho);
+                OrderOf(actor)?.Scaffold?.ObserveEdit(actor.TaskWorldHand,packet,start,length);
+                if (matches) state.ConstructionEcho = true;
             }
         }
 

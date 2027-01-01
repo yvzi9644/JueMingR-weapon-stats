@@ -34,6 +34,8 @@ namespace NativeWorldTextProbe
                 foreach(int type in new[]{TileID.Traps,TileID.WirePipe,TileID.ProjectilePressurePad})
                 {int current=type;check("special original hammer type="+current,()=>StructureSingle(context,host,tools,input,current));}
                 check("original dual-slot track topology and zero-material restoration",()=>StructureTracks(context,host,tools,input));
+                check("mirrored dual-slot tracks from air",()=>StructureTracks(context,host,tools,input,true));
+                check("native booster direction and track replacement",()=>TrackKinds(context,host,tools,input));
                 check("original display-doll pose capture and restoration",()=>StructureDoll(context,host,tools,input));
                 check("ordinary hammer exclusions retained",()=>OrdinaryHammerEligibilityContract(context,host,tools,input));
             }
@@ -114,7 +116,7 @@ namespace NativeWorldTextProbe
                 Require(WorldGen.PlaceTile(x+dx,y+dy,TileID.MinecartTrack,true,true,p.whoAmI,0),"Original finite 3x3 track topology source/default body.");
             for(int pass=0;pass<2;pass++)for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++)Minecart.FrameTrack(x+dx,y+dy,false,true);
         }
-        private static void StructureTracks(object context,object host,object tools,object input)
+        private static void StructureTracks(object context,object host,object tools,object input,bool empty=false)
         {
             Player p=Reset(context,host,tools,input);p.position.X=58*16;p.inventory[0].SetDefaults(ItemID.WoodenHammer);
             StructureTrackBody(60,42,p);var seen=new HashSet<long>();long initial=StructureStateAt(60,42);
@@ -134,7 +136,12 @@ namespace NativeWorldTextProbe
             // partial-completion gate correctly rejects a later mirror.
             Require(saved.Cells.All(c=>!Main.tile[43+c.X,41+c.Y].active() || Main.tile[43+c.X,41+c.Y].type!=TileID.MinecartTrack),"The mirror starts before any destination rail has been built.");
             Place(context,host,input,entry,43,41);StructureMirrorCommit(context,host,input,43,41,true);
-            StructureTrackBody(44,42,p);
+            if (empty)
+            {
+                for(int i=43;i<=45;i++)Main.tile[i,43].ClearEverything();
+                NativeToolsChecks.Tile(44,44,TileID.Stone);
+            }
+            else StructureTrackBody(44,42,p);
             Require(expected.Any(c=>Main.tile[43+c.X,41+c.Y].frameX!=c.FrameX || Main.tile[43+c.X,41+c.Y].frameY!=c.FrameY),"Original destination topology needs actual mirrored track postprocessing.");
             int frameBudget=checked((nativeStates+expected.Length)*(Math.Max(p.inventory[12].useAnimation,p.inventory[12].useTime)+6));
             int frames=0;structureChanges=0;structureWatching=true;
@@ -149,8 +156,11 @@ namespace NativeWorldTextProbe
                 if(Scene(host).Length!=0)throw new TimeoutException("Finite original track-state/timer budget exhausted: frames="+frames+" nativeStates="+nativeStates);
             }
             finally{structureWatching=false;SetAutomatic(host,input,false);}
-            Require(expected.All(c=>Main.tile[43+c.X,41+c.Y].frameX==c.FrameX && Main.tile[43+c.X,41+c.Y].frameY==c.FrameY) && structureChanges>0 && p.inventory[13].stack==9,
-                "Actual dedicated native track hammers reach both independently mirrored slots throughout the finite shared neighborhood without another rail material.");
+            Require(expected.All(c=>Main.tile[43+c.X,41+c.Y].active() && Main.tile[43+c.X,41+c.Y].type==TileID.MinecartTrack &&
+                Main.tile[43+c.X,41+c.Y].frameX==c.FrameX && Main.tile[43+c.X,41+c.Y].frameY==c.FrameY) &&
+                structureChanges>0 && p.inventory[13].stack==(empty?0:9),
+                "Native hammer reaches both mirrored slots and consumes rail only for each missing body.");
+            Console.WriteLine($"BLUEPRINT mirrored tracks empty={empty} updates={frames} hammer={structureChanges} stock={p.inventory[13].stack}");
         }
         private static int StructureTrackCycleStates(int x,int y)
         {

@@ -2,6 +2,8 @@ using System;
 using Microsoft.Xna.Framework;
 using Terraria;
 
+using static JueMingR.TerrariaHost.Companions.CompanionTravelGeometry;
+
 namespace JueMingR.TerrariaHost.Companions
 {
     internal sealed partial class CompanionNavigator
@@ -13,7 +15,8 @@ namespace JueMingR.TerrariaHost.Companions
         private struct FailedStep
         {
             public Vector2 Origin, Goal;
-            public int Input, Terrain;
+            public int Input, Terrain, StalledMount;
+            public long Progress;
             public uint At;
         }
 
@@ -22,8 +25,11 @@ namespace JueMingR.TerrariaHost.Companions
         private int attemptInput, attemptFrames, capability, deliveredInput;
         private CompanionMountChoice[] observedMounts;
         private int observedHook, observedWings;
-        private Vector2 attemptFeet, attemptGoal;
-        private bool leftFloor, recoverHover;
+        private Vector2 departureFeet, attemptFeet, attemptGoal;
+        private FailedStep returnCandidate;
+        private CompanionRoutePath attemptedPath;
+        private int attemptedSegment;
+        private bool leftFloor;
         private uint lastAttempt;
         private int blockedInput;
         private uint blockedAt;
@@ -46,18 +52,19 @@ namespace JueMingR.TerrariaHost.Companions
 
         private void ResetEscape()
         {
-            shaftLiquid = null;
+            probe.shaftLiquid = null;
             failureCount = failureCursor = 0;
             blockedInput = 0;
             changingStep = false;
             ForgetAttempt();
-            recoverHover = false;
         }
 
         private void ForgetAttempt()
         {
             attemptFrames = attemptInput = 0;
+            attemptedPath = null;
             lastTurn = priorTurn = default;
+            returnCandidate = default;
             leftFloor = false;
         }
 
@@ -94,26 +101,26 @@ namespace JueMingR.TerrariaHost.Companions
             observedWings = state.Wings;
             capability = key;
             ForgetAttempt();
+            if (replacement && probe.failedDirect) probe.failedWingAt = null;
             if (replacement && acceptance.Kind == NavigationGoalKind.Follow && !committed)
             {
                 // No old worker reply or failed handoff may survive a new
                 // mobility choice. Keep the ordinary shared capture cadence.
                 ResetEscape();
-                ResetAgility();
-                failedRidge = liftProbe = null;
-                failedWingAt = null;
-                wallFlight = default;
+                probe.ResetAgility();
+                probe.failedRidge = probe.liftProbe = null;
+                probe.failedWingAt = null;
+                probe.wallFlight = default;
                 if (changedMount)
                 {
-                    transportBackoff = null;
-                    transportSequence = 0;
+                    probe.transportBackoff = null;
+                    probe.transportSequence = 0;
                 }
                 DiscardRoute();
                 ClearProgram();
                 retryDelay = RouteCooldown;
                 routeFailed = false;
                 replans = windowRequests = 0;
-                routeOwner = CompanionRoutePlanner.NewOwner();
                 return;
             }
             if (failureCount == 0 && routeStatus == NavigationQueryStatus.Idle && !routeFailed) return;
@@ -126,7 +133,6 @@ namespace JueMingR.TerrariaHost.Companions
             replans = windowRequests = 0;
             routeStatus = NavigationQueryStatus.Idle;
             routeEnd = null;
-            routeOwner = CompanionRoutePlanner.NewOwner();
             ClearProgram();
         }
 
@@ -134,9 +140,9 @@ namespace JueMingR.TerrariaHost.Companions
         {
             changingStep = false;
             if (TemporaryControl || tacticalGoal.HasValue || awaitingCell.HasValue || routeMissing.HasValue ||
-                missingContact.HasValue || Flying || passage != 0 || state.GrappleAttached || state.GrappleInFlight ||
+                missingContact.HasValue || probe.Flying || probe.passage != 0 || state.GrappleAttached || state.GrappleInFlight ||
                 state.Wet || state.Pulley || state.DashActive || program.Length == 0 ||
-                acceptance.Kind != NavigationGoalKind.FixedStand && acceptance.Kind != NavigationGoalKind.Follow)
+                !acceptance.RequiresStableSupport && acceptance.Kind != NavigationGoalKind.Follow)
             {
                 ForgetAttempt();
                 return;
@@ -144,11 +150,34 @@ namespace JueMingR.TerrariaHost.Companions
             uint now = Main.GameUpdateCount;
             var feet = CompanionNativeContact.Feet(body);
             bool hover = state.MountHover && acceptance.Kind == NavigationGoalKind.FixedStand;
+            // An arriving worker reply or a crossed waypoint changes the
+            // requested leg. Do not attribute an earlier take-off to it.
             if (now - lastAttempt > 1 || attemptInput != 0 &&
-                Vector2.DistanceSquared(lastGoal, attemptGoal) > GoalShift * GoalShift)
+                (Vector2.DistanceSquared(lastGoal, attemptGoal) > GoalShift * GoalShift ||
+                !ReferenceEquals(attemptedPath, route) || attemptedSegment != (route?.Cursor ?? -1)))
                 ForgetAttempt();
             lastAttempt = now;
             int input = deliveredInput;
+            // One landing can lead straight back to the original support
+            // by a different input (e.g. a drop and a jump). Do not lose
+            // that evidence on the airborne part of the return. A real
+            // advance, new request or terrain change still retires it.
+            if (returnCandidate.Input != 0)
+            {
+                if (now - returnCandidate.At >= FailureLife ||
+                    returnCandidate.Goal != lastGoal || returnCandidate.Progress != progressSequence)
+                    returnCandidate = default;
+                else if (supported && (leftFloor || wasSupported && program.Kind == CompanionStepSelector.Kind.Walk) &&
+                    Vector2.DistanceSquared(feet, returnCandidate.Origin) <= 12f * 12f &&
+                    (leftFloor || Vector2.DistanceSquared(departureFeet, returnCandidate.Origin) > Vector2.DistanceSquared(feet, returnCandidate.Origin)))
+                {
+                    RememberFailure(returnCandidate, false);
+                    returnCandidate = default;
+                    attemptInput = 0;
+                    leftFloor = false;
+                    return;
+                }
+            }
             // Report recovery only while a fixed job is actually trying
             // different keys after an observed local failure. A historical
             // veto, a neutral pause or another goal has no status of its own.
@@ -160,6 +189,7 @@ namespace JueMingR.TerrariaHost.Companions
                 // Neutral stand and coasting frames must not extend a
                 // previous single press into a sustained blocked attempt.
                 attemptInput = 0;
+                attemptedPath = null;
                 attemptFrames = 0;
                 return;
             }
@@ -167,8 +197,10 @@ namespace JueMingR.TerrariaHost.Companions
                 (attemptInput != input || Vector2.DistanceSquared(feet, attemptFeet) > 8f * 8f))
             {
                 attemptInput = input;
-                attemptFeet = feet;
+                attemptFeet = departureFeet;
                 attemptGoal = lastGoal;
+                attemptedPath = route;
+                attemptedSegment = route?.Cursor ?? -1;
                 attemptFrames = 0;
                 leftFloor = false;
             }
@@ -178,35 +210,55 @@ namespace JueMingR.TerrariaHost.Companions
             if (!supported && !hover) { leftFloor = true; return; }
             if (Vector2.DistanceSquared(feet, attemptFeet) > 12f * 12f)
             {
+                if (leftFloor && (Math.Abs(feet.Y - attemptFeet.Y) < 2f || workTravel != null && route == null) &&
+                    TerrainAt(attemptFeet, out int origin))
+                    returnCandidate = new FailedStep { Origin = attemptFeet, Goal = attemptGoal,
+                        Input = attemptInput, Terrain = origin, At = now, Progress = progressSequence,
+                        StalledMount = -1 };
                 attemptInput = 0;
+                attemptedPath = null;
+                leftFloor = false;
                 return;
             }
             if (!loop && !leftFloor && ++attemptFrames < RetreatAfter) return;
+            // Web and honey contacts can move only a few pixels over the
+            // ordinary stall window. Keep a real, advancing stride alive.
+            if (!loop && !leftFloor && program.SlowContact && program.Kind == CompanionStepSelector.Kind.Walk &&
+                (feet.X - attemptFeet.X) * program.Direction > 1f)
+            {
+                attemptFeet = feet;
+                attemptFrames = 0;
+                return;
+            }
             // A completed leap returning to its launch, or a delivered walk
             // that stalled against a wall. Suppress only that exact control
             // near this footprint. Later valid landings are never rolled back.
-            if (hover) recoverHover = true;
             if (TerrainAt(attemptFeet, out int hash))
-            {
-                if (acceptance.Kind == NavigationGoalKind.FixedStand && !hover)
-                {
-                    blockedAt = now;
-                    blockedProgress = progressSequence;
-                    blockedGoal = attemptGoal;
-                    blockedInput = attemptInput;
-                }
-                if (failures == null) failures = new FailedStep[FailureSlots];
-                failures[failureCursor] = new FailedStep { Origin = attemptFeet, Goal = attemptGoal,
-                    Input = attemptInput, Terrain = hash, At = now };
-                failureCursor = (failureCursor + 1) % FailureSlots;
-                failureCount = Math.Min(FailureSlots, failureCount + 1);
-                if (!committed) ClearProgram();
-#if DEBUG
-                EscapeFailures++;
-#endif
-            }
+                RememberFailure(new FailedStep { Origin = attemptFeet, Goal = attemptGoal,
+                    Input = attemptInput, Terrain = hash, At = now, Progress = progressSequence,
+                    StalledMount = hover ? state.MountType : -1 });
             attemptInput = 0;
+            attemptedPath = null;
             leftFloor = false;
+        }
+
+        private void RememberFailure(FailedStep entry, bool stalled = true)
+        {
+            if (acceptance.Kind == NavigationGoalKind.FixedStand && entry.StalledMount < 0)
+            {
+                blockedAt = Main.GameUpdateCount;
+                blockedProgress = entry.Progress;
+                blockedGoal = entry.Goal;
+                blockedInput = entry.Input;
+            }
+            if (failures == null) failures = new FailedStep[FailureSlots];
+            failures[failureCursor] = entry;
+            failureCursor = (failureCursor + 1) % FailureSlots;
+            failureCount = Math.Min(FailureSlots, failureCount + 1);
+            if (stalled && !committed) ClearProgram();
+#if DEBUG
+            EscapeFailures++;
+#endif
         }
 
         // Only compare the two previous real direction changes. Returning
@@ -269,37 +321,17 @@ namespace JueMingR.TerrariaHost.Companions
             return mask;
         }
 
-        // A fixed task cannot steer a hovering mount with a walking program.
-        // After a real stalled delivery, retry on foot only over a verified
-        // nearby floor, consuming the existing native dismount transaction.
-        private bool LandStalledHover(Player body, CompanionMobilityState native, ref CompanionMobilityFrame frame)
+        // The last delivered stall may suggest retrying from the floor.
+        // It cannot itself spend a dismount edge or clear another program.
+        // Movement, a changed receiver or altered terrain retires the hint.
+        private bool StalledAboveFloor(Player body, in CompanionMobilitySnapshot state)
         {
-            var state = native.Observed;
-            if (!body.mount.Active || !state.MountHover || body.gravDir != 1 || state.Wet || state.HandBusy ||
-                state.Pulley || state.GrappleInFlight || state.GrappleAttached || native.AwaitingEquipmentObservation ||
-                !CompanionMobilityGeometry.DismountFits(body)) return false;
-            if (supported)
-            {
-                // Support can be detected one update before native velocity
-                // settles. Do not spend that update on a new mounted leap.
-                if (Math.Abs(body.velocity.Y) <= .5f)
-                {
-                    recoverHover = false;
-                    if (!state.CanDismount) return false;
-                    frame.Activation = CompanionMovementActivation.Dismount;
-                    frame.Sequence = transportSequence = ++sequence;
-                }
-            }
-            else
-            {
-                if (!TryFixedLanding(body, out float depth)) return false;
-                if (CompanionNativeContact.DropDown(body, false, 0, depth, Math.Max(0, body.velocity.Y)))
-                    frame.Vertical = 1;
-            }
-            ClearProgram();
-            frame.ActionId = pendingAction = ++actionId;
-            GuardBoundary(body, ref frame);
-            return true;
+            if (!body.mount.Active || !state.MountHover || failureCount == 0) return false;
+            ref readonly var stall = ref failures[(failureCursor + FailureSlots - 1) % FailureSlots];
+            return stall.Input != 0 && stall.StalledMount == state.MountType && stall.Goal == lastGoal &&
+                stall.Progress == progressSequence && Main.GameUpdateCount - stall.At < FailureLife &&
+                Math.Abs(stall.Origin.X - body.Bottom.X) <= 12f && Math.Abs(stall.Origin.Y - body.Bottom.Y) <= 32f &&
+                TerrainAt(stall.Origin, out int hash) && hash == stall.Terrain;
         }
     }
 }

@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         // to the borrowed texture. Ordinary tile slices always use raw pixels.
         internal int Columns, Rows;
         internal bool Centered, ConflictMarker;
+        internal byte AnimatedTrack;
     }
 
     // Interprets an immutable, bounded source window only. No Tile instances,
@@ -172,9 +173,62 @@ namespace JueMingR.TerrariaHost.Blueprint
             worldPosition += new Vector2(left, top); return source.Width > 0 && source.Height > 0;
         }
 
+        // Tracks store two route IDs, not atlas coordinates. Keep decorations
+        // with their owning cell for masks, mirroring, conflict edges and picks.
+        private static void Track(List<BlueprintProjectionCommand> result, Dictionary<long,CaptureCell> cells, CaptureCell cell)
+        {
+            int front = cell.FrameX, back = cell.FrameY;
+            if (front < 0 || front >= 36 || back < -1 || back >= 36)
+                throw new System.IO.InvalidDataException("blueprint-projection-invalid-track");
+            int frontPaint = cell.TilePaint, backPaint = cell.TilePaint;
+            if (back >= 0)
+            {
+                // Minecart.TrackColors reads Main.tile. Use the source halo
+                // instead so a junction keeps the colours of its own branches.
+                if (BlueprintTrackMirror.Connection(front,true,out int fl) && BlueprintTrackMirror.Connection(front,false,out int fr) &&
+                    BlueprintTrackMirror.Connection(back,true,out int bl) && BlueprintTrackMirror.Connection(back,false,out int br))
+                {
+                    frontPaint = Paint(fl,fr,fl==bl,fr==br);
+                    backPaint = Paint(bl,br,fl==bl,fr==br);
+                }
+                Add(back, 0, backPaint);
+            }
+            Add(front, 0, frontPaint);
+            if (Minecart.DrawLeftDecoration(back)) Add(36, 1, backPaint);
+            if (Minecart.DrawLeftDecoration(front)) Add(36, 1, frontPaint);
+            if (Minecart.DrawRightDecoration(back)) Add(37, 1, backPaint);
+            if (Minecart.DrawRightDecoration(front)) Add(37, 1, frontPaint);
+            if (Minecart.DrawBumper(front)) Add(39, -1, frontPaint);
+            else if (Minecart.DrawBouncyBumper(front)) Add(38, -1, frontPaint);
+
+            int Side(int dx, int port)
+            {
+                var c = Get(cells, cell.X + dx, cell.Y + (port < 0 ? 0 : port - 1));
+                return Has(c, CaptureLayer.Tile) && c.TileType == TileID.MinecartTrack ? c.TilePaint : 0;
+            }
+            int Paint(int left, int right, bool sharedLeft, bool sharedRight)
+            {
+                int l = Side(-1,left), r = Side(1,right);
+                if (sharedLeft && r != 0) return r;
+                if (!sharedLeft && sharedRight && r != 0 && l == 0) return r;
+                if (l == 0) return cell.TilePaint;
+                return !sharedRight && r != 0 && right <= left ? r : l;
+            }
+            void Add(int frame, int row, int paint)
+            {
+                result.Add(new BlueprintProjectionCommand
+                {
+                    Texture = BlueprintProjectionTexture.Tile, Type = cell.TileType, Paint = paint,
+                    Source = Minecart.GetSourceRect(frame), Position = new Vector2(cell.X * 16, (cell.Y + row) * 16),
+                    Color = Ink(cell, false), AnimatedTrack = (byte)(frame >= 30 && frame < 36 ? frame : 0)
+                });
+            }
+        }
+
         private static void Tile(List<BlueprintProjectionCommand> result, Dictionary<long, CaptureCell> cells, CaptureCell c,
             CaptureObject obj, int sourceLeft, int sourceTop)
         {
+            if (c.TileType == TileID.MinecartTrack) { Track(result, cells, c); return; }
             if (c.TileType == BlueprintChristmasTreeMembers.TileType)
             {
                 if (obj.Reliable && obj.Type == c.TileType && c.X == obj.X && c.Y == obj.Y &&

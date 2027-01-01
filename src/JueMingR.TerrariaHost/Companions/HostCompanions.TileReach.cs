@@ -18,7 +18,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (Owned(body) is Actor actor) actor.TileReachPending = true;
         }
 
-        private TileReachCheckSettings ActorTileReach(Player body)
+        internal TileReachCheckSettings ActorTileReach(Player body)
         {
             var reach = TileReachCheckSettings.Simple;
             if (ReferenceEquals(body, owner)) return reach;

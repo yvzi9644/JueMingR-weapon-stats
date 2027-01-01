@@ -62,10 +62,39 @@ namespace NativeWorldTextProbe
             }
         }
 
+        private static void CausalBaseRoom()
+        {
+            const int roof = 72, deck = 88, floor = 98, center = 79, trap = 101;
+            Fill(39, 118, floor, TileID.Stone);
+            Fill(42, center - 2, roof, TileID.Stone);
+            Fill(center + 1, 115, roof, TileID.Stone);
+            Fill(center - 1, center, roof, TileID.Platforms);
+            Fill(58, center - 2, deck, TileID.Stone);
+            Fill(center + 1, 99, deck, TileID.Stone);
+            for (int y = roof + 1; y < deck; y++)
+            {
+                int slope = y - roof;
+                PlaceFixtureTile(42 + slope, y, TileID.Stone);
+                Main.tile[42 + slope, y].slope(2);
+                PlaceFixtureTile(115 - slope, y, TileID.Stone);
+                Main.tile[115 - slope, y].slope(1);
+            }
+            for (int y = deck; y < floor; y += 2)
+                Fill(center - 1, center, y, TileID.Platforms);
+            foreach (int side in new[] { 59, trap })
+            {
+                Fill(side, side + 4, floor - 4, TileID.Stone);
+                for (int y = deck; y < floor - 4; y++)
+                    PlaceFixtureTile(side, y, TileID.Stone);
+                PlaceFixtureTile(side + 4, floor - 5, TileID.Stone);
+                Main.tile[side + 4, floor - 5].slope(1);
+            }
+        }
+
         private static void CausalBase(object context, object host, object profiles, Player human, BaseTrip trip,
             BaseEquipment equipment = BaseEquipment.Ordinary)
         {
-            const int roof = 72, deck = 88, floor = 98, center = 79, trap = 101;
+            const int deck = 88, floor = 98, center = 79, trap = 101;
             Vector2 inside = new Vector2(RoomX(96), deck * 16);
             Vector2 outside = new Vector2(RoomX(113), floor * 16);
             Vector2 inSlot = new Vector2(RoomX(trap + 2), (floor - 4) * 16);
@@ -74,33 +103,7 @@ namespace NativeWorldTextProbe
             bool walking = trip == BaseTrip.Walking || trip == BaseTrip.WalkOut;
             using (var run = new NativeFollowWorld(context, host, profiles, human, $"base-{(int)trip}-{(int)equipment}",
                 exitTrip ? inside : trip == BaseTrip.InTrap ? inSlot : outside,
-                trip == BaseTrip.InTrap || trip == BaseTrip.Fixed || exitTrip ? inside : outside, () =>
-                {
-                    Fill(39, 118, floor, TileID.Stone);
-                    Fill(42, center - 2, roof, TileID.Stone);
-                    Fill(center + 1, 115, roof, TileID.Stone);
-                    Fill(center - 1, center, roof, TileID.Platforms);
-                    Fill(58, center - 2, deck, TileID.Stone);
-                    Fill(center + 1, 99, deck, TileID.Stone);
-                    for (int y = roof + 1; y < deck; y++)
-                    {
-                        int slope = y - roof;
-                        PlaceFixtureTile(42 + slope, y, TileID.Stone);
-                        Main.tile[42 + slope, y].slope(2);
-                        PlaceFixtureTile(115 - slope, y, TileID.Stone);
-                        Main.tile[115 - slope, y].slope(1);
-                    }
-                    for (int y = deck; y < floor; y += 2)
-                        Fill(center - 1, center, y, TileID.Platforms);
-                    foreach (int side in new[] { 59, trap })
-                    {
-                        Fill(side, side + 4, floor - 4, TileID.Stone);
-                        for (int y = deck; y < floor - 4; y++)
-                            PlaceFixtureTile(side, y, TileID.Stone);
-                        PlaceFixtureTile(side + 4, floor - 5, TileID.Stone);
-                        Main.tile[side + 4, floor - 5].slope(1);
-                    }
-                }))
+                trip == BaseTrip.InTrap || trip == BaseTrip.Fixed || exitTrip ? inside : outside, CausalBaseRoom))
             {
                 bool rod = trip == BaseTrip.Outbound || trip == BaseTrip.Inbound;
                 int selected = human.selectedItem;
@@ -211,17 +214,19 @@ namespace NativeWorldTextProbe
                 var capture = NavigationType(host.GetType().Assembly, "CompanionRouteGrid").GetMethod("Capture", ReflectionMembers);
                 var observed = Get(Get(run.Actor, "Mobility"), "Observed");
                 object Read(float left) => capture.Invoke(null, new object[] { run.Body, observed,
-                    new Vector2(left, row * 16), new Vector2(RoomX(76), row * 16), Main.GameUpdateCount, false });
+                    new Vector2(left, row * 16), new Vector2(RoomX(76), row * 16), false });
                 byte Cell(object grid) => (byte)Call(grid, "Cell", x, row - 1);
                 var before = Read(run.Body.Bottom.X);
+                var frozen = (byte[])((byte[])Get(before, "Cells")).Clone();
                 var other = Read(RoomX(116));
                 Require((Cell(before) & 2) != 0 && !ReferenceEquals(Get(before, "Cells"), Get(other, "Cells")),
                     "a second request cannot overwrite the captured blocking tile");
                 WorldGen.KillTile(x, row - 1, noItem: true);
                 var after = Read(run.Body.Bottom.X);
                 Require(!Main.tile[x, row - 1].active() && (Cell(before) & 2) != 0 && (Cell(after) & 1) != 0 &&
-                    (int)Get(before, "TerrainHash") != (int)Get(after, "TerrainHash"),
-                    "a native edit changes only the fresh route snapshot and invalidates the old terrain identity");
+                    System.Linq.Enumerable.SequenceEqual(frozen, (byte[])Get(before, "Cells")) &&
+                    !System.Linq.Enumerable.SequenceEqual(frozen, (byte[])Get(after, "Cells")),
+                    "the first snapshot retains every cell while a fresh capture reflects the native edit");
             }
         }
 

@@ -86,6 +86,9 @@ namespace NativeWorldTextProbe
                     Group(nameof(HoverRecallRegression), () => HoverRecallRegression(context, host, profiles, human));
                     if (standalone) Group(nameof(RoutingRegression), () => RoutingRegression(context, host, profiles, human));
                     else Group(nameof(NearbyWallReturn), () => NearbyWallReturn(host, profiles, human));
+                    Group(nameof(RunningJumpRegression), () => RunningJumpRegression(host, profiles, human));
+                    Group(nameof(WallRelayRegression), () => WallRelayRegression(host, profiles, human));
+                    Group(nameof(BankRegression), () => BankRegression(host, profiles, human));
                     if (standalone) { firstFailure?.Throw(); return; }
                 }
                 if (comparisonFocus == "abilities")
@@ -289,7 +292,7 @@ namespace NativeWorldTextProbe
                 };
                 var hoik = new Action<object, object, Player>[] { (h, p, owner) => NativeHoikBaseline(context, owner) };
                 var structure = new Action<object, object, Player>[] { (h, p, owner) => HoikFollow(context, h, p, owner),
-                    (h, p, owner) => MixedNativeFollow(context, h, p, owner) };
+                    (h, p, owner) => MixedNativeFollow(context, h, p, owner), MotionOwnership, LandingChoices };
                 var moving = new Action<object, object, Player>[]
                 {
                     (h, p, owner) => MovingRoom(context, h, p, owner),
@@ -353,6 +356,9 @@ namespace NativeWorldTextProbe
                         (h, p, owner) => NativePendingRunway(context, h, p, owner),
                         (h, p, owner) => MovingNearPartition(context, h, p, owner),
                         (h, p, owner) => MovingNearPartition(context, h, p, owner, interruptJump: true),
+                        (h, p, owner) => MovingNearPartition(context, h, p, owner, interruptJump: true, collectAt: 67),
+                        (h, p, owner) => MovingNearPartition(context, h, p, owner, interruptJump: true, collectAt: 75),
+                        (h, p, owner) => PartitionLandings(h, p, owner),
                         (h, p, owner) => SlicedLongHookProof(context, h, p, owner),
                         (h, p, owner) => NativeMovedActionRetires(context, h, p, owner)
                     };
@@ -396,12 +402,19 @@ namespace NativeWorldTextProbe
                 Action<object, object, Player> followJourney = (h, p, owner) => FollowJourney(context, h, p, owner, BaseRoute.Wide);
                 Action<object, object, Player> followOffset = (h, p, owner) => FollowJourney(context, h, p, owner, BaseRoute.Offset);
                 Action<object, object, Player> followReturn = (h, p, owner) => FollowJourney(context, h, p, owner, BaseRoute.Return);
-                if (!historical) full = System.Linq.Enumerable.Concat(full, new[] { flightObstacles, followDetours, followJourney, followOffset, followReturn });
+                Action<object, object, Player> followDense = (h, p, owner) => FollowDense(context, h, p, owner);
+                var ascents = AscentCases(context);
+                if (!historical) full = System.Linq.Enumerable.Concat(full, ascents);
+                if (!historical) full = System.Linq.Enumerable.Concat(full, new[] { flightObstacles, followDetours, followJourney, followOffset, followReturn, followDense });
                 System.Collections.Generic.IEnumerable<Action<object, object, Player>> SelectGroup(string focus) =>
+                    focus == "ascents" ? ascents :
+                    focus == "motion-ownership" ? new Action<object, object, Player>[] { MotionOwnership } :
+                    focus == "landings" ? new Action<object, object, Player>[] { LandingChoices } :
                     focus == "flight-obstacles" ? new[] { flightObstacles } :
                     focus == "follow-detours" ? new[] { followDetours } :
                     focus == "follow-journey" ? new[] { followJourney } :
                     focus == "follow-offset" ? new[] { followOffset } :
+                    focus == "follow-dense" ? new[] { followDense } :
                     focus == "follow-return" ? new[] { followReturn } :
                     focus == "pursuit" || focus == "instinct" ? pursuit :
                     focus == "edge" ? edgeTrials : focus == "dash" ? dashSources :

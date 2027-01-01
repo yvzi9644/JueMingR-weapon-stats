@@ -82,7 +82,7 @@ namespace JueMingR.TerrariaHost.F5
         private void PrepareSupplyPopup(bool resources, bool stockRechecked = false)
         {
             var profile = CurrentProfile();
-            if (!Visible || !ready || page != 1 || supplyAnchor == null || profile == null || profile.Id != supplyProfile ||
+            if (!Visible || !ready || page != GeneralPage || supplyAnchor == null || profile == null || profile.Id != supplyProfile ||
                 profile.DataEpoch != supplyEpoch || supplySession != host.CreationSessionToken)
             { CloseSupplyPopup(); return; }
 
@@ -228,7 +228,6 @@ namespace JueMingR.TerrariaHost.F5
                 bool stockRechecked = false;
                 if (left && !previousLeft)
                 {
-                    rename.ResetClick();
                     supplyLeftGesture = true; supplyPress = hit; supplyPressedRect = hit?.Rect ?? default(F5Rect);
                     supplyClosePress = supplyClose.Contains(point.X, point.Y);
                 }

@@ -11,9 +11,11 @@ namespace JueMingR.Features.Blueprint
         // collections belong exclusively to the existing LibraryWorker thread.
         private BlueprintProjectionCommitRequest projectionTrimLease;
         private bool projectionTrimCleanup;
-        private ProjectionTrimOperation projectionTrimOperation;
+        // One transaction may touch several instances of the same template.
+        // Keep their source-space masks separate on the single existing worker.
+        private Dictionary<BlueprintProjectionIdentity, ProjectionTrimOperation> projectionTrimOperation;
 #if DEBUG
-        private long projectionTrimWorkingBytes, projectionTrimWorkingPeak, projectionTrimAccumulateSteps,
+        private long projectionTrimOverlayBytes, projectionTrimWorkingBytes, projectionTrimWorkingPeak, projectionTrimAccumulateSteps,
             projectionTrimRecordVisits, projectionTrimFreezeCount, projectionTrimMaskCopies;
 #endif
         private sealed class ProjectionTrimOperation
@@ -22,9 +24,14 @@ namespace JueMingR.Features.Blueprint
             internal readonly Dictionary<long, ushort> Cells = new Dictionary<long, ushort>();
             internal readonly HashSet<int> Objects = new HashSet<int>();
             internal long VerifiedVersion, Removed, RemovedConstruction;
+#if DEBUG
+            internal long RetainedBytes;
+#endif
             internal bool Frozen;
             internal ProjectionTrimOperation(BlueprintProjectionCommitRequest key) { Key = key; }
         }
+        private static bool SameTrimBatch(BlueprintProjectionCommitRequest a, BlueprintProjectionCommitRequest b) =>
+            a.SessionGeneration == b.SessionGeneration && a.TransactionId == b.TransactionId && a.SceneRevision == b.SceneRevision;
         private static bool SameTrimOperation(BlueprintProjectionCommitRequest left, BlueprintProjectionCommitRequest right)
         {
             var a = left.Candidate; var b = right.Candidate;
@@ -47,7 +54,11 @@ namespace JueMingR.Features.Blueprint
         {
             // Never Clear a collection handed to a final mask. Freeze builds
             // independent containers and cleanup drops only private references.
-            projectionTrimOperation = null; UpdateProjectionTrimBytes(0);
+            projectionTrimOperation = null;
+#if DEBUG
+            projectionTrimOverlayBytes = 0;
+#endif
+            UpdateProjectionTrimBytes(0);
         }
         private void UpdateProjectionTrimBytes(long value)
         {
@@ -56,23 +67,35 @@ namespace JueMingR.Features.Blueprint
             if (value > Interlocked.Read(ref projectionTrimWorkingPeak)) Interlocked.Exchange(ref projectionTrimWorkingPeak, value);
 #endif
         }
-        private static long TrimOverlayBytes(ProjectionTrimOperation operation)
-        { return operation == null ? 0 : 160L + operation.Cells.Count * 32L + operation.Objects.Count * 24L; }
+        private long TrimOverlayBytes(ProjectionTrimOperation operation)
+        {
+#if DEBUG
+            // A single worker owns all live overlays, including those waiting
+            // for the next delta or for their turn to freeze in this batch.
+            long bytes = 160L + operation.Cells.Count * 32L + operation.Objects.Count * 24L;
+            projectionTrimOverlayBytes += bytes - operation.RetainedBytes;
+            operation.RetainedBytes = bytes;
+            return projectionTrimOverlayBytes;
+#else
+            return 0;
+#endif
+        }
         private void CheckProjectionTrim(BlueprintProjectionCommitRequest request)
         {
             CheckProjectionCommit(request);
-            lock (gate) if (projectionTrimLease == null || !SameTrimOperation(projectionTrimLease, request)) throw new OperationCanceledException();
+            lock (gate) if (projectionTrimLease == null || !SameTrimBatch(projectionTrimLease, request)) throw new OperationCanceledException();
         }
         private ProjectionTrimOperation CurrentProjectionTrim(BlueprintProjectionCommitRequest request)
         {
             CheckProjectionTrim(request);
             if (projectionTrimOperation == null)
+                projectionTrimOperation = new Dictionary<BlueprintProjectionIdentity, ProjectionTrimOperation>();
+            if (!projectionTrimOperation.TryGetValue(request.Candidate.Identity, out var operation))
             {
                 if (request.TrimPhase != BlueprintProjectionTrimPhase.Accumulate || request.ExpectedTrimVersion != 0)
                     throw new InvalidDataException("blueprint-trim-prefix-missing");
-                projectionTrimOperation = new ProjectionTrimOperation(request);
+                projectionTrimOperation.Add(request.Candidate.Identity, operation = new ProjectionTrimOperation(request));
             }
-            var operation = projectionTrimOperation;
             if (!SameTrimOperation(operation.Key, request) || operation.Frozen || operation.VerifiedVersion != request.ExpectedTrimVersion)
                 throw new InvalidDataException("blueprint-trim-prefix-changed");
             return operation;
@@ -211,7 +234,11 @@ namespace JueMingR.Features.Blueprint
             var mask = new BlueprintProjectionMask(cells, objects, checked(baseline.RemovedLayerCount + operation.Removed), checked(baseline.RemovedConstructionLayerCount + operation.RemovedConstruction));
             var plan = new BlueprintProjectionTrimPlan(baseline, mask, operation.VerifiedVersion, operation.Removed, operation.RemovedConstruction, Array.Empty<BlueprintProjectionBounds>());
             PublishProjectionTrim(request, plan);
-            ReleaseProjectionTrimWorker();
+            projectionTrimOperation.Remove(request.Candidate.Identity);
+            if (projectionTrimOperation.Count == 0) ReleaseProjectionTrimWorker();
+#if DEBUG
+            else UpdateProjectionTrimBytes(projectionTrimOverlayBytes -= operation.RetainedBytes);
+#endif
         }
     }
 }

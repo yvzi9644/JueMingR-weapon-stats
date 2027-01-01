@@ -12,7 +12,7 @@ namespace JueMingR.TerrariaHost.Tools
     internal enum ToolReadiness { Ready, Pending, Yield, Invalid }
     internal enum ToolTargetRejection { Resolution, Consumer }
     internal enum ToolInputGesture { HeldPress, NeutralRelease, SelectUp, SelectDown }
-    internal enum ToolBuildConsumer { Tiles, Walls, Hammer, Paintbrush, PaintRoller, PaintScraper, ApplyPaint, ApplyCoating, Wiring, GrandDesign, HittingWall, LongMoss, TileReplacement, ChristmasTreeOrnament }
+    internal enum ToolBuildConsumer { Tiles, Walls, Hammer, Paintbrush, PaintRoller, PaintScraper, ApplyPaint, ApplyCoating, Wiring, GrandDesign, HittingWall, LongMoss, TileReplacement, ChristmasTreeOrnament, Mining, Cut }
     internal enum ToolBuildCursorMode { Precise, SmartPlatform }
     internal sealed class ToolIntent
     {
@@ -25,6 +25,7 @@ namespace JueMingR.TerrariaHost.Tools
         internal Func<int,int,bool> ResolvedTarget;
         internal Action<ToolTargetRejection> TargetRejected;
         internal bool PreciseTarget;
+        internal bool Demolition;
         internal bool AlternatePlacement;
         internal ToolBuildCursorMode CursorMode;
         internal int SmartDirection, SmartDirectionY;
@@ -98,6 +99,7 @@ namespace JueMingR.TerrariaHost.Tools
         internal long NativeGeneration {get{return nativeGeneration;}}
         internal bool CompletedAnimation {get{return Active && started && player.itemAnimation<=0;}}
         internal bool Building {get{return Active && Intent?.Kind==ToolKind.Build;}}
+        internal bool Demolishing => Building && Intent.Demolition;
         // Only G10 automatic fishing pauses with F5. New tool kinds and the
         // G09 borrowed-net return must not inherit this feature-specific gate.
         private bool CanRunFeature {get{return (Intent.Kind!=ToolKind.FishingPull && Intent.Kind!=ToolKind.FishingCast && Intent.Kind!=ToolKind.FishingCut && Intent.Kind!=ToolKind.FishingChum) || (host.CanFishingInterface?.Invoke()??true);}}
@@ -519,7 +521,7 @@ namespace JueMingR.TerrariaHost.Tools
         {return Building && !cancelled && SourceIdentity() && host.Items.Ownership.IsUseSlot(Intent.Slot) &&
             (ReferenceEquals(source,item) || (Intent.OwnsMaterialIdentity?.Invoke(source)??false));}
         internal void ObserveProjectile(Player p,Projectile projectile)
-        {if(ReferenceEquals(p,player) && Is(ToolKind.Mining) && projectile.owner==p.whoAmI && projectile.type==item.shoot && (projectile.aiStyle==20 || projectile.type==445)){drill=projectile;drillKey=(int)projectile.key;}}
+        {if(ReferenceEquals(p,player) && (Is(ToolKind.Mining) || Demolishing && InNativeUse && nativeReady) && projectile.owner==p.whoAmI && projectile.type==item.shoot && (projectile.aiStyle==20 || projectile.type==445)){drill=projectile;drillKey=(int)projectile.key;}}
         internal bool OwnsProjectile(Projectile projectile)
         {return Active && !cancelled && ReferenceEquals(drill,projectile) && projectile.active && (int)projectile.key==drillKey && Identity() && !host.ManualLeft && host.Admit(player,false);}
         // The original projectile AI runs after ItemCheck. It only positions

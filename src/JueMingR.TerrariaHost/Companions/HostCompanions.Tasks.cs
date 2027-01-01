@@ -604,6 +604,11 @@ namespace JueMingR.TerrariaHost.Companions
             job.NextTick = Main.GameUpdateCount + 1;
             if (!TaskActor(job.Identity, out _))
             { EndTask(actor, job, "cancelled", "世界、队友身体或档案已变化。"); ClearTaskControl(actor); return; }
+            if (job.Current?.State is BlueprintWork work && work.Order != null)
+            {
+                PumpConstruction(job.Current, work);
+                return;
+            }
             if (job.ArrivalStandby is TaskExecution arrival)
             {
                 if (!OwnsArrivalStandby(arrival))
@@ -834,6 +839,11 @@ namespace JueMingR.TerrariaHost.Companions
         private void EndTask(Actor actor, TaskJob job, string state, string detail)
         {
             var step = job.Current;
+            if (step?.State is BlueprintWork work && work.Order != null)
+            {
+                FinishConstruction(step, state, detail);
+                return;
+            }
             if (step != null) job.RetiredExecution = step;
             job.Current = null;
             if (state == "cancelled" && job.ArrivalStandby is TaskExecution arrival)

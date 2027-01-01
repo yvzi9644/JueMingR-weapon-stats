@@ -55,19 +55,51 @@ namespace NativeWorldTextProbe
                     Require(clipped.All(p=>p.A==0),"view fully inside a large bbox does not invent view-border outline edges");
                     Call(host,"ClearProjection");
                     PixelMirror(context,graphics,output);
+                    TrackPixels(host,graphics,output);
                     TrimExtension(context,host,input,library,graphics,output,step);
                     TrimGeometryPixels(host,graphics,output);
                     Call(host,"ClearProjection");long emptyBlocks=library.DebugProjectionStatistics.BlockReads;
                     for(int i=0;i<4;i++)Require(graphics.Pixels(draw,Matrix.Identity).All(p=>p.A==0),"last instance has no residual world pixels");
                     Require(library.DebugProjectionStatistics.BlockReads==emptyBlocks,"no instance Draw has no added source I/O");
                 }
-                Console.WriteLine("PASS Blueprint mirror/trim GPU: persistent real bbox edges including partial native Match, no invented clipped edges, original XNB whole-pixel reflection with furniture offsets/Centered pylon, cumulative separated manual regions and complete-object red trim extension, deduplicated two-layer fill/real object edges, four stable Draws and last-instance zero work. Hidden isolated XNA device only; no normal game/OS input/FPS/multiplayer/owner acceptance.");
+                Console.WriteLine("PASS Blueprint mirror/trim GPU: persistent real bbox edges including partial native Match, no invented clipped edges, original XNB whole-pixel reflection with furniture offsets/Centered pylon, cumulative separated manual regions and complete-object gold trim extension, deduplicated two-layer fill/real object edges, four stable Draws and last-instance zero work. Hidden isolated XNA device only; no normal game/OS input/FPS/multiplayer/owner acceptance.");
             }
             finally
             {
                 Call(host,"ClearProjection");Main.screenPosition=camera;Main.screenWidth=sw;Main.screenHeight=sh;
                 Main.GameViewMatrix.Zoom=zoom;Main.LocalPlayer.gravDir=gravity;Main.UIScale=ui;Call(host,"SetAutoBuild",automatic);
             }
+        }
+        private static void TrackPixels(object host,ProbeGraphics graphics,string output)
+        {
+            typeof(NativeLegacyPlacementIdentityChecks).GetMethod("PrepareTrackMetadata",F).Invoke(null,null);
+            graphics.LoadTexture("Tile","Images/Tiles_314",314);
+            var frames=new short[]{2,1,21,30,1,31,21,1,3};
+            var cells=frames.Select((frame,i)=>new CaptureCell { X=i,Layers=CaptureLayer.Tile,TileType=314,
+                FrameX=frame,FrameY=(short)(i==4?5:-1) }).ToArray();
+            var window=new BlueprintProjectionWindow(new BlueprintProjectionIdentity(Guid.NewGuid(),Guid.NewGuid(),"rail",1,1),
+                1,new CaptureSummary{Width=9,Height=1},new BlueprintProjectionBounds(0,0,9,1),cells,Array.Empty<CaptureObject>());
+            var renderer=Activator.CreateInstance(host.GetType().Assembly.GetType("JueMingR.TerrariaHost.Blueprint.BlueprintProjectionRenderer",true),true);
+            int old=Main.tileFrame[314];
+            try
+            {
+                Call(renderer,"SetWindow",window);Main.screenPosition=new Vector2(40*16-160,40*16-160);
+                Action draw=()=>Call(renderer,"Draw",40,40,9,false);
+                Main.tileFrame[314]=0;
+                var first=graphics.Pixels(draw,Matrix.Identity);
+                for(int i=0;i<9;i++)Require(Enumerable.Range(0,256).Any(j=>first[(160+j/16)*960+160+i*16+j%16].A>0),
+                    "actual visible atlas pixels for rail "+i);
+                Main.tileFrame[314]=4;
+                var last=graphics.Pixels(draw,Matrix.Identity);
+                var mirror=graphics.Pixels(()=>Call(renderer,"Draw",40,40,9,true),Matrix.Identity);
+                Require(!last.SequenceEqual(first) && (long)Get(renderer,"BuildCount")==1 && (bool)Get(renderer,"PreviewComplete"),
+                    "original booster animation changes pixels without rebuilding the preview");
+                for(int y=144;y<192;y++)for(int x=160;x<304;x++)
+                    Require(last[y*960+x]==mirror[y*960+463-x],"nine reflected rails, including decorations and back slot");
+                graphics.Image(Path.Combine(output,"rails.png"),draw,Matrix.Identity);
+                Console.WriteLine("PASS rail XNB all nine bodies visible, booster animation 0/4, back slot and decorated mirror");
+            }
+            finally{Main.tileFrame[314]=old;((IDisposable)renderer).Dispose();}
         }
         private static void PixelMirror(object context,ProbeGraphics graphics,string output)
         {
@@ -96,31 +128,31 @@ namespace NativeWorldTextProbe
         private static void TrimExtension(object context,object host,object input,LibraryState library,ProbeGraphics graphics,string output,Action step)
         {
             Require(TileObject.Place(new TileObject{xCoord=20,yCoord=20,type=79,style=0,alternate=0,random=0}),"original bed raw writer seeds complete reliable capture fixture");
-            var entry=NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context,host,input,library,step,20,20,4,2,"红色整件预览");
+            var entry=NativeBlueprintWorldMatchChecks.CaptureCompletionAsset(context,host,input,library,step,20,20,4,2,"金色整件预览");
             var target=NativeBlueprintWorldMatchChecks.Place(host,input,entry,100,40,step);
             Main.screenPosition=new Vector2(100*16-160,40*16-160);graphics.LoadTexture("Tile","Images/Tiles_79",79);
             Action draw=()=>{Call(Get(context,"worldTiles"),"BeginTick");Call(Get(host,"World"),"Draw");};
             NativeQuickItemChecks.Until(()=>{drawTo(graphics,draw);step();return GetOptional(target,"Window")!=null;});
-            NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());Call(host,"TrimProjection");Pointer(host,false,100,40);Pointer(host,true,100,40);
+            NativeQuickItemChecks.Sample(input,Array.Empty<Keys>());Call(host,"TrimProjection");Pointer(host,false,100,40);
             NativeQuickItemChecks.Until(()=>{step();return Get(host,"ProjectionMode").ToString()=="TrimReady";});
             Pointer(host,false,100,40);Pointer(host,true,100,40);Pointer(host,false,100,40);
             NativeQuickItemChecks.Until(()=>{step();return (bool)Get(host,"CanInvokeConfirmTrim");});
             var plan=(BlueprintProjectionTrimPlan)Get(host,"TrimPlan");Require(plan.ObjectBounds.Count==1 && plan.RemovedLayerCount==8,"one selected bed member expands complete 4x2 Tile only in preview");
             var manual=(BlueprintTrimGeometry)Get(host,"TrimManualGeometry");var objects=(BlueprintTrimGeometry)Get(host,"TrimObjectGeometry");
-            Require(manual.Contains(0,0) && !manual.Contains(3,1) && objects.Contains(3,1),"manual all-layer selection is independent of the complete bed Tile-only extension");
+            Require(manual.Contains(100, 40) && !manual.Contains(103, 41) && objects.Contains(103, 41),"manual all-layer selection is independent of the complete bed Tile-only extension");
             var red=graphics.Pixels(draw,Matrix.Identity);
-            Require(Red(red[191*960+215]) && Red(red[184*960+223]),"red preview reaches the real bottom/right of the complete bed beyond selected one-cell rectangle");
-            Require(((BlueprintProjectionMask)Get(target,"Mask")).RemovedLayerCount==0,"red actual Draw has not committed the preview");
-            graphics.Image(Path.Combine(output,"mirror-trim-complete-bed-red-preview.png"),draw,Matrix.Identity);
+            Require(Gold(red[191*960+215]) && Gold(red[184*960+223]),"gold preview reaches the real bottom/right of the complete bed beyond selected one-cell rectangle");
+            Require(((BlueprintProjectionMask)Get(target,"Mask")).RemovedLayerCount==0,"gold actual Draw has not committed the preview");
+            graphics.Image(Path.Combine(output,"mirror-trim-complete-bed-gold-preview.png"),draw,Matrix.Identity);
             Pointer(host,true,103,41);Pointer(host,false,103,41);
-            Require(manual.Contains(0,0) && manual.Contains(3,1) && !manual.Contains(2,0),"next completed drag is immediately visible as a separate region while prior geometry stays owned");
+            Require(manual.Contains(100, 40) && manual.Contains(103, 41) && !manual.Contains(102, 40),"next completed drag is immediately visible as a separate region while prior geometry stays owned");
             NativeQuickItemChecks.Until(()=>{step();return (bool)Get(host,"CanInvokeConfirmTrim");});
-            Require(((BlueprintProjectionTrimPlan)Get(host,"TrimPlan")).RemovedLayerCount==8 && objects.EnumerateVisible(0,0,4,2).Sum(span=>span.RightExclusive-span.Left)==8,"later direct selection inside an expanded object preserves cumulative count and deduplicated Tile preview");
+            Require(((BlueprintProjectionTrimPlan)Get(host,"TrimPlan")).RemovedLayerCount==8 && objects.EnumerateVisible(100,40,104,42).Sum(span=>span.RightExclusive-span.Left)==8,"later direct selection inside an expanded object preserves cumulative count and deduplicated Tile preview");
             var cumulative=graphics.Pixels(draw,Matrix.Identity);
-            Require(Red(cumulative[164*960+164]) && Red(cumulative[184*960+215]),"both completed red regions remain visible on the actual WorldLayer");
-            graphics.Image(Path.Combine(output,"mirror-trim-cumulative-bed-red-preview.png"),draw,Matrix.Identity);
+            Require(Gold(cumulative[164*960+164]) && Gold(cumulative[184*960+215]),"both completed gold regions remain visible on the actual WorldLayer");
+            graphics.Image(Path.Combine(output,"mirror-trim-cumulative-bed-gold-preview.png"),draw,Matrix.Identity);
             Call(host,"CancelProjection");var cancelled=graphics.Pixels(draw,Matrix.Identity);
-            Require(!Red(cancelled[191*960+215]) && Cyan(cancelled[184*960+223]),"cancel removes red extension and returns unchanged original cyan bbox");
+            Require(!Gold(cancelled[191*960+215]) && Cyan(cancelled[184*960+223]),"cancel removes gold extension and returns unchanged original cyan bbox");
             var cancelledManual=(BlueprintTrimGeometry)GetOptional(host,"TrimManualGeometry");var cancelledObjects=(BlueprintTrimGeometry)GetOptional(host,"TrimObjectGeometry");
             Require((cancelledManual==null || !cancelledManual.HasContent) && (cancelledObjects==null || !cancelledObjects.HasContent),"cancel releases both numeric preview layers from the ended Host operation");
         }
@@ -143,11 +175,12 @@ namespace NativeWorldTextProbe
             Require(Red(layered[168*960+232]) && layered[168*960+216].A==0,"separated completed manual areas leave their literal unselected gap transparent");
             Require(layered[184*960+200].A>layered[168*960+232].A && layered[184*960+176].A>layered[184*960+184].A,"object and manual fills retain distinct weights and nested real object sides remain visible");
             manual.AddRectangle(new BlueprintProjectionBounds(4,0,1,1));objects.AddRectangle(new BlueprintProjectionBounds(0,0,3,2));
-            Require(layered.SequenceEqual(graphics.Pixels(draw,Matrix.Identity)),"duplicate rectangles/objects do not brighten any rendered preview pixel");
+            Require(layered.SequenceEqual(graphics.Pixels(draw,Matrix.Identity)),"duplicate rectangles/objects do not brighten any rendegold preview pixel");
             graphics.Image(Path.Combine(output,"mirror-trim-layered-indexed-geometry.png"),draw,Matrix.Identity);
         }
         private static void drawTo(ProbeGraphics graphics,Action draw){graphics.Pixels(draw,Matrix.Identity);}
         private static void Pointer(object host,bool held,int x,int y){Call(host,"AcceptWorldPointer",true,held,false,x,y,Main.maxTilesX,Main.maxTilesY);}
+        private static bool Gold(Color value){return value.R > value.B && value.G > value.B && value.G * 2 > value.R;}
         private static bool Cyan(Color value){return value.A>0 && value.B>value.R && value.G>value.R;}
         private static bool Red(Color value){return value.A>0 && value.R>value.G*1.5 && value.R>value.B*1.5;}
     }

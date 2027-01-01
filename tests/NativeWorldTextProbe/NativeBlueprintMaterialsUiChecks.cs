@@ -539,7 +539,16 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Get(input, "CanStartActions") && !player.controlUseItem, "held focus return cannot rearm actions or manufacture a release");
                 Frame(shell, input, 1, 1, false); Frame(shell, input, 1, 1, false); Call(host, "OpenMaterials"); Prepare(shell, graphics);
                 close = Get(Objects(Get(popup, "buttons"))[0], "Rect"); x = (float)Get(close, "X") + 8; y = (float)Get(close, "Y") + 8;
+                // Since #229 the material close tail owns the pointer alone.
+                // An independent map trigger reaches CopyInto. An already
+                // consumed modal trigger must never be recreated on close.
                 Frame(shell, input, x, y, true); FrameCore(shell, input, x, y, true, 0, Array.Empty<Keys>(), true); PlayerInput.Triggers.Current.CopyInto(player);
+                Require(player.mapFullScreen && !Main.mapFullscreen && !(bool)Get(popup, "Visible") && !player.controlUseItem,
+                    "an independent MapFull survives the pointer tail while the original Player.Update branch is still pending");
+                Frame(shell, input, 1, 1, false); Frame(shell, input, 1, 1, false); PlayerInput.Triggers.Current.CopyInto(player);
+                Call(host, "OpenMaterials"); Prepare(shell, graphics);
+                close = Get(Objects(Get(popup, "buttons"))[0], "Rect"); x = (float)Get(close, "X") + 8; y = (float)Get(close, "Y") + 8;
+                Frame(shell, input, x, y, true); FrameCore(shell, input, x, y, true, 0, Array.Empty<Keys>(), true, true); PlayerInput.Triggers.Current.CopyInto(player);
                 Require((bool)Get(input, "NativeUiTransitionRequest"), "the same raw native mapping records its map request before pointer-action filtering");
                 Require(!(bool)Get(popup, "Visible") && GetOptional(popup, "armed") == null && !player.controlUseItem && (bool)Get(host, "AutoBuildEnabled"),
                     "the real sampled map request closes viewing, cancels armed and consumes the tail without changing automatic-build intent");
@@ -935,7 +944,7 @@ namespace NativeWorldTextProbe
         }
         internal static void Frame(object shell, object input, float x, float y, bool left, int wheel = 0, params Keys[] keys)
         { FrameCore(shell, input, x, y, left, wheel, keys, false); }
-        private static void FrameCore(object shell, object input, float x, float y, bool left, int wheel, Keys[] keys, bool mapRequest)
+        private static void FrameCore(object shell, object input, float x, float y, bool left, int wheel, Keys[] keys, bool mapRequest, bool consumeNativeInput = false)
         {
             Main.LocalPlayer.mouseInterface = Main.mouseText = false; FocusHelper.IsSelectedApplication = true;
             PlayerInput.MouseInfo = new MouseState((int)(x * Main.UIScale), (int)(y * Main.UIScale), 0, left ? ButtonState.Pressed : ButtonState.Released,
@@ -947,7 +956,9 @@ namespace NativeWorldTextProbe
             // Original DoUpdate_HandleInput refreshes keyState after native
             // mapping, which may have cleared its previous UI-owned sample.
             Main.keyState = new KeyboardState(keys);
-            Call(input, "AfterKeyboardRefresh"); ObservedCall(shell, "ProcessInput");
+            Call(input, "AfterKeyboardRefresh");
+            if (consumeNativeInput) Call(input, "ConsumeHotkeyActions");
+            ObservedCall(shell, "ProcessInput");
             Require(!(bool)Get(shell, "Failed"), "material production shell remains healthy after F5Shell.ProcessInput");
             ObservedCall(Get(shell, "blueprint"), "ProcessInput");
             Require(!(bool)Get(shell, "Failed"), "material production shell remains healthy for the actual sample");

@@ -26,19 +26,19 @@ namespace JueMingR.TerrariaHost.Blueprint
         internal bool OwnMirrorCancellation { get { return ProjectionEditing && projectionEditKind == BlueprintProjectionEditKind.Mirror; } }
         internal bool OwnTrimCancellation { get { return ProjectionEditing && projectionEditKind == BlueprintProjectionEditKind.Trim; } }
         internal bool CanInvokeMirror { get { return ControlsEnabled && (OwnMirrorCancellation || CanMoveProjection); } }
-        internal bool CanInvokeTrim { get { return ControlsEnabled && (OwnTrimCancellation || CanRemoveProjection); } }
+        internal bool CanInvokeTrim { get { return ControlsEnabled && (OwnTrimCancellation || CanRemoveProjection || !ProjectionEditing && CanRemoveRed); } }
         internal bool CanInvokeConfirmTrim { get { return ControlsEnabled && OwnTrimCancellation && !trimFinalizing && !TrimDragging &&
-            !HasUnverifiedTrimSelection && trimSealedVersion > 0 && trimPlan?.HasContent == true && EditorTargetCurrent() && ReferenceEquals(trimPlan.OriginalMask, editorTarget.Mask); } }
+            !HasUnverifiedTrimSelection && trimSealedVersion > 0 && TrimHasContent && TrimBatchCurrent(); } }
         internal string MirrorDisabledReason { get { return CanInvokeMirror ? null : ProjectionActionHint; } }
-        internal string TrimDisabledReason { get { return CanInvokeTrim ? null : ProjectionActionHint; } }
+        internal string TrimDisabledReason { get { return CanInvokeTrim ? null : !ProjectionEditing && RedRegions.Count != 0 && !RedSceneReady ? RedDisabledReason : ProjectionActionHint; } }
         internal string ConfirmTrimDisabledReason { get { return CanInvokeConfirmTrim ? null : !ControlsEnabled ? "请先进入可用世界" :
             !OwnTrimCancellation ? "请先进入局部修剪" : trimFinalizing ? "正在应用修剪…" : TrimDragging ? "请先完成当前拖选" :
             HasUnverifiedTrimSelection ? "正在核对修剪范围…" : trimSealedVersion == 0 ? "先拖出修剪范围并松开鼠标" :
-            trimPlan != null && !trimPlan.HasContent ? "选区内没有可修剪内容" : "请先选择可靠的修剪范围"; } }
+            !TrimHasContent ? "选区内没有可修剪内容" : "请先选择可靠的修剪范围"; } }
         internal long TrimPreviewRevision { get { return trimPreviewRevision; } }
         internal BlueprintProjectionPlacement ProjectionEditTarget { get { return editorTarget ?? hoveredProjection; } }
-        internal bool WorldEditorDragging { get { return State.Dragging || OwnTrimCancellation && ProjectionMode == BlueprintProjectionMode.TrimDragging; } }
-        internal bool TrimPointerVisible { get { return OwnTrimCancellation && editorTarget != null; } }
+        internal bool WorldEditorDragging { get { return State.Dragging || redDragging || OwnTrimCancellation && ProjectionMode == BlueprintProjectionMode.TrimDragging; } }
+        internal bool TrimPointerVisible { get { return OwnTrimCancellation; } }
         internal BlueprintProjectionBounds TrimDisplayBounds { get { return trimDisplayBounds; } }
         internal BlueprintProjectionTrimPlan TrimPlan { get { return trimPlan; } }
         internal bool TrimDragging { get { return OwnTrimCancellation && ProjectionMode == BlueprintProjectionMode.TrimDragging; } }
@@ -53,11 +53,12 @@ namespace JueMingR.TerrariaHost.Blueprint
             long session = generation, transaction = projectionTransaction, scene = projectionSceneRevision;
             Action accepted = () =>
             {
-                if (!HasSession || generation != session || projectionTransaction != transaction || projectionSceneRevision != scene || !CanPlaceProjection || projectionScene.Count == 0) return;
+                if (!HasSession || generation != session || projectionTransaction != transaction || projectionSceneRevision != scene || !CanPlaceProjection || projectionScene.Count == 0 && !(kind == BlueprintProjectionEditKind.Trim && CanRemoveRed)) return;
                 if (State.Active) State.Exit(); CancelAutomaticBuild();
                 projectionTransaction++; projectionEditKind = kind;
-                ProjectionMode = kind == BlueprintProjectionEditKind.Mirror ? BlueprintProjectionMode.SelectingMirror : BlueprintProjectionMode.SelectingTrim;
-                projectionFeedback = kind == BlueprintProjectionEditKind.Mirror ? "点击需要镜像的蓝图" : "点击需要修剪的蓝图";
+                ProjectionMode = kind == BlueprintProjectionEditKind.Mirror ? BlueprintProjectionMode.SelectingMirror : BlueprintProjectionMode.TrimReady;
+                if (OwnTrimCancellation) BeginTrimSession();
+                projectionFeedback = kind == BlueprintProjectionEditKind.Mirror ? "点击需要镜像的蓝图" : "直接框选红蓝图，仅移除图纸标记";
                 InterruptProjection(); Pointer.Cancel(); Toolbar.Cancel();
             };
             if (Shell != null) Shell.RequestBlueprintEditLeave(kind == BlueprintProjectionEditKind.Mirror ? BlueprintControls.MirrorAction : BlueprintControls.TrimAction, accepted);
@@ -67,10 +68,11 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             if (chord == null || !ProjectionEditing || !CanRetainEdit) return true;
             if (chord.MainKey == 257) return false;
-            return chord.MainKey != 256 || CanInvokeConfirmTrim;
+            return chord.MainKey != 256 || CanInvokeConfirmTrim || CanConfirmRed;
         }
         private void ClearProjectionEditor()
         {
+            CancelRedStroke(); redPreview = redDelta = null;
             ClearTrimSession();
             if (ReferenceEquals(projectionMatchPriority, editorTarget)) projectionMatchPriority = null;
             editorTarget = null; editorMask = null; editorProfile = null; editorPickOrder = null; editorPickPending = false; editorPickIndex = 0;
@@ -88,13 +90,12 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             editorTarget = target; editorMask = target.Mask; editorProfile = target.MirrorProfile; editorOriginX = target.OriginX; editorOriginY = target.OriginY; editorMirrored = target.MirroredHorizontally;
             editorSceneRevision = projectionSceneRevision; editorTransaction = projectionTransaction;
-            if (OwnTrimCancellation) BeginTrimSession();
         }
         private bool AcceptProjectionEditorPointer(bool left, int x, int y, float subX, float subY, bool pressed, bool released)
         {
             if (!OwnMirrorCancellation && !OwnTrimCancellation) return false;
             if (editorPickPending || ProjectionMode == BlueprintProjectionMode.Committing || ProjectionMode == BlueprintProjectionMode.MirrorPending) return true;
-            if (ProjectionMode == BlueprintProjectionMode.SelectingMirror || ProjectionMode == BlueprintProjectionMode.SelectingTrim)
+            if (ProjectionMode == BlueprintProjectionMode.SelectingMirror)
             {
                 hoveredProjection = HitProjection(x, y, subX, subY);
                 if (!pressed) return true;
@@ -104,10 +105,10 @@ namespace JueMingR.TerrariaHost.Blueprint
                 if (OwnMirrorCancellation) ProjectionMode = BlueprintProjectionMode.MirrorPending;
                 PumpProjectionEditor(); return true;
             }
-            if (!OwnTrimCancellation || !EditorTargetCurrent() || trimFinalizing) return true;
+            if (!OwnTrimCancellation || !TrimBatchCurrent() || trimFinalizing) return true;
             if (ProjectionMode == BlueprintProjectionMode.TrimDragging)
             {
-                trimEndX = x - editorTarget.OriginX; trimEndY = y - editorTarget.OriginY; UpdateTrimRectangle();
+                trimEndX = x; trimEndY = y; UpdateTrimRectangle();
                 if (released)
                 {
                     ProjectionMode = BlueprintProjectionMode.TrimPreview; SealTrimRectangle();
@@ -117,13 +118,13 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (pressed && (ProjectionMode == BlueprintProjectionMode.TrimReady || ProjectionMode == BlueprintProjectionMode.TrimPreview))
             {
                 trimPreviewRevision++; DropUnadmittedTrimConfirmations();
-                trimStartX = trimEndX = x - editorTarget.OriginX; trimStartY = trimEndY = y - editorTarget.OriginY;
+                trimStartX = trimEndX = x; trimStartY = trimEndY = y;
                 ProjectionMode = BlueprintProjectionMode.TrimDragging; UpdateTrimRectangle();
             }
             return true;
         }
         private void UpdateTrimRectangle()
-        { trimDisplayBounds = BlueprintProjectionView.InclusiveRectangle(trimStartX, trimStartY, trimEndX, trimEndY, editorTarget.Summary.Width, editorTarget.Summary.Height); }
+        { trimDisplayBounds = BlueprintProjectionView.InclusiveRectangle(trimStartX, trimStartY, trimEndX, trimEndY, Terraria.Main.maxTilesX, Terraria.Main.maxTilesY); }
         private void PumpProjectionEditor()
         {
             if (ProjectionMode == BlueprintProjectionMode.SelectingMove && editorTarget != null)
@@ -136,7 +137,15 @@ namespace JueMingR.TerrariaHost.Blueprint
                 else if (ReadProjectionMoveEligibility(target) != BlueprintProjectionMoveEligibility.Checking) ClearProjectionEditor();
                 return;
             }
-            if (!OwnMirrorCancellation && !OwnTrimCancellation) return;
+            if (CreatingRed && (!RedSceneReady || redEditScene != projectionSceneRevision))
+            { CancelProjection(); projectionFeedback = "图纸已变化，请重新框选红区。"; return; }
+            if (OwnTrimCancellation)
+            {
+                if (TrimBatchCurrent()) TryDispatchTrim();
+                else { CancelProjection(); projectionFeedback = "图纸已变化，本次修剪已取消。"; }
+                return;
+            }
+            if (!OwnMirrorCancellation) return;
             if ((editorPickPending || editorTarget != null) && (editorTransaction != projectionTransaction || editorSceneRevision != projectionSceneRevision))
             { CancelProjection(); projectionFeedback = "场景已变化，本次蓝图编辑已取消。"; return; }
             if (editorTarget != null && !EditorTargetCurrent()) { CancelProjection(); projectionFeedback = "这份蓝图已变化，本次编辑已取消。"; return; }
@@ -158,13 +167,10 @@ namespace JueMingR.TerrariaHost.Blueprint
                     if (!hit) { editorPickIndex--; continue; }
                     if (OwnMirrorCancellation && !EnsureMirrorProfile()) { ReportMirrorProfileState(); return; }
                     LockEditorTarget(item); editorPickPending = false; editorPickOrder = null; hoveredProjection = item;
-                    if (OwnTrimCancellation)
-                    { ProjectionMode = BlueprintProjectionMode.TrimReady; InterruptProjection(); Pointer.Cancel(); projectionFeedback = "拖选修剪范围，选定后点确定应用修改"; return; }
                     break;
                 }
-                if (editorPickPending) { editorPickPending = false; editorPickOrder = null; ProjectionMode = OwnMirrorCancellation ? BlueprintProjectionMode.SelectingMirror : BlueprintProjectionMode.SelectingTrim; return; }
+                if (editorPickPending) { editorPickPending = false; editorPickOrder = null; ProjectionMode = BlueprintProjectionMode.SelectingMirror; return; }
             }
-            if (OwnTrimCancellation) { TryDispatchTrim(); return; }
             if (editorTarget == null || ProjectionMode == BlueprintProjectionMode.Committing) return;
             if (!EnsureMirrorProfile()) { ReportMirrorProfileState(); return; }
             // A missing section can resume the same click on a world event.

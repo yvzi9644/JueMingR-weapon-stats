@@ -296,8 +296,20 @@ namespace NativeWorldTextProbe
                     Console.WriteLine($"RESCUE test={test} probes={probes} settled={settled} velocity={body.velocity} count={body.grapCount} shot={shot} attach={attached} observed={hung} released={released} landed={landed} births={births} jumps={jumpPresses} follow={right} life={life}/{body.statLife} feet={body.Bottom} owner={human.Bottom}");
                     if (test == RescueCase.Deferred) Require(shot == 90, "the still eligible rescue is retried on the next update");
                     if (unsafeWell)
-                        Require(probes > 1 && probes <= 8 && ((Array)Get(nav, "releasePath")).Length <= 120,
-                            "a long unsafe hang rechecks at a bounded cadence and preserves the fixed release buffer");
+                    {
+                        // Recall ends the hang without ever accepting a release.
+                        // Only the preview then exists. A successful release
+                        // must transfer that buffer to playback without aliasing.
+                        var motion = MotionProbe(nav);
+                        var accepted = GetOptional(motion, "releasePath") as Array;
+                        var preview = GetOptional(motion, "releasePreview") as Array;
+                        bool separate = motion.GetType().GetField("releasePreview", ReflectionMembers) != null;
+                        var used = separate && test == RescueCase.Recall ? preview : accepted;
+                        Require(probes > 1 && probes <= 8 && used != null && used.Length <= 120 &&
+                            (preview == null || preview.Length <= 120 && !ReferenceEquals(preview, accepted)) &&
+                            (accepted == null || accepted.Length <= 120 && (!separate || test != RescueCase.Recall)),
+                            "a long unsafe hang bounds both release buffers and never plays a rejected preview");
+                    }
                     Require(shot > 0 && attached >= shot && hung > attached && births == 1, "a native falling follower fires and attaches one real hook");
                     Require(released > hung && landed >= released && jumpPresses == (test == RescueCase.Recall ? 0 : 1) && !hook.active && body.grapCount == 0 &&
                         settled >= 12 && body.statLife == life && !body.dead && right > 20 && OnFloor(body, lower) &&
