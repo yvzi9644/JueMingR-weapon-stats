@@ -83,8 +83,37 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 {
                     DropRateInfo report = reports[i]; if (report.itemId <= 0 || report.itemId >= ItemID.Count) continue;
                     var conditions = new List<string> { "基础概率 " + report.dropRate.ToString("P2", CultureInfo.CurrentCulture) + "（幸运与当前状态未计算）" };
+                    bool skipRule = false;
                     if (report.conditions != null) foreach (var condition in report.conditions)
-                    { string text = condition.GetConditionDescription(); conditions.Add(string.IsNullOrWhiteSpace(text) ? "另有原版条件，未提供文字说明" : text); }
+                    {
+                        bool isSeed;
+                        bool isNever;
+                        string mapped = JueMingR.TerrariaHost.WeaponStats.CraftTreeSharedData.DescribeSingleDropCondition(condition, out isSeed, out isNever);
+                        if (isNever) { skipRule = true; break; }
+                        string text = condition.GetConditionDescription();
+                        if (isSeed && !string.IsNullOrWhiteSpace(mapped))
+                        {
+                            string seedTag = "特殊世界种子：" + mapped;
+                            if (!conditions.Contains(seedTag)) conditions.Add(seedTag);
+                        }
+                        else if (!string.IsNullOrWhiteSpace(text))
+                        {
+                            if (!conditions.Contains(text)) conditions.Add(text);
+                        }
+                        else if (!string.IsNullOrWhiteSpace(mapped))
+                        {
+                            if (!conditions.Contains(mapped)) conditions.Add(mapped);
+                        }
+                        else
+                        {
+                            string typeName = condition != null ? condition.GetType().Name : string.Empty;
+                            if (typeName != "NotFromStatue" && typeName != "LegacyHack_IsABoss" && typeName != "DropExtraGel" && typeName != "NotDropExtraGel")
+                            {
+                                conditions.Add("另有原版条件，未提供文字说明");
+                            }
+                        }
+                    }
+                    if (skipRule) continue;
                     drops.Add(new ItemRelation("npc:" + source + ":" + r + ":" + i, RelationKind.NpcDrop, report.itemId, report.stackMin, report.stackMax,
                         name, string.Join("；", conditions), null));
                 }

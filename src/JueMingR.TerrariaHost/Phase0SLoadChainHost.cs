@@ -1094,6 +1094,15 @@ namespace JueMingR.TerrariaHost
                     Browser.SearchMap = MapFeatures.Search.FromItem;
                     MapFeatures.Search.CloseBrowser = Shell.CloseForMapLocate;
                 }
+                if (WeaponStats != null && MapFeatures != null)
+                {
+                    WeaponStats.CanSearchMap = MapFeatures.Search.CanFind;
+                    WeaponStats.SearchMap = MapFeatures.Search.FromItem;
+                    WeaponStats.MapWorldHintsOverlay.ExternalMapPanelBounds = () =>
+                        MapFeatures.Search.Showing ? MapFeatures.Search.Layer.Panel.Bounds : default(F5.F5Rect);
+                    WeaponStats.MapWorldHintsOverlay.ExternalMapOwnsPointer = () => Input.MapPointerOwned;
+                    WeaponStats.MapWorldHintsOverlay.SubmitMapSearch = query => MapFeatures.Search.SearchFromPin(query);
+                }
                 Browser?.Attach(Shell, hotkeys);
                 if(Tools!=null){Shell.AttachTools(Tools);Tools.CanInterface=()=>Shell.CanAutomaticProcessingInput;Tools.CanCaptureInterface=()=>Shell.CanCaptureInput;Tools.CanInventoryPreparationInterface=()=>Shell.CanInventoryPreparationInput;Tools.CanMouseInterface=()=>Shell.CanAutomaticMouseInterface;Tools.Feedback=ShortFeedback;}
                 if(Combat!=null){Shell.AttachCombat(Combat);

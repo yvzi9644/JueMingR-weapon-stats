@@ -117,6 +117,14 @@ namespace JueMingR.TerrariaHost.Map
             Begin(NativeMapSearch.Start(text.Trim(), 0, player.X, player.Y));
         }
 
+        internal void SearchFromPin(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || !Ready) return;
+            temporary = !host.SearchEnabled;
+            Layer.SetDraft(text.Trim());
+            Submit(text);
+        }
+
         private void Begin(NativeMapSearch next)
         {
             CancelResults();

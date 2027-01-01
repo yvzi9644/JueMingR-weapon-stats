@@ -29,6 +29,7 @@ namespace JueMingR.Features.WeaponStats
         public readonly HashSet<int> PresentNpcTypes = new HashSet<int>();
         public readonly HashSet<PylonBiomeKind> PlacedPylons = new HashSet<PylonBiomeKind>();
         public readonly Dictionary<PylonBiomeKind, int> MissingNpcCountByPylon = new Dictionary<PylonBiomeKind, int>();
+        public readonly Dictionary<PylonBiomeKind, List<string>> NearbyNpcNamesByPylon = new Dictionary<PylonBiomeKind, List<string>>();
         public bool HardMode;
         public float BestiaryCompletionPercent;
     }
@@ -41,6 +42,7 @@ namespace JueMingR.Features.WeaponStats
         public int MissingNpcNearPylon;
         public string RecommendedPair;
         public bool PairReadyNow;
+        public string NearbyResidents = string.Empty;
         public string ActionHint;
     }
 
@@ -237,6 +239,12 @@ namespace JueMingR.Features.WeaponStats
             })
         };
 
+        public static string GetNpcShortName(int npcId)
+        {
+            string n;
+            return NpcShortNames.TryGetValue(npcId, out n) ? n : null;
+        }
+
         public static string GetNpcPreferenceSummary(int npcType)
         {
             string line;
@@ -290,14 +298,20 @@ namespace JueMingR.Features.WeaponStats
                     }
                 }
 
+                List<string> residents;
+                snap.NearbyNpcNamesByPylon.TryGetValue(spec.Kind, out residents);
+                string residentsText = FormatResidents(residents);
+
                 string actionHint;
                 if (status == PylonSlotStatus.Working)
                 {
-                    actionHint = "已激活可用";
+                    actionHint = residentsText.Length > 0 ? residentsText : "已激活可用";
                 }
                 else if (status == PylonSlotStatus.NeedsNpc)
                 {
-                    actionHint = "缺" + missingNear.ToString(CultureInfo.InvariantCulture) + "位邻居 · 搬入任意NPC启用";
+                    actionHint = residentsText.Length > 0
+                        ? ("缺" + missingNear.ToString(CultureInfo.InvariantCulture) + "位 · 现:" + residentsText)
+                        : ("缺" + missingNear.ToString(CultureInfo.InvariantCulture) + "位 · 附近无NPC");
                 }
                 else if (pairReady)
                 {
@@ -316,6 +330,7 @@ namespace JueMingR.Features.WeaponStats
                     MissingNpcNearPylon = missingNear,
                     RecommendedPair = bestPairText,
                     PairReadyNow = pairReady,
+                    NearbyResidents = residentsText,
                     ActionHint = actionHint
                 };
                 summary.Rows.Add(row);
@@ -326,6 +341,9 @@ namespace JueMingR.Features.WeaponStats
 
             // Universal Pylon status row (Zoologist 100% Bestiary)
             bool hasUniversal = snap.PlacedPylons.Contains(PylonBiomeKind.Universal);
+            List<string> universalResidents;
+            snap.NearbyNpcNamesByPylon.TryGetValue(PylonBiomeKind.Universal, out universalResidents);
+            string universalResText = FormatResidents(universalResidents);
             summary.Rows.Add(new PylonPlanRow
             {
                 Kind = PylonBiomeKind.Universal,
@@ -333,8 +351,9 @@ namespace JueMingR.Features.WeaponStats
                 Status = hasUniversal ? PylonSlotStatus.Working : PylonSlotStatus.Missing,
                 RecommendedPair = "动物学家(图鉴100%)",
                 PairReadyNow = snap.BestiaryCompletionPercent >= 99.9f,
+                NearbyResidents = universalResText,
                 ActionHint = hasUniversal
-                    ? "已放置 (无需NPC)"
+                    ? (universalResText.Length > 0 ? (universalResText + " (无需NPC)") : "已放置 (无需NPC)")
                     : ("动物学家出售 · 图鉴 " + snap.BestiaryCompletionPercent.ToString("0.#", CultureInfo.InvariantCulture) + "%")
             });
 
@@ -357,6 +376,13 @@ namespace JueMingR.Features.WeaponStats
             }
 
             return summary;
+        }
+
+        private static string FormatResidents(List<string> names)
+        {
+            if (names == null || names.Count == 0) return string.Empty;
+            if (names.Count <= 3) return string.Join("·", names.ToArray());
+            return names[0] + "·" + names[1] + "·" + names[2] + " 等" + names.Count.ToString(CultureInfo.InvariantCulture) + "位";
         }
 
         private static string NameOf(int npcId)

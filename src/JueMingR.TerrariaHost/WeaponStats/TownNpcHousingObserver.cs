@@ -269,6 +269,23 @@ namespace JueMingR.TerrariaHost.WeaponStats
                         {
                             snap.MissingNpcCountByPylon[kind] = needed;
                         }
+
+                        List<string> nearbyNames = CollectTownNpcNamesNearPylon(info.PositionInTiles.X, info.PositionInTiles.Y);
+                        if (nearbyNames.Count > 0)
+                        {
+                            List<string> existing;
+                            if (!snap.NearbyNpcNamesByPylon.TryGetValue(kind, out existing))
+                            {
+                                snap.NearbyNpcNamesByPylon[kind] = nearbyNames;
+                            }
+                            else
+                            {
+                                for (int k = 0; k < nearbyNames.Count; k++)
+                                {
+                                    if (!existing.Contains(nearbyNames[k])) existing.Add(nearbyNames[k]);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -312,6 +329,37 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
             }
             return false;
+        }
+
+        private static List<string> CollectTownNpcNamesNearPylon(int px, int py)
+        {
+            var humans = new List<string>(6);
+            var pets = new List<string>(4);
+            if (Main.npc == null) return humans;
+            int limit = Math.Min(Main.maxNPCs, Main.npc.Length);
+            for (int i = 0; i < limit; i++)
+            {
+                NPC n = Main.npc[i];
+                if (n == null || !n.active || !n.townNPC || n.homeless) continue;
+                if (n.type == NPCID.TravellingMerchant || n.type == NPCID.SkeletonMerchant || n.type == NPCID.OldMan) continue;
+                if (Math.Abs(n.homeTileX - px) > 60 || Math.Abs(n.homeTileY - py) > 45) continue;
+
+                string shortName = PylonNetworkPlanner.GetNpcShortName(n.type);
+                string label = !string.IsNullOrEmpty(shortName) ? shortName : Lang.GetNPCNameValue(n.type);
+                if (string.IsNullOrWhiteSpace(label)) continue;
+
+                bool isPet = n.type >= 0 && n.type < NPCID.Sets.IsTownPet.Length && NPCID.Sets.IsTownPet[n.type];
+                List<string> target = isPet ? pets : humans;
+                if (!target.Contains(label))
+                {
+                    target.Add(label);
+                }
+            }
+            for (int i = 0; i < pets.Count; i++)
+            {
+                if (!humans.Contains(pets[i])) humans.Add(pets[i]);
+            }
+            return humans;
         }
 
         private static int CountTownEntitiesNearPylon(int px, int py)

@@ -7,8 +7,11 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Terraria;
 using Terraria.GameContent;
+using Terraria.GameContent.FishDropRules;
 using Terraria.GameContent.ItemDropRules;
 using Terraria.ID;
+using Terraria.IO;
+using Terraria.Localization;
 using Terraria.ObjectData;
 
 namespace JueMingR.TerrariaHost.WeaponStats
@@ -30,6 +33,26 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal int NpcId;
         internal string NpcName;
         internal float DropRate;
+        internal string ConditionText;
+        internal bool IsSpecialSeedOnly;
+    }
+
+    internal struct CraftFishingSourceInfo
+    {
+        internal string ConditionText;
+        internal bool IsSpecialSeedOnly;
+        internal bool IsQuestFish;
+        internal bool IsCrate;
+    }
+
+    internal struct CraftShimmerLinkInfo
+    {
+        internal int ItemId;
+        internal int InputCount;
+        internal int OutputMin;
+        internal int OutputMax;
+        internal string ConditionText;
+        internal bool IsDecraft;
     }
 
     internal struct CraftCatalogItemEntry
@@ -37,6 +60,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal int ItemId;
         internal string Name;
         internal string NameLower;
+        internal string NamePinyinFull;
+        internal string NamePinyinInitials;
         internal CraftItemCategory PrimaryCategory;
         internal bool HasRecipe;
     }
@@ -90,14 +115,34 @@ namespace JueMingR.TerrariaHost.WeaponStats
             { ItemID.SunStone, "石巨人掉落 (12.5%)" },
             { ItemID.MoonStone, "日食吸血鬼掉落" },
             { ItemID.MoonCharm, "满月狼人掉落" },
-            { ItemID.NeptunesShell, "日食水月怪掉落" }
+            { ItemID.NeptunesShell, "日食水月怪掉落" },
+            { ItemID.Terragrim, "剑冢祭坛(1/50替换附魔剑) / [仅十周年·血月]公主商店" },
+            { ItemID.SandstorminaBottle, "金字塔箱 / 微光(法老面具) / [仅十周年·沙漠]公主商店" },
+            { ItemID.SlimeStaff, "史莱姆极低掉落 / [仅十周年/天顶种子]公主商店" },
+            { ItemID.RodofDiscord, "肉后地下神圣混沌元素 (普通0.2% / 十周年种子1%)" },
+            { ItemID.MechdusaSummon, "[仅天顶/美杜莎种子] 秘银/山铜砧合成 (机械魔眼+机械蠕虫+机械骷髅头)" },
+            { ItemID.WaffleIron, "[仅天顶/美杜莎种子] 机械美杜莎掉落" },
+            { ItemID.RodOfHarmony, "击败月亮领主后将混沌传送杖投入微光" }
         };
 
         private static CraftRecipeCatalog recipeCatalog;
-        private static int dropIndexGameMode = -1;
-        private static int dropIndexCursor;
+        private static bool contextInitialized;
+        private static WorldFileData lastWorldData;
+        private static int lastWorldId;
+        private static int lastWorldSeedMask;
+        private static int lastGameMode = -1;
+        private static GameCulture lastCulture;
+
+        private static int dropIndexCursor = -66;
         private static bool dropIndexReady;
         private static readonly Dictionary<int, List<CraftDropSourceInfo>> dropSourcesByItem = new Dictionary<int, List<CraftDropSourceInfo>>(512);
+
+        private static bool fishingIndexLoaded;
+        private static readonly Dictionary<int, List<CraftFishingSourceInfo>> fishingSourcesByItem = new Dictionary<int, List<CraftFishingSourceInfo>>(256);
+
+        private static bool shimmerIndexLoaded;
+        private static readonly Dictionary<int, List<CraftShimmerLinkInfo>> shimmerIncomingByItem = new Dictionary<int, List<CraftShimmerLinkInfo>>(512);
+        private static readonly Dictionary<int, List<CraftShimmerLinkInfo>> shimmerOutgoingByItem = new Dictionary<int, List<CraftShimmerLinkInfo>>(2048);
 
         private static int itemCatalogCursor = 1;
         private static bool itemCatalogReady;
@@ -112,6 +157,87 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private static bool mainMhInit;
         private static FieldInfo mainMhField;
+
+        private static readonly int[] LunarBrickMoonTargets = { 5408, 5401, 5403, 5402, 5406, 5407, 5405, 5404 };
+        private static readonly string[] LunarBrickMoonPhases = { "满月", "亏凸月", "下弦月", "残月", "新月", "蛾眉月", "上弦月", "盈凸月" };
+
+        private sealed class ReferenceIdentityComparer : IEqualityComparer<object>
+        {
+            bool IEqualityComparer<object>.Equals(object x, object y) { return ReferenceEquals(x, y); }
+            int IEqualityComparer<object>.GetHashCode(object obj) { return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj); }
+        }
+
+        private static int ComputeWorldSeedMask()
+        {
+            int mask = 0;
+            if (WorldGen.crimson) mask |= 1 << 0;
+            if (Main.remixWorld) mask |= 1 << 1;
+            if (Main.getGoodWorld) mask |= 1 << 2;
+            if (Main.zenithWorld) mask |= 1 << 3;
+            if (Main.drunkWorld) mask |= 1 << 4;
+            if (Main.tenthAnniversaryWorld) mask |= 1 << 5;
+            if (Main.dontStarveWorld) mask |= 1 << 6;
+            if (Main.notTheBeesWorld) mask |= 1 << 7;
+            if (Main.noTrapsWorld) mask |= 1 << 8;
+            if (Main.skyblockWorld) mask |= 1 << 9;
+            return mask;
+        }
+
+        // Automatically invalidates runtime caches when switching worlds, special seeds,
+        // game mode/difficulty, or active localization language.
+        private static void ObserveWorldAndLanguageContext()
+        {
+            WorldFileData worldData = Main.ActiveWorldFileData;
+            int worldId = Main.worldID;
+            int seedMask = ComputeWorldSeedMask();
+            int mode = Main.GameMode;
+            GameCulture culture = LanguageManager.Instance != null ? LanguageManager.Instance.ActiveCulture : null;
+
+            if (!contextInitialized)
+            {
+                contextInitialized = true;
+                lastWorldData = worldData;
+                lastWorldId = worldId;
+                lastWorldSeedMask = seedMask;
+                lastGameMode = mode;
+                lastCulture = culture;
+                return;
+            }
+
+            bool worldChanged = !ReferenceEquals(worldData, lastWorldData) ||
+                                worldId != lastWorldId ||
+                                seedMask != lastWorldSeedMask ||
+                                mode != lastGameMode;
+            bool languageChanged = !ReferenceEquals(culture, lastCulture);
+
+            if (!worldChanged && !languageChanged) return;
+
+            lastWorldData = worldData;
+            lastWorldId = worldId;
+            lastWorldSeedMask = seedMask;
+            lastGameMode = mode;
+            lastCulture = culture;
+
+            recipeCatalog = null;
+            shimmerIndexLoaded = false;
+            shimmerIncomingByItem.Clear();
+            shimmerOutgoingByItem.Clear();
+
+            dropIndexCursor = -66;
+            dropIndexReady = false;
+            dropSourcesByItem.Clear();
+
+            if (languageChanged)
+            {
+                itemCatalogReady = false;
+                itemCatalogCursor = 1;
+                allItems.Clear();
+                tileTypeToItemId.Clear();
+                tileStyleToItemId.Clear();
+                tileTypeStyleCount.Clear();
+                itemCatalogRevision++;
+            }
+        }
 
         internal static CraftRecipeCatalog Recipes
         {
@@ -129,6 +255,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal static void EnsureRecipeCatalogLoaded()
         {
+            ObserveWorldAndLanguageContext();
             if (recipeCatalog != null) return;
             var catalog = new CraftRecipeCatalog();
             catalog.RegisterEquivalenceGroup(CraftTreePlanner.ShellphoneEquivalentIds);
@@ -184,7 +311,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                             r.needHoney,
                             r.needLava,
                             r.needSnowBiome,
-                            r.needGraveyardBiome));
+                            r.needGraveyardBiome,
+                            r.needMechdusa,
+                            r.needTorchGodsFavor));
                     }
                 }
             }
@@ -197,14 +326,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal static void PumpDropDatabaseIndexSlice()
         {
-            int mode = Main.GameMode;
-            if (dropIndexGameMode != mode)
-            {
-                dropIndexGameMode = mode;
-                dropIndexCursor = 1;
-                dropIndexReady = false;
-                dropSourcesByItem.Clear();
-            }
+            ObserveWorldAndLanguageContext();
             if (dropIndexReady || Main.ItemDropsDB == null) return;
 
             try
@@ -213,11 +335,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 var reports = new List<DropRateInfo>(16);
                 while (budget-- > 0 && dropIndexCursor < NPCID.Count)
                 {
-                    int npcId = dropIndexCursor++;
-                    List<IItemDropRule> rules = Main.ItemDropsDB.GetRulesForNPCID(npcId, false);
+                    int cursor = dropIndexCursor++;
+                    if (cursor == 0) continue;
+                    // -66 queries global drops; -65..-1 cover vanilla negative NetID variants (Pinky, colored slimes, etc.).
+                    bool isGlobal = cursor == -66;
+                    int npcId = isGlobal ? int.MinValue : cursor;
+                    List<IItemDropRule> rules = Main.ItemDropsDB.GetRulesForNPCID(npcId, isGlobal);
                     if (rules == null || rules.Count == 0) continue;
 
-                    string npcName = Lang.GetNPCNameValue(npcId);
+                    string npcName = isGlobal ? "全局掉落" : Lang.GetNPCNameValue(npcId);
                     if (string.IsNullOrWhiteSpace(npcName)) continue;
 
                     for (int r = 0; r < rules.Count; r++)
@@ -230,7 +356,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                         {
                             DropRateInfo info = reports[k];
                             if (info.itemId <= 0 || info.dropRate <= 0f) continue;
-                            RecordDropSource(info.itemId, npcId, npcName, info.dropRate);
+                            bool isSpecialSeedOnly;
+                            bool neverTrue;
+                            string condText = DescribeDropConditions(info.conditions, out isSpecialSeedOnly, out neverTrue);
+                            if (neverTrue) continue;
+                            RecordDropSource(info.itemId, npcId, npcName, info.dropRate, condText, isSpecialSeedOnly);
                         }
                     }
                 }
@@ -248,6 +378,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal static void PumpItemCatalogSlice()
         {
+            ObserveWorldAndLanguageContext();
             if (itemCatalogReady) return;
             EnsureRecipeCatalogLoaded();
 
@@ -319,11 +450,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
                         cat = CraftItemCategory.Material;
                     }
 
+                    string pyFull;
+                    string pyInit;
+                    ChinesePinyinHelper.BuildPinyinKeys(name, out pyFull, out pyInit);
+
                     allItems.Add(new CraftCatalogItemEntry
                     {
                         ItemId = id,
                         Name = name,
                         NameLower = name.ToLowerInvariant(),
+                        NamePinyinFull = pyFull,
+                        NamePinyinInitials = pyInit,
                         PrimaryCategory = cat,
                         HasRecipe = recipeCatalog != null && recipeCatalog.HasRecipe(id)
                     });
@@ -467,8 +604,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal static bool TryGetNpcShopSource(int itemId, out string vendorLabel, out string priceText)
         {
+            string _;
+            bool __;
+            return TryGetNpcShopSource(itemId, out vendorLabel, out priceText, out _, out __);
+        }
+
+        internal static bool TryGetNpcShopSource(int itemId, out string vendorLabel, out string priceText, out string conditionLabel, out bool isSpecialSeedOnly)
+        {
             priceText = string.Empty;
-            if (!VanillaNpcShopCatalog.TryGetVendor(itemId, out vendorLabel))
+            conditionLabel = string.Empty;
+            isSpecialSeedOnly = false;
+            if (!VanillaNpcShopCatalog.TryGetVendor(itemId, out vendorLabel, out conditionLabel, out isSpecialSeedOnly))
             {
                 return false;
             }
@@ -507,6 +653,29 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return dropSourcesByItem.TryGetValue(itemId, out drops) && drops != null && drops.Count > 0;
         }
 
+        internal static bool TryGetContainerSources(int itemId, out List<CraftContainerSourceInfo> sources)
+        {
+            return VanillaContainerLootCatalog.TryGetSources(itemId, out sources);
+        }
+
+        internal static bool TryGetFishingSources(int itemId, out List<CraftFishingSourceInfo> sources)
+        {
+            EnsureFishingSourcesLoaded();
+            return fishingSourcesByItem.TryGetValue(itemId, out sources) && sources != null && sources.Count > 0;
+        }
+
+        internal static bool TryGetShimmerIncoming(int itemId, out List<CraftShimmerLinkInfo> list)
+        {
+            EnsureShimmerIndexLoaded();
+            return shimmerIncomingByItem.TryGetValue(itemId, out list) && list != null && list.Count > 0;
+        }
+
+        internal static bool TryGetShimmerOutgoing(int itemId, out List<CraftShimmerLinkInfo> list)
+        {
+            EnsureShimmerIndexLoaded();
+            return shimmerOutgoingByItem.TryGetValue(itemId, out list) && list != null && list.Count > 0;
+        }
+
         internal static bool TryGetCuratedHint(int itemId, out string hint)
         {
             return CuratedObtainHints.TryGetValue(itemId, out hint);
@@ -529,41 +698,95 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             string shopVendor;
             string shopPrice;
-            bool hasShop = TryGetNpcShopSource(leaf.ItemId, out shopVendor, out shopPrice);
+            string shopCond;
+            bool isSpecialSeedShop;
+            bool hasShop = TryGetNpcShopSource(leaf.ItemId, out shopVendor, out shopPrice, out shopCond, out isSpecialSeedShop);
             bool isPrincessOnly = hasShop && string.Equals(shopVendor, "公主商店", StringComparison.Ordinal);
 
-            // Regular NPC shop items take priority (e.g. 传送机 -> 机械师商店, 炸弹 -> 爆破专家商店, 迷你鲨 -> 军火商商店)
-            if (hasShop && !isPrincessOnly)
+            // Regular NPC shop items take priority, while special-world-seed-only shop entries
+            // never eclipse ordinary-world drops, crates/bags, or fishing sources.
+            if (hasShop && !isPrincessOnly && !isSpecialSeedShop)
             {
                 color = new Color(255, 214, 134);
-                return shopVendor;
+                return string.IsNullOrEmpty(shopCond) ? shopVendor : (shopVendor + " [" + shopCond + "]");
             }
 
             List<CraftDropSourceInfo> drops;
-            if (TryGetDrops(leaf.ItemId, out drops))
+            bool hasDrops = TryGetDrops(leaf.ItemId, out drops);
+            if (hasDrops && !drops[0].IsSpecialSeedOnly)
             {
-                color = new Color(138, 224, 255);
                 CraftDropSourceInfo top = drops[0];
+                color = new Color(138, 224, 255);
                 string text = top.NpcName + " " + FormatRatePercent(top.DropRate);
+                if (!string.IsNullOrEmpty(top.ConditionText)) text += " [" + top.ConditionText + "]";
+                if (drops.Count > 1) text += " 等";
+                return text;
+            }
+
+            List<CraftContainerSourceInfo> containers;
+            bool hasContainers = TryGetContainerSources(leaf.ItemId, out containers);
+            if (hasContainers && !containers[0].IsSpecialSeedOnly)
+            {
+                CraftContainerSourceInfo c = containers[0];
+                color = new Color(172, 236, 178);
+                string text = "开:" + GetItemName(c.SourceItemId);
+                if (containers.Count > 1) text += " 等";
+                return text;
+            }
+
+            List<CraftFishingSourceInfo> fishing;
+            bool hasFishing = TryGetFishingSources(leaf.ItemId, out fishing);
+            if (hasFishing && !fishing[0].IsSpecialSeedOnly)
+            {
+                CraftFishingSourceInfo f = fishing[0];
+                color = new Color(122, 222, 255);
+                return "钓鱼:" + f.ConditionText;
+            }
+
+            if (hasDrops)
+            {
+                CraftDropSourceInfo top = drops[0];
+                color = new Color(255, 196, 112);
+                string text = top.NpcName + " " + FormatRatePercent(top.DropRate);
+                if (!string.IsNullOrEmpty(top.ConditionText)) text += " [" + top.ConditionText + "]";
                 if (drops.Count > 1) text += " 等";
                 return text;
             }
 
             if (hasShop)
             {
-                color = new Color(255, 214, 134);
-                return shopVendor;
+                color = isSpecialSeedShop ? new Color(255, 196, 112) : new Color(255, 214, 134);
+                return string.IsNullOrEmpty(shopCond) ? shopVendor : (shopVendor + " [" + shopCond + "]");
             }
 
-            List<int> shim;
-            if (Recipes.TryGetShimmerSources(leaf.ItemId, out shim) && shim.Count > 0)
+            if (hasContainers)
             {
+                CraftContainerSourceInfo c = containers[0];
+                color = new Color(255, 196, 112);
+                string text = "开:" + GetItemName(c.SourceItemId);
+                if (!string.IsNullOrEmpty(c.ConditionText)) text += " [" + c.ConditionText + "]";
+                return text;
+            }
+
+            if (hasFishing)
+            {
+                CraftFishingSourceInfo f = fishing[0];
+                color = new Color(255, 196, 112);
+                return "钓鱼:" + f.ConditionText;
+            }
+
+            List<CraftShimmerLinkInfo> shimIn;
+            if (TryGetShimmerIncoming(leaf.ItemId, out shimIn))
+            {
+                CraftShimmerLinkInfo s = shimIn[0];
                 color = new Color(224, 148, 255);
-                return "微光:" + GetItemName(shim[0]);
+                string text = "微光:" + GetItemName(s.ItemId);
+                if (!string.IsNullOrEmpty(s.ConditionText)) text += " [" + s.ConditionText + "]";
+                return text;
             }
 
             color = new Color(184, 196, 220);
-            return dropIndexReady ? "宝箱/商店/采集" : "索引掉落中...";
+            return dropIndexReady ? "宝箱/采集/事件" : "索引掉落中...";
         }
 
         internal static void ScanOwnedItems(Player player, Dictionary<int, int> counts)
@@ -691,6 +914,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (recipe.NeedLava) parts.Add("近熔岩");
             if (recipe.NeedSnow) parts.Add("雪原");
             if (recipe.NeedGraveyard) parts.Add("墓地灵雾");
+            if (recipe.NeedMechdusa) parts.Add("天顶/美杜莎特殊种子");
+            if (recipe.NeedTorchGodsFavor) parts.Add("火把神的恩赐");
             return string.Join(" · ", parts.ToArray());
         }
 
@@ -802,34 +1027,601 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return null;
         }
 
-        private static void RecordDropSource(int itemId, int npcId, string npcName, float dropRate)
+        internal static string DescribeSingleDropCondition(IItemDropRuleCondition condition, out bool isSpecialSeedOnly, out bool isNeverTrue)
         {
+            isSpecialSeedOnly = false;
+            isNeverTrue = false;
+            if (condition == null) return string.Empty;
+
+            string typeName = condition.GetType().Name;
+            switch (typeName)
+            {
+                case "NeverTrue":
+                    isNeverTrue = true;
+                    return string.Empty;
+                case "NotFromStatue":
+                case "LegacyHack_IsABoss":
+                case "DropExtraGel":
+                case "NotDropExtraGel":
+                case "MechanicalBossesDummyCondition":
+                    return string.Empty;
+
+                // Special World Seeds (特殊世界种子)
+                case "TenthAnniversaryIsUp":
+                    isSpecialSeedOnly = true;
+                    return "十周年/天顶种子";
+                case "TenthAnniversaryIsNotUp":
+                    return "非十周年种子";
+                case "RemixSeed":
+                    isSpecialSeedOnly = true;
+                    return "颠倒/天顶种子";
+                case "RemixSeedEasymode":
+                    isSpecialSeedOnly = true;
+                    return "颠倒种子·肉前";
+                case "RemixSeedHardmode":
+                    isSpecialSeedOnly = true;
+                    return "颠倒种子·肉后";
+                case "NotRemixSeed":
+                    return "普通世界(非颠倒)";
+                case "NotRemixSeedEasymode":
+                    return "普通世界·肉前";
+                case "NotRemixSeedHardmode":
+                    return "普通世界·肉后";
+                case "DontStarveIsUp":
+                    isSpecialSeedOnly = true;
+                    return "饥荒/天顶种子";
+                case "DontStarveIsNotUp":
+                    return "非饥荒种子";
+                case "MechdusaKill":
+                    isSpecialSeedOnly = true;
+                    return "天顶/美杜莎种子";
+                case "SkyblockIsUp":
+                    isSpecialSeedOnly = true;
+                    return "空岛种子";
+                case "SkyblockIsUpNoSickle":
+                    isSpecialSeedOnly = true;
+                    return "空岛种子(未持镰刀)";
+                case "SkyblockIsNotUp":
+                    return "非空岛种子";
+                case "EyeOfCthulhuDefeatedAndNoAltarsInWorld":
+                    isSpecialSeedOnly = true;
+                    return "无祭坛/空岛世界·克眼后";
+
+                // Difficulty / Progression / Events / Biomes
+                case "IsExpert":
+                case "LegacyHack_IsBossAndExpert":
+                    return "专家及以上";
+                case "NotExpert":
+                case "LegacyHack_IsBossAndNotExpert":
+                    return "经典模式";
+                case "IsMasterMode":
+                    return "大师模式";
+                case "NotMasterMode":
+                    return "非大师模式";
+                case "IsHardmode":
+                    return "困难模式(肉后)";
+                case "Easymode":
+                    return "困难模式前(肉前)";
+                case "BeatAnyMechBoss":
+                    return "击败任一机械Boss后";
+                case "DownedAllMechBosses":
+                    return "击败全部机械Boss后";
+                case "DownedPlantera":
+                    return "击败世纪之花后";
+                case "FirstTimeKillingPlantera":
+                    return "首次击败世纪之花";
+                case "EmpressOfLightIsGenuinelyEnraged":
+                    return "白天暴怒光之女皇";
+                case "IsBloodMoonAndNotFromStatue":
+                    return "血月";
+                case "IsCorruption":
+                    return "腐化世界";
+                case "IsCorruptionAndNotExpert":
+                    return "腐化世界·经典";
+                case "IsCrimson":
+                    return "猩红世界";
+                case "IsCrimsonAndNotExpert":
+                    return "猩红世界·经典";
+                case "IsPumpkinMoon":
+                case "PumpkinMoonDropGateForTrophies":
+                case "PumpkinMoonDropGatingChance":
+                    return "南瓜月";
+                case "FrostMoonDropGateForTrophies":
+                case "FrostMoonDropGatingChance":
+                    return "霜月";
+                case "IsChristmas":
+                case "XmasPresentDrop":
+                    return "圣诞节期间";
+                case "HalloweenGoodieBagDrop":
+                case "HalloweenWeapons":
+                    return "万圣节期间";
+                case "WindyEnoughForKiteDrops":
+                    return "大风天";
+                case "CorruptKeyCondition":
+                    return "肉后腐化群系";
+                case "CrimsonKeyCondition":
+                    return "肉后猩红群系";
+                case "HallowKeyCondition":
+                    return "肉后神圣群系";
+                case "JungleKeyCondition":
+                    return "肉后丛林群系";
+                case "FrozenKeyCondition":
+                    return "肉后雪原群系";
+                case "DesertKeyCondition":
+                    return "肉后沙漠群系";
+                case "SoulOfLight":
+                    return "肉后地下神圣";
+                case "SoulOfNight":
+                    return "肉后地下腐化/猩红";
+                case "PirateMap":
+                    return "肉后海洋群系";
+                case "LivingFlames":
+                    return "肉后地狱";
+                case "YoyoCascade":
+                    return "骷髅王后·地狱";
+                case "YoyosAmarok":
+                    return "肉后雪原群系";
+                case "YoyosHelFire":
+                    return "肉后洞穴/地狱";
+                case "YoyosKraken":
+                    return "世纪之花后·地牢";
+                case "YoyosYelets":
+                    return "任一机械Boss后·丛林";
+                case "MissingTwin":
+                    return "击败双子魔眼另一只后";
+                case "RedHatSkeletron":
+                    return "特定条件(红帽服装商)";
+                case "PlayerNeedsHealing":
+                    return "玩家未满血时";
+            }
+
+            try
+            {
+                string desc = condition.GetConditionDescription();
+                if (!string.IsNullOrWhiteSpace(desc))
+                {
+                    return desc.Trim();
+                }
+            }
+            catch
+            {
+            }
+
+            return string.Empty;
+        }
+
+        internal static string DescribeDropConditions(List<IItemDropRuleCondition> conditions, out bool isSpecialSeedOnly, out bool isNeverTrue)
+        {
+            isSpecialSeedOnly = false;
+            isNeverTrue = false;
+            if (conditions == null || conditions.Count == 0) return string.Empty;
+
+            var parts = new List<string>(conditions.Count);
+            for (int i = 0; i < conditions.Count; i++)
+            {
+                bool seedFlag;
+                bool neverFlag;
+                string part = DescribeSingleDropCondition(conditions[i], out seedFlag, out neverFlag);
+                if (neverFlag)
+                {
+                    isNeverTrue = true;
+                    return string.Empty;
+                }
+                if (seedFlag) isSpecialSeedOnly = true;
+                if (!string.IsNullOrEmpty(part) && !parts.Contains(part))
+                {
+                    parts.Add(part);
+                }
+            }
+            return parts.Count == 0 ? string.Empty : string.Join(" · ", parts.ToArray());
+        }
+
+        private static int CompareDropSources(CraftDropSourceInfo a, CraftDropSourceInfo b)
+        {
+            // Normal-world drops always sort ahead of special-world-seed-only drops so
+            // summary views and top lines never hide ordinary-world drop rates.
+            int seedCmp = a.IsSpecialSeedOnly.CompareTo(b.IsSpecialSeedOnly);
+            if (seedCmp != 0) return seedCmp;
+            int rateCmp = b.DropRate.CompareTo(a.DropRate);
+            if (rateCmp != 0) return rateCmp;
+            return string.CompareOrdinal(a.ConditionText ?? string.Empty, b.ConditionText ?? string.Empty);
+        }
+
+        private static void RecordDropSource(int itemId, int npcId, string npcName, float dropRate, string conditionText, bool isSpecialSeedOnly)
+        {
+            conditionText = conditionText ?? string.Empty;
             List<CraftDropSourceInfo> list;
             if (!dropSourcesByItem.TryGetValue(itemId, out list))
             {
-                list = new List<CraftDropSourceInfo>(5);
+                list = new List<CraftDropSourceInfo>(6);
                 dropSourcesByItem[itemId] = list;
             }
 
             for (int i = 0; i < list.Count; i++)
             {
-                if (string.Equals(list[i].NpcName, npcName, StringComparison.Ordinal))
+                if (string.Equals(list[i].NpcName, npcName, StringComparison.Ordinal) &&
+                    string.Equals(list[i].ConditionText ?? string.Empty, conditionText, StringComparison.Ordinal))
                 {
                     if (dropRate > list[i].DropRate)
                     {
-                        list[i] = new CraftDropSourceInfo { NpcId = npcId, NpcName = npcName, DropRate = dropRate };
-                        list.Sort((a, b) => b.DropRate.CompareTo(a.DropRate));
+                        list[i] = new CraftDropSourceInfo
+                        {
+                            NpcId = npcId,
+                            NpcName = npcName,
+                            DropRate = dropRate,
+                            ConditionText = conditionText,
+                            IsSpecialSeedOnly = isSpecialSeedOnly
+                        };
+                        list.Sort(CompareDropSources);
                     }
                     return;
                 }
             }
 
-            list.Add(new CraftDropSourceInfo { NpcId = npcId, NpcName = npcName, DropRate = dropRate });
-            list.Sort((a, b) => b.DropRate.CompareTo(a.DropRate));
+            list.Add(new CraftDropSourceInfo
+            {
+                NpcId = npcId,
+                NpcName = npcName,
+                DropRate = dropRate,
+                ConditionText = conditionText,
+                IsSpecialSeedOnly = isSpecialSeedOnly
+            });
+            list.Sort(CompareDropSources);
+            if (list.Count > 12)
+            {
+                list.RemoveRange(12, list.Count - 12);
+            }
+        }
+
+        private static void EnsureFishingSourcesLoaded()
+        {
+            if (fishingIndexLoaded) return;
+            fishingIndexLoaded = true;
+
+            try
+            {
+                var list = new FishDropRuleList();
+                var populator = new GameContentFishDropPopulator(list);
+                populator.Populate();
+
+                FieldInfo rulesField = typeof(FishDropRuleList).GetField("_rules", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (rulesField == null) return;
+                var rules = rulesField.GetValue(list) as List<FishDropRule>;
+                if (rules == null || rules.Count == 0) return;
+
+                var condFieldNames = new Dictionary<object, string>(48, new ReferenceIdentityComparer());
+                FieldInfo[] popFields = typeof(AFishDropRulePopulator).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static);
+                for (int i = 0; i < popFields.Length; i++)
+                {
+                    if (!typeof(AFishingCondition).IsAssignableFrom(popFields[i].FieldType)) continue;
+                    object val = popFields[i].GetValue(populator);
+                    if (val != null && !condFieldNames.ContainsKey(val))
+                    {
+                        condFieldNames[val] = popFields[i].Name;
+                    }
+                }
+
+                for (int r = 0; r < rules.Count; r++)
+                {
+                    FishDropRule rule = rules[r];
+                    if (rule == null || rule.PossibleItems == null || rule.PossibleItems.Length == 0) continue;
+
+                    bool isSpecialSeedOnly;
+                    bool isQuestFish;
+                    bool isCrate;
+                    string condText = DescribeFishingConditions(rule.Conditions, condFieldNames, out isSpecialSeedOnly, out isQuestFish, out isCrate);
+
+                    for (int k = 0; k < rule.PossibleItems.Length; k++)
+                    {
+                        int itemId = rule.PossibleItems[k];
+                        if (itemId <= 0) continue;
+                        RecordFishingSource(itemId, condText, isSpecialSeedOnly, isQuestFish, isCrate);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static string DescribeFishingConditions(
+            AFishingCondition[] conditions,
+            Dictionary<object, string> fieldNames,
+            out bool isSpecialSeedOnly,
+            out bool isQuestFish,
+            out bool isCrate)
+        {
+            isSpecialSeedOnly = false;
+            isQuestFish = false;
+            isCrate = false;
+
+            if (conditions == null || conditions.Length == 0)
+            {
+                return "普通水域";
+            }
+
+            var parts = new List<string>(conditions.Length);
+            bool hasLava = false;
+            for (int i = 0; i < conditions.Length; i++)
+            {
+                AFishingCondition c = conditions[i];
+                if (c == null) continue;
+                string fieldName;
+                if (fieldNames.TryGetValue(c, out fieldName) && string.Equals(fieldName, "InLava", StringComparison.Ordinal))
+                {
+                    hasLava = true;
+                    break;
+                }
+            }
+
+            for (int i = 0; i < conditions.Length; i++)
+            {
+                AFishingCondition c = conditions[i];
+                if (c == null) continue;
+
+                string label = string.Empty;
+                string fieldName;
+                if (fieldNames.TryGetValue(c, out fieldName))
+                {
+                    switch (fieldName)
+                    {
+                        case "InLava": label = "熔岩"; break;
+                        case "CanFishInLava": label = hasLava ? string.Empty : "需熔岩钓具"; break;
+                        case "InHoney": label = "蜂蜜"; break;
+                        case "HardMode": label = "困难模式(肉后)"; break;
+                        case "EarlyMode": label = "困难模式前(肉前)"; break;
+                        case "Crate": isCrate = true; label = "宝匣"; break;
+                        case "Junk": label = "低渔力垃圾"; break;
+                        case "BloodMoon": label = "血月"; break;
+                        case "Remix": isSpecialSeedOnly = true; label = "颠倒/天顶种子"; break;
+                        case "RemixOcean": isSpecialSeedOnly = true; label = "颠倒种子·海洋"; break;
+                        case "OriginalOcean":
+                        case "Ocean": label = "海洋"; break;
+                        case "Beach": label = "海滩"; break;
+                        case "Dungeon": label = "地牢"; break;
+                        case "Hallow": label = "神圣"; break;
+                        case "Corruption": label = "腐化"; break;
+                        case "Crimson": label = "猩红"; break;
+                        case "Jungle": label = "丛林"; break;
+                        case "Snow":
+                        case "TrueSnow": label = "雪原"; break;
+                        case "Desert":
+                        case "TrueDesert": label = "沙漠"; break;
+                        case "RolledHallowDesert": label = "神圣沙漠"; break;
+                        case "GlowingMushrooms": label = "发光蘑菇"; break;
+                        case "Height0": label = "太空"; break;
+                        case "Height1": label = "地表"; break;
+                        case "Height2": label = "地下"; break;
+                        case "Height3": label = "洞穴"; break;
+                        case "Height1And2": label = "地表/地下"; break;
+                        case "HeightAbove1":
+                        case "HeightAboveAnd1": label = "太空/地表"; break;
+                        case "HeightUnder2": label = "地下/洞穴"; break;
+                        case "HeightAbove2": label = "地表以上"; break;
+                        case "UnderRockLayer": label = "洞穴层"; break;
+                        case "Water1000": label = "大水域"; break;
+                        case "AnyEnemies":
+                        case "DidNotUseCombatBook":
+                            label = string.Empty;
+                            break;
+                    }
+                }
+                else
+                {
+                    string typeName = c.GetType().Name;
+                    if (string.Equals(typeName, "QuestFishCondition", StringComparison.Ordinal))
+                    {
+                        isQuestFish = true;
+                        label = "渔夫任务鱼";
+                    }
+                    else if (string.Equals(typeName, "QuestFishConditionRemix", StringComparison.Ordinal))
+                    {
+                        isQuestFish = true;
+                        isSpecialSeedOnly = true;
+                        label = "颠倒种子·渔夫任务鱼";
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(label) && !parts.Contains(label))
+                {
+                    parts.Add(label);
+                }
+            }
+
+            return parts.Count == 0 ? "普通水域" : string.Join(" · ", parts.ToArray());
+        }
+
+        private static void RecordFishingSource(int itemId, string conditionText, bool isSpecialSeedOnly, bool isQuestFish, bool isCrate)
+        {
+            List<CraftFishingSourceInfo> list;
+            if (!fishingSourcesByItem.TryGetValue(itemId, out list))
+            {
+                list = new List<CraftFishingSourceInfo>(4);
+                fishingSourcesByItem[itemId] = list;
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (string.Equals(list[i].ConditionText, conditionText, StringComparison.Ordinal))
+                {
+                    return;
+                }
+            }
+
+            list.Add(new CraftFishingSourceInfo
+            {
+                ConditionText = conditionText,
+                IsSpecialSeedOnly = isSpecialSeedOnly,
+                IsQuestFish = isQuestFish,
+                IsCrate = isCrate
+            });
+            list.Sort((a, b) =>
+            {
+                int seedCmp = a.IsSpecialSeedOnly.CompareTo(b.IsSpecialSeedOnly);
+                if (seedCmp != 0) return seedCmp;
+                return string.CompareOrdinal(a.ConditionText ?? string.Empty, b.ConditionText ?? string.Empty);
+            });
             if (list.Count > 8)
             {
                 list.RemoveRange(8, list.Count - 8);
             }
+        }
+
+        private static void EnsureShimmerIndexLoaded()
+        {
+            ObserveWorldAndLanguageContext();
+            if (shimmerIndexLoaded) return;
+            shimmerIndexLoaded = true;
+
+            try
+            {
+                Dictionary<int, Item> samples = ContentSamples.ItemsByType;
+                for (int itemId = 1; itemId < ItemID.Count; itemId++)
+                {
+                    Item sample = null;
+                    if (samples != null)
+                    {
+                        samples.TryGetValue(itemId, out sample);
+                    }
+                    if (sample == null || sample.type != itemId || sample.IsAir)
+                    {
+                        probeItem.SetDefaults(itemId);
+                        if (probeItem.IsAir || probeItem.type != itemId) continue;
+                        sample = probeItem;
+                    }
+
+                    int equivalent = sample.GetShimmerEquivalentType();
+                    if (equivalent <= 0 || equivalent >= ItemID.Count) continue;
+                    if (ItemID.Sets.CommonCoin != null && equivalent < ItemID.Sets.CommonCoin.Length && ItemID.Sets.CommonCoin[equivalent])
+                    {
+                        continue;
+                    }
+
+                    bool postMl = ItemID.Sets.ShimmerPostMoonlord != null &&
+                                  equivalent < ItemID.Sets.ShimmerPostMoonlord.Length &&
+                                  ItemID.Sets.ShimmerPostMoonlord[equivalent];
+                    string lockPrefix = postMl ? "需击败月亮领主后" : string.Empty;
+
+                    // Moon-phase Shimmer transmutation for Lunar Brick (#3461)
+                    if (equivalent == 3461)
+                    {
+                        for (int m = 0; m < LunarBrickMoonTargets.Length; m++)
+                        {
+                            string phaseCond = "月相: " + LunarBrickMoonPhases[m];
+                            RecordShimmerLink(shimmerOutgoingByItem, itemId, LunarBrickMoonTargets[m], 1, 1, 1, phaseCond, false);
+                            RecordShimmerLink(shimmerIncomingByItem, LunarBrickMoonTargets[m], itemId, 1, 1, 1, phaseCond, false);
+                        }
+                        continue;
+                    }
+
+                    // Direct Shimmer transmutation (takes precedence over decrafting in vanilla)
+                    int target = ShimmerTransforms.GetTransformToItem(equivalent);
+                    if (target > 0 && target != itemId)
+                    {
+                        RecordShimmerLink(shimmerOutgoingByItem, itemId, target, 1, 1, 1, lockPrefix, false);
+                        RecordShimmerLink(shimmerIncomingByItem, target, itemId, 1, 1, 1, lockPrefix, false);
+                        continue;
+                    }
+
+                    // Non-decraftable special Shimmer items (Queen Slime Balloon, Slime Crown, critter/NPC releases)
+                    if (sample.type == 4986 || sample.type == 560 || sample.makeNPC > 0) continue;
+
+                    // Vanilla Shimmer Decrafting
+                    int decraftIdx = ShimmerTransforms.GetDecraftingRecipeIndex(sample.GetShimmerEquivalentType(true));
+                    if (decraftIdx < 0 || Main.recipe == null || decraftIdx >= Recipe.numRecipes || decraftIdx >= Main.recipe.Length)
+                    {
+                        continue;
+                    }
+                    Recipe recipe = Main.recipe[decraftIdx];
+                    if (recipe == null || recipe.notDecraftable) continue;
+
+                    var condParts = new List<string>(3);
+                    if (postMl) condParts.Add("需击败月亮领主后");
+                    if (ShimmerTransforms.RecipeSets.PostSkeletron != null &&
+                        decraftIdx < ShimmerTransforms.RecipeSets.PostSkeletron.Length &&
+                        ShimmerTransforms.RecipeSets.PostSkeletron[decraftIdx])
+                    {
+                        condParts.Add("需击败骷髅王后");
+                    }
+                    if (ShimmerTransforms.RecipeSets.PostGolem != null &&
+                        decraftIdx < ShimmerTransforms.RecipeSets.PostGolem.Length &&
+                        ShimmerTransforms.RecipeSets.PostGolem[decraftIdx])
+                    {
+                        condParts.Add("需击败石巨人后");
+                    }
+                    if (recipe.alchemy) condParts.Add("炼药台随机返还");
+                    string decraftCond = condParts.Count == 0 ? string.Empty : string.Join(" · ", condParts.ToArray());
+
+                    int inCount = recipe.createItem != null && recipe.createItem.stack > 0 ? recipe.createItem.stack : 1;
+
+                    if (recipe.customShimmerResults != null && recipe.customShimmerResults.Count > 0)
+                    {
+                        for (int k = 0; k < recipe.customShimmerResults.Count; k++)
+                        {
+                            Item res = recipe.customShimmerResults[k];
+                            if (res == null || res.IsAir || res.type <= 0) continue;
+                            int outMin = recipe.alchemy ? 0 : res.stack;
+                            RecordShimmerLink(shimmerOutgoingByItem, itemId, res.type, inCount, outMin, res.stack, decraftCond, true);
+                            RecordShimmerLink(shimmerIncomingByItem, res.type, itemId, inCount, outMin, res.stack, decraftCond, true);
+                        }
+                    }
+                    else if (recipe.requiredItemQuickLookup != null)
+                    {
+                        for (int k = 0; k < recipe.requiredItemQuickLookup.Length; k++)
+                        {
+                            Recipe.RequiredItemEntry entry = recipe.requiredItemQuickLookup[k];
+                            if (entry.stack <= 0) break;
+                            int resId = entry.IsRecipeGroup && entry.RecipeGroup != null
+                                ? entry.RecipeGroup.DecraftItemId
+                                : entry.itemIdOrRecipeGroup;
+                            if (resId <= 0) continue;
+                            int outMin = recipe.alchemy ? 0 : entry.stack;
+                            RecordShimmerLink(shimmerOutgoingByItem, itemId, resId, inCount, outMin, entry.stack, decraftCond, true);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void RecordShimmerLink(
+            Dictionary<int, List<CraftShimmerLinkInfo>> map,
+            int keyItemId,
+            int linkItemId,
+            int inputCount,
+            int outputMin,
+            int outputMax,
+            string conditionText,
+            bool isDecraft)
+        {
+            if (keyItemId <= 0 || linkItemId <= 0) return;
+            conditionText = conditionText ?? string.Empty;
+            List<CraftShimmerLinkInfo> list;
+            if (!map.TryGetValue(keyItemId, out list))
+            {
+                list = new List<CraftShimmerLinkInfo>(4);
+                map[keyItemId] = list;
+            }
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].ItemId == linkItemId &&
+                    list[i].IsDecraft == isDecraft &&
+                    string.Equals(list[i].ConditionText ?? string.Empty, conditionText, StringComparison.Ordinal))
+                {
+                    return;
+                }
+            }
+            list.Add(new CraftShimmerLinkInfo
+            {
+                ItemId = linkItemId,
+                InputCount = inputCount,
+                OutputMin = outputMin,
+                OutputMax = outputMax,
+                ConditionText = conditionText,
+                IsDecraft = isDecraft
+            });
         }
     }
 }

@@ -23,6 +23,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal const string RareDropRadarActionId = "combat.rare-drop-radar.toggle";
         internal const string TravelingMerchantActionId = "combat.traveling-merchant.toggle";
         internal const string MapWorldHintsActionId = "combat.map-world-hints.toggle";
+        internal const string NpcDiscountHudActionId = "weaponstats.npc-discount-hud";
+        internal const string WorldTimingCapsuleActionId = "weaponstats.world-timing-capsule";
 
         private static readonly F5RowDescription Description = new F5RowDescription(
             ActionId,
@@ -65,16 +67,22 @@ namespace JueMingR.TerrariaHost.WeaponStats
             "魔法存储式箱内寻物导航：悬停任意物品按快捷键、在合成百科点「箱内寻物」或在右上角合成清单右键任意材料，即可全图高亮含该物品的箱子并显示围绕人物的指向箭头（打开目标箱自动清除；联机客机支持本局已开过箱子的会话缓存）。");
         private static readonly F5RowDescription PartyStatusDescription = new F5RowDescription(
             PartyStatusActionId,
-            "多人联机小队状态侧边栏：实时显示队友血条/蓝条、队伍色灯、Boss仇恨标记、耐药性状态、方位距离与阵亡复活倒计时；同队持虫洞药水可直接点击「传送」合法瞬移（单人模式下默认隐藏零开销，点「预览」可在单人测试排版与缩放）。");
+            "多人联机小队状态侧边栏：实时显示队友血条/蓝条、队伍色灯、Boss仇恨标记、耐药性状态、方位距离、阵亡复活倒计时与战前 Buff 体检徽章（点「预览」可在单人测试排版与缩放）。点击「锁定」后进入光标穿透模式，不再响应或影响鼠标操作（再次在 F5 点击「锁定」解除）。");
         private static readonly F5RowDescription RareDropRadarDescription = new F5RowDescription(
             RareDropRadarActionId,
             "稀有掉落物防漏雷达：实时监控地面未拾取物品，对合成清单所需物、高价值精选稀有物、掉率≤2%掉落及珍贵战利品绘制垂直光柱、脉冲边框与围绕人物的方向箭头，拾取后自动消失。");
         private static readonly F5RowDescription TravelingMerchantDescription = new F5RowDescription(
             TravelingMerchantActionId,
-            "旅商在场倒计时与货架速览胶囊：仅在旅商现身时显示距 18:00 离开倒计时与热门/清单标注，悬停或点击即可查看全部商品价格，点击商品可直达合成百科（不在场时零开销）。");
+            "旅商在场倒计时与货架速览胶囊：仅在旅商现身时显示距 18:00 离开倒计时与热门/清单标注，悬停或点击即可查看全部商品价格，点击商品可直达合成百科（不在场时零开销）。点击「锁定」后进入光标穿透模式，不再响应或影响鼠标操作（再次在 F5 点击「锁定」解除）。");
         private static readonly F5RowDescription MapWorldHintsDescription = new F5RowDescription(
             MapWorldHintsActionId,
             "全屏地图微光带与已探索标点：在全屏地图合法绘制微光湖理论生成带（探索丛林后自动锁定单侧），并在已探索区域高亮世纪之花球茎、生命果、地牢环境箱、剑冢石与微光池，顶部工具栏支持独立筛选（不透视未探索黑雾）。");
+        private static readonly F5RowDescription NpcDiscountHudDescription = new F5RowDescription(
+            NpcDiscountHudActionId,
+            "NPC 对话 / 哥布林重铸实时折扣诊断条：仅在与城镇 NPC 对话、浏览商店或重铸时显示当前价格倍率，并提示距 75% 最低底价还差多少及最优群系/邻居搭配（不对话时零开销）。");
+        private static readonly F5RowDescription WorldTimingCapsuleDescription = new F5RowDescription(
+            WorldTimingCapsuleActionId,
+            "草药开花与世界时机零打扰胶囊：显示当前 7 种草药开花状态、月相、渔力环境倍率与血月/大风天/灯笼夜等事件，悬停或点击展开详单（左键查百科 · 右键查箱，关闭时零开销）。点击「锁定」后胶囊进入光标穿透模式，不再响应或影响鼠标操作（再次在 F5 点击「锁定」解除）。");
 
         private readonly IWeaponStatsControls host;
 
@@ -222,7 +230,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 0,
                 522,
                 "小队状态栏",
-                new[] { "预览", "开启", "关闭", "键" },
+                new[] { "锁定", "预览", "开启", "关闭", "键" },
                 MapPartyStatusCommand,
                 PartyStatusDescription);
             AttachHotkey(elements, PartyStatusActionId);
@@ -232,7 +240,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 0,
                 522,
                 "旅商货架胶囊",
-                new[] { "开启", "关闭", "键" },
+                new[] { "锁定", "开启", "关闭", "键" },
                 MapTravelingMerchantCommand,
                 TravelingMerchantDescription);
             AttachHotkey(elements, TravelingMerchantActionId);
@@ -246,6 +254,26 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 MapFarmStatsCommand,
                 FarmStatsDescription);
             AttachHotkey(elements, FarmStatsActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "NPC折扣诊断",
+                new[] { "开启", "关闭", "键" },
+                MapNpcDiscountHudCommand,
+                NpcDiscountHudDescription);
+            AttachHotkey(elements, NpcDiscountHudActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "草药与时机胶囊",
+                new[] { "锁定", "开启", "关闭", "键" },
+                MapWorldTimingCapsuleCommand,
+                WorldTimingCapsuleDescription);
+            AttachHotkey(elements, WorldTimingCapsuleActionId);
         }
 
         internal static void AddBlueprintRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
@@ -366,6 +394,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private static F5Command MapPartyStatusCommand(string label)
         {
+            if (label == "锁定") return F5Command.PartyStatusLock;
             if (label == "预览") return F5Command.PartyStatusPreview;
             if (label == "开启") return F5Command.PartyStatusOn;
             if (label == "关闭") return F5Command.PartyStatusOff;
@@ -381,6 +410,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private static F5Command MapTravelingMerchantCommand(string label)
         {
+            if (label == "锁定") return F5Command.TravelingMerchantLock;
             if (label == "开启") return F5Command.TravelingMerchantOn;
             if (label == "关闭") return F5Command.TravelingMerchantOff;
             return F5Command.None;
@@ -390,6 +420,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             if (label == "开启") return F5Command.MapWorldHintsOn;
             if (label == "关闭") return F5Command.MapWorldHintsOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapNpcDiscountHudCommand(string label)
+        {
+            if (label == "开启") return F5Command.NpcDiscountHudOn;
+            if (label == "关闭") return F5Command.NpcDiscountHudOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapWorldTimingCapsuleCommand(string label)
+        {
+            if (label == "锁定") return F5Command.WorldTimingCapsuleLock;
+            if (label == "开启") return F5Command.WorldTimingCapsuleOn;
+            if (label == "关闭") return F5Command.WorldTimingCapsuleOff;
             return F5Command.None;
         }
 
@@ -422,15 +467,22 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 command == F5Command.CraftTreeOff ||
                 command == F5Command.ChestSearchOn ||
                 command == F5Command.ChestSearchOff ||
+                command == F5Command.PartyStatusLock ||
                 command == F5Command.PartyStatusPreview ||
                 command == F5Command.PartyStatusOn ||
                 command == F5Command.PartyStatusOff ||
                 command == F5Command.RareDropRadarOn ||
                 command == F5Command.RareDropRadarOff ||
+                command == F5Command.TravelingMerchantLock ||
                 command == F5Command.TravelingMerchantOn ||
                 command == F5Command.TravelingMerchantOff ||
                 command == F5Command.MapWorldHintsOn ||
-                command == F5Command.MapWorldHintsOff;
+                command == F5Command.MapWorldHintsOff ||
+                command == F5Command.NpcDiscountHudOn ||
+                command == F5Command.NpcDiscountHudOff ||
+                command == F5Command.WorldTimingCapsuleOn ||
+                command == F5Command.WorldTimingCapsuleOff ||
+                command == F5Command.WorldTimingCapsuleLock;
         }
 
         internal bool Available(F5Command command)
@@ -501,6 +553,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 bool on = command == F5Command.ChestSearchOn;
                 return host.ChestSearchEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
             }
+            if (command == F5Command.PartyStatusLock)
+            {
+                return host.PartyStatusLocked ? (Color?)Color.LightGreen : null;
+            }
             if (command == F5Command.PartyStatusPreview)
             {
                 return host.PartyStatusPreviewActive ? (Color?)Color.LightGreen : null;
@@ -515,6 +571,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 bool on = command == F5Command.RareDropRadarOn;
                 return host.RareDropRadarEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
             }
+            if (command == F5Command.TravelingMerchantLock)
+            {
+                return host.TravelingMerchantLocked ? (Color?)Color.LightGreen : null;
+            }
             if (command == F5Command.TravelingMerchantOn || command == F5Command.TravelingMerchantOff)
             {
                 bool on = command == F5Command.TravelingMerchantOn;
@@ -524,6 +584,20 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 bool on = command == F5Command.MapWorldHintsOn;
                 return host.MapWorldHintsEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.NpcDiscountHudOn || command == F5Command.NpcDiscountHudOff)
+            {
+                bool on = command == F5Command.NpcDiscountHudOn;
+                return host.NpcDiscountHudEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.WorldTimingCapsuleLock)
+            {
+                return host.WorldTimingCapsuleLocked ? (Color?)Color.LightGreen : null;
+            }
+            if (command == F5Command.WorldTimingCapsuleOn || command == F5Command.WorldTimingCapsuleOff)
+            {
+                bool on = command == F5Command.WorldTimingCapsuleOn;
+                return host.WorldTimingCapsuleEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
             }
             return null;
         }
@@ -606,6 +680,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 host.SetChestSearchEnabled(command == F5Command.ChestSearchOn);
                 return;
             }
+            if (command == F5Command.PartyStatusLock)
+            {
+                host.SetPartyStatusLocked(!host.PartyStatusLocked);
+                return;
+            }
             if (command == F5Command.PartyStatusPreview)
             {
                 host.TogglePartyStatusPreview();
@@ -621,6 +700,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 host.SetRareDropRadarEnabled(command == F5Command.RareDropRadarOn);
                 return;
             }
+            if (command == F5Command.TravelingMerchantLock)
+            {
+                host.SetTravelingMerchantLocked(!host.TravelingMerchantLocked);
+                return;
+            }
             if (command == F5Command.TravelingMerchantOn || command == F5Command.TravelingMerchantOff)
             {
                 host.SetTravelingMerchantHudEnabled(command == F5Command.TravelingMerchantOn);
@@ -629,6 +713,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (command == F5Command.MapWorldHintsOn || command == F5Command.MapWorldHintsOff)
             {
                 host.SetMapWorldHintsEnabled(command == F5Command.MapWorldHintsOn);
+                return;
+            }
+            if (command == F5Command.NpcDiscountHudOn || command == F5Command.NpcDiscountHudOff)
+            {
+                host.SetNpcDiscountHudEnabled(command == F5Command.NpcDiscountHudOn);
+                return;
+            }
+            if (command == F5Command.WorldTimingCapsuleLock)
+            {
+                host.SetWorldTimingCapsuleLocked(!host.WorldTimingCapsuleLocked);
+                return;
+            }
+            if (command == F5Command.WorldTimingCapsuleOn || command == F5Command.WorldTimingCapsuleOff)
+            {
+                host.SetWorldTimingCapsuleEnabled(command == F5Command.WorldTimingCapsuleOn);
             }
         }
 

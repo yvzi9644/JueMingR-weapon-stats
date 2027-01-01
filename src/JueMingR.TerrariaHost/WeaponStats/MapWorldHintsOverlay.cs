@@ -66,12 +66,19 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private F5Rect toolbarBounds;
         private PinEntry hoveredPin;
         private bool prevLeftDown;
+        private bool prevRightDown;
         private bool leftTail;
+        private bool rightTail;
         private float lastMouseUiX;
         private float lastMouseUiY;
 
+        internal Func<F5Rect> ExternalMapPanelBounds;
+        internal Func<bool> ExternalMapOwnsPointer;
+        internal Action<string> SubmitMapSearch;
+
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
+        internal bool ConsumeRight { get; private set; }
 
         internal MapWorldHintsOverlay(HostWeaponStats host)
         {
@@ -109,8 +116,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             toolbarButtons.Clear();
             OwnsPointer = false;
             ConsumeLeft = false;
+            ConsumeRight = false;
             prevLeftDown = false;
+            prevRightDown = false;
             leftTail = false;
+            rightTail = false;
         }
 
         public void Dispose()
@@ -187,12 +197,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal void UpdateMapInteraction(bool canInteract)
         {
-            if (!canInteract || !Active || toolbarBounds.Width <= 0f)
+            if (!canInteract || !Active || (ExternalMapOwnsPointer != null && ExternalMapOwnsPointer()))
             {
                 prevLeftDown = false;
+                prevRightDown = false;
                 leftTail = false;
+                rightTail = false;
                 OwnsPointer = false;
                 ConsumeLeft = false;
+                ConsumeRight = false;
                 return;
             }
 
@@ -203,11 +216,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
             lastMouseUiY = my;
 
             bool leftDown = mouse.LeftButton == ButtonState.Pressed;
+            bool rightDown = mouse.RightButton == ButtonState.Pressed;
             bool leftPressed = leftDown && !prevLeftDown;
+            bool rightPressed = rightDown && !prevRightDown;
             prevLeftDown = leftDown;
+            prevRightDown = rightDown;
 
-            bool inside = toolbarBounds.Contains(mx, my);
-            if (leftPressed && inside)
+            bool insideToolbar = toolbarBounds.Width > 0f && toolbarBounds.Contains(mx, my);
+            bool overPin = !insideToolbar && hoveredPin != null;
+
+            if (leftPressed && insideToolbar)
             {
                 leftTail = true;
                 for (int i = 0; i < toolbarButtons.Count; i++)
@@ -219,10 +237,22 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     }
                 }
             }
+            else if (leftPressed && overPin)
+            {
+                leftTail = true;
+                Main.mapFullscreenPos = new Vector2(hoveredPin.Pin.TileX + 0.5f, hoveredPin.Pin.TileY + 0.5f);
+            }
+            else if (rightPressed && overPin && SubmitMapSearch != null && hoveredPin.Pin.Kind != ExploredResourceKind.ShimmerPool)
+            {
+                rightTail = true;
+                SubmitMapSearch(hoveredPin.Pin.Label);
+            }
 
             if (!leftDown) leftTail = false;
-            ConsumeLeft = leftTail || (inside && leftDown);
-            OwnsPointer = inside || leftTail;
+            if (!rightDown) rightTail = false;
+            ConsumeLeft = leftTail || ((insideToolbar || overPin) && leftDown);
+            ConsumeRight = rightTail || (overPin && rightDown);
+            OwnsPointer = insideToolbar || overPin || leftTail || rightTail;
         }
 
         private void HandleToolbarClick(int id)
@@ -333,6 +363,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float iconMul = Math.Max(1f, Math.Min(1.5f, view.IconScale > 0.1f ? view.IconScale : 1f));
             float hitRad = Math.Max(16f, 16f * iconMul);
 
+            bool allowPinHover = (ExternalMapOwnsPointer == null || !ExternalMapOwnsPointer()) &&
+                                 !(toolbarBounds.Width > 0f && toolbarBounds.Contains(Main.mouseX, Main.mouseY));
+
             for (int i = 0; i < pinsList.Count; i++)
             {
                 PinEntry e = pinsList[i];
@@ -351,7 +384,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
                 int cx = (int)Math.Round(pos.X);
                 int cy = (int)Math.Round(pos.Y);
-                bool hot = hoveredPin == null && Math.Abs(Main.mouseX - cx) <= hitRad && Math.Abs(Main.mouseY - cy) <= hitRad;
+                bool hot = allowPinHover && hoveredPin == null && Math.Abs(Main.mouseX - cx) <= hitRad && Math.Abs(Main.mouseY - cy) <= hitRad;
                 if (hot)
                 {
                     hoveredPin = e;
@@ -464,6 +497,31 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float bx = (screenW - totalW) * 0.5f;
             float by = 16f * s;
             float totalH = 42f * s;
+
+            // Auto-dodge upstream MapSearchPanel on the top-left so the two fullscreen map bars never collide.
+            if (ExternalMapPanelBounds != null)
+            {
+                F5Rect ext = ExternalMapPanelBounds();
+                if (ext.Width > 0f && ext.Height > 0f)
+                {
+                    bool overlapY = by < ext.Bottom + 6f && (by + totalH) > ext.Y - 6f;
+                    bool overlapX = bx < ext.Right + 10f && (bx + totalW) > ext.X - 10f;
+                    if (overlapX && overlapY)
+                    {
+                        float shiftedX = ext.Right + 10f;
+                        if (shiftedX + totalW <= screenW - 8f)
+                        {
+                            bx = shiftedX;
+                        }
+                        else
+                        {
+                            by = ext.Bottom + 8f;
+                        }
+                    }
+                }
+            }
+            bx = Math.Max(8f, Math.Min(Math.Max(8f, screenW - totalW - 8f), bx));
+
             toolbarBounds = new F5Rect(bx, by, totalW, totalH);
             UiTheme.DrawGlassPanel(batch, pixel, toolbarBounds, UiTheme.WinBg, UiTheme.WinBorder, topAccent: true, chamfered: true);
 
@@ -508,6 +566,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 float dist = (float)Math.Sqrt((pin.TileX - px) * (pin.TileX - px) + (pin.TileY - py) * (pin.TileY - py));
                 line2 += " · 距你 " + ((int)Math.Round(dist)).ToString(CultureInfo.InvariantCulture) + "格";
             }
+            line2 += (pin.Kind != ExploredResourceKind.ShimmerPool ? " · 左键居中 / 右键追踪" : " · 左键居中");
 
             float sc1 = 0.86f * s;
             float sc2 = 0.74f * s;

@@ -54,7 +54,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             ExplorerTab = 16,
             ExplorerDetailItem = 17,
             ExplorerSearchChests = 18,
-            PinLeafSearch = 19
+            PinLeafSearch = 19,
+            ExplorerSearchMap = 20
         }
 
         private struct HitTarget
@@ -555,9 +556,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                             clickedSearchBox = true;
                             searchFocused = true;
                             searchInput.PrepareEditor();
+                            searchInput.BeforeSample(true);
                         }
                         else
                         {
+                            if (hit.Kind == HitKind.ExplorerSearchClear && searchFocused) clickedSearchBox = true;
                             HandleLeftClick(hit);
                         }
                     }
@@ -653,8 +656,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     CloseExplorer();
                     break;
                 case HitKind.ExplorerSearchClear:
-                    searchBuffer = new TextEditBuffer(string.Empty, true, 48, 192, "搜索关键词最多 48 字");
-                    if (searchFocused) searchInput.PrepareEditor();
+                    // Mutate existing buffer in place so TextEditInput keeps its bound editor reference & IME lease.
+                    searchBuffer.SelectAll();
+                    searchBuffer.DeleteSelection();
                     gridScrollRow = 0;
                     break;
                 case HitKind.ExplorerInspectHover:
@@ -691,6 +695,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 case HitKind.ExplorerSearchChests:
                     host.ChestSearchHud.SearchItem(hit.Arg);
                     CloseExplorer();
+                    break;
+                case HitKind.ExplorerSearchMap:
+                    // Release IME/text token BEFORE handing off to upstream MapSearchSession.FromItem,
+                    // which requires Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText.
+                    searchFocused = false;
+                    searchInput.Release(false);
+                    if (host.SearchMap == null || !host.SearchMap(hit.Arg))
+                    {
+                        ShowToast("大地图定位暂不可用（请先进入世界且地图已就绪）");
+                    }
                     break;
                 case HitKind.PinLeafSearch:
                     OpenExplorer(hit.Arg);
@@ -1094,7 +1108,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float lw = leftRect.Width - 16f;
             float ly = leftRect.Y + 8f;
 
-            // Search box (native IME via TextEditInput)
+            // Search box (native IME via TextEditInput + SetIMEPanelAnchor + Pinyin search)
             var searchRect = new F5Rect(lx, ly, lw - 24f, 24f);
             expHits.Add(new HitTarget { Rect = searchRect, Kind = HitKind.ExplorerSearchBox, Arg = 0 });
             Color sBorder = searchFocused ? UiTheme.TopAccent : (searchRect.Contains(lastMouseUiX, lastMouseUiY) ? UiTheme.BtnHoverBorder : UiTheme.FieldBorder);
@@ -1103,15 +1117,90 @@ namespace JueMingR.TerrariaHost.WeaponStats
             string qText = searchBuffer.Text ?? string.Empty;
             string comp = searchFocused ? (searchInput.Composition ?? string.Empty) : string.Empty;
             string displaySearch = qText + comp;
+            const float searchScale = 0.60f;
+            float textPadX = 6f;
+            float maxTextW = searchRect.Width - 12f;
             if (string.IsNullOrEmpty(displaySearch) && !searchFocused)
             {
-                DrawText(batch, font, "搜索物品名或 #ID...", searchRect.X + 6f, searchRect.Y + 4f, MutedColor * 0.78f, 0.58f);
+                DrawText(batch, font, "搜索物品名 / 拼音 / #ID...", searchRect.X + textPadX, searchRect.Y + 4f, MutedColor * 0.78f, 0.56f);
             }
             else
             {
-                bool caretBlink = searchFocused && ((now / 24u) % 2u == 0u);
-                string shown = TrimFromRight(font, displaySearch, 0.60f, searchRect.Width - 14f) + (caretBlink ? "|" : string.Empty);
-                DrawText(batch, font, shown, searchRect.X + 6f, searchRect.Y + 4f, Color.White, 0.60f);
+                int caretIdx = Math.Max(0, Math.Min(qText.Length, searchBuffer.Caret));
+                string beforeCaret = qText.Substring(0, caretIdx);
+                string afterCaret = qText.Substring(caretIdx);
+                string combined = beforeCaret + comp + afterCaret;
+                int caretVisualPos = beforeCaret.Length + comp.Length;
+
+                // Scroll view horizontally so the caret + active IME composition stay visible inside the box
+                string visibleBefore = beforeCaret;
+                string visibleComp = comp;
+                string visibleAfter = afterCaret;
+                if (font.MeasureString(combined).X * searchScale > maxTextW)
+                {
+                    string upToCaret = beforeCaret + comp;
+                    string trimmedHead = TrimFromRight(font, upToCaret, searchScale, maxTextW - 4f);
+                    if (comp.Length > 0 && trimmedHead.EndsWith(comp, StringComparison.Ordinal))
+                    {
+                        visibleBefore = trimmedHead.Substring(0, trimmedHead.Length - comp.Length);
+                        visibleComp = comp;
+                    }
+                    else
+                    {
+                        visibleBefore = trimmedHead;
+                        visibleComp = string.Empty;
+                    }
+                    visibleAfter = string.Empty;
+                }
+
+                float tx = searchRect.X + textPadX;
+                float ty = searchRect.Y + 4f;
+                float beforeW = visibleBefore.Length > 0 ? font.MeasureString(visibleBefore).X * searchScale : 0f;
+                float compW = visibleComp.Length > 0 ? font.MeasureString(visibleComp).X * searchScale : 0f;
+
+                // Selection highlight (e.g. Ctrl+A or Shift+Arrow)
+                if (searchFocused && searchBuffer.HasSelection && string.IsNullOrEmpty(comp))
+                {
+                    float totalSelW = Math.Min(maxTextW, font.MeasureString(visibleBefore + visibleAfter).X * searchScale);
+                    if (totalSelW > 1f)
+                    {
+                        batch.Draw(pixel, new Rectangle((int)tx, (int)(searchRect.Y + 3f), (int)Math.Ceiling(totalSelW), (int)(searchRect.Height - 6f)),
+                            new Rectangle(0, 0, 1, 1), new Color(70, 108, 168, 190));
+                    }
+                }
+
+                if (visibleBefore.Length > 0)
+                {
+                    DrawText(batch, font, visibleBefore, tx, ty, Color.White, searchScale);
+                }
+                if (visibleComp.Length > 0)
+                {
+                    batch.Draw(pixel, new Rectangle((int)(tx + beforeW), (int)(searchRect.Y + 3f), (int)Math.Ceiling(compW + 2f), (int)(searchRect.Height - 6f)),
+                        new Rectangle(0, 0, 1, 1), new Color(54, 48, 22, 210));
+                    DrawText(batch, font, visibleComp, tx + beforeW, ty, new Color(255, 224, 118), searchScale);
+                }
+                if (visibleAfter.Length > 0)
+                {
+                    string fitAfter = TrimToWidth(font, visibleAfter, searchScale, Math.Max(0f, maxTextW - beforeW - compW));
+                    if (fitAfter.Length > 0)
+                    {
+                        DrawText(batch, font, fitAfter, tx + beforeW + compW, ty, Color.White, searchScale);
+                    }
+                }
+
+                float caretX = Math.Min(searchRect.Right - 4f, tx + beforeW + compW);
+                if (searchFocused && ((now / 24u) % 2u == 0u))
+                {
+                    batch.Draw(pixel, new Rectangle((int)caretX, (int)(searchRect.Y + 4f), 1, (int)(searchRect.Height - 8f)),
+                        new Rectangle(0, 0, 1, 1), Color.White);
+                }
+
+                // Anchor Terraria's native Windows IME candidate panel right below the search box caret.
+                // Vanilla DrawIMEPanel subtracts 32 logical units from the anchor Y coordinate.
+                if (searchFocused && (searchInput.HasCurrentEditorLease || caretVisualPos >= 0))
+                {
+                    Main.instance.SetIMEPanelAnchor(new Vector2(caretX, searchRect.Bottom + 32f), 0f);
+                }
             }
             DrawSmallPill(batch, pixel, font, new F5Rect(searchRect.Right + 3f, ly, 21f, 24f), "×", false, expHits, HitKind.ExplorerSearchClear, 0);
             ly += 29f;
@@ -1194,19 +1283,36 @@ namespace JueMingR.TerrariaHost.WeaponStats
             // Selected item header
             CraftTreeSharedData.DrawItemSprite(batch, inspectId, rx, ry + 1f, 28f);
             int ownedInspected = CraftTreeSharedData.CountOwned(ownedBuffer, inspectId);
-            string itemTitle = TrimToWidth(font, CraftTreeSharedData.GetItemName(inspectId), 0.72f, rw - 216f);
-            DrawText(batch, font, itemTitle, rx + 33f, ry, TitleColor, 0.72f);
-            DrawText(batch, font, "ID #" + inspectId.ToString(CultureInfo.InvariantCulture) + " · 仓库已有 " + ownedInspected.ToString(CultureInfo.InvariantCulture), rx + 33f, ry + 17f, ownedInspected > 0 ? ReadyColor : MutedColor, 0.54f);
 
             bool isPinned = pinnedIds.Contains(inspectId);
-            float pinBtnW = 86f;
-            float findBtnW = 60f;
-            DrawSmallPill(batch, pixel, font, new F5Rect(rx + rw - pinBtnW, ry + 3f, pinBtnW, 24f), isPinned ? "★ 已钉" : "★ 钉右上角", isPinned, expHits, HitKind.ExplorerTogglePin, inspectId);
-            DrawSmallPill(batch, pixel, font, new F5Rect(rx + rw - pinBtnW - findBtnW - 4f, ry + 3f, findBtnW, 24f), "箱内寻物", false, expHits, HitKind.ExplorerSearchChests, inspectId);
+            bool canMapLocate = host.CanSearchMap != null && host.CanSearchMap(inspectId);
+            float pinBtnW = 74f;
+            float findBtnW = 56f;
+            float mapBtnW = 48f;
+            float backBtnW = 38f;
+            float rightCursor = rx + rw;
+
+            rightCursor -= pinBtnW;
+            DrawSmallPill(batch, pixel, font, new F5Rect(rightCursor, ry + 3f, pinBtnW, 24f), isPinned ? "★ 已钉" : "★ 钉右上", isPinned, expHits, HitKind.ExplorerTogglePin, inspectId);
+
+            rightCursor -= (findBtnW + 4f);
+            DrawSmallPill(batch, pixel, font, new F5Rect(rightCursor, ry + 3f, findBtnW, 24f), "箱内寻物", false, expHits, HitKind.ExplorerSearchChests, inspectId);
+
+            if (canMapLocate)
+            {
+                rightCursor -= (mapBtnW + 4f);
+                DrawSmallPill(batch, pixel, font, new F5Rect(rightCursor, ry + 3f, mapBtnW, 24f), "大地图", false, expHits, HitKind.ExplorerSearchMap, inspectId);
+            }
             if (inspectHistory.Count > 0)
             {
-                DrawSmallPill(batch, pixel, font, new F5Rect(rx + rw - pinBtnW - findBtnW - 48f, ry + 3f, 40f, 24f), "←返回", false, expHits, HitKind.ExplorerBack, 0);
+                rightCursor -= (backBtnW + 4f);
+                DrawSmallPill(batch, pixel, font, new F5Rect(rightCursor, ry + 3f, backBtnW, 24f), "←返回", false, expHits, HitKind.ExplorerBack, 0);
             }
+
+            float titleMaxW = Math.Max(48f, rightCursor - (rx + 33f) - 6f);
+            string itemTitle = TrimToWidth(font, CraftTreeSharedData.GetItemName(inspectId), 0.72f, titleMaxW);
+            DrawText(batch, font, itemTitle, rx + 33f, ry, TitleColor, 0.72f);
+            DrawText(batch, font, "ID #" + inspectId.ToString(CultureInfo.InvariantCulture) + " · 仓库已有 " + ownedInspected.ToString(CultureInfo.InvariantCulture), rx + 33f, ry + 17f, ownedInspected > 0 ? ReadyColor : MutedColor, 0.54f);
             ry += 35f;
 
             // 4 QER Tabs
@@ -1219,11 +1325,19 @@ namespace JueMingR.TerrariaHost.WeaponStats
             string inspectShopVendor;
             string inspectShopPrice;
             bool hasInspectShop = CraftTreeSharedData.TryGetNpcShopSource(inspectId, out inspectShopVendor, out inspectShopPrice);
-            List<int> inspectShimIn;
-            int inspectShimOut;
-            int sourceCnt = dropCnt + (hasInspectShop ? 1 : 0) +
-                            (CraftTreeSharedData.Recipes.TryGetShimmerSources(inspectId, out inspectShimIn) ? inspectShimIn.Count : 0) +
-                            (CraftTreeSharedData.Recipes.TryGetShimmerOutput(inspectId, out inspectShimOut) && inspectShimOut > 0 ? 1 : 0);
+            List<CraftContainerSourceInfo> inspectContainers;
+            int containerCnt = CraftTreeSharedData.TryGetContainerSources(inspectId, out inspectContainers) ? inspectContainers.Count : 0;
+            List<CraftFishingSourceInfo> inspectFishing;
+            int fishingCnt = CraftTreeSharedData.TryGetFishingSources(inspectId, out inspectFishing) ? inspectFishing.Count : 0;
+            List<CraftShimmerLinkInfo> inspectShimIn;
+            int shimInCnt = CraftTreeSharedData.TryGetShimmerIncoming(inspectId, out inspectShimIn) ? inspectShimIn.Count : 0;
+            List<CraftShimmerLinkInfo> inspectShimOut;
+            int shimOutCnt = CraftTreeSharedData.TryGetShimmerOutgoing(inspectId, out inspectShimOut) ? inspectShimOut.Count : 0;
+            string inspectCurated;
+            bool hasInspectCurated = CraftTreeSharedData.TryGetCuratedHint(inspectId, out inspectCurated) &&
+                                     (!hasInspectShop || (inspectCurated.IndexOf("商店", StringComparison.Ordinal) < 0 &&
+                                                          inspectCurated.IndexOf("旅商", StringComparison.Ordinal) < 0));
+            int sourceCnt = dropCnt + (hasInspectShop ? 1 : 0) + containerCnt + fishingCnt + shimInCnt + shimOutCnt + (hasInspectCurated ? 1 : 0);
 
             float tabGap = 4f;
             float tabW = (rw - tabGap * 3f) / 4f;
@@ -1483,63 +1597,145 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float y,
             float w)
         {
-            var lines = new List<DropDetailLine>(12);
+            var lines = new List<DropDetailLine>(16);
+            Color specialSeedCol = new Color(255, 190, 108);
+            Color containerCol = new Color(172, 236, 178);
+            Color fishingCol = new Color(122, 222, 255);
 
-            // NPC vendor purchase source
+            // 1. NPC vendor purchase source
             string shopVendor;
             string shopPrice;
-            bool hasShop = CraftTreeSharedData.TryGetNpcShopSource(itemId, out shopVendor, out shopPrice);
+            string shopCond;
+            bool isSpecialSeedShop;
+            bool hasShop = CraftTreeSharedData.TryGetNpcShopSource(itemId, out shopVendor, out shopPrice, out shopCond, out isSpecialSeedShop);
             if (hasShop)
             {
-                string shopLine = "NPC 出售: " + shopVendor + (string.IsNullOrEmpty(shopPrice) ? string.Empty : (" (" + shopPrice + ")"));
-                lines.Add(new DropDetailLine { Text = shopLine, Color = FallbackSourceColor });
+                string prefix = isSpecialSeedShop ? "NPC 出售 [特殊种子]: " : "NPC 出售: ";
+                string shopLine = prefix + shopVendor + (string.IsNullOrEmpty(shopPrice) ? string.Empty : (" (" + shopPrice + ")"));
+                if (!string.IsNullOrEmpty(shopCond))
+                {
+                    shopLine += " — " + shopCond;
+                }
+                lines.Add(new DropDetailLine { Text = shopLine, Color = isSpecialSeedShop ? specialSeedCol : FallbackSourceColor });
             }
 
-            // Shimmer inputs (what transforms into this item)
-            List<int> shimIn;
-            if (CraftTreeSharedData.Recipes.TryGetShimmerSources(itemId, out shimIn) && shimIn.Count > 0)
+            // 2. Shimmer incoming (direct transform / moon-phase / customShimmerResults -> this item)
+            List<CraftShimmerLinkInfo> shimIn;
+            if (CraftTreeSharedData.TryGetShimmerIncoming(itemId, out shimIn))
             {
                 for (int i = 0; i < shimIn.Count; i++)
                 {
+                    CraftShimmerLinkInfo s = shimIn[i];
+                    string srcName = CraftTreeSharedData.GetItemName(s.ItemId);
+                    string condSuffix = string.IsNullOrEmpty(s.ConditionText) ? string.Empty : (" [" + s.ConditionText + "]");
+                    string text;
+                    if (s.IsDecraft)
+                    {
+                        string qty = FormatShimmerStackRange(s.OutputMin, s.OutputMax);
+                        text = "✦ 微光拆解获得: 拆解 [" + srcName + "] → ×" + qty + condSuffix;
+                    }
+                    else
+                    {
+                        text = "✦ 微光获得: 将 [" + srcName + "] 投入微光" + condSuffix;
+                    }
                     lines.Add(new DropDetailLine
                     {
-                        Text = "✦ 微光获得: 将 [" + CraftTreeSharedData.GetItemName(shimIn[i]) + "] 投入微光",
+                        Text = text,
                         Color = ShimmerColor,
-                        LinkItemId = shimIn[i]
+                        LinkItemId = s.ItemId
                     });
                 }
             }
 
-            // Shimmer output (what this item transforms into)
-            int shimOut;
-            if (CraftTreeSharedData.Recipes.TryGetShimmerOutput(itemId, out shimOut) && shimOut > 0)
+            // 3. Shimmer outgoing (direct transform / moon-phase OR decrafting results of this item)
+            List<CraftShimmerLinkInfo> shimOut;
+            if (CraftTreeSharedData.TryGetShimmerOutgoing(itemId, out shimOut))
             {
-                lines.Add(new DropDetailLine
+                for (int i = 0; i < shimOut.Count; i++)
                 {
-                    Text = "✦ 投入微光: 转化为 [" + CraftTreeSharedData.GetItemName(shimOut) + "]",
-                    Color = ShimmerColor,
-                    LinkItemId = shimOut
-                });
+                    CraftShimmerLinkInfo s = shimOut[i];
+                    string dstName = CraftTreeSharedData.GetItemName(s.ItemId);
+                    string condSuffix = string.IsNullOrEmpty(s.ConditionText) ? string.Empty : (" [" + s.ConditionText + "]");
+                    string text;
+                    if (s.IsDecraft)
+                    {
+                        string inPrefix = s.InputCount > 1 ? ("(每×" + s.InputCount.ToString(CultureInfo.InvariantCulture) + ") ") : string.Empty;
+                        string qty = FormatShimmerStackRange(s.OutputMin, s.OutputMax);
+                        text = "✦ 微光拆解: " + inPrefix + "→ [" + dstName + "] ×" + qty + condSuffix;
+                    }
+                    else
+                    {
+                        text = "✦ 投入微光: 转化为 [" + dstName + "]" + condSuffix;
+                    }
+                    lines.Add(new DropDetailLine
+                    {
+                        Text = text,
+                        Color = ShimmerColor,
+                        LinkItemId = s.ItemId
+                    });
+                }
             }
 
+            // 4. Container / Treasure Bag / Fishing Crate / Lock Box / Extractinator sources (clickable!)
+            List<CraftContainerSourceInfo> containers;
+            if (CraftTreeSharedData.TryGetContainerSources(itemId, out containers))
+            {
+                for (int i = 0; i < containers.Count; i++)
+                {
+                    CraftContainerSourceInfo c = containers[i];
+                    string containerName = CraftTreeSharedData.GetItemName(c.SourceItemId);
+                    string condSuffix = string.IsNullOrEmpty(c.ConditionText) ? string.Empty : (" [" + c.ConditionText + "]");
+                    string notePart = string.IsNullOrEmpty(c.Note) ? string.Empty : (" — " + c.Note);
+                    string prefix = c.IsSpecialSeedOnly ? "开启容器 [特殊种子]: [" : "开启容器: [";
+                    lines.Add(new DropDetailLine
+                    {
+                        Text = prefix + containerName + "]" + notePart + condSuffix,
+                        Color = c.IsSpecialSeedOnly ? specialSeedCol : containerCol,
+                        LinkItemId = c.SourceItemId
+                    });
+                }
+            }
+
+            // 5. Vanilla Fishing sources (runtime GameContentFishDropPopulator rules)
+            List<CraftFishingSourceInfo> fishing;
+            if (CraftTreeSharedData.TryGetFishingSources(itemId, out fishing))
+            {
+                for (int i = 0; i < fishing.Count; i++)
+                {
+                    CraftFishingSourceInfo f = fishing[i];
+                    string prefix = f.IsSpecialSeedOnly ? "钓鱼 [特殊种子]: " : "钓鱼: ";
+                    lines.Add(new DropDetailLine
+                    {
+                        Text = prefix + f.ConditionText,
+                        Color = f.IsSpecialSeedOnly ? specialSeedCol : fishingCol
+                    });
+                }
+            }
+
+            // 6. Curated world chest / special obtain hint
             string curated;
             if (CraftTreeSharedData.TryGetCuratedHint(itemId, out curated))
             {
-                if (!hasShop || curated.IndexOf("商店", StringComparison.Ordinal) < 0 && curated.IndexOf("旅商", StringComparison.Ordinal) < 0)
+                if (!hasShop || (curated.IndexOf("商店", StringComparison.Ordinal) < 0 && curated.IndexOf("旅商", StringComparison.Ordinal) < 0))
                 {
                     lines.Add(new DropDetailLine { Text = "常规获取: " + curated, Color = FallbackSourceColor });
                 }
             }
 
+            // 7. NPC / Global drop rules (includes negative NetID variants)
             if (drops != null && drops.Count > 0)
             {
                 for (int i = 0; i < drops.Count; i++)
                 {
+                    CraftDropSourceInfo d = drops[i];
+                    string condSuffix = string.IsNullOrEmpty(d.ConditionText) ? string.Empty : (" [" + d.ConditionText + "]");
+                    string label = d.IsSpecialSeedOnly
+                        ? ("掉落#" + (i + 1).ToString(CultureInfo.InvariantCulture) + " [特殊种子]: " + d.NpcName + " — " + CraftTreeSharedData.FormatRatePercent(d.DropRate) + condSuffix)
+                        : ("掉落#" + (i + 1).ToString(CultureInfo.InvariantCulture) + ": " + d.NpcName + " — " + CraftTreeSharedData.FormatRatePercent(d.DropRate) + condSuffix);
                     lines.Add(new DropDetailLine
                     {
-                        Text = "掉落#" + (i + 1).ToString(CultureInfo.InvariantCulture) + ": " +
-                               drops[i].NpcName + " — " + CraftTreeSharedData.FormatRatePercent(drops[i].DropRate),
-                        Color = DropRateColor
+                        Text = label,
+                        Color = d.IsSpecialSeedOnly ? specialSeedCol : DropRateColor
                     });
                 }
             }
@@ -1548,7 +1744,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 lines.Add(new DropDetailLine
                 {
                     Text = CraftTreeSharedData.DropIndexReady
-                        ? "无直接敌怪掉落记录（可能来自宝箱、商店、钓鱼、采集或合成）。"
+                        ? "无直接掉落/开袋/钓鱼/微光记录（可能来自世界生成宝箱、采集或合成）。"
                         : "正在索引原版掉落库 Main.ItemDropsDB...",
                     Color = MutedColor
                 });
@@ -1581,6 +1777,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 }
                 curY += DetailRowH;
             }
+        }
+
+        private static string FormatShimmerStackRange(int min, int max)
+        {
+            if (min < 0) min = 0;
+            if (max < min) max = min;
+            if (min == max) return max.ToString(CultureInfo.InvariantCulture);
+            return min.ToString(CultureInfo.InvariantCulture) + "~" + max.ToString(CultureInfo.InvariantCulture);
         }
 
         private void DrawFilterRow(SpriteBatch batch, Texture2D pixel, DynamicSpriteFont font, float x, float y, float w, CraftItemCategory[] cats)
@@ -1632,7 +1836,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 }
             }
             string lowerQuery = query.ToLowerInvariant();
+            string pinyinQuery = ChinesePinyinHelper.NormalizePinyinQuery(lowerQuery);
             bool hasQuery = lowerQuery.Length > 0;
+            bool hasPinyinQuery = pinyinQuery.Length > 0;
 
             IReadOnlyList<CraftCatalogItemEntry> all = CraftTreeSharedData.AllItems;
             for (int i = 0; i < all.Count; i++)
@@ -1652,7 +1858,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 else
                 {
                     bool match = (exactIdQuery > 0 && e.ItemId == exactIdQuery) ||
-                                 (e.NameLower != null && e.NameLower.IndexOf(lowerQuery, StringComparison.Ordinal) >= 0);
+                                 (e.NameLower != null && e.NameLower.IndexOf(lowerQuery, StringComparison.Ordinal) >= 0) ||
+                                 (hasPinyinQuery && e.NamePinyinFull != null && e.NamePinyinFull.IndexOf(pinyinQuery, StringComparison.Ordinal) >= 0) ||
+                                 (hasPinyinQuery && e.NamePinyinInitials != null && e.NamePinyinInitials.IndexOf(pinyinQuery, StringComparison.Ordinal) >= 0);
                     if (!match) continue;
                     if (activeCategory == CraftItemCategory.CraftableOnly && !e.HasRecipe) continue;
                     if (activeCategory != CraftItemCategory.All && activeCategory != CraftItemCategory.Classic &&
@@ -1710,10 +1918,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             string shopVendor;
             string shopPrice;
-            bool hasShop = CraftTreeSharedData.TryGetNpcShopSource(leaf.ItemId, out shopVendor, out shopPrice);
+            string shopCond;
+            bool isSpecialSeedShop;
+            bool hasShop = CraftTreeSharedData.TryGetNpcShopSource(leaf.ItemId, out shopVendor, out shopPrice, out shopCond, out isSpecialSeedShop);
             if (hasShop)
             {
-                lines.Add("NPC 出售: " + shopVendor + (string.IsNullOrEmpty(shopPrice) ? string.Empty : (" (" + shopPrice + ")")));
+                string shopText = (isSpecialSeedShop ? "NPC 出售 [特殊种子]: " : "NPC 出售: ") +
+                    shopVendor + (string.IsNullOrEmpty(shopPrice) ? string.Empty : (" (" + shopPrice + ")"));
+                if (!string.IsNullOrEmpty(shopCond)) shopText += " — " + shopCond;
+                lines.Add(shopText);
             }
 
             List<CraftDropSourceInfo> drops;
@@ -1722,8 +1935,36 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 int show = Math.Min(drops.Count, 3);
                 for (int i = 0; i < show; i++)
                 {
-                    lines.Add("掉落#" + (i + 1).ToString(CultureInfo.InvariantCulture) + ": " +
-                              drops[i].NpcName + " (" + CraftTreeSharedData.FormatRatePercent(drops[i].DropRate) + ")");
+                    CraftDropSourceInfo d = drops[i];
+                    string condSuffix = string.IsNullOrEmpty(d.ConditionText) ? string.Empty : (" [" + d.ConditionText + "]");
+                    lines.Add("掉落#" + (i + 1).ToString(CultureInfo.InvariantCulture) +
+                              (d.IsSpecialSeedOnly ? " [特殊种子]: " : ": ") +
+                              d.NpcName + " (" + CraftTreeSharedData.FormatRatePercent(d.DropRate) + ")" + condSuffix);
+                }
+            }
+
+            List<CraftContainerSourceInfo> containers;
+            if (CraftTreeSharedData.TryGetContainerSources(leaf.ItemId, out containers))
+            {
+                int show = Math.Min(containers.Count, 2);
+                for (int i = 0; i < show; i++)
+                {
+                    CraftContainerSourceInfo c = containers[i];
+                    string condSuffix = string.IsNullOrEmpty(c.ConditionText) ? string.Empty : (" [" + c.ConditionText + "]");
+                    string notePart = string.IsNullOrEmpty(c.Note) ? string.Empty : (" (" + c.Note + ")");
+                    lines.Add((c.IsSpecialSeedOnly ? "开启容器 [特殊种子]: " : "开启容器: ") +
+                              CraftTreeSharedData.GetItemName(c.SourceItemId) + notePart + condSuffix);
+                }
+            }
+
+            List<CraftFishingSourceInfo> fishing;
+            if (CraftTreeSharedData.TryGetFishingSources(leaf.ItemId, out fishing))
+            {
+                int show = Math.Min(fishing.Count, 2);
+                for (int i = 0; i < show; i++)
+                {
+                    CraftFishingSourceInfo f = fishing[i];
+                    lines.Add((f.IsSpecialSeedOnly ? "钓鱼 [特殊种子]: " : "钓鱼: ") + f.ConditionText);
                 }
             }
 
@@ -1738,13 +1979,18 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (leaf.ShimmerSourceItemId <= 0)
             {
-                List<int> shimIn;
-                if (CraftTreeSharedData.Recipes.TryGetShimmerSources(leaf.ItemId, out shimIn) && shimIn.Count > 0)
+                List<CraftShimmerLinkInfo> shimIn;
+                if (CraftTreeSharedData.TryGetShimmerIncoming(leaf.ItemId, out shimIn))
                 {
-                    lines.Add("✦ 微光转化: " + CraftTreeSharedData.GetItemName(shimIn[0]) + " → " + CraftTreeSharedData.GetItemName(leaf.ItemId));
+                    CraftShimmerLinkInfo s = shimIn[0];
+                    string condSuffix = string.IsNullOrEmpty(s.ConditionText) ? string.Empty : (" [" + s.ConditionText + "]");
+                    lines.Add("✦ 微光转化: " + CraftTreeSharedData.GetItemName(s.ItemId) + " → " + CraftTreeSharedData.GetItemName(leaf.ItemId) + condSuffix);
                 }
             }
-            lines.Add("左键查看配方 · 右键箱内寻物导航");
+            string footerHint = (host != null && host.CanSearchMap != null && host.CanSearchMap(leaf.ItemId))
+                ? "左键查看配方(支持大地图定位) · 右键箱内寻物"
+                : "左键查看配方 · 右键箱内寻物导航";
+            lines.Add(footerHint);
 
             const float sc = 0.57f;
             float maxW = 0f;
@@ -1770,9 +2016,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     ? TitleColor
                     : (lines[i].StartsWith("✦", StringComparison.Ordinal)
                         ? ShimmerColor
-                        : (lines[i].StartsWith("NPC 出售:", StringComparison.Ordinal) || lines[i].StartsWith("常规获取:", StringComparison.Ordinal)
-                            ? FallbackSourceColor
-                            : (lines[i].StartsWith("掉落#", StringComparison.Ordinal) ? DropRateColor : new Color(224, 232, 248))));
+                        : (lines[i].IndexOf("[特殊种子]", StringComparison.Ordinal) >= 0
+                            ? new Color(255, 190, 108)
+                            : (lines[i].StartsWith("开启容器", StringComparison.Ordinal)
+                                ? new Color(172, 236, 178)
+                                : (lines[i].StartsWith("钓鱼", StringComparison.Ordinal)
+                                    ? new Color(122, 222, 255)
+                                    : (lines[i].StartsWith("NPC 出售", StringComparison.Ordinal) || lines[i].StartsWith("常规获取:", StringComparison.Ordinal)
+                                        ? FallbackSourceColor
+                                        : (lines[i].StartsWith("掉落#", StringComparison.Ordinal) ? DropRateColor : new Color(224, 232, 248)))))));
                 DrawText(batch, font, lines[i], tx + 8f, ly, c, sc);
                 ly += 16f;
             }

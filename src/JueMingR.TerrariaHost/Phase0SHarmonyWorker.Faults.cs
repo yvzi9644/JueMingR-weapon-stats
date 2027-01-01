@@ -318,16 +318,20 @@ namespace JueMingR.TerrariaHost
                     if (weaponStats.CraftTreeHud.ExplorerVisible)
                     {
                         weaponStats.PartyStatusHud.DrawUi(Main.spriteBatch);
+                        weaponStats.WorldTimingCapsuleHud.DrawUi(Main.spriteBatch);
                         weaponStats.TravelingMerchantHud.DrawUi(Main.spriteBatch);
                         weaponStats.ChestSearchHud.DrawUi(Main.spriteBatch);
+                        weaponStats.NpcDiscountHud.DrawUi(Main.spriteBatch);
                         weaponStats.CraftTreeHud.DrawUi(Main.spriteBatch);
                     }
                     else
                     {
                         weaponStats.CraftTreeHud.DrawUi(Main.spriteBatch);
                         weaponStats.PartyStatusHud.DrawUi(Main.spriteBatch);
+                        weaponStats.WorldTimingCapsuleHud.DrawUi(Main.spriteBatch);
                         weaponStats.TravelingMerchantHud.DrawUi(Main.spriteBatch);
                         weaponStats.ChestSearchHud.DrawUi(Main.spriteBatch);
+                        weaponStats.NpcDiscountHud.DrawUi(Main.spriteBatch);
                     }
                     weaponStats.WhipConfigPanel.Draw(Main.spriteBatch);
                     weaponStats.BossDebuffConfigPanel.Draw(Main.spriteBatch);

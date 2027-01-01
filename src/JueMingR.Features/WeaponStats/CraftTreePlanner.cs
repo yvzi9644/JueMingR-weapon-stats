@@ -41,6 +41,8 @@ namespace JueMingR.Features.WeaponStats
         public readonly bool NeedLava;
         public readonly bool NeedSnow;
         public readonly bool NeedGraveyard;
+        public readonly bool NeedMechdusa;
+        public readonly bool NeedTorchGodsFavor;
         public readonly List<CraftIngredientSpec> Ingredients;
 
         public CraftRecipeSpec(
@@ -52,7 +54,9 @@ namespace JueMingR.Features.WeaponStats
             bool needHoney = false,
             bool needLava = false,
             bool needSnow = false,
-            bool needGraveyard = false)
+            bool needGraveyard = false,
+            bool needMechdusa = false,
+            bool needTorchGodsFavor = false)
         {
             OutputItemId = outputItemId;
             OutputStack = outputStack < 1 ? 1 : outputStack;
@@ -62,6 +66,8 @@ namespace JueMingR.Features.WeaponStats
             NeedLava = needLava;
             NeedSnow = needSnow;
             NeedGraveyard = needGraveyard;
+            NeedMechdusa = needMechdusa;
+            NeedTorchGodsFavor = needTorchGodsFavor;
             Ingredients = ingredients ?? new List<CraftIngredientSpec>();
         }
     }

@@ -4,6 +4,154 @@ using System.Globalization;
 
 namespace JueMingR.Features.WeaponStats
 {
+    public enum PartyWeaponClass
+    {
+        Generic = 0,
+        Melee = 1,
+        RangedBow = 2,
+        RangedGun = 3,
+        Magic = 4,
+        Summon = 5
+    }
+
+    public enum PartyBuffCategory
+    {
+        None = 0,
+        Food = 1,
+        Defense = 2,
+        Offense = 3,
+        Regen = 4
+    }
+
+    // Compact value-type snapshot of a player's pre-fight food & potion state (zero GC allocation per tick).
+    public struct PartyBuffSnapshot
+    {
+        // 0 = none, 1 = 小 (WellFed), 2 = 中 (WellFed2), 3 = 大 (WellFed3)
+        public byte FoodTier;
+
+        // Defense potions (universal)
+        public bool HasIronskin;
+        public bool HasEndurance;
+        public bool HasLifeforce;
+
+        // Class-aware offense potions
+        public PartyWeaponClass WeaponClass;
+        public bool HasWrath;
+        public bool HasRage;
+        public bool HasArchery;
+        public bool HasAmmoReservation;
+        public bool HasMagicPower;
+        public bool HasManaRegen;
+        public bool HasSummoning;
+        public bool HasWeaponImbue;
+
+        // Recovery potion (universal)
+        public bool HasRegeneration;
+
+        public string FoodChipLabel
+        {
+            get
+            {
+                switch (FoodTier)
+                {
+                    case 1: return "食小";
+                    case 2: return "食中";
+                    case 3: return "食大";
+                    default: return "食";
+                }
+            }
+        }
+
+        public string FoodTierLabel
+        {
+            get
+            {
+                switch (FoodTier)
+                {
+                    case 1: return "小（吃得好）";
+                    case 2: return "中（很满意）";
+                    case 3: return "大（酒足饭饱）";
+                    default: return "未食用";
+                }
+            }
+        }
+
+        public int DefenseHaveCount
+        {
+            get { return (HasIronskin ? 1 : 0) + (HasEndurance ? 1 : 0) + (HasLifeforce ? 1 : 0); }
+        }
+
+        public int DefenseTotalCount
+        {
+            get { return 3; }
+        }
+
+        public string OffenseChipLabel
+        {
+            get
+            {
+                switch (WeaponClass)
+                {
+                    case PartyWeaponClass.RangedBow: return "弓";
+                    case PartyWeaponClass.Magic: return "魔";
+                    case PartyWeaponClass.Summon: return "召";
+                    default: return "攻";
+                }
+            }
+        }
+
+        public string WeaponClassDisplayName
+        {
+            get
+            {
+                switch (WeaponClass)
+                {
+                    case PartyWeaponClass.Melee: return "近战";
+                    case PartyWeaponClass.RangedBow: return "射手·弓/连弩";
+                    case PartyWeaponClass.RangedGun: return "射手·枪/发射器";
+                    case PartyWeaponClass.Magic: return "法师";
+                    case PartyWeaponClass.Summon: return "召唤";
+                    default: return "通用";
+                }
+            }
+        }
+
+        public int OffenseHaveCount
+        {
+            get
+            {
+                switch (WeaponClass)
+                {
+                    case PartyWeaponClass.Melee:
+                        return (HasWrath ? 1 : 0) + (HasRage ? 1 : 0) + (HasWeaponImbue ? 1 : 0);
+                    case PartyWeaponClass.RangedBow:
+                        return (HasArchery ? 1 : 0) + (HasWrath ? 1 : 0) + (HasRage ? 1 : 0);
+                    case PartyWeaponClass.RangedGun:
+                        return (HasWrath ? 1 : 0) + (HasRage ? 1 : 0) + (HasAmmoReservation ? 1 : 0);
+                    case PartyWeaponClass.Magic:
+                        return (HasMagicPower ? 1 : 0) + (HasManaRegen ? 1 : 0) + (HasWrath ? 1 : 0) + (HasRage ? 1 : 0);
+                    case PartyWeaponClass.Summon:
+                        return (HasSummoning ? 1 : 0) + (HasWrath ? 1 : 0) + (HasWeaponImbue ? 1 : 0);
+                    default:
+                        return (HasWrath ? 1 : 0) + (HasRage ? 1 : 0);
+                }
+            }
+        }
+
+        public int OffenseTotalCount
+        {
+            get
+            {
+                switch (WeaponClass)
+                {
+                    case PartyWeaponClass.Magic: return 4;
+                    case PartyWeaponClass.Generic: return 2;
+                    default: return 3;
+                }
+            }
+        }
+    }
+
     public sealed class PartyMemberSnapshot
     {
         public int PlayerIndex;
@@ -19,6 +167,7 @@ namespace JueMingR.Features.WeaponStats
         public bool IsRespawnEstimated;
         public bool HasBossAggro;
         public bool HasPotionSickness;
+        public PartyBuffSnapshot Buffs;
         public float DistanceTiles;
         public string DirectionArrow;
         public bool IsOffScreen;

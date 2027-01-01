@@ -34,6 +34,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             internal string Name;
             internal int PriceCopper;
             internal string PriceText;
+            internal int OwnedCount;
             internal bool NeededByCraft;
             internal bool IsNotable;
         }
@@ -73,6 +74,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly HostWeaponStats host;
         private readonly List<ShopEntry> entries = new List<ShopEntry>(16);
         private readonly List<RowHit> rowHits = new List<RowHit>(16);
+        private readonly Dictionary<int, int> ownedCounts = new Dictionary<int, int>(128);
         private readonly Item scratchItem = new Item();
 
         private bool merchantPresent;
@@ -92,6 +94,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private F5Rect pillBounds;
         private F5Rect popupBounds;
+        private F5Rect lockBtnRect;
 
         internal bool Visible { get { return pillBounds.Width > 0f; } }
         internal bool OwnsPointer { get; private set; }
@@ -116,6 +119,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             leftTail = false;
             pillBounds = default(F5Rect);
             popupBounds = default(F5Rect);
+            lockBtnRect = default(F5Rect);
             OwnsPointer = false;
             ConsumeLeft = false;
             ConsumeRight = false;
@@ -165,6 +169,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             entries.Clear();
             notableCount = 0;
             craftNeedCount = 0;
+            CraftTreeSharedData.ScanOwnedItems(player, ownedCounts);
 
             int[] shop = Main.travelShop;
             if (shop != null)
@@ -186,6 +191,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     {
                     }
 
+                    int owned = CraftTreeSharedData.CountOwned(ownedCounts, itemId);
                     bool needCraft = host.CraftTreeHud != null && host.CraftTreeHud.IsItemNeededByPinnedCraft(itemId);
                     bool notable = NotableIds.Contains(itemId);
                     if (needCraft) craftNeedCount++;
@@ -197,6 +203,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                         Name = itemName ?? ("物品#" + itemId.ToString(CultureInfo.InvariantCulture)),
                         PriceCopper = buyCopper,
                         PriceText = FormatCoins(buyCopper),
+                        OwnedCount = owned,
                         NeededByCraft = needCraft,
                         IsNotable = notable
                     });
@@ -206,7 +213,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal void UpdateInteraction(bool canInteract)
         {
-            if (!canInteract || !merchantPresent || pillBounds.Width <= 0f)
+            if (!canInteract || host == null || !merchantPresent || pillBounds.Width <= 0f)
             {
                 if (dragging && host != null)
                 {
@@ -228,6 +235,39 @@ namespace JueMingR.TerrariaHost.WeaponStats
             MouseState mouse = PlayerInput.MouseInfo;
             float mx = mouse.X / matrix.M11;
             float my = mouse.Y / matrix.M22;
+
+            bool rightDown = mouse.RightButton == ButtonState.Pressed;
+            bool rightPressed = rightDown && !prevRightDown;
+            prevRightDown = rightDown;
+
+            KeyboardState rawKeys = Keyboard.GetState();
+            bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt) ||
+                           rawKeys.IsKeyDown(Keys.LeftAlt) || rawKeys.IsKeyDown(Keys.RightAlt);
+
+            bool insidePill = pillBounds.Contains(mx, my);
+            if (host.TravelingMerchantLocked)
+            {
+                if (dragging)
+                {
+                    host.SaveTravelingMerchantPosition(new WindowPosition((int)Math.Round(pillBounds.X), (int)Math.Round(pillBounds.Y)));
+                }
+                dragging = false;
+                leftTail = false;
+                prevLeftDown = false;
+                if (insidePill && rightPressed && !altDown)
+                {
+                    host.SetTravelingMerchantLocked(false);
+                    ConsumeLeft = false;
+                    ConsumeRight = true;
+                    OwnsPointer = true;
+                    return;
+                }
+                OwnsPointer = false;
+                ConsumeLeft = false;
+                ConsumeRight = false;
+                return;
+            }
+
             lastMouseUiX = mx;
             lastMouseUiY = my;
 
@@ -239,17 +279,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool leftPressed = leftDown && !prevLeftDown;
             prevLeftDown = leftDown;
 
-            bool rightDown = mouse.RightButton == ButtonState.Pressed;
-            bool rightPressed = rightDown && !prevRightDown;
-            prevRightDown = rightDown;
-
             bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
-            KeyboardState rawKeys = Keyboard.GetState();
-            bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt) ||
-                           rawKeys.IsKeyDown(Keys.LeftAlt) || rawKeys.IsKeyDown(Keys.RightAlt);
             bool dragTrigger = middleDown || (altDown && leftDown);
 
-            bool insidePill = pillBounds.Contains(mx, my);
             bool insidePopup = popupBounds.Width > 0f && popupBounds.Contains(mx, my);
             bool insideAny = insidePill || insidePopup;
             bool rightConsumed = false;
@@ -283,12 +315,19 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     leftTail = true;
                     if (insidePopup)
                     {
-                        for (int i = 0; i < rowHits.Count; i++)
+                        if (lockBtnRect.Width > 0f && lockBtnRect.Contains(mx, my))
                         {
-                            if (rowHits[i].Rect.Contains(mx, my))
+                            host?.SetTravelingMerchantLocked(true);
+                        }
+                        else
+                        {
+                            for (int i = 0; i < rowHits.Count; i++)
                             {
-                                host?.CraftTreeHud.OpenExplorer(rowHits[i].ItemId);
-                                break;
+                                if (rowHits[i].Rect.Contains(mx, my))
+                                {
+                                    host?.CraftTreeHud.OpenExplorer(rowHits[i].ItemId);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -296,6 +335,23 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     {
                         pinnedOpen = !pinnedOpen;
                     }
+                }
+                else if (insidePopup && rightPressed && !altDown && host != null)
+                {
+                    for (int i = 0; i < rowHits.Count; i++)
+                    {
+                        if (rowHits[i].Rect.Contains(mx, my))
+                        {
+                            rightConsumed = true;
+                            host.ChestSearchHud.SearchItem(rowHits[i].ItemId);
+                            break;
+                        }
+                    }
+                }
+                else if (insidePill && rightPressed && !altDown && host != null)
+                {
+                    rightConsumed = true;
+                    host.SetTravelingMerchantLocked(true);
                 }
                 else if (insidePill && rightPressed && altDown && host != null)
                 {
@@ -306,7 +362,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (!leftDown) leftTail = false;
             ConsumeLeft = leftTail || (dragging && leftDown) || (insideAny && leftDown);
-            ConsumeRight = rightConsumed || (insidePill && rightDown && altDown);
+            ConsumeRight = rightConsumed || (insidePopup && rightDown && !altDown) || (insidePill && rightDown);
             OwnsPointer = insideAny || leftTail || dragging;
         }
 
@@ -318,6 +374,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 pillBounds = default(F5Rect);
                 popupBounds = default(F5Rect);
+                lockBtnRect = default(F5Rect);
                 rowHits.Clear();
                 return;
             }
@@ -343,9 +400,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             y = Math.Max(ScreenMargin, Math.Min(uiH - PillH - ScreenMargin, y));
             pillBounds = new F5Rect(x, y, PillW, PillH);
 
-            bool hoveredPill = pillBounds.Contains(lastMouseUiX, lastMouseUiY);
-            bool hoveredPopup = popupBounds.Width > 0f && popupBounds.Contains(lastMouseUiX, lastMouseUiY);
-            bool showPopup = !dragging && (pinnedOpen || hoveredPill || hoveredPopup);
+            bool locked = host.TravelingMerchantLocked;
+            bool hoveredPill = !locked && pillBounds.Contains(lastMouseUiX, lastMouseUiY);
+            bool hoveredPopup = !locked && popupBounds.Width > 0f && popupBounds.Contains(lastMouseUiX, lastMouseUiY);
+            bool showPopup = locked ? pinnedOpen : (!dragging && (pinnedOpen || hoveredPill || hoveredPopup));
 
             int totalSec = (int)Math.Ceiling(remainingSeconds);
             int min = totalSec / 60;
@@ -354,7 +412,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool urgent = totalSec <= 60;
             float pulse = 0.65f + 0.35f * (float)Math.Sin(Main.GameUpdateCount * 0.16);
 
-            Color borderCol = dragging ? UiTheme.Gold : (urgent ? UiTheme.BtnOffBorder * pulse : ((hoveredPill || pinnedOpen) ? UiTheme.TopAccent : UiTheme.WinBorder));
+            Color borderCol = locked
+                ? (urgent ? UiTheme.BtnOffBorder * pulse : UiTheme.WinBorder)
+                : (dragging ? UiTheme.Gold : (urgent ? UiTheme.BtnOffBorder * pulse : ((hoveredPill || pinnedOpen) ? UiTheme.TopAccent : UiTheme.WinBorder)));
             UiTheme.DrawGlassPanel(batch, pixel, pillBounds, UiTheme.WinBg, borderCol, topAccent: true, chamfered: true);
 
             // Merchant hat icon / Peddler's Hat (2275) or Gold Coin badge
@@ -366,7 +426,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             string subLine;
             Color subCol;
-            if (craftNeedCount > 0)
+            if (locked)
+            {
+                subLine = "共" + entries.Count + "件 · 已锁定 · 右键解锁";
+                subCol = UiTheme.Gold * 0.78f;
+            }
+            else if (craftNeedCount > 0)
             {
                 subLine = "共" + entries.Count + "件 · 含" + craftNeedCount + "件清单所需!";
                 subCol = UiTheme.BtnOnText;
@@ -381,12 +446,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 subLine = entries.Count > 0 ? ("共" + entries.Count + "件 · 悬停查看货架") : "正在读取旅商货架...";
                 subCol = UiTheme.TextMuted;
             }
-            Utils.DrawBorderStringFourWay(batch, font, subLine, x + 33f, y + 18f, subCol, Color.Black, Vector2.Zero, 0.48f);
+            Utils.DrawBorderStringFourWay(batch, font, TrimToWidth(font, subLine, 0.48f, PillW - 50f), x + 33f, y + 18f, subCol, Color.Black, Vector2.Zero, 0.48f);
 
-            string pinMark = pinnedOpen ? "▼" : "▸";
-            Utils.DrawBorderStringFourWay(batch, font, pinMark, pillBounds.Right - 14f, y + 10f, pinnedOpen ? UiTheme.TopAccent : UiTheme.TextMuted, Color.Black, Vector2.Zero, 0.52f);
+            string pinMark = locked ? "锁" : (pinnedOpen ? "▼" : "▸");
+            Color pinCol = locked ? UiTheme.Gold * 0.85f : (pinnedOpen ? UiTheme.TopAccent : UiTheme.TextMuted);
+            Utils.DrawBorderStringFourWay(batch, font, pinMark, pillBounds.Right - (locked ? 17f : 14f), y + 10f, pinCol, Color.Black, Vector2.Zero, locked ? 0.48f : 0.52f);
 
             rowHits.Clear();
+            lockBtnRect = default(F5Rect);
             if (showPopup && entries.Count > 0)
             {
                 float popH = 26f + entries.Count * RowH + 22f;
@@ -401,16 +468,48 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 UiTheme.DrawGlassPanel(batch, pixel, popupBounds, UiTheme.WinBg, UiTheme.WinBorder, topAccent: true, chamfered: true);
 
                 float cy = popY + 6f;
-                Utils.DrawBorderStringFourWay(batch, font, "今日旅商货架（点击查百科）", popX + 9f, cy, UiTheme.TitleText, Color.Black, Vector2.Zero, 0.55f);
+                if (!locked)
+                {
+                    float lW = 34f;
+                    float lH = 15f;
+                    lockBtnRect = new F5Rect(popX + PopupW - 6f - lW, cy - 1f, lW, lH);
+                    bool lHot = lockBtnRect.Contains(lastMouseUiX, lastMouseUiY);
+                    UiTheme.DrawGlassPanel(
+                        batch,
+                        pixel,
+                        lockBtnRect,
+                        lHot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg,
+                        lHot ? UiTheme.Gold : UiTheme.BtnIdleBorder,
+                        false,
+                        true);
+                    Vector2 lSz = font.MeasureString("锁定") * 0.45f;
+                    Utils.DrawBorderStringFourWay(
+                        batch,
+                        font,
+                        "锁定",
+                        lockBtnRect.X + (lockBtnRect.Width - lSz.X) * 0.5f,
+                        lockBtnRect.Y + (lockBtnRect.Height - lSz.Y) * 0.5f + 0.5f,
+                        lHot ? UiTheme.Gold : UiTheme.TextNormal,
+                        Color.Black,
+                        Vector2.Zero,
+                        0.45f);
+                }
+
+                string headerTxt = locked ? "今日旅商货架（已锁定）" : "今日旅商货架（左键百科·右键查箱）";
+                float maxHeaderW = locked ? (PopupW - 18f) : (PopupW - 56f);
+                Utils.DrawBorderStringFourWay(batch, font, TrimToWidth(font, headerTxt, 0.52f, maxHeaderW), popX + 9f, cy, locked ? UiTheme.Gold : UiTheme.TitleText, Color.Black, Vector2.Zero, 0.52f);
                 cy += 20f;
 
                 for (int i = 0; i < entries.Count; i++)
                 {
                     ShopEntry e = entries[i];
                     var rRect = new F5Rect(popX + 6f, cy, PopupW - 12f, RowH - 2f);
-                    rowHits.Add(new RowHit { Rect = rRect, ItemId = e.ItemId });
+                    if (!locked)
+                    {
+                        rowHits.Add(new RowHit { Rect = rRect, ItemId = e.ItemId });
+                    }
 
-                    bool rHot = rRect.Contains(lastMouseUiX, lastMouseUiY);
+                    bool rHot = !locked && rRect.Contains(lastMouseUiX, lastMouseUiY);
                     Color rowBg = rHot ? UiTheme.BtnHoverBg : (e.NeededByCraft ? UiTheme.Premul(22, 54, 42, 185) : UiTheme.RowBg);
                     Color rowBd = rHot ? UiTheme.BtnHoverBorder : (e.NeededByCraft ? UiTheme.BtnOnBorder : UiTheme.RowBorder);
                     UiTheme.DrawGlassPanel(batch, pixel, rRect, rowBg, rowBd, false, false);
@@ -420,8 +519,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     string priceTxt = e.PriceText;
                     float pScale = 0.48f;
                     Vector2 pSz = font.MeasureString(priceTxt) * pScale;
-                    float priceX = rRect.Right - pSz.X - 6f;
-                    Utils.DrawBorderStringFourWay(batch, font, priceTxt, priceX, rRect.Y + 3f, UiTheme.Gold, Color.Black, Vector2.Zero, pScale);
+                    float rightEdge = rRect.Right - pSz.X - 6f;
+                    Utils.DrawBorderStringFourWay(batch, font, priceTxt, rightEdge, rRect.Y + 3f, UiTheme.Gold, Color.Black, Vector2.Zero, pScale);
+
+                    if (e.OwnedCount > 0)
+                    {
+                        string ownTxt = "已有×" + e.OwnedCount.ToString(CultureInfo.InvariantCulture);
+                        float oScale = 0.44f;
+                        Vector2 oSz = font.MeasureString(ownTxt) * oScale;
+                        rightEdge -= oSz.X + 6f;
+                        Utils.DrawBorderStringFourWay(batch, font, ownTxt, rightEdge, rRect.Y + 4f, UiTheme.BtnOnText, Color.Black, Vector2.Zero, oScale);
+                    }
 
                     string tag = e.NeededByCraft ? "[清单] " : (e.IsNotable ? "[热门] " : string.Empty);
                     Color tagCol = e.NeededByCraft ? UiTheme.BtnOnText : UiTheme.TopAccent;
@@ -432,14 +540,18 @@ namespace JueMingR.TerrariaHost.WeaponStats
                         tx += font.MeasureString(tag).X * 0.48f;
                     }
 
-                    float maxNameW = Math.Max(24f, priceX - tx - 6f);
+                    float maxNameW = Math.Max(24f, rightEdge - tx - 6f);
                     string nameTxt = TrimToWidth(font, e.Name, 0.52f, maxNameW);
-                    Utils.DrawBorderStringFourWay(batch, font, nameTxt, tx, rRect.Y + 2f, rHot ? UiTheme.TitleText : UiTheme.TextNormal, Color.Black, Vector2.Zero, 0.52f);
+                    Color nameCol = rHot
+                        ? UiTheme.TitleText
+                        : ((e.OwnedCount > 0 && !e.NeededByCraft) ? UiTheme.TextMuted : UiTheme.TextNormal);
+                    Utils.DrawBorderStringFourWay(batch, font, nameTxt, tx, rRect.Y + 2f, nameCol, Color.Black, Vector2.Zero, 0.52f);
 
                     cy += RowH;
                 }
 
-                Utils.DrawBorderStringFourWay(batch, font, "中键/Alt+左键拖动 · Alt+右键复位 · 点胶囊固定", popX + 9f, cy + 2f, UiTheme.TextMuted, Color.Black, Vector2.Zero, 0.45f);
+                string footerTxt = locked ? "已锁定 · 右键胶囊或 F5 解锁" : "右键胶囊锁定 · 中键/Alt+左键拖动 · Alt+右键复位";
+                Utils.DrawBorderStringFourWay(batch, font, footerTxt, popX + 9f, cy + 2f, locked ? UiTheme.Gold * 0.78f : UiTheme.TextMuted, Color.Black, Vector2.Zero, 0.45f);
             }
             else
             {

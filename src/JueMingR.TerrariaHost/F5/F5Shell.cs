@@ -779,8 +779,8 @@ namespace JueMingR.TerrariaHost.F5
             Browser?.Choosing != true && CanTargetContext(requireFocus) && Main.LocalPlayer.talkNPC < 0 && Main.npcShop == 0;
         private bool CanTargetContext(bool requireFocus)
         { return CanUseGameplay && CanPresent(false,requireFocus) && !NativeJourneyInputBusy && !Main.blockInput && !Main.drawingPlayerChat && !Main.editSign && !Main.editChest && Main.CurrentInputTextTakerOverride == null && !PlayerInput.WritingText && !inputState.HotkeyCapture && Main.LocalPlayer != null && Main.LocalPlayer.sign < 0 && string.IsNullOrEmpty(Main.npcChatText) && !Main.clothesWindow && !Main.hairWindow && !(information != null && information.Adjustment.Active) && !adjustmentPending; }
-        internal bool BlocksMapInput { get { return (failed && !CanUseGameplay) || State.Visible || BlueprintMaterialsUi?.Visible == true || notes.OwnsPointer || HotkeyPopup != null && HotkeyPopup.Visible || StylePopup != null && StylePopup.Visible || MapPopup != null && MapPopup.Visible; } }
-        internal void CloseForMapLocate() { CloseBlueprintReplacementConfiguration(); smartFallPopup?.Close(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel(); ThemePicker?.Close(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.Suspend(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); CompanionUi?.Close(); MiningUi?.Suspend(); MapPopup?.Suspend(); State.Close(); notes.Suspend(); items?.Suspend(); RecoveryUi?.Suspend(); ReforgeUi?.Suspend(); Browser?.Suspend(); }
+        internal bool BlocksMapInput { get { return (failed && !CanUseGameplay) || State.Visible || BlueprintMaterialsUi?.Visible == true || notes.OwnsPointer || HotkeyPopup != null && HotkeyPopup.Visible || StylePopup != null && StylePopup.Visible || MapPopup != null && MapPopup.Visible || weaponStats?.CraftTreeHud.ExplorerVisible == true || weaponStats?.WhipConfigPanel.Visible == true || weaponStats?.BossDebuffConfigPanel.Visible == true; } }
+        internal void CloseForMapLocate() { CloseBlueprintReplacementConfiguration(); smartFallPopup?.Close(); CombatInterval?.Cancel(); CombatRadius?.Cancel(); ViewZoom?.Cancel(); HoikOpacity?.Cancel(); ThemePicker?.Close(); BlueprintMaterialsUi?.Close(); BlueprintPlacedUi?.Close(); BlueprintUi?.Suspend(); MiscUi?.Suspend(); FishingUi?.Suspend(); CaptureUi?.Close(); CompanionUi?.Close(); MiningUi?.Suspend(); MapPopup?.Suspend(); State.Close(); notes.Suspend(); items?.Suspend(); RecoveryUi?.Suspend(); ReforgeUi?.Suspend(); Browser?.Suspend(); weaponStats?.CraftTreeHud.CloseExplorer(); weaponStats?.WhipConfigPanel.Close(); weaponStats?.BossDebuffConfigPanel.Close(); }
         internal void OpenHotkey(string id, F5Rect rect)
         {
             if(HotkeyPopup==null)return;
@@ -863,7 +863,7 @@ namespace JueMingR.TerrariaHost.F5
             return CompanionUi != null && (CompanionUi.ClaimsMappedPointer || CompanionUi.Contains(point.X,point.Y)) || BlueprintReplacementPopup != null && (BlueprintReplacementPopup.Captured || BlueprintReplacementPopup.Contains(point.X, point.Y)) || BlueprintMaterialsUi != null && (BlueprintMaterialsUi.Captured || BlueprintMaterialsUi.Contains(point.X, point.Y)) || slider || FishingUi != null && (FishingUi.Captured || FishingUi.Contains(point.X,point.Y)) || CaptureUi != null && (CaptureUi.Captured || CaptureUi.Contains(point.X,point.Y)) || RecoveryUi != null && (RecoveryUi.PotionPopup.Captured || RecoveryUi.PotionPopup.Contains(point.X,point.Y)) || StylePopup != null && (StylePopup.HasCapture || StylePopup.ContainsPointer(point.X, point.Y)) || HotkeyPopup != null && HotkeyPopup.ContainsPointer(point.X, point.Y) || DeathPopup != null && (DeathPopup.Pressed >= 0 || DeathPopup.ContainsPointer(point.X, point.Y)) || MapPopup != null && (MapPopup.Pressed >= 0 || MapPopup.ContainsPointer(point.X, point.Y)) || FootprintPopup != null && (FootprintPopup.Pressed >= 0 || FootprintPopup.ContainsPointer(point.X, point.Y));
         }
         private bool OtherBasePointerOwner { get { return goblin?.OwnsPointer==true || ZonePointerOwned || CompanionUi?.OwnsPointer == true || information != null && information.Adjustment.Dragging || BlueprintReplacementPopup?.BlockPointer == true || inputState.HotkeyPointerOwned || BlueprintMaterialsUi != null && BlueprintMaterialsUi.OwnsPointer || (CombatInterval?.OwnsPointer==true || CombatRadius?.OwnsPointer==true || ViewZoom?.OwnsPointer==true || HoikOpacity?.OwnsPointer==true || ThemePicker?.OwnsPointer==true) || BlueprintPlacedUi?.OwnsPointer == true || BlueprintUi != null && BlueprintUi.OwnsPointer || FishingUi != null && FishingUi.OwnsPointer || CaptureUi != null && CaptureUi.OwnsPointer || MiningUi != null && MiningUi.OwnsPointer || MiscUi != null && MiscUi.OwnsPointer || Browser != null && Browser.OwnsPointer || notes.OwnsPointer || ReforgeUi != null && ReforgeUi.OwnsPointer || RecoveryUi != null && RecoveryUi.OwnsPointer || items != null && items.OwnsPointer || HotkeyPopup != null && HotkeyPopup.OwnsPointer || StylePopup != null && StylePopup.OwnsPointer || DeathPopup != null && DeathPopup.OwnsPointer || MapPopup != null && MapPopup.OwnsPointer || FootprintPopup != null && FootprintPopup.OwnsPointer || smartFallPopup?.OwnsPointer == true; } }
-        private bool OtherPointerOwner { get { return OtherBasePointerOwner || weaponStats?.Hud.OwnsPointer == true || weaponStats?.WhipConfigPanel.OwnsPointer == true || weaponStats?.BossDebuffHud.OwnsPointer == true || weaponStats?.BossDebuffConfigPanel.OwnsPointer == true || weaponStats?.BossDamageRefHud.OwnsPointer == true || weaponStats?.SpawnZoneHud.OwnsPointer == true || weaponStats?.FarmStatsHud.OwnsPointer == true || weaponStats?.BossTacticalHud.OwnsPointer == true || weaponStats?.HousingAssistantHud.OwnsPointer == true || weaponStats?.CraftTreeHud.OwnsPointer == true || weaponStats?.ChestSearchHud.OwnsPointer == true || weaponStats?.PartyStatusHud.OwnsPointer == true || weaponStats?.TravelingMerchantHud.OwnsPointer == true; } }
+        private bool OtherPointerOwner { get { return OtherBasePointerOwner || weaponStats?.Hud.OwnsPointer == true || weaponStats?.WhipConfigPanel.OwnsPointer == true || weaponStats?.BossDebuffHud.OwnsPointer == true || weaponStats?.BossDebuffConfigPanel.OwnsPointer == true || weaponStats?.BossDamageRefHud.OwnsPointer == true || weaponStats?.SpawnZoneHud.OwnsPointer == true || weaponStats?.FarmStatsHud.OwnsPointer == true || weaponStats?.BossTacticalHud.OwnsPointer == true || weaponStats?.HousingAssistantHud.OwnsPointer == true || weaponStats?.CraftTreeHud.OwnsPointer == true || weaponStats?.ChestSearchHud.OwnsPointer == true || weaponStats?.PartyStatusHud.OwnsPointer == true || weaponStats?.TravelingMerchantHud.OwnsPointer == true || weaponStats?.WorldTimingCapsuleHud.OwnsPointer == true; } }
         internal bool OwnsPointer { get { return !failed && CanPresentNow && (State.OwnsPointer || OtherPointerOwner); } }
         internal bool TargetPointerOwned
         {
@@ -1334,7 +1334,7 @@ namespace JueMingR.TerrariaHost.F5
                 if(State.ClickedControl!=null) NavigateSecondary(State.ClickedControl);
                 if(State.ClickedControl!=null && EntityLabelControls.IsStyle(State.Command) && renderer.EntityControls?.Available(State.Command)==true)
                     { var target=EntityLabelControls.Target(State.Command).Value;var command=State.Command;LeaveMapForSecondary(()=>{HotkeyPopup?.Close();StylePopup.Click(target,PopupAnchor(command),State.Page);}); }
-                bool f5OwnsTextInput = State.Visible && (notes.OtherTextOwner || CompanionUi?.OwnsTextToken == true || BlueprintUi?.OwnsTextToken == true || FishingUi?.OwnsTextToken == true || ReforgeUi?.OwnsTextToken == true || MiscUi?.OwnsTextToken == true || Browser?.OwnsTextToken == true || StylePopup?.TextInput.OwnsTextToken == true || MapPopup?.TextInput.OwnsTextToken == true);
+                bool f5OwnsTextInput = State.Visible && ((notes.OtherTextOwner && weaponStats?.CraftTreeHud.OwnsTextToken != true) || CompanionUi?.OwnsTextToken == true || BlueprintUi?.OwnsTextToken == true || FishingUi?.OwnsTextToken == true || MiscUi?.OwnsTextToken == true || Browser?.OwnsTextToken == true || StylePopup?.TextInput.OwnsTextToken == true || MapPopup?.TextInput.OwnsTextToken == true);
                 bool f5BlocksWeaponInput = State.OwnsPointer || State.ConsumeLeft || State.ConsumeRight || higherPointer || ThemePicker?.Visible == true || OtherBasePointerOwner || f5OwnsTextInput;
                 bool baseWeaponInput = inputActive && !f5BlocksWeaponInput;
                 weaponStats?.WhipConfigPanel.UpdateInteraction(baseWeaponInput);
@@ -1342,7 +1342,8 @@ namespace JueMingR.TerrariaHost.F5
                 // Input priority matches visual Z-order (front-to-back):
                 // Open modals > ChestSearchHud > TravelingMerchantHud > PartyStatusHud > CraftTreeHud (pinned) > HousingAssistant > BossTactical > FarmStats > SpawnZone > BossDamageRef > BossDebuffHud > WeaponStatsHud.
                 bool mapHintsActive = !failed && CanPresent(true) && Main.mapFullscreen && inputState.CanUseInput &&
-                    !inputState.NativeUiTransitionRequest && !PlayerInput.Triggers.Current.MapFull && !PlayerInput.Triggers.Current.ToggleCameraMode;
+                    !inputState.NativeUiTransitionRequest && !PlayerInput.Triggers.Current.MapFull && !PlayerInput.Triggers.Current.ToggleCameraMode &&
+                    !inputState.MapPointerOwned;
                 weaponStats?.MapWorldHintsOverlay.UpdateMapInteraction(mapHintsActive);
                 if (mapHintsActive && weaponStats?.MapWorldHintsOverlay.OwnsPointer == true)
                 {
@@ -1353,24 +1354,26 @@ namespace JueMingR.TerrariaHost.F5
                 bool chestSearchOwns = weaponStats?.ChestSearchHud.OwnsPointer == true;
                 weaponStats?.TravelingMerchantHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns);
                 bool travelOwns = weaponStats?.TravelingMerchantHud.OwnsPointer == true;
-                weaponStats?.PartyStatusHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns);
+                weaponStats?.WorldTimingCapsuleHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns);
+                bool worldTimingOwns = weaponStats?.WorldTimingCapsuleHud.OwnsPointer == true;
+                weaponStats?.PartyStatusHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !worldTimingOwns);
                 bool partyOwns = weaponStats?.PartyStatusHud.OwnsPointer == true;
                 weaponStats?.CraftTreeHud.UpdateInteraction(
                     baseWeaponInput && weaponStats?.WhipConfigPanel.Visible != true && weaponStats?.BossDebuffConfigPanel.Visible != true &&
-                    (weaponStats?.CraftTreeHud.ExplorerVisible == true || (!chestSearchOwns && !travelOwns && !partyOwns)),
+                    (weaponStats?.CraftTreeHud.ExplorerVisible == true || (!chestSearchOwns && !travelOwns && !worldTimingOwns && !partyOwns)),
                     inputState.KeyboardSample, inputState.SampleFocused);
                 bool craftOwns = weaponStats?.CraftTreeHud.OwnsPointer == true;
-                weaponStats?.HousingAssistantHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !partyOwns && !craftOwns);
+                weaponStats?.HousingAssistantHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !worldTimingOwns && !partyOwns && !craftOwns);
                 bool housingOwns = weaponStats?.HousingAssistantHud.OwnsPointer == true;
-                weaponStats?.BossTacticalHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !partyOwns && !craftOwns && !housingOwns);
+                weaponStats?.BossTacticalHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !worldTimingOwns && !partyOwns && !craftOwns && !housingOwns);
                 bool bossTacOwns = weaponStats?.BossTacticalHud.OwnsPointer == true;
-                weaponStats?.FarmStatsHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !partyOwns && !craftOwns && !housingOwns && !bossTacOwns);
+                weaponStats?.FarmStatsHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !worldTimingOwns && !partyOwns && !craftOwns && !housingOwns && !bossTacOwns);
                 bool farmOwns = weaponStats?.FarmStatsHud.OwnsPointer == true;
-                weaponStats?.SpawnZoneHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !partyOwns && !craftOwns && !housingOwns && !bossTacOwns && !farmOwns);
+                weaponStats?.SpawnZoneHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !worldTimingOwns && !partyOwns && !craftOwns && !housingOwns && !bossTacOwns && !farmOwns);
                 bool spawnOwns = weaponStats?.SpawnZoneHud.OwnsPointer == true;
-                weaponStats?.BossDamageRefHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !partyOwns && !craftOwns && !housingOwns && !bossTacOwns && !farmOwns && !spawnOwns);
+                weaponStats?.BossDamageRefHud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !chestSearchOwns && !travelOwns && !worldTimingOwns && !partyOwns && !craftOwns && !housingOwns && !bossTacOwns && !farmOwns && !spawnOwns);
                 bool bossRefOwns = weaponStats?.BossDamageRefHud.OwnsPointer == true;
-                bool upperNonModalOwns = chestSearchOwns || travelOwns || partyOwns || craftOwns || housingOwns || bossTacOwns || farmOwns || spawnOwns || bossRefOwns;
+                bool upperNonModalOwns = chestSearchOwns || travelOwns || worldTimingOwns || partyOwns || craftOwns || housingOwns || bossTacOwns || farmOwns || spawnOwns || bossRefOwns;
                 weaponStats?.BossDebuffHud.UpdateInteraction(baseWeaponInput && weaponStats?.WhipConfigPanel.Visible != true && weaponStats?.CraftTreeHud.ExplorerVisible != true && !upperNonModalOwns);
                 weaponStats?.BossDebuffConfigPanel.UpdateInteraction(baseWeaponInput && weaponStats?.WhipConfigPanel.Visible != true && weaponStats?.CraftTreeHud.ExplorerVisible != true, weaponStats?.BossDebuffHud.OwnsPointer == true);
                 weaponStats?.Hud.UpdateInteraction(baseWeaponInput && !weaponModalOpen && !upperNonModalOwns && weaponStats?.BossDebuffHud.OwnsPointer != true);

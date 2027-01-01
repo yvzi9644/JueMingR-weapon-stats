@@ -484,9 +484,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
                 string leftTxt = badge + " " + row.BiomeName;
                 DrawText(batch, font, leftTxt, x + 2f, curY, badgeCol, 0.56f);
-                string rightTxt = TrimToWidth(font, row.ActionHint, 0.54f, innerW - 72f);
-                Vector2 rSz = font.MeasureString(rightTxt) * 0.54f;
-                DrawText(batch, font, rightTxt, x + innerW - rSz.X, curY, hintCol, 0.54f);
+                string rightTxt = TrimToWidth(font, row.ActionHint, 0.53f, innerW - 76f);
+                Vector2 rSz = font.MeasureString(rightTxt) * 0.53f;
+                DrawText(batch, font, rightTxt, x + innerW - rSz.X, curY, hintCol, 0.53f);
                 curY += RowH;
             }
 

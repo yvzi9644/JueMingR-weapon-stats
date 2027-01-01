@@ -47,14 +47,24 @@ namespace JueMingR.TerrariaHost.WeaponStats
         void SetChestSearchEnabled(bool enabled);
         bool PartyStatusEnabled { get; }
         void SetPartyStatusEnabled(bool enabled);
+        bool PartyStatusLocked { get; }
+        void SetPartyStatusLocked(bool locked);
         bool PartyStatusPreviewActive { get; }
         void TogglePartyStatusPreview();
         bool RareDropRadarEnabled { get; }
         void SetRareDropRadarEnabled(bool enabled);
         bool TravelingMerchantHudEnabled { get; }
         void SetTravelingMerchantHudEnabled(bool enabled);
+        bool TravelingMerchantLocked { get; }
+        void SetTravelingMerchantLocked(bool locked);
         bool MapWorldHintsEnabled { get; }
         void SetMapWorldHintsEnabled(bool enabled);
+        bool NpcDiscountHudEnabled { get; }
+        void SetNpcDiscountHudEnabled(bool enabled);
+        bool WorldTimingCapsuleEnabled { get; }
+        void SetWorldTimingCapsuleEnabled(bool enabled);
+        bool WorldTimingCapsuleLocked { get; }
+        void SetWorldTimingCapsuleLocked(bool locked);
         string UnavailableReason { get; }
     }
 
@@ -72,6 +82,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly PreferenceDocument<WindowPosition> chestSearchPosition;
         private readonly PreferenceDocument<WindowPosition> partyStatusPosition;
         private readonly PreferenceDocument<WindowPosition> travelingMerchantPosition;
+        private readonly PreferenceDocument<WindowPosition> worldTimingPosition;
         private readonly WeaponStatsTracker tracker = new WeaponStatsTracker();
         private readonly BossDebuffTracker debuffTracker = new BossDebuffTracker();
         private readonly HoverDpsPreviewTracker hoverTracker = new HoverDpsPreviewTracker();
@@ -87,6 +98,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private WindowPosition draftPartyStatusPosition;
         private int? draftPartyStatusScalePercent;
         private WindowPosition draftTravelingMerchantPosition;
+        private WindowPosition draftWorldTimingPosition;
         private int? draftUiScaleXPercent;
         private int? draftUiScaleYPercent;
         private bool stopping;
@@ -110,12 +122,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal readonly PartyStatusHud PartyStatusHud;
         internal readonly RareDropRadarHud RareDropRadarHud;
         internal readonly TravelingMerchantHud TravelingMerchantHud;
+        internal readonly NpcDiscountDiagnosticHud NpcDiscountHud;
+        internal readonly WorldTimingCapsuleHud WorldTimingCapsuleHud;
         internal readonly MapWorldHintsOverlay MapWorldHintsOverlay;
 
         internal BuildComparisonSnapshot SavedBuildBaseline { get; private set; }
 
         internal Func<bool> GetUnifiedWhipEnabled;
         internal Action<bool> SetUnifiedWhipEnabled;
+        internal Func<int, bool> CanSearchMap;
+        internal Func<int, bool> SearchMap;
 
         internal WeaponStatsViewModel CurrentViewModel { get; private set; }
         internal BossDebuffViewModel CurrentDebuffViewModel { get; private set; }
@@ -164,6 +180,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 new AtomicFileDocument(Path.Combine(config, "traveling-merchant-window.json"), 65536, true),
                 new UiPreferenceCodec(),
                 null);
+            worldTimingPosition = new PreferenceDocument<WindowPosition>(
+                new AtomicFileDocument(Path.Combine(config, "world-timing-window.json"), 65536, true),
+                new UiPreferenceCodec(),
+                null);
             Hud = new WeaponStatsHud(this);
             WhipConfigPanel = new WhipSwitchConfigPanel(this);
             BossDebuffHud = new BossDebuffHud(this);
@@ -179,6 +199,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             PartyStatusHud = new PartyStatusHud(this);
             RareDropRadarHud = new RareDropRadarHud(this);
             TravelingMerchantHud = new TravelingMerchantHud(this);
+            NpcDiscountHud = new NpcDiscountDiagnosticHud(this);
+            WorldTimingCapsuleHud = new WorldTimingCapsuleHud(this);
             MapWorldHintsOverlay = new MapWorldHintsOverlay(this);
             OffhandTrigger.OnLocalBuffCast = debuffTracker.NotifyLocalOffhandCast;
             AppDomain.CurrentDomain.ProcessExit += OnExit;
@@ -311,6 +333,22 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 HotkeyContext.Gameplay,
                 () => CanConfigure,
                 feedback == null ? toggleMapHints : feedback.Immediate(WeaponStatsControls.MapWorldHintsActionId, "地图微光与标点", toggleMapHints, () => MapWorldHintsEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action toggleNpcDiscount = () => { if (CanConfigure) SetNpcDiscountHudEnabled(!NpcDiscountHudEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.NpcDiscountHudActionId,
+                "NPC折扣诊断",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleNpcDiscount : feedback.Immediate(WeaponStatsControls.NpcDiscountHudActionId, "NPC折扣诊断", toggleNpcDiscount, () => NpcDiscountHudEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action toggleWorldTiming = () => { if (CanConfigure) SetWorldTimingCapsuleEnabled(!WorldTimingCapsuleEnabled); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.WorldTimingCapsuleActionId,
+                "草药与时机胶囊",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleWorldTiming : feedback.Immediate(WeaponStatsControls.WorldTimingCapsuleActionId, "草药与时机胶囊", toggleWorldTiming, () => WorldTimingCapsuleEnabled ? 1 : 0, () => CanConfigure)));
         }
 
         internal void TriggerOffhandDebuffFromHotkey()
@@ -564,6 +602,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
             PartyStatusHud.ToggleSinglePlayerPreview();
         }
 
+        public bool PartyStatusLocked
+        {
+            get { return Preferences.Value.PartyStatusLocked; }
+        }
+
+        public void SetPartyStatusLocked(bool locked)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithPartyStatusLocked(locked));
+        }
+
         internal void TogglePartyStatusTeamOnly()
         {
             if (!CanConfigure) return;
@@ -662,6 +711,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
         }
 
+        public bool TravelingMerchantLocked
+        {
+            get { return Preferences.Value.TravelingMerchantLocked; }
+        }
+
+        public void SetTravelingMerchantLocked(bool locked)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithTravelingMerchantLocked(locked));
+        }
+
         internal WindowPosition CurrentTravelingMerchantPosition
         {
             get { return draftTravelingMerchantPosition ?? travelingMerchantPosition.Snapshot.Value; }
@@ -687,6 +747,71 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (!stopping && travelingMerchantPosition.Snapshot.IsLoaded)
             {
                 travelingMerchantPosition.Set(null);
+            }
+        }
+
+        public bool NpcDiscountHudEnabled
+        {
+            get { return Preferences.Value.NpcDiscountHudEnabled; }
+        }
+
+        public void SetNpcDiscountHudEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithNpcDiscountHudEnabled(enabled));
+        }
+
+        public bool WorldTimingCapsuleEnabled
+        {
+            get { return Preferences.Value.WorldTimingCapsuleEnabled; }
+        }
+
+        public void SetWorldTimingCapsuleEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWorldTimingCapsuleEnabled(enabled));
+            if (!enabled)
+            {
+                WorldTimingCapsuleHud.Clear();
+            }
+        }
+
+        public bool WorldTimingCapsuleLocked
+        {
+            get { return Preferences.Value.WorldTimingCapsuleLocked; }
+        }
+
+        public void SetWorldTimingCapsuleLocked(bool locked)
+        {
+            if (!CanConfigure) return;
+            preferences.Set(Preferences.Value.WithWorldTimingCapsuleLocked(locked));
+        }
+
+        internal WindowPosition CurrentWorldTimingPosition
+        {
+            get { return draftWorldTimingPosition ?? worldTimingPosition.Snapshot.Value; }
+        }
+
+        internal void SetDraftWorldTimingPosition(WindowPosition draft)
+        {
+            draftWorldTimingPosition = draft;
+        }
+
+        internal void SaveWorldTimingPosition(WindowPosition saved)
+        {
+            draftWorldTimingPosition = null;
+            if (!stopping && worldTimingPosition.Snapshot.IsLoaded && saved != null)
+            {
+                worldTimingPosition.Set(saved);
+            }
+        }
+
+        internal void ResetWorldTimingPosition()
+        {
+            draftWorldTimingPosition = null;
+            if (!stopping && worldTimingPosition.Snapshot.IsLoaded)
+            {
+                worldTimingPosition.Set(null);
             }
         }
 
@@ -1249,6 +1374,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 if (!chestSearchPosition.Snapshot.IsLoaded) chestSearchPosition.AbandonSlowLoad();
                 if (!partyStatusPosition.Snapshot.IsLoaded) partyStatusPosition.AbandonSlowLoad();
                 if (!travelingMerchantPosition.Snapshot.IsLoaded) travelingMerchantPosition.AbandonSlowLoad();
+                if (!worldTimingPosition.Snapshot.IsLoaded) worldTimingPosition.AbandonSlowLoad();
             }
             if (Preferences.IsLoaded)
             {
@@ -1274,6 +1400,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftPartyStatusPosition = null;
             draftPartyStatusScalePercent = null;
             draftTravelingMerchantPosition = null;
+            draftWorldTimingPosition = null;
             SavedBuildBaseline = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
@@ -1296,6 +1423,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             PartyStatusHud.Clear();
             RareDropRadarHud.Clear();
             TravelingMerchantHud.Clear();
+            WorldTimingCapsuleHud.Clear();
             MapWorldHintsOverlay.Clear();
             SpawnZoneHud.ResetAnchor();
             WhipSwitcher.Reset();
@@ -1318,6 +1446,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftPartyStatusPosition = null;
             draftPartyStatusScalePercent = null;
             draftTravelingMerchantPosition = null;
+            draftWorldTimingPosition = null;
             SavedBuildBaseline = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
@@ -1340,6 +1469,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             PartyStatusHud.Clear();
             RareDropRadarHud.Clear();
             TravelingMerchantHud.Clear();
+            WorldTimingCapsuleHud.Clear();
             MapWorldHintsOverlay.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
@@ -1420,6 +1550,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             PartyStatusHud.SampleTick(player);
             RareDropRadarHud.SampleTick(player);
             TravelingMerchantHud.SampleTick(player);
+            WorldTimingCapsuleHud.SampleTick(player);
 
             if (HoverDpsPreviewEnabled && Main.HoverItem != null && !Main.HoverItem.IsAir && Main.HoverItem.type > 0)
             {
@@ -1470,6 +1601,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             draftPartyStatusPosition = null;
             draftPartyStatusScalePercent = null;
             draftTravelingMerchantPosition = null;
+            draftWorldTimingPosition = null;
             SavedBuildBaseline = null;
             draftUiScaleXPercent = null;
             draftUiScaleYPercent = null;
@@ -1492,6 +1624,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             PartyStatusHud.Clear();
             RareDropRadarHud.Clear();
             TravelingMerchantHud.Clear();
+            WorldTimingCapsuleHud.Clear();
             MapWorldHintsOverlay.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
@@ -1518,6 +1651,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             chestSearchPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             partyStatusPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             travelingMerchantPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
+            worldTimingPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             MapWorldHintsOverlay.Dispose();
         }
     }

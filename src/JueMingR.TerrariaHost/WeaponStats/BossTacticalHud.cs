@@ -45,7 +45,27 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private readonly HostWeaponStats host;
         private readonly List<BossTacticalEntry> activeBosses = new List<BossTacticalEntry>(4);
+        private readonly bool[] encounterWasDead = new bool[256];
         private uint lastSampleTick;
+
+        // Post-fight recap tracking (non-interactive 10s card after a >=5s Boss encounter)
+        private bool encounterActive;
+        private uint encounterStartTick;
+        private string encounterBossName = string.Empty;
+        private int encounterPrimaryNpcIndex = -1;
+        private int encounterBossMaxHp;
+        private int encounterLastBossLife;
+        private int encounterPrevLocalLife;
+        private int encounterHitsTaken;
+        private int encounterMaxSingleHit;
+        private int encounterLocalDeaths;
+        private int encounterAllyDeaths;
+
+        private uint recapUntilTick;
+        private string recapTitle = string.Empty;
+        private string recapLine1 = string.Empty;
+        private string recapLine2 = string.Empty;
+        private bool recapVictory;
 
         internal bool Visible { get; private set; }
         internal bool OwnsPointer { get { return false; } }
@@ -61,6 +81,22 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Visible = false;
             activeBosses.Clear();
             lastSampleTick = 0;
+            encounterActive = false;
+            encounterBossName = string.Empty;
+            encounterPrimaryNpcIndex = -1;
+            encounterBossMaxHp = 0;
+            encounterLastBossLife = 0;
+            encounterPrevLocalLife = 0;
+            encounterHitsTaken = 0;
+            encounterMaxSingleHit = 0;
+            encounterLocalDeaths = 0;
+            encounterAllyDeaths = 0;
+            Array.Clear(encounterWasDead, 0, encounterWasDead.Length);
+            recapUntilTick = 0;
+            recapTitle = string.Empty;
+            recapLine1 = string.Empty;
+            recapLine2 = string.Empty;
+            recapVictory = false;
         }
 
         internal void UpdateInteraction(bool canInteract)
@@ -203,6 +239,117 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 activeBosses.Add(BuildEntry(n, t, life, lifeMax, localPlayer, isExpertOrMaster, phaseOverride, extraPart));
                 if (activeBosses.Count >= MaxTrackedBosses) break;
             }
+
+            UpdateEncounterTracking(localPlayer, now);
+        }
+
+        private void UpdateEncounterTracking(Player localPlayer, uint now)
+        {
+            if (activeBosses.Count > 0)
+            {
+                BossTacticalEntry primary = activeBosses[ResolvePrimaryBossIndex()];
+                if (!encounterActive)
+                {
+                    encounterActive = true;
+                    encounterStartTick = now;
+                    encounterBossName = string.IsNullOrEmpty(primary.DisplayName) ? "Boss" : primary.DisplayName;
+                    encounterPrimaryNpcIndex = primary.NpcIndex;
+                    encounterBossMaxHp = Math.Max(1, primary.LifeMax);
+                    encounterLastBossLife = Math.Max(0, primary.Life);
+                    encounterPrevLocalLife = localPlayer.statLife;
+                    encounterHitsTaken = 0;
+                    encounterMaxSingleHit = 0;
+                    encounterLocalDeaths = 0;
+                    encounterAllyDeaths = 0;
+                    Array.Clear(encounterWasDead, 0, encounterWasDead.Length);
+                    if (Main.player != null)
+                    {
+                        int pLen = Math.Min(255, Main.player.Length);
+                        for (int p = 0; p < pLen; p++)
+                        {
+                            Player pl = Main.player[p];
+                            if (pl != null && pl.active && pl.dead) encounterWasDead[p] = true;
+                        }
+                    }
+                    return;
+                }
+
+                if (primary.LifeMax > encounterBossMaxHp) encounterBossMaxHp = primary.LifeMax;
+                encounterLastBossLife = Math.Max(0, primary.Life);
+                encounterPrimaryNpcIndex = primary.NpcIndex;
+                if (!string.IsNullOrEmpty(primary.DisplayName)) encounterBossName = primary.DisplayName;
+
+                if (!localPlayer.dead)
+                {
+                    if (localPlayer.statLife < encounterPrevLocalLife)
+                    {
+                        int dmg = encounterPrevLocalLife - localPlayer.statLife;
+                        if (dmg > 0)
+                        {
+                            encounterHitsTaken++;
+                            if (dmg > encounterMaxSingleHit) encounterMaxSingleHit = dmg;
+                        }
+                    }
+                    encounterPrevLocalLife = localPlayer.statLife;
+                }
+                else
+                {
+                    encounterPrevLocalLife = 0;
+                }
+
+                if (Main.player != null)
+                {
+                    int pLen = Math.Min(255, Main.player.Length);
+                    for (int p = 0; p < pLen; p++)
+                    {
+                        Player pl = Main.player[p];
+                        if (pl == null || !pl.active)
+                        {
+                            encounterWasDead[p] = false;
+                            continue;
+                        }
+                        if (!encounterWasDead[p] && pl.dead)
+                        {
+                            if (p == Main.myPlayer) encounterLocalDeaths++;
+                            else encounterAllyDeaths++;
+                        }
+                        encounterWasDead[p] = pl.dead;
+                    }
+                }
+            }
+            else if (encounterActive)
+            {
+                encounterActive = false;
+                uint elapsedTicks = now >= encounterStartTick ? (now - encounterStartTick) : 0u;
+                if (elapsedTicks >= 300u && encounterBossMaxHp > 0)
+                {
+                    bool npcDead = encounterPrimaryNpcIndex >= 0 && Main.npc != null && encounterPrimaryNpcIndex < Main.npc.Length &&
+                                   Main.npc[encounterPrimaryNpcIndex] != null && Main.npc[encounterPrimaryNpcIndex].life <= 0;
+                    bool victory = !localPlayer.dead && (encounterLastBossLife <= (int)(encounterBossMaxHp * 0.08f) || npcDead);
+                    double durationSec = elapsedTicks / 60.0;
+                    int damageDealt = Math.Max(0, encounterBossMaxHp - (victory ? 0 : encounterLastBossLife));
+                    int teamDps = (int)Math.Round(damageDealt / Math.Max(1.0, durationSec));
+                    int totalDeaths = encounterLocalDeaths + encounterAllyDeaths;
+
+                    recapVictory = victory;
+                    recapTitle = "Boss 战报 · " + encounterBossName + (victory ? "（已击杀）" : "（脱战/团灭）");
+                    recapLine1 = "耗时 " + FormatDuration(durationSec) + " · 队伍均伤 " + teamDps.ToString(CultureInfo.InvariantCulture) + " DPS";
+                    recapLine2 = "本人受击 " + encounterHitsTaken.ToString(CultureInfo.InvariantCulture) +
+                                 "次 (最高 -" + encounterMaxSingleHit.ToString(CultureInfo.InvariantCulture) +
+                                 ") · 阵亡 " + totalDeaths.ToString(CultureInfo.InvariantCulture) + "次";
+                    recapUntilTick = now + 600u;
+                }
+            }
+        }
+
+        private static string FormatDuration(double seconds)
+        {
+            int total = Math.Max(0, (int)Math.Round(seconds));
+            int m = total / 60;
+            int s = total % 60;
+            return m > 0
+                ? (m.ToString(CultureInfo.InvariantCulture) + "分" + s.ToString("00", CultureInfo.InvariantCulture) + "秒")
+                : (s.ToString(CultureInfo.InvariantCulture) + "秒");
         }
 
         internal void DrawUi(SpriteBatch batch)
@@ -217,6 +364,18 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (activeBosses.Count == 0)
             {
+                uint now = Main.GameUpdateCount;
+                if (now < recapUntilTick && !string.IsNullOrEmpty(recapTitle))
+                {
+                    DynamicSpriteFont recapFont = FontAssets.MouseText != null ? FontAssets.MouseText.Value : null;
+                    Texture2D recapPixel = TextureAssets.MagicPixel != null ? TextureAssets.MagicPixel.Value : null;
+                    if (recapFont != null && recapPixel != null)
+                    {
+                        Visible = true;
+                        DrawRecapCard(batch, recapPixel, recapFont, now);
+                        return;
+                    }
+                }
                 Visible = false;
                 return;
             }
@@ -671,6 +830,28 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (angle >= -112.5 && angle < -67.5) return "↑";
             if (angle >= -157.5 && angle < -112.5) return "↖";
             return "←";
+        }
+
+        private void DrawRecapCard(SpriteBatch batch, Texture2D pixel, DynamicSpriteFont font, uint now)
+        {
+            const float cardW = 380f;
+            const float cardH = 56f;
+            float x = (Main.screenWidth - cardW) * 0.5f;
+            float y = Math.Max(12f, Main.screenHeight - cardH - 58f);
+            Color accent = recapVictory ? F5.UiTheme.BtnOnText : CautionColor;
+            var rect = new F5.F5Rect(x, y, cardW, cardH);
+            F5.UiTheme.DrawGlassPanel(batch, pixel, rect, StripBg, accent * 0.90f, topAccent: true, chamfered: true);
+
+            // Remaining display timer bar
+            float remRatio = (float)(recapUntilTick - now) / 600f;
+            if (remRatio < 0f) remRatio = 0f;
+            if (remRatio > 1f) remRatio = 1f;
+            int barW = Math.Max(2, (int)Math.Round((cardW - 4f) * remRatio));
+            batch.Draw(pixel, new Rectangle((int)x + 2, (int)(y + cardH - 3f), barW, 2), new Rectangle(0, 0, 1, 1), accent * 0.85f);
+
+            DrawText(batch, font, recapTitle, x + 10f, y + 5f, accent, 0.56f);
+            DrawText(batch, font, recapLine1, x + 10f, y + 22f, Color.White, 0.50f);
+            DrawText(batch, font, recapLine2, x + 10f, y + 37f, MutedColor, 0.48f);
         }
 
         private static Color ResolveDespawnColor(BossDespawnSeverity severity)

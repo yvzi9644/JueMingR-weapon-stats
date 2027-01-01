@@ -31,6 +31,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private readonly ChestSearchService service = new ChestSearchService();
 
         private int activeItemId;
+        private int lastMissingItemId;
         private int openHighlightItemId;
         private int openHighlightChestId = -1;
         private int selectedMatchIndex;
@@ -41,6 +42,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private F5Rect bannerBounds;
         private F5Rect nextBtnRect;
+        private F5Rect wikiBtnRect;
+        private F5Rect missingMapBtnRect;
         private F5Rect closeBtnRect;
         private F5Rect resizeCornerRect;
         private bool prevLeftDown;
@@ -67,6 +70,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal void Clear()
         {
             activeItemId = 0;
+            lastMissingItemId = 0;
             openHighlightItemId = 0;
             openHighlightChestId = -1;
             selectedMatchIndex = 0;
@@ -75,6 +79,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             transientUntilTick = 0;
             bannerBounds = default(F5Rect);
             nextBtnRect = default(F5Rect);
+            wikiBtnRect = default(F5Rect);
+            missingMapBtnRect = default(F5Rect);
             closeBtnRect = default(F5Rect);
             resizeCornerRect = default(F5Rect);
             OwnsPointer = false;
@@ -98,6 +104,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             cachedResult = null;
             bannerBounds = default(F5Rect);
             nextBtnRect = default(F5Rect);
+            wikiBtnRect = default(F5Rect);
+            missingMapBtnRect = default(F5Rect);
             closeBtnRect = default(F5Rect);
             resizeCornerRect = default(F5Rect);
             dragging = false;
@@ -151,6 +159,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     int foundId = activeItemId;
                     string itemName = CraftTreeSharedData.GetItemName(foundId);
                     ClearActiveTarget();
+                    lastMissingItemId = 0;
                     openHighlightItemId = foundId;
                     openHighlightChestId = openIdx;
                     ShowNotice("✓ 已打开目标箱子：" + itemName + "（箱内已高亮标出）", 150u);
@@ -200,10 +209,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     ? ("（联机已缓存 " + cachedResult.CachedChestCount.ToString(CultureInfo.InvariantCulture) + " 口箱子）")
                     : string.Empty;
                 ClearActiveTarget();
-                ShowNotice("箱内寻物：未找到 [" + name + "]" + extra, 180u);
+                lastMissingItemId = itemId;
+                ShowNotice("箱内未找到 [" + name + "]" + extra, 240u);
             }
             else
             {
+                lastMissingItemId = 0;
                 transientNotice = null;
                 transientUntilTick = 0;
             }
@@ -315,8 +326,31 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     if (closeBtnRect.Width > 0f && closeBtnRect.Contains(mx, my))
                     {
                         ClearActiveTarget();
+                        lastMissingItemId = 0;
                         transientNotice = null;
                         transientUntilTick = 0;
+                    }
+                    else if (wikiBtnRect.Width > 0f && wikiBtnRect.Contains(mx, my) && host != null)
+                    {
+                        int targetId = activeItemId > 0 ? activeItemId : lastMissingItemId;
+                        if (targetId > 0)
+                        {
+                            if (activeItemId <= 0)
+                            {
+                                lastMissingItemId = 0;
+                                transientNotice = null;
+                                transientUntilTick = 0;
+                            }
+                            host.CraftTreeHud.OpenExplorer(targetId);
+                        }
+                    }
+                    else if (missingMapBtnRect.Width > 0f && missingMapBtnRect.Contains(mx, my) && host != null && lastMissingItemId > 0)
+                    {
+                        int targetId = lastMissingItemId;
+                        lastMissingItemId = 0;
+                        transientNotice = null;
+                        transientUntilTick = 0;
+                        host.SearchMap?.Invoke(targetId);
                     }
                     else if (nextBtnRect.Width > 0f && nextBtnRect.Contains(mx, my) && cachedResult != null && cachedResult.Matches.Count > 1)
                     {
@@ -509,10 +543,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (!showActive)
             {
-                float nTextScale = 0.62f * scale;
+                float nTextScale = 0.60f * scale;
                 Vector2 nSz = font.MeasureString(transientNotice) * nTextScale;
-                float nw = Math.Min(uiW - 32f, nSz.X + 24f * scale);
-                float nh = 26f * scale;
+                bool hasMissingActions = lastMissingItemId > 0 && host != null;
+                bool canMapFind = hasMissingActions && host.CanSearchMap != null && host.CanSearchMap(lastMissingItemId);
+                float mWikiW = hasMissingActions ? 52f * scale : 0f;
+                float mMapW = canMapFind ? 52f * scale : 0f;
+                float extraBtnsW = (hasMissingActions ? (mWikiW + 8f * scale) : 0f) + (canMapFind ? (mMapW + 4f * scale) : 0f);
+                float nw = Math.Min(uiW - 32f, nSz.X + 24f * scale + extraBtnsW);
+                float nh = 28f * scale;
                 float nx = savedPos != null ? savedPos.X : (uiW - nw) * 0.5f;
                 float ny = savedPos != null ? savedPos.Y : 70f;
                 nx = Math.Max(ScreenMargin, Math.Min(uiW - nw - ScreenMargin, nx));
@@ -521,8 +560,41 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 nextBtnRect = default(F5Rect);
                 closeBtnRect = default(F5Rect);
                 resizeCornerRect = default(F5Rect);
+                wikiBtnRect = default(F5Rect);
+                missingMapBtnRect = default(F5Rect);
+
+                // Keep missing-item notice alive while hovered so player can click [查百科] or [大地图]
+                if (hasMissingActions && bannerBounds.Contains(lastMouseUiX, lastMouseUiY) && transientUntilTick < now + 30u)
+                {
+                    transientUntilTick = now + 30u;
+                }
+
                 UiTheme.DrawGlassPanel(batch, pixel, bannerBounds, UiTheme.TooltipBg, UiTheme.TooltipBorder, false, true);
-                Utils.DrawBorderStringFourWay(batch, font, transientNotice, nx + 12f * scale, ny + 5f * scale, UiTheme.Gold, Color.Black, Vector2.Zero, nTextScale);
+                Utils.DrawBorderStringFourWay(batch, font, transientNotice, nx + 10f * scale, ny + 6f * scale, UiTheme.Gold, Color.Black, Vector2.Zero, nTextScale);
+
+                if (hasMissingActions)
+                {
+                    float mbH = 19f * scale;
+                    float mbY = ny + (nh - mbH) * 0.5f;
+                    float rightX = nx + nw - 6f * scale;
+                    float bScale = 0.50f * scale;
+                    if (canMapFind)
+                    {
+                        rightX -= mMapW;
+                        missingMapBtnRect = new F5Rect(rightX, mbY, mMapW, mbH);
+                        bool mapHot = missingMapBtnRect.Contains(lastMouseUiX, lastMouseUiY);
+                        UiTheme.DrawGlassPanel(batch, pixel, missingMapBtnRect, mapHot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg, mapHot ? UiTheme.BtnHoverBorder : UiTheme.BtnIdleBorder, false, true);
+                        Vector2 ms = font.MeasureString("大地图") * bScale;
+                        Utils.DrawBorderStringFourWay(batch, font, "大地图", missingMapBtnRect.X + (missingMapBtnRect.Width - ms.X) * 0.5f, missingMapBtnRect.Y + (missingMapBtnRect.Height - ms.Y) * 0.5f + 1f * scale, mapHot ? UiTheme.TitleText : UiTheme.TopAccent, Color.Black, Vector2.Zero, bScale);
+                        rightX -= 4f * scale;
+                    }
+                    rightX -= mWikiW;
+                    wikiBtnRect = new F5Rect(rightX, mbY, mWikiW, mbH);
+                    bool wikiHot = wikiBtnRect.Contains(lastMouseUiX, lastMouseUiY);
+                    UiTheme.DrawGlassPanel(batch, pixel, wikiBtnRect, wikiHot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg, wikiHot ? UiTheme.BtnHoverBorder : UiTheme.BtnIdleBorder, false, true);
+                    Vector2 ws = font.MeasureString("查百科") * bScale;
+                    Utils.DrawBorderStringFourWay(batch, font, "查百科", wikiBtnRect.X + (wikiBtnRect.Width - ws.X) * 0.5f, wikiBtnRect.Y + (wikiBtnRect.Height - ws.Y) * 0.5f + 1f * scale, wikiHot ? UiTheme.TitleText : UiTheme.Gold, Color.Black, Vector2.Zero, bScale);
+                }
                 return;
             }
 
@@ -575,14 +647,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 subLine = "背包已有 ×" + cachedResult.TotalInBackpack.ToString(CultureInfo.InvariantCulture);
             }
 
-            float rightButtonsW = (cachedResult.Matches.Count > 1 ? 74f : 28f) * scale;
+            float rightButtonsW = (cachedResult.Matches.Count > 1 ? 114f : 68f) * scale;
             float maxTextW = Math.Max(40f, curW - 46f * scale - rightButtonsW);
             float titleScale = 0.60f * scale;
             float subScale = 0.54f * scale;
             Utils.DrawBorderStringFourWay(batch, font, TrimToWidth(font, summary, titleScale, maxTextW), bx + 40f * scale, by + 6f * scale, UiTheme.Gold, Color.Black, Vector2.Zero, titleScale);
             Utils.DrawBorderStringFourWay(batch, font, TrimToWidth(font, subLine, subScale, maxTextW), bx + 40f * scale, by + 24f * scale, UiTheme.TopAccent, Color.Black, Vector2.Zero, subScale);
 
-            // Right buttons: [下一口] and [×]
+            // Right buttons: [百科], [下一口], and [×]
+            missingMapBtnRect = default(F5Rect);
             float btnH = 20f * scale;
             float btnY = by + (curH - btnH) * 0.5f - 1f * scale;
             float closeW = 20f * scale;
@@ -593,10 +666,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
             Vector2 xSz = font.MeasureString("×") * xScale;
             Utils.DrawBorderStringFourWay(batch, font, "×", closeBtnRect.X + (closeBtnRect.Width - xSz.X) * 0.5f, closeBtnRect.Y + (closeBtnRect.Height - xSz.Y) * 0.5f + 1f * scale, closeHot ? UiTheme.BtnOffText : UiTheme.TextMuted, Color.Black, Vector2.Zero, xScale);
 
+            float btnCursorX = closeBtnRect.X;
             if (cachedResult.Matches.Count > 1)
             {
                 float nextW = 44f * scale;
-                nextBtnRect = new F5Rect(closeBtnRect.X - nextW - 4f * scale, btnY, nextW, btnH);
+                btnCursorX -= nextW + 4f * scale;
+                nextBtnRect = new F5Rect(btnCursorX, btnY, nextW, btnH);
                 bool nextHot = nextBtnRect.Contains(lastMouseUiX, lastMouseUiY);
                 UiTheme.DrawGlassPanel(batch, pixel, nextBtnRect, nextHot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg, nextHot ? UiTheme.BtnHoverBorder : UiTheme.BtnIdleBorder, false, true);
                 float nScale = 0.52f * scale;
@@ -607,6 +682,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 nextBtnRect = default(F5Rect);
             }
+
+            float wikiW = 36f * scale;
+            btnCursorX -= wikiW + 4f * scale;
+            wikiBtnRect = new F5Rect(btnCursorX, btnY, wikiW, btnH);
+            bool activeWikiHot = wikiBtnRect.Contains(lastMouseUiX, lastMouseUiY);
+            UiTheme.DrawGlassPanel(batch, pixel, wikiBtnRect, activeWikiHot ? UiTheme.BtnHoverBg : UiTheme.BtnIdleBg, activeWikiHot ? UiTheme.BtnHoverBorder : UiTheme.BtnIdleBorder, false, true);
+            float wScale = 0.52f * scale;
+            Vector2 wSz = font.MeasureString("百科") * wScale;
+            Utils.DrawBorderStringFourWay(batch, font, "百科", wikiBtnRect.X + (wikiBtnRect.Width - wSz.X) * 0.5f, wikiBtnRect.Y + (wikiBtnRect.Height - wSz.Y) * 0.5f + 1f * scale, activeWikiHot ? UiTheme.TitleText : UiTheme.Gold, Color.Black, Vector2.Zero, wScale);
 
             // Bottom-right diagonal resize grip
             float gripSize = Math.Max(10f, 12f * scale);

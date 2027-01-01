@@ -8,16 +8,42 @@ namespace JueMingR.TerrariaHost.WeaponStats
     // current biome, moon phase, or world progression, plus biome Pylons).
     internal static class VanillaNpcShopCatalog
     {
+        private struct ShopCondition
+        {
+            internal string Text;
+            internal bool SpecialSeedOnly;
+        }
+
         private static readonly Dictionary<int, string> ItemVendors = BuildCatalog();
+        private static readonly Dictionary<int, ShopCondition> ItemConditions = BuildConditions();
 
         internal static bool TryGetVendor(int itemId, out string vendorLabel)
         {
+            string _;
+            bool __;
+            return TryGetVendor(itemId, out vendorLabel, out _, out __);
+        }
+
+        internal static bool TryGetVendor(int itemId, out string vendorLabel, out string conditionLabel, out bool isSpecialSeedOnly)
+        {
+            conditionLabel = string.Empty;
+            isSpecialSeedOnly = false;
             if (itemId <= 0)
             {
                 vendorLabel = null;
                 return false;
             }
-            return ItemVendors.TryGetValue(itemId, out vendorLabel);
+            if (!ItemVendors.TryGetValue(itemId, out vendorLabel))
+            {
+                return false;
+            }
+            ShopCondition cond;
+            if (ItemConditions.TryGetValue(itemId, out cond))
+            {
+                conditionLabel = cond.Text ?? string.Empty;
+                isSpecialSeedOnly = cond.SpecialSeedOnly;
+            }
+            return true;
         }
 
         internal static string FormatCoins(int copperValue)
@@ -100,6 +126,48 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 5079, 5080, 5081, 5082, 5083, 5084, 5085, 5086, 5087, 5088, 5222, 5228, 5266, 5310 });
             Register(map, "快乐城镇NPC商店", new[] { 4875, 4876, 4916, 4917, 4918, 4919, 4920, 4921, 5652, 5653 });
             return map;
+        }
+
+        private static Dictionary<int, ShopCondition> BuildConditions()
+        {
+            // Extracted from Terraria 1.4.5 Chest.SetupShop special-world-seed and
+            // progression branches so players are never misled into expecting a
+            // Celebrationmk10 / Remix / FTW shop item in an ordinary world.
+            var map = new Dictionary<int, ShopCondition>(32);
+
+            // Princess (Main.tenthAnniversaryWorld: Celebrationmk10 / Zenith seed)
+            AddCond(map, 1309, "仅十周年/天顶种子", true);          // 史莱姆法杖
+            AddCond(map, 1859, "仅十周年/天顶种子", true);          // 红心灯笼
+            AddCond(map, 1358, "仅十周年/天顶种子", true);          // 派对药剂
+            AddCond(map, 857, "仅十周年/天顶种子·沙漠", true);      // 沙暴瓶
+            AddCond(map, 4144, "仅十周年/天顶种子·血月", true);     // 泰拉魔刃
+            AddCond(map, 2584, "仅十周年/天顶种子·肉后海盗后", true); // 海盗法杖
+            AddCond(map, 854, "仅十周年/天顶种子·肉后海盗后", true);  // 优惠卡
+            AddCond(map, 855, "仅十周年/天顶种子·肉后海盗后", true);  // 幸运币
+            AddCond(map, 905, "仅十周年/天顶种子·肉后海盗后", true);  // 钱币枪
+
+            // Skeleton Merchant (Main.remixWorld: Remix / Zenith seed)
+            AddCond(map, 517, "仅颠倒/天顶种子·下弦月", true);      // 魔法飞刀
+            AddCond(map, 3069, "非颠倒种子·下弦月", false);         // 火花魔棒
+
+            // Merchant (Main.remixWorld: Remix / Zenith seed)
+            AddCond(map, 4388, "仅颠倒/天顶种子", true);            // 丛林火把
+
+            // Steampunker (post-Moon Lord / FTW seed)
+            AddCond(map, 5392, "击败月亮领主后", false);            // 黄溶液
+            AddCond(map, 5393, "击败月亮领主后", false);            // 白溶液
+            AddCond(map, 5394, "击败月亮领主后", false);            // 棕溶液
+            AddCond(map, 783, "FTW/天顶种子蒸汽朋克人亦售", false); // 深蓝溶液
+
+            // Dryad (Underworld biome)
+            AddCond(map, 5214, "位于地狱时出售", false);            // 灰烬草种子
+
+            return map;
+        }
+
+        private static void AddCond(Dictionary<int, ShopCondition> map, int itemId, string text, bool specialSeedOnly)
+        {
+            map[itemId] = new ShopCondition { Text = text, SpecialSeedOnly = specialSeedOnly };
         }
 
         private static void Register(Dictionary<int, string> map, string vendorName, int[] itemIds)

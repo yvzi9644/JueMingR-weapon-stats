@@ -167,6 +167,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 return true;
             }
 
+            // 2.5. Fishing Crates & Lock Boxes on ground (never miss dropped crates/lockboxes!)
+            if ((ItemID.Sets.IsFishingCrate != null && type < ItemID.Sets.IsFishingCrate.Length && ItemID.Sets.IsFishingCrate[type]) ||
+                type == ItemID.LockBox || type == ItemID.ObsidianLockbox)
+            {
+                reasonTag = "宝匣/锁盒";
+                accentColor = UiTheme.TopAccent;
+                return true;
+            }
+
             // Exclude common placeable blocks, walls, and standard ammo unless flagged above
             if (item.createTile >= 0 || item.createWall >= 0 || item.ammo > 0)
             {
