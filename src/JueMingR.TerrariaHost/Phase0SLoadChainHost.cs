@@ -1103,6 +1103,19 @@ namespace JueMingR.TerrariaHost
                     WeaponStats.MapWorldHintsOverlay.ExternalMapOwnsPointer = () => Input.MapPointerOwned;
                     WeaponStats.MapWorldHintsOverlay.SubmitMapSearch = query => MapFeatures.Search.SearchFromPin(query);
                 }
+                if (WeaponStats != null && Blueprint != null)
+                {
+                    WeaponStats.TryBeginPixelArtSave = (string bpName, Features.Blueprint.CaptureCell[] cells, int w, int h, out string err) =>
+                        Blueprint.TryBeginPixelArtSave(bpName, cells, w, h, out err);
+                    WeaponStats.GetPixelArtSaveState = (out bool busy, out bool succeeded, out string msg) =>
+                    {
+                        busy = Blueprint.PixelArtSaveBusy;
+                        succeeded = Blueprint.PixelArtSaveSucceeded;
+                        msg = Blueprint.PixelArtSaveMessage;
+                    };
+                    WeaponStats.OpenSavedPixelArtInLibrary = () => Blueprint.TryOpenSavedPixelArtInLibrary();
+                    WeaponStats.GetGameWindowHandle = () => Input.CaptureGameWindow();
+                }
                 Browser?.Attach(Shell, hotkeys);
                 if(Tools!=null){Shell.AttachTools(Tools);Tools.CanInterface=()=>Shell.CanAutomaticProcessingInput;Tools.CanCaptureInterface=()=>Shell.CanCaptureInput;Tools.CanInventoryPreparationInterface=()=>Shell.CanInventoryPreparationInput;Tools.CanMouseInterface=()=>Shell.CanAutomaticMouseInterface;Tools.Feedback=ShortFeedback;}
                 if(Combat!=null){Shell.AttachCombat(Combat);

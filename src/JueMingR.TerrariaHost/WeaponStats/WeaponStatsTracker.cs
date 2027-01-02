@@ -29,6 +29,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private static bool hookInstalled;
         private static bool hookFailed;
 
+        internal static Action<int> OnLocalDamageDealt;
+
         private readonly float[] dotHistory = new float[DotSampleWindowSize];
         private int dotHistoryIndex;
         private int dotHistoryCount;
@@ -149,6 +151,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 {
                     rollingDamageSum -= DamageWindow.Dequeue().Damage;
                 }
+            }
+            Action<int> listener = OnLocalDamageDealt;
+            if (listener != null)
+            {
+                try { listener(dmg); } catch { }
             }
         }
     }

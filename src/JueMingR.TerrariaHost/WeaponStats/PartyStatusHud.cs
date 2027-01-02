@@ -72,6 +72,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private bool previewInSinglePlayer;
         private bool prevLeftDown;
         private bool prevRightDown;
+        private bool prevMiddleDown;
         private bool leftTail;
         private bool dragging;
         private bool resizing;
@@ -89,6 +90,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         }
 
         internal bool Visible { get { return panelBounds.Width > 0f; } }
+        internal bool IsDragging { get { return dragging || resizing; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
         internal bool ConsumeRight { get; private set; }
@@ -408,6 +410,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 leftTail = false;
                 prevLeftDown = false;
                 prevRightDown = false;
+                prevMiddleDown = PlayerInput.MouseInfo.MiddleButton == ButtonState.Pressed;
                 OwnsPointer = false;
                 ConsumeLeft = false;
                 ConsumeRight = false;
@@ -425,6 +428,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool rightDown = mouse.RightButton == ButtonState.Pressed;
             bool rightPressed = rightDown && !prevRightDown;
             prevRightDown = rightDown;
+
+            bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
+            bool middleJustPressed = middleDown && !prevMiddleDown;
+            prevMiddleDown = middleDown;
 
             KeyboardState rawKeys = Keyboard.GetState();
             bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt) ||
@@ -473,8 +480,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool leftPressed = leftDown && !prevLeftDown;
             prevLeftDown = leftDown;
 
-            bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
-            bool dragTrigger = middleDown || (altDown && leftDown);
+            bool dragHold = middleDown || (altDown && leftDown);
+            bool dragStart = middleJustPressed || (altDown && leftPressed);
 
             bool insideDetail = detailMenuBounds.Width > 0f && detailMenuBounds.Contains(mx, my);
             bool wheelConsumed = false;
@@ -502,7 +509,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else if (dragging)
             {
-                if (!dragTrigger)
+                if (!dragHold)
                 {
                     dragging = false;
                     if (host != null)
@@ -548,7 +555,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else if (inside)
             {
-                if (dragTrigger)
+                if (dragStart)
                 {
                     dragging = true;
                     dragOffset = new Vector2(mx - panelBounds.X, my - panelBounds.Y);

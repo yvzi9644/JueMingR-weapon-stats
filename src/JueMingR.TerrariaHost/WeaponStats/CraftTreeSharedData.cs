@@ -122,7 +122,61 @@ namespace JueMingR.TerrariaHost.WeaponStats
             { ItemID.RodofDiscord, "肉后地下神圣混沌元素 (普通0.2% / 十周年种子1%)" },
             { ItemID.MechdusaSummon, "[仅天顶/美杜莎种子] 秘银/山铜砧合成 (机械魔眼+机械蠕虫+机械骷髅头)" },
             { ItemID.WaffleIron, "[仅天顶/美杜莎种子] 机械美杜莎掉落" },
-            { ItemID.RodOfHarmony, "击败月亮领主后将混沌传送杖投入微光" }
+            { ItemID.RodOfHarmony, "击败月亮领主后将混沌传送杖投入微光" },
+
+            // 染料：奇异植物兑换（按原版 Player.GetDyeTraderReward 进度池核对）
+            { ItemID.RedAcidDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.BlueAcidDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.MushroomDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.AcidDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.PurpleOozeDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.ReflectiveDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.ReflectiveGoldDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.ReflectiveSilverDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.ReflectiveObsidianDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.ReflectiveCopperDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.ReflectiveMetalDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.NegativeDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.MirageDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+            { ItemID.ShadowDye, "奇异植物交给染料商兑换 (每次×3 · 奇异植物肉后自然生长)" },
+
+            { ItemID.TwilightDye, "肉后奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.HadesDye, "肉后奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.GrimDye, "肉后奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.BurningHadesDye, "肉后奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.ShadowflameHadesDye, "肉后奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.PhaseDye, "肉后奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.ShiftingSandsDye, "肉后奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.GelDye, "肉后奇异植物交给染料商兑换 (每次×3)" },
+
+            { ItemID.ChlorophyteDye, "击败任意机械Boss后，奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.LivingFlameDye, "击败任意机械Boss后，奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.LivingOceanDye, "击败任意机械Boss后，奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.LivingRainbowDye, "击败任意机械Boss后，奇异植物交给染料商兑换 (每次×3)" },
+
+            { ItemID.WispDye, "击败世纪之花后，奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.PixieDye, "击败世纪之花后，奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.UnicornWispDye, "击败世纪之花后，奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.InfernalWispDye, "击败世纪之花后，奇异植物交给染料商兑换 (每次×3)" },
+
+            { ItemID.MartianArmorDye, "击败火星暴乱后，奇异植物交给染料商兑换 (每次×3)" },
+            { ItemID.MidnightRainbowDye, "击败火星暴乱后，奇异植物交给染料商兑换 (每次×3)" },
+
+            { ItemID.DevDye, "击败月亮领主后奇异植物交给染料商兑换 (每次×3) / 专家·大师肉后Boss宝藏袋(开发者套装)" },
+            { ItemID.LokisDye, "专家/大师模式肉后Boss宝藏袋(洛基开发者套装附带×3)" },
+
+            // 染料：商店 / Boss / 特殊 / 奇异植物本体
+            { ItemID.TeamDye, "染料商商店出售 (仅多人联机 · 1金)" },
+            { ItemID.SilverDye, "染料商商店出售 (1金)" },
+            { ItemID.BrownDye, "染料商商店出售 (1金)" },
+            { ItemID.FogboundDye, "染料商商店出售 (墓地生态 · 1金)" },
+            { ItemID.BloodbathDye, "染料商商店出售 (血月期间 · 1金)" },
+            { ItemID.HallowBossDye, "光之女皇掉落" },
+            { ItemID.ColorOnlyDye, "原版未实装/仅内部物品ID，常规游玩无法获取" },
+            { ItemID.StrangePlant1, "肉后在地表草地/泥土等自然生长采集，交给染料商兑换3瓶稀有染料" },
+            { ItemID.StrangePlant2, "肉后在地表草地/泥土等自然生长采集，交给染料商兑换3瓶稀有染料" },
+            { ItemID.StrangePlant3, "肉后在地表草地/泥土等自然生长采集，交给染料商兑换3瓶稀有染料" },
+            { ItemID.StrangePlant4, "肉后在地表草地/泥土等自然生长采集，交给染料商兑换3瓶稀有染料" }
         };
 
         private static CraftRecipeCatalog recipeCatalog;

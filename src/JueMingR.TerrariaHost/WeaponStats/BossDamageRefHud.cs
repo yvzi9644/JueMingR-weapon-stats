@@ -55,6 +55,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private Vector2 dragOffset;
         private bool prevLeftDown;
         private bool prevRightDown;
+        private bool prevMiddleDown;
         private bool leftTail;
 
         private F5Rect titleBarRect;
@@ -66,6 +67,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal F5Rect Bounds { get; private set; }
         internal bool Visible { get; private set; }
+        internal bool IsDragging { get { return dragging; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
 
@@ -117,6 +119,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 leftTail = false;
                 prevLeftDown = false;
                 prevRightDown = false;
+                prevMiddleDown = PlayerInput.MouseInfo.MiddleButton == ButtonState.Pressed;
                 return;
             }
 
@@ -128,10 +131,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float my = mouse.Y / uiMatrix.M22;
 
             bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
+            bool middleJustPressed = middleDown && !prevMiddleDown;
+            prevMiddleDown = middleDown;
             bool leftDown = mouse.LeftButton == ButtonState.Pressed;
+            bool leftPressed = leftDown && !prevLeftDown;
             bool rightDown = mouse.RightButton == ButtonState.Pressed;
             bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt);
-            bool dragTrigger = middleDown || (altDown && leftDown);
+            bool dragHold = middleDown || (altDown && leftDown);
+            bool dragStart = middleJustPressed || (altDown && leftPressed);
 
             Vector2 screenNow = ScreenSize();
             float curUiW = screenNow.X / uiMatrix.M11;
@@ -142,12 +149,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (!dragging)
             {
-                if (!yieldToVanillaUi && inside && dragTrigger)
+                if (!yieldToVanillaUi && inside && dragStart)
                 {
                     dragging = true;
                     dragOffset = new Vector2(mx - Bounds.X, my - Bounds.Y);
                 }
-                else if (!yieldToVanillaUi && inside && !altDown && leftDown && !prevLeftDown)
+                else if (!yieldToVanillaUi && inside && !altDown && leftPressed)
                 {
                     if (titleBarRect.Contains(mx, my))
                     {
@@ -195,7 +202,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else
             {
-                if (!dragTrigger)
+                if (!dragHold)
                 {
                     dragging = false;
                     host.SaveBossRefPosition(new WindowPosition((int)Math.Round(Bounds.X), (int)Math.Round(Bounds.Y)));

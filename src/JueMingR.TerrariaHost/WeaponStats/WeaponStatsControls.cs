@@ -25,6 +25,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal const string MapWorldHintsActionId = "combat.map-world-hints.toggle";
         internal const string NpcDiscountHudActionId = "weaponstats.npc-discount-hud";
         internal const string WorldTimingCapsuleActionId = "weaponstats.world-timing-capsule";
+        internal const string PixelArtActionId = "weaponstats.pixel-art-blueprint";
+        internal const string VanityWardrobeActionId = "weaponstats.vanity-wardrobe";
+        internal const string VfxAtmosphereActionId = "weaponstats.vfx-atmosphere";
+        internal const string MusicPlayerActionId = "weaponstats.music-player";
+        internal const string BaseTimelapseActionId = "weaponstats.base-timelapse";
+        internal const string ArcadeHallActionId = "weaponstats.arcade-hall";
+        internal const string BuildLabActionId = "weaponstats.build-lab";
+        internal const string BestiaryTrackerActionId = "weaponstats.bestiary-tracker";
 
         private static readonly F5RowDescription Description = new F5RowDescription(
             ActionId,
@@ -82,7 +90,37 @@ namespace JueMingR.TerrariaHost.WeaponStats
             "NPC 对话 / 哥布林重铸实时折扣诊断条：仅在与城镇 NPC 对话、浏览商店或重铸时显示当前价格倍率，并提示距 75% 最低底价还差多少及最优群系/邻居搭配（不对话时零开销）。");
         private static readonly F5RowDescription WorldTimingCapsuleDescription = new F5RowDescription(
             WorldTimingCapsuleActionId,
-            "草药开花与世界时机零打扰胶囊：显示当前 7 种草药开花状态、月相、渔力环境倍率与血月/大风天/灯笼夜等事件，悬停或点击展开详单（左键查百科 · 右键查箱，关闭时零开销）。点击「锁定」后胶囊进入光标穿透模式，不再响应或影响鼠标操作（再次在 F5 点击「锁定」解除）。");
+            "草药开花与世界时机零打扰胶囊：显示当前 7 种草药开花状态、月相、渔力环境倍率与血月/大风天/灯笼夜等事件，悬停或点击展开详单（左键查百科 · 右键查箱，关闭时零开销）。点击「锁定」或右键胶囊进入光标穿透模式。");
+        private static readonly F5RowDescription PixelArtDescription = new F5RowDescription(
+            PixelArtActionId,
+            "独立「图片 → 像素画蓝图」转换器：选择本地 PNG/JPG/GIF，自动匹配原版方块/背景墙与油漆色板（支持常用易得/单白+漆/纯无漆、实景贴图/大地图色、干净色块/渐变抖动），实时预览材料用量，支持一键存入蓝图库摆放或导出 .json。");
+        private static readonly F5RowDescription VanityWardrobeDescription = new F5RowDescription(
+            VanityWardrobeActionId,
+            "「泰拉暖暖」实时时装与染料试衣间：纯客户端本地预览全游戏任意头饰/上衣/下装/翅膀/配饰与全染料（支持中文拼音搜索、4 种姿势、随机整活穿搭、同步当前穿着与心愿穿搭收藏），不修改任何存档物品；点击可直达合成百科与箱内寻物。");
+
+        private static readonly F5RowDescription VfxAtmosphereDescription = new F5RowDescription(
+            VfxAtmosphereActionId,
+            "角色专属粒子拖尾 & 唯美天象氛围工坊：纯客户端视觉覆盖（融合原版 Dust、2px 像素吸附与露天/玻璃窗遮挡，兼容缩放视野），可选星尘流光/樱花花瓣/暗影焰火/霓虹棱镜/日耀烈焰/霜月冰晶及流星雨/樱花雪/萤火虫/星界微光；不改天气、光照、刷怪或存档。");
+
+        private static readonly F5RowDescription MusicPlayerDescription = new F5RowDescription(
+            MusicPlayerActionId,
+            "随身音乐台（Muonium 风格）：支持灵动岛磨砂胶囊、封面动态取色与实时 16 段频谱；内置 102 首泰拉原声（含 27 首隐藏异界版）与 5 场景替换、原版音量增益与快速淡入；支持本地 mp3/wav/wma 播放、.lrc 双语卡拉OK/头顶漂浮歌词（可调大小）及 BGM 自动避让。");
+
+        private static readonly F5RowDescription BaseTimelapseDescription = new F5RowDescription(
+            BaseTimelapseActionId,
+            "基地成长延时摄影机：支持多机位（最多 8 个）与最高 1000×500 格超广角取景，分片零卡顿采样、定时自动抓拍与变动去重（排除移动 NPC 干扰），内置电影时间轴剧场、变动微光高亮与后台一键导出 GIF 动图。");
+
+        private static readonly F5RowDescription ArcadeHallDescription = new F5RowDescription(
+            ArcadeHallActionId,
+            "挂机摸鱼街机厅：内置原版武器进化版《天顶剑 2048》（支持方向键/滑动/撤销）与原版矿洞图标版《矿洞扫雷》（三档难度/首击安全/点数字快挖），附带挂机掉血闪红预警条、透明度切换、一键收起迷你条与本地纪录保存。");
+
+        private static readonly F5RowDescription BuildLabDescription = new F5RowDescription(
+            BuildLabActionId,
+            "配装对比实验室（Build Lab）：打假人或 Boss 时一键录制测试快照（自动收起顶部胶囊，首次命中起表），记录均值/峰值 1s DPS、暴击率、命中数与装备/饰品快照，并排对比最多 4 套方案并计算 DPS 百分比差值。");
+
+        private static readonly F5RowDescription BestiaryTrackerDescription = new F5RowDescription(
+            BestiaryTrackerActionId,
+            "怪物图鉴缺漏追踪器：实时读取当前世界 Bestiary 解锁与击杀进度，按群系/类型/进度筛选未解锁生物与距 100% 万能晶塔差额，支持拼音搜索、掉落直达百科，并可一键联动「稀有掉落雷达」在世界内高亮追踪指定生物。");
 
         private readonly IWeaponStatsControls host;
 
@@ -152,6 +190,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 MapPlayerMicroBarsCommand,
                 PlayerMicroBarsDescription);
             AttachHotkey(elements, PlayerMicroBarsActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "配装对比实验室",
+                new[] { "打开", "键" },
+                MapBuildLabCommand,
+                BuildLabDescription);
+            AttachHotkey(elements, BuildLabActionId);
         }
 
         internal static void AddItemsRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
@@ -196,6 +244,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 MapRareDropRadarCommand,
                 RareDropRadarDescription);
             AttachHotkey(elements, RareDropRadarActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "图鉴缺漏追踪",
+                new[] { "打开", "键" },
+                MapBestiaryTrackerCommand,
+                BestiaryTrackerDescription);
+            AttachHotkey(elements, BestiaryTrackerActionId);
         }
 
         internal static void AddMapRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
@@ -289,6 +347,70 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 HoikOverlayDescription,
                 fieldWidth: 196);
             AttachHotkey(elements, HoikOverlayActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "图片转像素画",
+                new[] { "打开", "键" },
+                MapPixelArtCommand,
+                PixelArtDescription);
+            AttachHotkey(elements, PixelArtActionId);
+        }
+
+        internal static void AddMiscRows(List<F5Element> elements, Func<string, float, F5Size> measure, ref float y)
+        {
+            var layout = new F5RowLayout(elements, measure);
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "泰拉暖暖试衣间",
+                new[] { "打开", "键" },
+                MapVanityWardrobeCommand,
+                VanityWardrobeDescription);
+            AttachHotkey(elements, VanityWardrobeActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "粒子与天象工坊",
+                new[] { "打开", "开启", "关闭", "键" },
+                MapVfxAtmosphereCommand,
+                VfxAtmosphereDescription);
+            AttachHotkey(elements, VfxAtmosphereActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "随身音乐台",
+                new[] { "打开", "锁定", "开启", "关闭", "键" },
+                MapMusicPlayerCommand,
+                MusicPlayerDescription);
+            AttachHotkey(elements, MusicPlayerActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "基地延时摄影",
+                new[] { "打开", "抓拍", "键" },
+                MapBaseTimelapseCommand,
+                BaseTimelapseDescription);
+            AttachHotkey(elements, BaseTimelapseActionId);
+
+            layout.Row(
+                ref y,
+                0,
+                522,
+                "摸鱼街机厅",
+                new[] { "打开", "键" },
+                MapArcadeHallCommand,
+                ArcadeHallDescription);
+            AttachHotkey(elements, ArcadeHallActionId);
         }
 
         private static void AttachHotkey(List<F5Element> elements, string actionId)
@@ -438,6 +560,60 @@ namespace JueMingR.TerrariaHost.WeaponStats
             return F5Command.None;
         }
 
+        private static F5Command MapPixelArtCommand(string label)
+        {
+            if (label == "打开") return F5Command.PixelArtOpen;
+            return F5Command.None;
+        }
+
+        private static F5Command MapVanityWardrobeCommand(string label)
+        {
+            if (label == "打开") return F5Command.VanityWardrobeOpen;
+            return F5Command.None;
+        }
+
+        private static F5Command MapVfxAtmosphereCommand(string label)
+        {
+            if (label == "打开") return F5Command.VfxAtmosphereOpen;
+            if (label == "开启") return F5Command.VfxAtmosphereOn;
+            if (label == "关闭") return F5Command.VfxAtmosphereOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapMusicPlayerCommand(string label)
+        {
+            if (label == "打开") return F5Command.MusicPlayerOpen;
+            if (label == "锁定") return F5Command.MusicPlayerLock;
+            if (label == "开启") return F5Command.MusicPlayerOn;
+            if (label == "关闭") return F5Command.MusicPlayerOff;
+            return F5Command.None;
+        }
+
+        private static F5Command MapBaseTimelapseCommand(string label)
+        {
+            if (label == "打开") return F5Command.BaseTimelapseOpen;
+            if (label == "抓拍") return F5Command.BaseTimelapseSnap;
+            return F5Command.None;
+        }
+
+        private static F5Command MapArcadeHallCommand(string label)
+        {
+            if (label == "打开") return F5Command.ArcadeHallOpen;
+            return F5Command.None;
+        }
+
+        private static F5Command MapBuildLabCommand(string label)
+        {
+            if (label == "打开") return F5Command.BuildLabOpen;
+            return F5Command.None;
+        }
+
+        private static F5Command MapBestiaryTrackerCommand(string label)
+        {
+            if (label == "打开") return F5Command.BestiaryTrackerOpen;
+            return F5Command.None;
+        }
+
         internal static bool Owns(F5Command command)
         {
             return command == F5Command.WeaponStatsOn ||
@@ -482,7 +658,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 command == F5Command.NpcDiscountHudOff ||
                 command == F5Command.WorldTimingCapsuleOn ||
                 command == F5Command.WorldTimingCapsuleOff ||
-                command == F5Command.WorldTimingCapsuleLock;
+                command == F5Command.WorldTimingCapsuleLock ||
+                command == F5Command.PixelArtOpen ||
+                command == F5Command.VanityWardrobeOpen ||
+                command == F5Command.VfxAtmosphereOpen ||
+                command == F5Command.VfxAtmosphereOn ||
+                command == F5Command.VfxAtmosphereOff ||
+                command == F5Command.MusicPlayerOpen ||
+                command == F5Command.MusicPlayerLock ||
+                command == F5Command.MusicPlayerOn ||
+                command == F5Command.MusicPlayerOff ||
+                command == F5Command.BaseTimelapseOpen ||
+                command == F5Command.BaseTimelapseSnap ||
+                command == F5Command.ArcadeHallOpen ||
+                command == F5Command.BuildLabOpen ||
+                command == F5Command.BestiaryTrackerOpen;
         }
 
         internal bool Available(F5Command command)
@@ -598,6 +788,20 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 bool on = command == F5Command.WorldTimingCapsuleOn;
                 return host.WorldTimingCapsuleEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.VfxAtmosphereOn || command == F5Command.VfxAtmosphereOff)
+            {
+                bool on = command == F5Command.VfxAtmosphereOn;
+                return host.VfxAtmosphereEnabled == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
+            }
+            if (command == F5Command.MusicPlayerLock)
+            {
+                return host.MusicPlayerIslandLocked ? (Color?)Color.LightGreen : null;
+            }
+            if (command == F5Command.MusicPlayerOn || command == F5Command.MusicPlayerOff)
+            {
+                bool on = command == F5Command.MusicPlayerOn;
+                return host.MusicPlayerIslandVisible == on ? (Color?)(on ? Color.LightGreen : Color.IndianRed) : null;
             }
             return null;
         }
@@ -728,6 +932,66 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (command == F5Command.WorldTimingCapsuleOn || command == F5Command.WorldTimingCapsuleOff)
             {
                 host.SetWorldTimingCapsuleEnabled(command == F5Command.WorldTimingCapsuleOn);
+                return;
+            }
+            if (command == F5Command.PixelArtOpen)
+            {
+                host.OpenPixelArtConverter();
+                return;
+            }
+            if (command == F5Command.VanityWardrobeOpen)
+            {
+                host.OpenVanityWardrobe();
+                return;
+            }
+            if (command == F5Command.VfxAtmosphereOpen)
+            {
+                host.OpenVfxAtmosphereWorkshop();
+                return;
+            }
+            if (command == F5Command.VfxAtmosphereOn || command == F5Command.VfxAtmosphereOff)
+            {
+                host.SetVfxAtmosphereEnabled(command == F5Command.VfxAtmosphereOn);
+                return;
+            }
+            if (command == F5Command.MusicPlayerOpen)
+            {
+                host.OpenMusicPlayerPanel();
+                return;
+            }
+            if (command == F5Command.MusicPlayerLock)
+            {
+                host.SetMusicPlayerIslandLocked(!host.MusicPlayerIslandLocked);
+                return;
+            }
+            if (command == F5Command.MusicPlayerOn || command == F5Command.MusicPlayerOff)
+            {
+                host.SetMusicPlayerIslandVisible(command == F5Command.MusicPlayerOn);
+                return;
+            }
+            if (command == F5Command.BaseTimelapseOpen)
+            {
+                host.OpenBaseTimelapse();
+                return;
+            }
+            if (command == F5Command.BaseTimelapseSnap)
+            {
+                host.CaptureBaseTimelapseNow();
+                return;
+            }
+            if (command == F5Command.ArcadeHallOpen)
+            {
+                host.OpenArcadeHall();
+                return;
+            }
+            if (command == F5Command.BuildLabOpen)
+            {
+                host.OpenBuildLab();
+                return;
+            }
+            if (command == F5Command.BestiaryTrackerOpen)
+            {
+                host.OpenBestiaryTracker();
             }
         }
 

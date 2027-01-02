@@ -47,7 +47,7 @@ namespace JueMingR.TerrariaHost.F5
         BlueprintCapture, BlueprintSave, BlueprintToolbarOn, BlueprintToolbarOff, BlueprintLibrary, BlueprintMove, BlueprintRemove,
         BlueprintMirror, BlueprintTrim, BlueprintConfirmTrim, BlueprintAutoBuildOn, BlueprintAutoBuildOff, BlueprintMaterials,
         BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintConfigureBuild, BlueprintCreateRed, BlueprintConfirmRed,
-        BlueprintAutoDemolishOn, BlueprintAutoDemolishOff, BlueprintRedList, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, SocialEquipmentOn, SocialEquipmentOff, WeaponStatsOn, WeaponStatsOff, WhipSwitchConfigure, WhipSwitchOn, WhipSwitchOff, BossDebuffConfigure, BossDebuffOn, BossDebuffOff, HoverDpsPreviewOn, HoverDpsPreviewOff, BossRefDamageOn, BossRefDamageOff, SpawnZoneOn, SpawnZoneOff, PlayerMicroBarsOn, PlayerMicroBarsOff, FarmStatsOn, FarmStatsOff, BossTacticalOn, BossTacticalOff, HoikOverlayOn, HoikOverlayOff, HoikOverlayOpacity, CraftTreeOpenExplorer, CraftTreeOn, CraftTreeOff, ChestSearchOn, ChestSearchOff, PartyStatusPreview, PartyStatusOn, PartyStatusOff, RareDropRadarOn, RareDropRadarOff, TravelingMerchantOn, TravelingMerchantOff, MapWorldHintsOn, MapWorldHintsOff, NpcDiscountHudOn, NpcDiscountHudOff, WorldTimingCapsuleOn, WorldTimingCapsuleOff, WorldTimingCapsuleLock, TravelingMerchantLock, PartyStatusLock }
+        BlueprintAutoDemolishOn, BlueprintAutoDemolishOff, BlueprintRedList, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, SocialEquipmentOn, SocialEquipmentOff, WeaponStatsOn, WeaponStatsOff, WhipSwitchConfigure, WhipSwitchOn, WhipSwitchOff, BossDebuffConfigure, BossDebuffOn, BossDebuffOff, HoverDpsPreviewOn, HoverDpsPreviewOff, BossRefDamageOn, BossRefDamageOff, SpawnZoneOn, SpawnZoneOff, PlayerMicroBarsOn, PlayerMicroBarsOff, FarmStatsOn, FarmStatsOff, BossTacticalOn, BossTacticalOff, HoikOverlayOn, HoikOverlayOff, HoikOverlayOpacity, CraftTreeOpenExplorer, CraftTreeOn, CraftTreeOff, ChestSearchOn, ChestSearchOff, PartyStatusPreview, PartyStatusOn, PartyStatusOff, RareDropRadarOn, RareDropRadarOff, TravelingMerchantOn, TravelingMerchantOff, MapWorldHintsOn, MapWorldHintsOff, NpcDiscountHudOn, NpcDiscountHudOff, WorldTimingCapsuleOn, WorldTimingCapsuleOff, WorldTimingCapsuleLock, TravelingMerchantLock, PartyStatusLock, PixelArtOpen, VanityWardrobeOpen, VfxAtmosphereOpen, VfxAtmosphereOn, VfxAtmosphereOff, MusicPlayerOpen, MusicPlayerLock, MusicPlayerOn, MusicPlayerOff, BaseTimelapseOpen, BaseTimelapseSnap, ArcadeHallOpen, BuildLabOpen, BestiaryTrackerOpen }
 
     internal sealed class F5Element
     {
@@ -169,6 +169,7 @@ namespace JueMingR.TerrariaHost.F5
                 elements.Clear();float y=start;
                 GuidanceControls.AddRows(elements,TextSize,ref y,1,hiddenVisible);
                 JourneyControls.AddRows(elements,TextSize,ref y,hiddenVisible);
+                WeaponStats.WeaponStatsControls.AddMiscRows(elements,TextSize,ref y);
                 ContentHeight=Math.Max(0,y-6);miscFooterStart=start;footerHiddenVisible=hiddenVisible;builtHiddenVisible=hiddenVisible;Generation++;
             }
         }
@@ -251,6 +252,7 @@ namespace JueMingR.TerrariaHost.F5
             }
             else if (currentPage == 1 || currentPage == 2) GuidanceControls.AddRows(elements, TextSize, ref y, currentPage, hiddenVisible);
             if (currentPage == 1) JourneyControls.AddRows(elements, TextSize, ref y, hiddenVisible);
+            if (currentPage == 1) WeaponStats.WeaponStatsControls.AddMiscRows(elements, TextSize, ref y);
             if (currentPage == 2) DeathControls.AddRows(elements, DynamicTextSize, ref y, deathCount, worldDays);
             if (currentPage == 2) ViewControls.AddRows(elements, TextSize, ref y);
             if (currentPage == 2) MapControls.AddRows(elements, TextSize, ref y, LandmarkReading);

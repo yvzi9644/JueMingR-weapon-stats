@@ -28,7 +28,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private const float ScreenMargin = 8f;
 
         private readonly HostWeaponStats host;
-        private readonly ChestSearchService service = new ChestSearchService();
+        private readonly ChestSearchService service;
 
         private int activeItemId;
         private int lastMissingItemId;
@@ -43,11 +43,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private F5Rect bannerBounds;
         private F5Rect nextBtnRect;
         private F5Rect wikiBtnRect;
+        private F5Rect clearCacheBtnRect;
         private F5Rect missingMapBtnRect;
         private F5Rect closeBtnRect;
         private F5Rect resizeCornerRect;
         private bool prevLeftDown;
         private bool prevRightDown;
+        private bool prevMiddleDown;
         private bool leftTail;
         private bool dragging;
         private bool resizing;
@@ -57,6 +59,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal bool HasActiveSearch { get { return activeItemId > 0; } }
         internal bool Visible { get { return bannerBounds.Width > 0f; } }
+        internal bool IsDragging { get { return dragging || resizing; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
         internal bool ConsumeRight { get; private set; }
@@ -65,6 +68,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal ChestSearchHud(HostWeaponStats host)
         {
             this.host = host;
+            this.service = new ChestSearchService(host != null ? host.GameDirectory : null);
+        }
+
+        internal int QueryStockTotal(Player player, int itemId)
+        {
+            return service.QueryTotalStock(player, itemId);
         }
 
         internal void Clear()
@@ -80,6 +89,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bannerBounds = default(F5Rect);
             nextBtnRect = default(F5Rect);
             wikiBtnRect = default(F5Rect);
+            clearCacheBtnRect = default(F5Rect);
             missingMapBtnRect = default(F5Rect);
             closeBtnRect = default(F5Rect);
             resizeCornerRect = default(F5Rect);
@@ -89,6 +99,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             ConsumeWheel = false;
             prevLeftDown = false;
             prevRightDown = false;
+            prevMiddleDown = false;
             leftTail = false;
             dragging = false;
             resizing = false;
@@ -105,6 +116,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bannerBounds = default(F5Rect);
             nextBtnRect = default(F5Rect);
             wikiBtnRect = default(F5Rect);
+            clearCacheBtnRect = default(F5Rect);
             missingMapBtnRect = default(F5Rect);
             closeBtnRect = default(F5Rect);
             resizeCornerRect = default(F5Rect);
@@ -232,8 +244,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 {
                     host.SaveChestSearchScale(host.ActiveChestSearchScalePercent);
                 }
+                MouseState blockedMouse = PlayerInput.MouseInfo;
                 prevLeftDown = false;
                 prevRightDown = false;
+                prevMiddleDown = blockedMouse.MiddleButton == ButtonState.Pressed;
                 leftTail = false;
                 dragging = false;
                 resizing = false;
@@ -266,10 +280,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             prevRightDown = rightDown;
 
             bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
+            bool middleJustPressed = middleDown && !prevMiddleDown;
+            prevMiddleDown = middleDown;
             KeyboardState rawKeys = Keyboard.GetState();
             bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt) ||
                            rawKeys.IsKeyDown(Keys.LeftAlt) || rawKeys.IsKeyDown(Keys.RightAlt);
-            bool dragTrigger = middleDown || (altDown && leftDown);
+            bool dragHold = middleDown || (altDown && leftDown);
+            bool dragStart = middleJustPressed || (altDown && leftPressed);
 
             bool inside = bannerBounds.Contains(mx, my);
             bool wheelConsumed = false;
@@ -297,7 +314,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else if (dragging)
             {
-                if (!dragTrigger)
+                if (!dragHold)
                 {
                     dragging = false;
                     if (host != null)
@@ -314,7 +331,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else if (inside)
             {
-                if (dragTrigger)
+                if (dragStart)
                 {
                     // Legacy HUD convention: middle-click or Alt+left-click drags anywhere on the bar
                     dragging = true;
@@ -329,6 +346,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
                         lastMissingItemId = 0;
                         transientNotice = null;
                         transientUntilTick = 0;
+                    }
+                    else if (clearCacheBtnRect.Width > 0f && clearCacheBtnRect.Contains(mx, my))
+                    {
+                        service.ClearPersistedCache();
+                        cachedResult = null;
+                        transientNotice = "已清空本世界箱子缓存";
+                        transientUntilTick = Main.GameUpdateCount + 150u;
                     }
                     else if (wikiBtnRect.Width > 0f && wikiBtnRect.Contains(mx, my) && host != null)
                     {
@@ -561,6 +585,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 closeBtnRect = default(F5Rect);
                 resizeCornerRect = default(F5Rect);
                 wikiBtnRect = default(F5Rect);
+                clearCacheBtnRect = default(F5Rect);
                 missingMapBtnRect = default(F5Rect);
 
                 // Keep missing-item notice alive while hovered so player can click [查百科] or [大地图]
@@ -647,7 +672,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 subLine = "背包已有 ×" + cachedResult.TotalInBackpack.ToString(CultureInfo.InvariantCulture);
             }
 
-            float rightButtonsW = (cachedResult.Matches.Count > 1 ? 114f : 68f) * scale;
+            bool showClearCache = cachedResult.IsMultiplayerClient && cachedResult.CachedChestCount > 0;
+            float rightButtonsW = (cachedResult.Matches.Count > 1 ? 114f : 68f) * scale + (showClearCache ? 48f * scale : 0f);
             float maxTextW = Math.Max(40f, curW - 46f * scale - rightButtonsW);
             float titleScale = 0.60f * scale;
             float subScale = 0.54f * scale;
@@ -691,6 +717,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float wScale = 0.52f * scale;
             Vector2 wSz = font.MeasureString("百科") * wScale;
             Utils.DrawBorderStringFourWay(batch, font, "百科", wikiBtnRect.X + (wikiBtnRect.Width - wSz.X) * 0.5f, wikiBtnRect.Y + (wikiBtnRect.Height - wSz.Y) * 0.5f + 1f * scale, activeWikiHot ? UiTheme.TitleText : UiTheme.Gold, Color.Black, Vector2.Zero, wScale);
+
+            if (showClearCache)
+            {
+                float ccW = 44f * scale;
+                btnCursorX -= ccW + 4f * scale;
+                clearCacheBtnRect = new F5Rect(btnCursorX, btnY, ccW, btnH);
+                bool ccHot = clearCacheBtnRect.Contains(lastMouseUiX, lastMouseUiY);
+                UiTheme.DrawGlassPanel(batch, pixel, clearCacheBtnRect, ccHot ? UiTheme.BtnOffBg : UiTheme.BtnIdleBg, ccHot ? UiTheme.BtnOffBorder : UiTheme.BtnIdleBorder, false, true);
+                Vector2 ccSz = font.MeasureString("清缓存") * wScale;
+                Utils.DrawBorderStringFourWay(batch, font, "清缓存", clearCacheBtnRect.X + (clearCacheBtnRect.Width - ccSz.X) * 0.5f, clearCacheBtnRect.Y + (clearCacheBtnRect.Height - ccSz.Y) * 0.5f + 1f * scale, ccHot ? UiTheme.BtnOffText : UiTheme.TextMuted, Color.Black, Vector2.Zero, wScale);
+            }
+            else
+            {
+                clearCacheBtnRect = default(F5Rect);
+            }
 
             // Bottom-right diagonal resize grip
             float gripSize = Math.Max(10f, 12f * scale);

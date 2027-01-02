@@ -102,6 +102,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private bool dragging;
         private bool leftTail;
+        private bool prevLeftDown;
+        private bool prevMiddleDown;
         private bool prevRightDown;
         private Vector2 dragOffset;
         private F5Rect lastBounds;
@@ -110,6 +112,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private float lastMouseUiY;
 
         internal bool Visible { get { return visible; } }
+        internal bool IsDragging { get { return dragging; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
 
@@ -122,6 +125,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         {
             dragging = false;
             leftTail = false;
+            prevLeftDown = false;
+            prevMiddleDown = false;
             prevRightDown = false;
             OwnsPointer = false;
             ConsumeLeft = false;
@@ -139,6 +144,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                     host.SaveDebuffPosition(new WindowPosition((int)Math.Round(lastBounds.X), (int)Math.Round(lastBounds.Y)));
                 }
                 leftTail = false;
+                prevLeftDown = false;
+                prevMiddleDown = PlayerInput.MouseInfo.MiddleButton == ButtonState.Pressed;
                 prevRightDown = false;
                 OwnsPointer = false;
                 ConsumeLeft = false;
@@ -165,6 +172,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 dragging = false;
                 leftTail = false;
+                prevLeftDown = mouse.LeftButton == ButtonState.Pressed;
+                prevMiddleDown = mouse.MiddleButton == ButtonState.Pressed;
                 prevRightDown = mouse.RightButton == ButtonState.Pressed;
                 OwnsPointer = false;
                 ConsumeLeft = false;
@@ -175,12 +184,17 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt) ||
                            rawKeys.IsKeyDown(Keys.LeftAlt) || rawKeys.IsKeyDown(Keys.RightAlt);
             bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
+            bool middleJustPressed = middleDown && !prevMiddleDown;
+            prevMiddleDown = middleDown;
             bool leftDown = mouse.LeftButton == ButtonState.Pressed;
+            bool leftPressed = leftDown && !prevLeftDown;
+            prevLeftDown = leftDown;
             bool rightDown = mouse.RightButton == ButtonState.Pressed;
             bool rightPressed = rightDown && !prevRightDown;
             prevRightDown = rightDown;
             bool previewMode = host != null && host.BossDebuffConfigPanel != null && host.BossDebuffConfigPanel.Visible;
             bool dragButtonDown = middleDown || (leftDown && (altDown || previewMode));
+            bool dragStart = middleJustPressed || (leftPressed && (altDown || previewMode));
             bool inside = lastBounds.Contains(mx, my);
 
             // Alt+RightClick resets custom drag position back to the vanilla Boss-bar right dock
@@ -192,7 +206,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (!dragging)
             {
-                if (inside && dragButtonDown)
+                if (inside && dragStart)
                 {
                     dragging = true;
                     dragOffset = new Vector2(mx - lastBounds.X, my - lastBounds.Y);

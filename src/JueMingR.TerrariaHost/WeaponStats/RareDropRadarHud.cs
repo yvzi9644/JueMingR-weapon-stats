@@ -35,6 +35,15 @@ namespace JueMingR.TerrariaHost.WeaponStats
             internal float DistanceTiles;
         }
 
+        private struct TrackedBestiaryNpc
+        {
+            internal int NpcIndex;
+            internal int NetId;
+            internal string Name;
+            internal Vector2 WorldCenter;
+            internal float DistanceTiles;
+        }
+
         // High-value curated rare drop IDs (vanilla Terraria 1.4.6.2)
         private static readonly HashSet<int> CuratedRareIds = new HashSet<int>
         {
@@ -67,9 +76,46 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private readonly HostWeaponStats host;
         private readonly List<TrackedGroundDrop> activeDrops = new List<TrackedGroundDrop>(MaxTrackedDrops);
+        private readonly HashSet<int> pinnedBestiaryNpcIds = new HashSet<int>();
+        private readonly List<TrackedBestiaryNpc> activeBestiaryNpcs = new List<TrackedBestiaryNpc>(MaxTrackedDrops);
         private uint lastSampleTick;
 
-        internal bool HasActiveDrops { get { return activeDrops.Count > 0; } }
+        internal bool HasActiveDrops { get { return activeDrops.Count > 0 || activeBestiaryNpcs.Count > 0; } }
+        internal int PinnedBestiaryNpcCount { get { return pinnedBestiaryNpcIds.Count; } }
+
+        internal bool IsBestiaryNpcPinned(int npcNetId)
+        {
+            return npcNetId != 0 && pinnedBestiaryNpcIds.Contains(npcNetId);
+        }
+
+        internal bool ToggleBestiaryNpcPin(int npcNetId)
+        {
+            if (npcNetId == 0) return false;
+            bool pinned;
+            if (pinnedBestiaryNpcIds.Contains(npcNetId))
+            {
+                pinnedBestiaryNpcIds.Remove(npcNetId);
+                pinned = false;
+            }
+            else
+            {
+                pinnedBestiaryNpcIds.Add(npcNetId);
+                pinned = true;
+                if (host != null && !host.RareDropRadarEnabled)
+                {
+                    host.SetRareDropRadarEnabled(true);
+                }
+            }
+            lastSampleTick = 0;
+            return pinned;
+        }
+
+        internal void ClearBestiaryNpcPins()
+        {
+            pinnedBestiaryNpcIds.Clear();
+            activeBestiaryNpcs.Clear();
+            lastSampleTick = 0;
+        }
 
         internal RareDropRadarHud(HostWeaponStats host)
         {
@@ -79,6 +125,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal void Clear()
         {
             activeDrops.Clear();
+            activeBestiaryNpcs.Clear();
+            pinnedBestiaryNpcIds.Clear();
             lastSampleTick = 0;
         }
 
@@ -87,6 +135,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (host == null || !host.RareDropRadarEnabled || player == null || !player.active)
             {
                 if (activeDrops.Count > 0) activeDrops.Clear();
+                if (activeBestiaryNpcs.Count > 0) activeBestiaryNpcs.Clear();
                 return;
             }
 
@@ -96,10 +145,43 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             FarmStatsHud.EnsureDropRateCacheStep();
             activeDrops.Clear();
+            activeBestiaryNpcs.Clear();
+
+            Vector2 pCenter = player.Center;
+
+            if (pinnedBestiaryNpcIds.Count > 0 && Main.npc != null)
+            {
+                int npcLimit = Math.Min(Main.npc.Length, Main.maxNPCs);
+                for (int i = 0; i < npcLimit; i++)
+                {
+                    NPC npc = Main.npc[i];
+                    if (npc == null || !npc.active) continue;
+                    if (!pinnedBestiaryNpcIds.Contains(npc.netID)) continue;
+                    Vector2 nCenter = npc.Center;
+                    float dist = Vector2.Distance(pCenter, nCenter) / TileSize;
+                    string nName = Lang.GetNPCNameValue(npc.netID);
+                    if (string.IsNullOrEmpty(nName)) nName = npc.FullName;
+                    activeBestiaryNpcs.Add(new TrackedBestiaryNpc
+                    {
+                        NpcIndex = i,
+                        NetId = npc.netID,
+                        Name = string.IsNullOrEmpty(nName) ? ("NPC #" + npc.netID.ToString(CultureInfo.InvariantCulture)) : nName,
+                        WorldCenter = nCenter,
+                        DistanceTiles = dist
+                    });
+                }
+                if (activeBestiaryNpcs.Count > 1)
+                {
+                    activeBestiaryNpcs.Sort((a, b) => a.DistanceTiles.CompareTo(b.DistanceTiles));
+                }
+                if (activeBestiaryNpcs.Count > MaxTrackedDrops)
+                {
+                    activeBestiaryNpcs.RemoveRange(MaxTrackedDrops, activeBestiaryNpcs.Count - MaxTrackedDrops);
+                }
+            }
 
             if (Main.item == null) return;
             int limit = Math.Min(Main.item.Length, 400);
-            Vector2 pCenter = player.Center;
 
             for (int i = 0; i < limit; i++)
             {
@@ -205,7 +287,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal void DrawWorld()
         {
-            if (host == null || !host.RareDropRadarEnabled || activeDrops.Count == 0) return;
+            if (host == null || !host.RareDropRadarEnabled || (activeDrops.Count == 0 && activeBestiaryNpcs.Count == 0)) return;
             if (!WorldPresentation.CanDraw || Main.spriteBatch == null) return;
 
             Player player = Main.LocalPlayer;
@@ -297,6 +379,78 @@ namespace JueMingR.TerrariaHost.WeaponStats
                                 Vector2 lSz = font.MeasureString(lbl) * sc;
                                 Vector2 lPos = tip + dir * 12f - lSz * 0.5f;
                                 Utils.DrawBorderStringFourWay(batch, font, lbl, lPos.X, lPos.Y, drop.Accent, Color.Black, Vector2.Zero, sc);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Draw pinned Bestiary NPC radar highlights and directional arrows
+            int npcArrowCount = 0;
+            Color npcAccent = UiTheme.TopAccent;
+            for (int i = 0; i < activeBestiaryNpcs.Count; i++)
+            {
+                TrackedBestiaryNpc target = activeBestiaryNpcs[i];
+                Vector2 sPos = WorldToScreen(target.WorldCenter.X, target.WorldCenter.Y, gravity);
+                bool onScreen = sPos.X >= -36f && sPos.X <= Main.screenWidth + 36f &&
+                                sPos.Y >= -48f && sPos.Y <= Main.screenHeight + 48f;
+
+                if (onScreen)
+                {
+                    int cx = (int)Math.Round(sPos.X);
+                    int cy = (int)Math.Round(sPos.Y);
+                    int box = 36;
+                    int bx = cx - box / 2;
+                    int by = cy - box / 2;
+                    Color bd = npcAccent * (0.78f + 0.22f * pulse);
+                    batch.Draw(pixel, new Rectangle(bx - 1, by - 1, box + 2, 2), new Rectangle(0, 0, 1, 1), bd);
+                    batch.Draw(pixel, new Rectangle(bx - 1, by + box - 1, box + 2, 2), new Rectangle(0, 0, 1, 1), bd);
+                    batch.Draw(pixel, new Rectangle(bx - 1, by - 1, 2, box + 2), new Rectangle(0, 0, 1, 1), bd);
+                    batch.Draw(pixel, new Rectangle(bx + box - 1, by - 1, 2, box + 2), new Rectangle(0, 0, 1, 1), bd);
+
+                    if (font != null)
+                    {
+                        string tag = "[图鉴追踪] " + target.Name;
+                        float sc = Math.Max(0.54f, Math.Min(0.76f, 0.62f / zoom));
+                        Vector2 sz = font.MeasureString(tag) * sc;
+                        float pw = sz.X + 12f;
+                        float ph = 18f;
+                        float px = cx - pw * 0.5f;
+                        float py = by - ph - 6f;
+                        UiTheme.DrawGlassPanel(batch, pixel, new F5Rect(px, py, pw, ph), UiTheme.TooltipBg, bd, false, true);
+                        Utils.DrawBorderStringFourWay(batch, font, tag, px + 6f, py + 2f, npcAccent, Color.Black, Vector2.Zero, sc);
+                    }
+                }
+
+                if ((!onScreen || target.DistanceTiles > 12f) && npcArrowCount < 3)
+                {
+                    npcArrowCount++;
+                    Vector2 delta = sPos - pScreen;
+                    float len = delta.Length();
+                    if (len > 4f)
+                    {
+                        Vector2 dir = delta / len;
+                        float baseRad = 104f / Math.Max(0.5f, zoom) + (npcArrowCount - 1) * 8f;
+                        float radius = Math.Min(len - 24f, baseRad);
+                        if (radius > 28f)
+                        {
+                            Vector2 tip = pScreen + dir * radius;
+                            Vector2 perp = new Vector2(-dir.Y, dir.X);
+                            Color arrowCol = npcAccent * (0.78f + 0.22f * pulse);
+                            Vector2 backL = tip - dir * 9f + perp * 5.5f;
+                            Vector2 backR = tip - dir * 9f - perp * 5.5f;
+                            DrawLine(batch, pixel, tip, backL, arrowCol, 2.5f);
+                            DrawLine(batch, pixel, tip, backR, arrowCol, 2.5f);
+                            DrawLine(batch, pixel, tip - dir * 13f, tip - dir * 3f, arrowCol * 0.85f, 2f);
+
+                            if (font != null)
+                            {
+                                string shortName = target.Name.Length > 5 ? target.Name.Substring(0, 5) : target.Name;
+                                string lbl = "图鉴·" + shortName + " " + ((int)Math.Round(target.DistanceTiles)).ToString(CultureInfo.InvariantCulture) + "格";
+                                float sc = Math.Max(0.50f, Math.Min(0.70f, 0.56f / zoom));
+                                Vector2 lSz = font.MeasureString(lbl) * sc;
+                                Vector2 lPos = tip + dir * 12f - lSz * 0.5f;
+                                Utils.DrawBorderStringFourWay(batch, font, lbl, lPos.X, lPos.Y, npcAccent, Color.Black, Vector2.Zero, sc);
                             }
                         }
                     }

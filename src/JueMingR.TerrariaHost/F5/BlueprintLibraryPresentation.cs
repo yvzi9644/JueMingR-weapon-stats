@@ -100,13 +100,17 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal void OpenLibrary()
         {
+            OpenLibraryAt(null);
+        }
+        internal void OpenLibraryAt(Guid? asset)
+        {
             RetireExchangeIntent();
             host.Shell?.BeforeBlueprintLibraryOpen();
             // Host owns manual admission; presentation never cancels capture.
             // Saved receipts reveal the list through their independent path.
             EndEdit(); captureMaterials.Clear(); materialRenderer.Dispose(); seenMaterialLayout = -1;
             mode = View.Library; deleteConfirm = null; validation = null; objects = null;
-            failedPreviews.Clear(); failedSummaries.Clear(); RequestList(0, host.Flow.SelectedAssetId);
+            failedPreviews.Clear(); failedSummaries.Clear(); RequestList(0, asset ?? host.Flow.SelectedAssetId);
             explicitOpenGeneration = listGeneration;
             Reveal();
         }

@@ -320,6 +320,7 @@ namespace JueMingR.TerrariaHost
                         weaponStats.PartyStatusHud.DrawUi(Main.spriteBatch);
                         weaponStats.WorldTimingCapsuleHud.DrawUi(Main.spriteBatch);
                         weaponStats.TravelingMerchantHud.DrawUi(Main.spriteBatch);
+                        weaponStats.MusicPlayerHud.DrawOverlayUi(Main.spriteBatch);
                         weaponStats.ChestSearchHud.DrawUi(Main.spriteBatch);
                         weaponStats.NpcDiscountHud.DrawUi(Main.spriteBatch);
                         weaponStats.CraftTreeHud.DrawUi(Main.spriteBatch);
@@ -330,11 +331,20 @@ namespace JueMingR.TerrariaHost
                         weaponStats.PartyStatusHud.DrawUi(Main.spriteBatch);
                         weaponStats.WorldTimingCapsuleHud.DrawUi(Main.spriteBatch);
                         weaponStats.TravelingMerchantHud.DrawUi(Main.spriteBatch);
+                        weaponStats.MusicPlayerHud.DrawOverlayUi(Main.spriteBatch);
                         weaponStats.ChestSearchHud.DrawUi(Main.spriteBatch);
                         weaponStats.NpcDiscountHud.DrawUi(Main.spriteBatch);
                     }
                     weaponStats.WhipConfigPanel.Draw(Main.spriteBatch);
                     weaponStats.BossDebuffConfigPanel.Draw(Main.spriteBatch);
+                    weaponStats.PixelArtHud.DrawUi(Main.spriteBatch);
+                    weaponStats.VanityWardrobeHud.DrawUi(Main.spriteBatch);
+                    weaponStats.VfxAtmosphereHud.DrawUi(Main.spriteBatch);
+                    weaponStats.MusicPlayerHud.DrawModalUi(Main.spriteBatch);
+                    weaponStats.BaseTimelapseHud.DrawUi(Main.spriteBatch);
+                    weaponStats.ArcadeHallHud.DrawUi(Main.spriteBatch);
+                    weaponStats.BuildLabHud.DrawUi(Main.spriteBatch);
+                    weaponStats.BestiaryTrackerHud.DrawUi(Main.spriteBatch);
                 }, (c, e) => c.WeaponStats?.DisplayFailed(), WeaponStats);
             }
 
@@ -359,6 +369,9 @@ namespace JueMingR.TerrariaHost
                 {
                     var ws = c.WeaponStats;
                     if (ws == null) return;
+                    ws.VfxAtmosphereRenderer.DrawWorld();
+                    ws.BaseTimelapseHud.DrawWorld();
+                    ws.MusicPlayerHud.DrawWorldLyrics();
                     ws.SpawnZoneHud.DrawWorld();
                     ws.HousingAssistantHud.DrawWorld();
                     ws.HoikHud.DrawWorld();
@@ -368,6 +381,8 @@ namespace JueMingR.TerrariaHost
                 {
                     var ws = c.WeaponStats;
                     if (ws == null) return;
+                    ws.VfxAtmosphereRenderer.Clear();
+                    ws.BaseTimelapseHud.Clear();
                     ws.SpawnZoneHud.Clear();
                     ws.HousingAssistantHud.Clear();
                     ws.HoikHud.Clear();

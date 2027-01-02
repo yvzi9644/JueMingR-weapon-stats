@@ -63,6 +63,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private bool prevLDown;
         private bool prevIDown;
         private bool prevLeftDown;
+        private bool prevMiddleDown;
         private bool leftTail;
         private F5Rect speedHeaderRect;
         private F5Rect damageHeaderRect;
@@ -81,6 +82,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal F5Rect Bounds { get; private set; }
         internal bool Visible { get; private set; }
+        internal bool IsDragging { get { return dragging || resizeMode != ResizeMode.None; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
 
@@ -142,6 +144,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 prevLDown = false;
                 prevIDown = false;
                 prevLeftDown = false;
+                prevMiddleDown = PlayerInput.MouseInfo.MiddleButton == ButtonState.Pressed;
                 return;
             }
 
@@ -186,7 +189,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float my = mouse.Y / uiMatrix.M22;
 
             bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
+            bool middleJustPressed = middleDown && !prevMiddleDown;
+            prevMiddleDown = middleDown;
             bool leftDown = mouse.LeftButton == ButtonState.Pressed;
+            bool leftPressed = leftDown && !prevLeftDown;
             bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt);
             bool dragTrigger = middleDown || (altDown && leftDown);
 
@@ -238,7 +244,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else if (!dragging)
             {
-                if (inside && (middleDown || (!yieldToVanillaUi && dragTrigger)))
+                if (inside && (middleJustPressed || (!yieldToVanillaUi && altDown && leftPressed)))
                 {
                     dragging = true;
                     dragOffset = new Vector2(mx - Bounds.X, my - Bounds.Y);

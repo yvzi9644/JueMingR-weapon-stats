@@ -166,6 +166,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         private bool prevLeftDown;
         private bool prevRightDown;
+        private bool prevMiddleDown;
         private bool prevEscDown;
         private int prevWheel;
         private bool leftTail;
@@ -177,6 +178,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal bool Visible { get { return explorerOpen || pinBounds.Width > 0f; } }
         internal bool ExplorerVisible { get { return explorerOpen; } }
+        internal bool IsDragging { get { return draggingPin; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
         internal bool ConsumeRight { get; private set; }
@@ -242,6 +244,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
             if (inspectItemId.HasValue && inspectItemId.Value > 0 && host != null)
             {
                 SelectInspectedItem(inspectItemId.Value, false);
+                int norm = CraftTreePlanner.NormalizeTargetItemId(inspectItemId.Value);
+                List<CraftRecipeSpec> directRecipes;
+                if (!CraftTreeSharedData.Recipes.TryGetRecipes(norm, out directRecipes) || directRecipes.Count == 0)
+                {
+                    activeTab = ExplorerTab.DropsAndShimmer;
+                }
             }
             explorerOpen = true;
             prevLeftDown = true;
@@ -373,6 +381,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 draggingExp = false;
                 prevLeftDown = false;
                 prevRightDown = false;
+                prevMiddleDown = PlayerInput.MouseInfo.MiddleButton == ButtonState.Pressed;
                 prevEscDown = false;
                 leftTail = false;
                 rightTail = false;
@@ -433,9 +442,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt) ||
                            rawKeys.IsKeyDown(Keys.LeftAlt) || rawKeys.IsKeyDown(Keys.RightAlt);
             bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
+            bool middleJustPressed = middleDown && !prevMiddleDown;
+            prevMiddleDown = middleDown;
             bool leftDown = mouse.LeftButton == ButtonState.Pressed;
-            bool rightDown = mouse.RightButton == ButtonState.Pressed;
             bool leftPressed = leftDown && !prevLeftDown;
+            bool rightDown = mouse.RightButton == ButtonState.Pressed;
             bool rightPressed = rightDown && !prevRightDown;
             prevLeftDown = leftDown;
             prevRightDown = rightDown;
@@ -474,7 +485,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 }
             }
 
-            bool dragTrigger = middleDown || (altDown && leftDown);
+            bool dragHold = middleDown || (altDown && leftDown);
+            bool dragStart = middleJustPressed || (altDown && leftPressed);
 
             // Active dragging handlers
             if (draggingExp)
@@ -496,7 +508,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (draggingPin)
             {
-                if (!dragTrigger)
+                if (!dragHold)
                 {
                     draggingPin = false;
                     host.SaveCraftTreePosition(new WindowPosition((int)Math.Round(pinBounds.X), (int)Math.Round(pinBounds.Y)));
@@ -523,7 +535,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
 
             // Start drag on Explorer (middle or Alt+left) or Pin panel (middle or Alt+left ONLY, matching legacy HUD convention)
-            if (insideExp && dragTrigger)
+            if (insideExp && dragStart)
             {
                 CancelEdit();
                 draggingExp = true;
@@ -532,7 +544,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 OwnsPointer = true;
                 return;
             }
-            if (insidePin && !insideExp && dragTrigger)
+            if (insidePin && !insideExp && dragStart)
             {
                 draggingPin = true;
                 dragOffset = new Vector2(mx - pinBounds.X, my - pinBounds.Y);
@@ -719,7 +731,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
         }
 
-        private void TogglePinWithFeedback(int itemId)
+        internal void TogglePinWithFeedback(int itemId)
         {
             if (host == null || itemId <= 0) return;
             bool pinned = host.ToggleCraftTreePin(itemId);

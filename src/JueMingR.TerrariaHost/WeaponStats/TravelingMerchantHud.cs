@@ -88,6 +88,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private Vector2 dragOffset;
         private bool prevLeftDown;
         private bool prevRightDown;
+        private bool prevMiddleDown;
         private bool leftTail;
         private float lastMouseUiX;
         private float lastMouseUiY;
@@ -97,6 +98,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private F5Rect lockBtnRect;
 
         internal bool Visible { get { return pillBounds.Width > 0f; } }
+        internal bool IsDragging { get { return dragging; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
         internal bool ConsumeRight { get; private set; }
@@ -223,6 +225,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 leftTail = false;
                 prevLeftDown = false;
                 prevRightDown = false;
+                prevMiddleDown = PlayerInput.MouseInfo.MiddleButton == ButtonState.Pressed;
                 OwnsPointer = false;
                 ConsumeLeft = false;
                 ConsumeRight = false;
@@ -239,6 +242,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool rightDown = mouse.RightButton == ButtonState.Pressed;
             bool rightPressed = rightDown && !prevRightDown;
             prevRightDown = rightDown;
+
+            bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
+            bool middleJustPressed = middleDown && !prevMiddleDown;
+            prevMiddleDown = middleDown;
 
             KeyboardState rawKeys = Keyboard.GetState();
             bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt) ||
@@ -279,8 +286,8 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool leftPressed = leftDown && !prevLeftDown;
             prevLeftDown = leftDown;
 
-            bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
-            bool dragTrigger = middleDown || (altDown && leftDown);
+            bool dragHold = middleDown || (altDown && leftDown);
+            bool dragStart = middleJustPressed || (altDown && leftPressed);
 
             bool insidePopup = popupBounds.Width > 0f && popupBounds.Contains(mx, my);
             bool insideAny = insidePill || insidePopup;
@@ -288,7 +295,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (dragging)
             {
-                if (!dragTrigger)
+                if (!dragHold)
                 {
                     dragging = false;
                     if (host != null)
@@ -305,7 +312,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else if (insideAny)
             {
-                if (insidePill && dragTrigger)
+                if (insidePill && dragStart)
                 {
                     dragging = true;
                     dragOffset = new Vector2(mx - pillBounds.X, my - pillBounds.Y);

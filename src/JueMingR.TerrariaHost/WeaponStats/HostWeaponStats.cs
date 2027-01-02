@@ -65,6 +65,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
         void SetWorldTimingCapsuleEnabled(bool enabled);
         bool WorldTimingCapsuleLocked { get; }
         void SetWorldTimingCapsuleLocked(bool locked);
+        void OpenPixelArtConverter();
+        void OpenVanityWardrobe();
+        bool VfxAtmosphereEnabled { get; }
+        void SetVfxAtmosphereEnabled(bool enabled);
+        void OpenVfxAtmosphereWorkshop();
+        bool MusicPlayerIslandVisible { get; }
+        void SetMusicPlayerIslandVisible(bool visible);
+        bool MusicPlayerIslandLocked { get; }
+        void SetMusicPlayerIslandLocked(bool locked);
+        void OpenMusicPlayerPanel();
+        void OpenBaseTimelapse();
+        void CaptureBaseTimelapseNow();
+        void OpenArcadeHall();
+        void OpenBuildLab();
+        void OpenBestiaryTracker();
         string UnavailableReason { get; }
     }
 
@@ -124,7 +139,21 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal readonly TravelingMerchantHud TravelingMerchantHud;
         internal readonly NpcDiscountDiagnosticHud NpcDiscountHud;
         internal readonly WorldTimingCapsuleHud WorldTimingCapsuleHud;
+        internal readonly PixelArtBlueprintHud PixelArtHud;
+        internal readonly VanityWardrobeHud VanityWardrobeHud;
+        internal readonly VfxAtmosphereRenderer VfxAtmosphereRenderer;
+        internal readonly VfxAtmosphereHud VfxAtmosphereHud;
+        internal readonly MusicPlayerHud MusicPlayerHud;
+        internal readonly BaseTimelapseService BaseTimelapseService;
+        internal readonly BaseTimelapseHud BaseTimelapseHud;
+        internal readonly ArcadeHallHud ArcadeHallHud;
+        internal readonly BuildLabHud BuildLabHud;
+        internal readonly BestiaryTrackerHud BestiaryTrackerHud;
         internal readonly MapWorldHintsOverlay MapWorldHintsOverlay;
+        internal readonly string GameDirectory;
+
+        internal delegate bool TryBeginPixelArtSaveDelegate(string name, Features.Blueprint.CaptureCell[] cells, int width, int height, out string error);
+        internal delegate void GetPixelArtSaveStateDelegate(out bool busy, out bool succeeded, out string message);
 
         internal BuildComparisonSnapshot SavedBuildBaseline { get; private set; }
 
@@ -132,6 +161,10 @@ namespace JueMingR.TerrariaHost.WeaponStats
         internal Action<bool> SetUnifiedWhipEnabled;
         internal Func<int, bool> CanSearchMap;
         internal Func<int, bool> SearchMap;
+        internal TryBeginPixelArtSaveDelegate TryBeginPixelArtSave;
+        internal GetPixelArtSaveStateDelegate GetPixelArtSaveState;
+        internal Func<bool> OpenSavedPixelArtInLibrary;
+        internal Func<IntPtr> GetGameWindowHandle;
 
         internal WeaponStatsViewModel CurrentViewModel { get; private set; }
         internal BossDebuffViewModel CurrentDebuffViewModel { get; private set; }
@@ -139,6 +172,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
         internal HostWeaponStats(string gameDirectory)
         {
+            GameDirectory = gameDirectory;
             string config = Path.Combine(gameDirectory, "JueMingRData", "config");
             preferences = new PreferenceDocument<WeaponStatsPreferences>(
                 new AtomicFileDocument(Path.Combine(config, "features", "weapon-stats.json"), 65536, true),
@@ -201,6 +235,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
             TravelingMerchantHud = new TravelingMerchantHud(this);
             NpcDiscountHud = new NpcDiscountDiagnosticHud(this);
             WorldTimingCapsuleHud = new WorldTimingCapsuleHud(this);
+            PixelArtHud = new PixelArtBlueprintHud(this);
+            VanityWardrobeHud = new VanityWardrobeHud(this);
+            VfxAtmosphereRenderer = new VfxAtmosphereRenderer(this);
+            VfxAtmosphereHud = new VfxAtmosphereHud(this);
+            MusicPlayerHud = new MusicPlayerHud(this);
+            BaseTimelapseService = new BaseTimelapseService(gameDirectory);
+            BaseTimelapseHud = new BaseTimelapseHud(this, BaseTimelapseService);
+            ArcadeHallHud = new ArcadeHallHud(this);
+            BuildLabHud = new BuildLabHud(this);
+            BestiaryTrackerHud = new BestiaryTrackerHud(this);
             MapWorldHintsOverlay = new MapWorldHintsOverlay(this);
             OffhandTrigger.OnLocalBuffCast = debuffTracker.NotifyLocalOffhandCast;
             AppDomain.CurrentDomain.ProcessExit += OnExit;
@@ -349,6 +393,278 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 HotkeyContext.Gameplay,
                 () => CanConfigure,
                 feedback == null ? toggleWorldTiming : feedback.Immediate(WeaponStatsControls.WorldTimingCapsuleActionId, "草药与时机胶囊", toggleWorldTiming, () => WorldTimingCapsuleEnabled ? 1 : 0, () => CanConfigure)));
+
+            Action togglePixelArt = () => { if (CanConfigure) OpenPixelArtConverter(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.PixelArtActionId,
+                "图片转像素画",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? togglePixelArt : feedback.Immediate(WeaponStatsControls.PixelArtActionId, "图片转像素画", togglePixelArt, () => PixelArtHud.Visible ? 1 : 0, () => CanConfigure)));
+
+            Action toggleWardrobe = () => { if (CanConfigure) OpenVanityWardrobe(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.VanityWardrobeActionId,
+                "泰拉暖暖试衣间",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleWardrobe : feedback.Immediate(WeaponStatsControls.VanityWardrobeActionId, "泰拉暖暖试衣间", toggleWardrobe, () => VanityWardrobeHud.Visible ? 1 : 0, () => CanConfigure)));
+
+            Action toggleVfx = () => { if (CanConfigure) OpenVfxAtmosphereWorkshop(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.VfxAtmosphereActionId,
+                "粒子与天象工坊",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleVfx : feedback.Immediate(WeaponStatsControls.VfxAtmosphereActionId, "粒子与天象工坊", toggleVfx, () => VfxAtmosphereHud.Visible ? 1 : 0, () => CanConfigure)));
+
+            Action toggleMusic = () => { if (CanConfigure) OpenMusicPlayerPanel(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.MusicPlayerActionId,
+                "随身音乐台",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleMusic : feedback.Immediate(WeaponStatsControls.MusicPlayerActionId, "随身音乐台", toggleMusic, () => MusicPlayerHud.PanelVisible ? 1 : 0, () => CanConfigure)));
+
+            Action snapTimelapse = () => { if (CanConfigure) CaptureBaseTimelapseNow(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.BaseTimelapseActionId,
+                "基地延时摄影抓拍",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? snapTimelapse : feedback.Immediate(WeaponStatsControls.BaseTimelapseActionId, "基地延时摄影抓拍", snapTimelapse, () => BaseTimelapseHud.Visible ? 1 : 0, () => CanConfigure)));
+
+            Action toggleArcade = () => { if (CanConfigure) OpenArcadeHall(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.ArcadeHallActionId,
+                "摸鱼街机厅",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleArcade : feedback.Immediate(WeaponStatsControls.ArcadeHallActionId, "摸鱼街机厅", toggleArcade, () => ArcadeHallHud.Visible ? 1 : 0, () => CanConfigure)));
+
+            Action toggleBuildLab = () => { if (CanConfigure) OpenBuildLab(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.BuildLabActionId,
+                "配装对比实验室",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleBuildLab : feedback.Immediate(WeaponStatsControls.BuildLabActionId, "配装对比实验室", toggleBuildLab, () => BuildLabHud.Visible ? 1 : 0, () => CanConfigure)));
+
+            Action toggleBestiary = () => { if (CanConfigure) OpenBestiaryTracker(); };
+            registry.Register(new HotkeyAction(
+                WeaponStatsControls.BestiaryTrackerActionId,
+                "图鉴缺漏追踪",
+                HotkeyContext.Gameplay,
+                () => CanConfigure,
+                feedback == null ? toggleBestiary : feedback.Immediate(WeaponStatsControls.BestiaryTrackerActionId, "图鉴缺漏追踪", toggleBestiary, () => BestiaryTrackerHud.Visible ? 1 : 0, () => CanConfigure)));
+        }
+
+        public void OpenPixelArtConverter()
+        {
+            if (!CanConfigure) return;
+            if (PixelArtHud.Visible) PixelArtHud.Close();
+            else
+            {
+                WhipConfigPanel.Close();
+                BossDebuffConfigPanel.Close();
+                CraftTreeHud.CloseExplorer();
+                VanityWardrobeHud.Close();
+                VfxAtmosphereHud.Close();
+                MusicPlayerHud.ClosePanel();
+                BaseTimelapseHud.Close();
+                ArcadeHallHud.Close();
+                BuildLabHud.Close();
+                BestiaryTrackerHud.Close();
+                PixelArtHud.Open();
+            }
+        }
+
+        public void OpenVanityWardrobe()
+        {
+            if (!CanConfigure) return;
+            if (VanityWardrobeHud.Visible) VanityWardrobeHud.Close();
+            else
+            {
+                WhipConfigPanel.Close();
+                BossDebuffConfigPanel.Close();
+                CraftTreeHud.CloseExplorer();
+                PixelArtHud.Close();
+                VfxAtmosphereHud.Close();
+                MusicPlayerHud.ClosePanel();
+                BaseTimelapseHud.Close();
+                ArcadeHallHud.Close();
+                BuildLabHud.Close();
+                BestiaryTrackerHud.Close();
+                VanityWardrobeHud.Open();
+            }
+        }
+
+        public bool VfxAtmosphereEnabled
+        {
+            get { return VfxAtmosphereRenderer.Settings.Enabled; }
+        }
+
+        public void SetVfxAtmosphereEnabled(bool enabled)
+        {
+            if (!CanConfigure) return;
+            VfxAtmosphereRenderer.SetEnabled(enabled);
+        }
+
+        public void OpenVfxAtmosphereWorkshop()
+        {
+            if (!CanConfigure) return;
+            if (VfxAtmosphereHud.Visible) VfxAtmosphereHud.Close();
+            else
+            {
+                WhipConfigPanel.Close();
+                BossDebuffConfigPanel.Close();
+                CraftTreeHud.CloseExplorer();
+                PixelArtHud.Close();
+                VanityWardrobeHud.Close();
+                MusicPlayerHud.ClosePanel();
+                BaseTimelapseHud.Close();
+                ArcadeHallHud.Close();
+                BuildLabHud.Close();
+                BestiaryTrackerHud.Close();
+                VfxAtmosphereHud.Open();
+            }
+        }
+
+        public bool MusicPlayerIslandVisible
+        {
+            get { return MusicPlayerHud.IslandVisible; }
+        }
+
+        public void SetMusicPlayerIslandVisible(bool visible)
+        {
+            if (!CanConfigure) return;
+            MusicPlayerHud.SetIslandVisible(visible);
+        }
+
+        public bool MusicPlayerIslandLocked
+        {
+            get { return MusicPlayerHud.IslandLocked; }
+        }
+
+        public void SetMusicPlayerIslandLocked(bool locked)
+        {
+            if (!CanConfigure) return;
+            MusicPlayerHud.SetIslandLocked(locked);
+        }
+
+        public void OpenMusicPlayerPanel()
+        {
+            if (!CanConfigure) return;
+            if (MusicPlayerHud.PanelVisible) MusicPlayerHud.ClosePanel();
+            else
+            {
+                WhipConfigPanel.Close();
+                BossDebuffConfigPanel.Close();
+                CraftTreeHud.CloseExplorer();
+                PixelArtHud.Close();
+                VanityWardrobeHud.Close();
+                VfxAtmosphereHud.Close();
+                BaseTimelapseHud.Close();
+                ArcadeHallHud.Close();
+                BuildLabHud.Close();
+                BestiaryTrackerHud.Close();
+                MusicPlayerHud.OpenPanel();
+            }
+        }
+
+        public void OpenBaseTimelapse()
+        {
+            if (!CanConfigure) return;
+            if (BaseTimelapseHud.Visible) BaseTimelapseHud.Close();
+            else
+            {
+                WhipConfigPanel.Close();
+                BossDebuffConfigPanel.Close();
+                CraftTreeHud.CloseExplorer();
+                PixelArtHud.Close();
+                VanityWardrobeHud.Close();
+                VfxAtmosphereHud.Close();
+                MusicPlayerHud.ClosePanel();
+                ArcadeHallHud.Close();
+                BuildLabHud.Close();
+                BestiaryTrackerHud.Close();
+                BaseTimelapseHud.Open();
+            }
+        }
+
+        public void OpenArcadeHall()
+        {
+            if (!CanConfigure) return;
+            if (ArcadeHallHud.Visible) ArcadeHallHud.Close();
+            else
+            {
+                WhipConfigPanel.Close();
+                BossDebuffConfigPanel.Close();
+                CraftTreeHud.CloseExplorer();
+                PixelArtHud.Close();
+                VanityWardrobeHud.Close();
+                VfxAtmosphereHud.Close();
+                MusicPlayerHud.ClosePanel();
+                BaseTimelapseHud.Close();
+                BuildLabHud.Close();
+                BestiaryTrackerHud.Close();
+                ArcadeHallHud.Open();
+            }
+        }
+
+        public void OpenBuildLab()
+        {
+            if (!CanConfigure) return;
+            if (BuildLabHud.Visible) BuildLabHud.Close();
+            else
+            {
+                WhipConfigPanel.Close();
+                BossDebuffConfigPanel.Close();
+                CraftTreeHud.CloseExplorer();
+                PixelArtHud.Close();
+                VanityWardrobeHud.Close();
+                VfxAtmosphereHud.Close();
+                MusicPlayerHud.ClosePanel();
+                BaseTimelapseHud.Close();
+                ArcadeHallHud.Close();
+                BestiaryTrackerHud.Close();
+                BuildLabHud.Open();
+            }
+        }
+
+        public void OpenBestiaryTracker()
+        {
+            if (!CanConfigure) return;
+            if (BestiaryTrackerHud.Visible) BestiaryTrackerHud.Close();
+            else
+            {
+                WhipConfigPanel.Close();
+                BossDebuffConfigPanel.Close();
+                CraftTreeHud.CloseExplorer();
+                PixelArtHud.Close();
+                VanityWardrobeHud.Close();
+                VfxAtmosphereHud.Close();
+                MusicPlayerHud.ClosePanel();
+                BaseTimelapseHud.Close();
+                ArcadeHallHud.Close();
+                BuildLabHud.Close();
+                BestiaryTrackerHud.Open();
+            }
+        }
+
+        public void CaptureBaseTimelapseNow()
+        {
+            if (!CanConfigure) return;
+            Player player = Main.LocalPlayer;
+            var cam = BaseTimelapseService.GetSelectedCamera();
+            if (cam == null && player != null && player.active)
+            {
+                cam = BaseTimelapseService.CreateCameraAtPlayer(player);
+            }
+            if (cam != null)
+            {
+                BaseTimelapseService.RequestCapture(cam.Id, true);
+            }
         }
 
         internal void TriggerOffhandDebuffFromHotkey()
@@ -1424,6 +1740,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
             RareDropRadarHud.Clear();
             TravelingMerchantHud.Clear();
             WorldTimingCapsuleHud.Clear();
+            PixelArtHud.Clear();
+            VanityWardrobeHud.Clear();
+            VfxAtmosphereRenderer.Clear();
+            VfxAtmosphereHud.Clear();
+            MusicPlayerHud.Clear();
+            BaseTimelapseHud.Clear();
+            BaseTimelapseService.Clear();
+            ArcadeHallHud.Clear();
+            BuildLabHud.Clear();
+            BestiaryTrackerHud.Clear();
             MapWorldHintsOverlay.Clear();
             SpawnZoneHud.ResetAnchor();
             WhipSwitcher.Reset();
@@ -1470,6 +1796,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
             RareDropRadarHud.Clear();
             TravelingMerchantHud.Clear();
             WorldTimingCapsuleHud.Clear();
+            PixelArtHud.Clear();
+            VanityWardrobeHud.Clear();
+            VfxAtmosphereRenderer.Clear();
+            VfxAtmosphereHud.Clear();
+            MusicPlayerHud.Clear();
+            BaseTimelapseHud.Clear();
+            BaseTimelapseService.Clear();
+            ArcadeHallHud.Clear();
+            BuildLabHud.Clear();
+            BestiaryTrackerHud.Clear();
             MapWorldHintsOverlay.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
@@ -1506,7 +1842,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 : null;
 
             WeaponObservationSnapshot latestSnapshot = null;
-            if (Enabled)
+            if (Enabled || BuildLabHud.IsRecording)
             {
                 tracker.EnsureHook();
                 tracker.SampleTick(player);
@@ -1586,6 +1922,11 @@ namespace JueMingR.TerrariaHost.WeaponStats
             {
                 BossTacticalHud.Clear();
             }
+
+            VfxAtmosphereRenderer.UpdateTick(player);
+            MusicPlayerHud.UpdateTick(player);
+            BaseTimelapseService.UpdateTick(player);
+            BuildLabHud.UpdateTick(player, tracker);
         }
 
         public void FailClosed()
@@ -1625,6 +1966,16 @@ namespace JueMingR.TerrariaHost.WeaponStats
             RareDropRadarHud.Clear();
             TravelingMerchantHud.Clear();
             WorldTimingCapsuleHud.Clear();
+            PixelArtHud.Clear();
+            VanityWardrobeHud.Clear();
+            VfxAtmosphereRenderer.Clear();
+            VfxAtmosphereHud.Clear();
+            MusicPlayerHud.Clear();
+            BaseTimelapseHud.Clear();
+            BaseTimelapseService.Clear();
+            ArcadeHallHud.Clear();
+            BuildLabHud.Clear();
+            BestiaryTrackerHud.Clear();
             MapWorldHintsOverlay.Clear();
             WhipSwitcher.Reset();
             WhipConfigPanel.Close();
@@ -1653,6 +2004,9 @@ namespace JueMingR.TerrariaHost.WeaponStats
             travelingMerchantPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             worldTimingPosition.Stop(Math.Max(0, 500 - (int)budget.ElapsedMilliseconds));
             MapWorldHintsOverlay.Dispose();
+            MusicPlayerHud.Dispose();
+            BaseTimelapseHud.Dispose();
+            BaseTimelapseService.Dispose();
         }
     }
 }

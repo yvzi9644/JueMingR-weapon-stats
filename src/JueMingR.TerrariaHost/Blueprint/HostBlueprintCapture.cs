@@ -88,6 +88,7 @@ namespace JueMingR.TerrariaHost.Blueprint
             latestTick = tick;
             if (Library == null) return;
             PumpLibrary();
+            AdvancePixelArtSave();
             if (capture == null) return;
             if (!HasSession || !State.Active || State.ModeGeneration != Flow.Token.ModeGeneration)
             { CancelCaptureOrDraft(); return; }
@@ -119,6 +120,7 @@ namespace JueMingR.TerrariaHost.Blueprint
         {
             Shell?.BlueprintPlacedUi?.AcceptPreviewReceipt(receipt);
             ApplyProjectionMutation(receipt);
+            if (TryApplyPixelArtReceipt(receipt)) return;
             if (receipt.OperationId != Flow.Token.OperationId) return;
             // The sealed capture summary is fixed. Filtered preview summaries
             // belong to their exclusion/cache key in the presentation owner;

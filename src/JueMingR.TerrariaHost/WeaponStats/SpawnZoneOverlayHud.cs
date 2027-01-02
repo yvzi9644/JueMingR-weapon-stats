@@ -413,6 +413,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private bool leftTail;
         private bool prevLeftDown;
         private bool prevRightDown;
+        private bool prevMiddleDown;
         private bool collapsed;
 
         private bool anchorPinned;
@@ -532,6 +533,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private F5Rect pinBtnRect;
 
         internal bool Visible { get; private set; }
+        internal bool IsDragging { get { return dragging || rulerDragging; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
         internal F5Rect Bounds { get; private set; }
@@ -693,6 +695,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 leftTail = false;
                 prevLeftDown = false;
                 prevRightDown = false;
+                prevMiddleDown = PlayerInput.MouseInfo.MiddleButton == ButtonState.Pressed;
                 return;
             }
 
@@ -704,10 +707,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float my = mouse.Y / uiMatrix.M22;
 
             bool middleDown = mouse.MiddleButton == ButtonState.Pressed;
+            bool middleJustPressed = middleDown && !prevMiddleDown;
+            prevMiddleDown = middleDown;
             bool leftDown = mouse.LeftButton == ButtonState.Pressed;
+            bool leftPressed = leftDown && !prevLeftDown;
             bool rightDown = mouse.RightButton == ButtonState.Pressed;
             bool altDown = Main.keyState.IsKeyDown(Keys.LeftAlt) || Main.keyState.IsKeyDown(Keys.RightAlt);
-            bool dragTrigger = middleDown || (altDown && leftDown);
+            bool dragHold = middleDown || (altDown && leftDown);
+            bool dragStart = middleJustPressed || (altDown && leftPressed);
 
             Vector2 screenNow = ScreenSize();
             float curUiW = screenNow.X / uiMatrix.M11;
@@ -722,7 +729,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
 
             if (rulerDragging)
             {
-                if (!dragTrigger)
+                if (!dragHold)
                 {
                     rulerDragging = false;
                 }
@@ -748,12 +755,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else if (!dragging)
             {
-                if (inside && dragTrigger)
+                if (inside && dragStart)
                 {
                     dragging = true;
                     dragOffset = new Vector2(mx - Bounds.X, my - Bounds.Y);
                 }
-                else if (!inside && dragTrigger && showRulerNow && rulerStage == 2)
+                else if (!inside && dragStart && showRulerNow && rulerStage == 2)
                 {
                     int htx = Player.tileTargetX;
                     int hty = Player.tileTargetY;
@@ -772,7 +779,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                         rulerDragOrigBy = rulerBy;
                     }
                 }
-                else if (inside && !altDown && leftDown && !prevLeftDown)
+                else if (inside && !altDown && leftPressed)
                 {
                     if (titleBarRect.Contains(mx, my))
                     {
@@ -918,7 +925,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else
             {
-                if (!dragTrigger)
+                if (!dragHold)
                 {
                     dragging = false;
                     host.SaveSpawnZonePosition(new WindowPosition((int)Math.Round(Bounds.X), (int)Math.Round(Bounds.Y)));
@@ -7142,12 +7149,14 @@ namespace JueMingR.TerrariaHost.WeaponStats
         private Vector2 dragOffset;
         private bool leftTail;
         private bool prevLeftDown;
+        private bool prevMiddleDown;
 
         private F5Rect titleBarRect;
         private F5Rect resetBtnRect;
         private F5Rect detailBtnRect;
 
         internal bool Visible { get; private set; }
+        internal bool IsDragging { get { return dragging; } }
         internal bool OwnsPointer { get; private set; }
         internal bool ConsumeLeft { get; private set; }
         internal F5Rect Bounds { get; private set; }
@@ -7209,6 +7218,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
                 OwnsPointer = false;
                 ConsumeLeft = false;
                 prevLeftDown = false;
+                prevMiddleDown = Mouse.GetState().MiddleButton == ButtonState.Pressed;
                 return;
             }
 
@@ -7225,9 +7235,13 @@ namespace JueMingR.TerrariaHost.WeaponStats
             float mx = ms.X / uiMatrix.M11;
             float my = ms.Y / uiMatrix.M22;
             bool leftDown = ms.LeftButton == ButtonState.Pressed;
+            bool leftPressed = leftDown && !prevLeftDown;
             bool middleDown = ms.MiddleButton == ButtonState.Pressed;
+            bool middleJustPressed = middleDown && !prevMiddleDown;
+            prevMiddleDown = middleDown;
             bool altDown = ks.IsKeyDown(Keys.LeftAlt) || ks.IsKeyDown(Keys.RightAlt);
-            bool dragTrigger = middleDown || (altDown && leftDown);
+            bool dragHold = middleDown || (altDown && leftDown);
+            bool dragStart = middleJustPressed || (altDown && leftPressed);
             bool inside = Bounds.Contains(mx, my);
 
             Vector2 screen = GetScreenSize();
@@ -7237,12 +7251,12 @@ namespace JueMingR.TerrariaHost.WeaponStats
             bool clickedControl = false;
             if (!dragging)
             {
-                if (inside && dragTrigger)
+                if (inside && dragStart)
                 {
                     dragging = true;
                     dragOffset = new Vector2(mx - Bounds.X, my - Bounds.Y);
                 }
-                else if (inside && !altDown && leftDown && !prevLeftDown)
+                else if (inside && !altDown && leftPressed)
                 {
                     if (!collapsed && resetBtnRect.Contains(mx, my))
                     {
@@ -7263,7 +7277,7 @@ namespace JueMingR.TerrariaHost.WeaponStats
             }
             else
             {
-                if (!dragTrigger)
+                if (!dragHold)
                 {
                     dragging = false;
                     host.SaveFarmStatsPosition(new WindowPosition((int)Math.Round(Bounds.X), (int)Math.Round(Bounds.Y)));
