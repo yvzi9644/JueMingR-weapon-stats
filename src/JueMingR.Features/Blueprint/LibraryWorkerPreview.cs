@@ -26,8 +26,13 @@ namespace JueMingR.Features.Blueprint
             catch (OperationCanceledException) { previewReceipt = Receipt(previewCommand, LibraryStatus.Cancelled, "读取已取消"); }
             catch (Exception error)
             {
-                protectedAssets.Add(previewCommand.Id);
-                previewReceipt = Receipt(previewCommand, LibraryStatus.Protected, Reason(error), true, failureCode: Code(error));
+                if (previewCommand.Refresh)
+                    previewReceipt = Receipt(previewCommand, LibraryStatus.Failed, "刷新未完成，原件已保留。请稍后重试。", failureCode: Code(error));
+                else
+                {
+                    protectedAssets.Add(previewCommand.Id);
+                    previewReceipt = Receipt(previewCommand, LibraryStatus.Protected, Reason(error), true, failureCode: Code(error));
+                }
             }
             finally { files.CloseMetadata(); }
             previewReading.Dispose(); previewReading = null; previewCommand = null;

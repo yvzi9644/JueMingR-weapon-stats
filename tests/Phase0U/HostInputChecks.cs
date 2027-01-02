@@ -32,6 +32,17 @@ namespace Terraria
             Check(!input.CanRunAutomaticActions,"foreground input alone cannot start automatic work");
             Main.GameUpdateCount++;Check(input.CanRunAutomaticActions,"world entry enables automatic work");
             Main.gamePaused=true;Check(!input.CanRunAutomaticActions,"foreground pause denies automatic work");Main.gamePaused=false;
+            // A delayed native slot observer sees the preceding edge once,
+            // without manufacturing another press or changing the mapped key.
+            int samples = 0, priorEdges = 0;
+            input.NativeLeftSample = prior => { samples++; if (prior) priorEdges++; };
+            Frame(input, true);
+            Check(samples == 1 && priorEdges == 0 && PlayerInput.Triggers.Current.MouseLeft, "first left sample keeps its own mapping");
+            Frame(input, true);
+            Frame(input, false);
+            Frame(input, false);
+            Check(samples == 3 && priorEdges == 1 && !PlayerInput.Triggers.Current.MouseLeft, "held left reports the prior edge once and stops after release");
+            input.NativeLeftSample = null;
             Frame(input, true, Keys.Z);
             Main.GameUpdateCount++;
             Main.inputTextEnter = true;

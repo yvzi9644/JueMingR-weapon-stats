@@ -84,7 +84,7 @@ namespace NativeWorldTextProbe
                 foreach (string json in invalids)
                 {
                     var bad = Import(state, profile, WriteInput(area, "invalid", json));
-                    Need(bad.Status == BlueprintExchangeStatus.Failed && !state.ExchangeBusy && !Directory.EnumerateDirectories(Path.Combine(templates, ".staging")).Any(), "invalid input retires ticket/stage: " + json);
+                    Need(bad.Status == BlueprintExchangeStatus.Failed && !state.ExchangeBusy && !Directory.EnumerateDirectories(NativeBlueprintPackageFixture.Staging(templates)).Any(), "invalid input retires ticket/stage: " + json);
                 }
                 Need(List(state).TotalCount == 2, "bad fields never publish a visible row");
                 Need(Import(state, profile, WriteInput(area, "fixed-after-error", explicitFields)).Status == BlueprintExchangeStatus.AlreadyExists, "following valid request still runs");
@@ -98,7 +98,7 @@ namespace NativeWorldTextProbe
                     var need = Import(state, profile, path);
                     Need(need.Status == BlueprintExchangeStatus.NeedsName && need.SourceName == sourceName && need.AssetId == Guid.Empty && state.ExchangePhase == BlueprintExchangePhase.AwaitingName,
                         "source title reaches same reserved private stage with exact failure reason");
-                    string stage = Directory.EnumerateDirectories(Path.Combine(templates, ".staging")).Single();
+                    string stage = Directory.EnumerateDirectories(NativeBlueprintPackageFixture.Staging(templates)).Single();
                     byte[] sealedBody = File.ReadAllBytes(Path.Combine(stage, "root.bin"));
                     Need(List(state).TotalCount == (length == 49 ? 4 : 5), "waiting exchange leaves read worker lane free and publishes nothing");
                     Need(!state.ResumeImportName(Guid.NewGuid(), "另一请求") && !state.ResumeImportName(need.RequestId, sourceName), "only this state may accept a valid local title");
@@ -117,7 +117,7 @@ namespace NativeWorldTextProbe
                     var done = Await(state);
                     var saved = List(state).Entries.Single(e => e.AssetId == done.AssetId);
                     Need(done.Status == BlueprintExchangeStatus.Completed && saved.Width == length && saved.Name == "本地名称" + length &&
-                        File.ReadAllBytes(Path.Combine(templates, done.AssetId.ToString("N"), "content", "root.bin")).SequenceEqual(sealedBody), "confirmation publishes exact previously sealed root/body with only local metadata title changed");
+                        new NativeBlueprintPackageFixture(templates, done.AssetId).Root.SequenceEqual(sealedBody), "confirmation publishes exact previously sealed root/body with only local metadata title changed");
                     var duplicate = Import(state, profile, WriteInput(area, "again-" + length, json));
                     Need(duplicate.Status == BlueprintExchangeStatus.AlreadyExists && duplicate.AssetId == done.AssetId, "healthy duplicate bypasses naming and retains saved title");
                     string export = Path.Combine(area, "rename-" + length + ".jmbp");
@@ -133,7 +133,7 @@ namespace NativeWorldTextProbe
                 var abandoned = Import(state, profile, WriteInput(area, "omitted-title", NamedTile("null", 78).Replace("\"name\":null,", "")));
                 Need(abandoned.Status == BlueprintExchangeStatus.NeedsName, "missing source title reaches awaiting name");
             }
-            Need(!Directory.EnumerateDirectories(Path.Combine(templates, ".staging")).Any(), "whole worker stop releases its idle sealed stage");
+            Need(!Directory.EnumerateDirectories(NativeBlueprintPackageFixture.Staging(templates)).Any(), "whole worker stop releases its idle sealed stage");
             Console.WriteLine("HelperImport schema/name PASS: semantic dedup, strict negatives, private sealed body, 48/49/64 and composed title, closed ticket, exact resume, cancel/stop cleanup");
         }
         private static BlueprintProjectionWindow OpenWindow(LibraryState state, LibraryEntry entry)
@@ -358,10 +358,15 @@ namespace NativeWorldTextProbe
                 Need(Import(state, null, exported).Status == BlueprintExchangeStatus.AlreadyExists, "old jmbp decoder shares original content identity");
                 BadInputs(state, profile, source, area);
                 Need(List(state).TotalCount == 1, "failed imports publish no visible assets");
-                // A true semantic change creates another asset even with the same name.
+                // A semantic change gets a new identity and a distinct local file name.
                 XElement changed = new XElement(source); changed.Element("tiles").Elements().First().Element("invisible").Value = "true";
                 string changedPath = WriteJson(area, "changed", changed);
-                Need(Import(state, profile, changedPath).Status == BlueprintExchangeStatus.Completed && List(state).TotalCount == 2, "same-name different content coexists");
+                var changedReceipt = Import(state, profile, changedPath);
+                var changedPage = List(state);
+                Need(changedReceipt.Status == BlueprintExchangeStatus.Completed && changedPage.TotalCount == 2 &&
+                    changedPage.Entries.Single(e => e.AssetId == asset).Name == entry.Name &&
+                    changedPage.Entries.Single(e => e.AssetId == changedReceipt.AssetId).Name == entry.Name + " (2)",
+                    "same source title with different content preserves the first asset and disambiguates the second");
             }
             using (var state = State(templates, counter))
             {

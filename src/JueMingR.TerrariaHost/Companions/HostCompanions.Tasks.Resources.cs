@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.ChestFavorites;
 using JueMingR.TerrariaHost.ChestLocator;
 using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
@@ -119,10 +120,12 @@ namespace JueMingR.TerrariaHost.Companions
         private int CountResourceEndpoint(Actor actor, TaskResourceEnd endpoint, int type)
         {
             int count = 0;
+            var marks = FavoriteSlots.For(endpoint.Chest);
             for (int slot = 0; slot < endpoint.Count; slot++)
             {
                 var item = endpoint.Items[slot];
-                if (item != null && !item.IsAir && !item.favorited && (type == 0 || item.type == type) && !ResourceBlocked(actor, endpoint, slot)) count += item.stack;
+                if (item != null && !item.IsAir && !item.favorited && (type == 0 || item.type == type) &&
+                    !marks.IsMarked(slot) && !ResourceBlocked(actor, endpoint, slot)) count += item.stack;
             }
             return count;
         }
@@ -247,13 +250,18 @@ namespace JueMingR.TerrariaHost.Companions
             int type = execution.Number("item_type"), amount = execution.Number("amount") - (remote?.Completed ?? 0);
             int present = from.Where(item => !item.IsAir && item.type == type).Sum(item => item.stack);
             int target = Math.Min(amount, Math.Max(0, present - execution.Number("keep_amount")));
+            // A world mark protects the whole source, including later additions.
+            // It still counts toward the physical reserve. Crafting and manual
+            // handoffs deliberately do not use this automatic transfer policy.
+            var protectedSources = FavoriteSlots.For(source.Chest);
+            var reservedSlots = FavoriteSlots.For(destination.Chest);
             int moved = 0;
             for (int s = 0; s < from.Length && moved < target; s++)
             {
                 Item item = from[s];
-                if (item.IsAir || item.type != type || item.favorited || ResourceBlocked(actor, source, s)) continue;
+                if (item.IsAir || item.type != type || item.favorited || protectedSources.IsMarked(s) || ResourceBlocked(actor, source, s)) continue;
                 int request = Math.Min(item.stack, target - moved);
-                int placed = PlaceResource(actor, destination, to, item, request, remote != null && destination.Chest != null);
+                int placed = PlaceResource(actor, destination, to, item, request, remote != null && destination.Chest != null, reservedSlots);
                 if (placed == 0) continue;
                 item.stack -= placed;
                 moved += placed;
@@ -287,14 +295,15 @@ namespace JueMingR.TerrariaHost.Companions
         private bool ResourceBlocked(Actor actor, TaskResourceEnd endpoint, int slot) => endpoint.Chest == null &&
             TaskResourceSlotBlocked(actor, endpoint.Owner, endpoint.Area, slot);
 
-        private int PlaceResource(Actor actor, TaskResourceEnd destination, Item[] projected, Item item, int amount, bool oneSlot = false)
+        private int PlaceResource(Actor actor, TaskResourceEnd destination, Item[] projected, Item item, int amount,
+            bool oneSlot = false, SlotLayout reservedSlots = default)
         {
             int placed = 0;
             for (int pass = 0; pass < 2 && placed < amount; pass++)
                 for (int slot = 0; slot < projected.Length && placed < amount; slot++)
                 {
                     var current = projected[slot];
-                    if ((pass == 1) != current.IsAir || ResourceBlocked(actor, destination, slot) ||
+                    if ((pass == 1) != current.IsAir || current.IsAir && reservedSlots.IsMarked(slot) || ResourceBlocked(actor, destination, slot) ||
                         !current.IsAir && (current.favorited || !Item.CanStack(current, item))) continue;
                     if (destination.Chest == null && !CompanionItemRules.Accepts(destination.Owner ? owner : actor.Body,
                         destination.Area, slot, item, (area, index) => projected[index])) continue;

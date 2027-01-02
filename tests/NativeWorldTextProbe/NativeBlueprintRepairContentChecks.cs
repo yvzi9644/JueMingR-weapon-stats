@@ -134,8 +134,8 @@ namespace NativeWorldTextProbe
                 Require(preview.Preview != null && preview.Summary.ContentCount == captured.Item1.Count, "saved content preview survives a worker restart");
             }
             var decode = typeof(CaptureCell).Assembly.GetType("JueMingR.Features.Blueprint.LibraryCodec", true).GetMethod("DecodeChunk", F);
-            var reread = Directory.EnumerateFiles(Path.Combine(directory, asset.ToString("N"), "content", "chunks")).SelectMany(p => {
-                var chunk = (CaptureChunk)decode.Invoke(null, new object[] { File.ReadAllBytes(p) }); return chunk.Cells.Take(chunk.Count); }).ToArray();
+            var reread = new NativeBlueprintPackageFixture(directory, asset).Blocks().SelectMany(bytes => {
+                var chunk = (CaptureChunk)decode.Invoke(null, new object[] { bytes }); return chunk.Cells.Take(chunk.Count); }).ToArray();
             Require(reread.Length == captured.Item1.Count && reread.All(c => captured.Item1.Any(v => c.FrameX == v.FrameX && c.FrameY == v.FrameY && c.TileType == v.TileType && c.Layers == v.Layers && c.ObjectId == v.ObjectId)), "reopened raw body retains original frames/layers without rereading the changed world");
         }
         private sealed class Changing : IBlueprintCaptureSource

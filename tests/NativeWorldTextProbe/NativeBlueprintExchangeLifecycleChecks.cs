@@ -363,7 +363,7 @@ namespace NativeWorldTextProbe
                                     completed = GetOptional(Get(library, "worker"), "exchangeReceipt") as BlueprintExchangeReceipt; return completed != null;
                                 });
                                 Require(completed.RequestId == request && completed.Kind == BlueprintExchangeKind.Import && completed.Status == BlueprintExchangeStatus.Completed &&
-                                    completed.AssetId != a.AssetId && completed.AssetId != imported && File.Exists(Path.Combine(area, "templates", completed.AssetId.ToString("N"), "metadata.json")),
+                                    completed.AssetId != a.AssetId && completed.AssetId != imported && File.Exists(new NativeBlueprintPackageFixture(Path.Combine(area, "templates"), completed.AssetId).FileName),
                                     "distinct B really commits a new asset; materials navigation does not cancel or disguise a duplicate");
                                 Require((Guid)Get(host, "exchangeRequest") == request, "materials retirement leaves the exact file request with its normal Host owner");
                                 Call(host, "Poll");
@@ -399,6 +399,7 @@ namespace NativeWorldTextProbe
                     finally { Terraria.GameContent.FontAssets.MouseText = originalFont; Call(Get(shell, "renderer"), "RefreshResources"); }
                     Console.WriteLine("PASS template and ordinary Host materials CPU handoff: distinct B Completed before/after materials acceptance; Host success retained, queued positioning retired, valid post-F5 page/nonzero scroll/A selection preserved through normal processing and Shell modal close/resume. GPU/physical Materials click NOT_EXECUTED.");
                 }
+                NativeBlueprintExchangeFollowupChecks.Batch(context, library, source, area, step, neutral, files.Hold, files.Release, () => files.Entered.IsSet);
                 HelperNameInput(context, host, ui, state, library, area, frame, step, value => focused = value,
                     mapping => mapKeyboard = mapping, graphics == null ? prepare => prepareNameControls = prepare : (Action<Action>)null,
                     (command, keys) =>
@@ -503,7 +504,8 @@ namespace NativeWorldTextProbe
                     step(); dialog.Select();
                     NativeQuickItemChecks.Until(() => { step(); return (Guid)Get(ui, "importNameRequest") == request && (bool)Get(state, "Visible"); });
                     long generation = (long)Get(ui, "ExchangePresentationGeneration");
-                    var editor = (TextEditBuffer)Get(ui, "Editor"); editor.Insert("本地有效名称");
+                    string localName = exit == "mouse-confirm" ? "本地有效名称2" : "本地有效名称";
+                    var editor = (TextEditBuffer)Get(ui, "Editor"); editor.Insert(localName);
                     frame(walking, 0);
                     Require((bool)Get(text, "Owned") && library.ExchangePhase == BlueprintExchangePhase.AwaitingName, "prepared import owns existing text lease while the sealed stage waits");
                     long acceptedBeforeEnter = 0;
@@ -516,7 +518,7 @@ namespace NativeWorldTextProbe
                             "IME candidate confirmation and that same held Enter leave the exact naming continuation awaiting input");
                         frame(walking, 0);
                         focus(false); step();
-                        Require(!(bool)Get(text, "Owned") && ReferenceEquals(editor, Get(ui, "Editor")) && editor.Text == "本地有效名称", "temporary focus loss releases IME and keeps this exact local draft");
+                        Require(!(bool)Get(text, "Owned") && ReferenceEquals(editor, Get(ui, "Editor")) && editor.Text == localName, "temporary focus loss releases IME and keeps this exact local draft");
                         focus(true); step(); step(); frame(walking, 0);
                         acceptedBeforeEnter = (long)Get(settings, "AcceptedCommandId");
                         textPress(Keys.Enter);
@@ -594,7 +596,7 @@ namespace NativeWorldTextProbe
                         frame(walking, 0);
                         var selected = ((BlueprintCaptureFlow)Get(host, "Flow")).SelectedAssetId;
                         NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return !library.Snapshot.Busy; });
-                        Require(selected.HasValue && library.TryList(721, 0, selected.Value) && NativeBlueprintLibraryWait.AcceptedList(library, "newly named exact row").Page.Entries.Any(e => e.AssetId == selected.Value && e.Name == "本地有效名称"),
+                        Require(selected.HasValue && library.TryList(721, 0, selected.Value) && NativeBlueprintLibraryWait.AcceptedList(library, "newly named exact row").Page.Entries.Any(e => e.AssetId == selected.Value && e.Name == localName),
                             "normal Host receipt positions the same newly named asset through the unchanged library generation");
                         if (exit == "confirm")
                         {
@@ -605,7 +607,7 @@ namespace NativeWorldTextProbe
                                 "a fresh Enter after trusted release reaches both the legal common binding and native keyboard mappings");
                         }
                     }
-                    else Require(!Directory.EnumerateDirectories(Path.Combine(area, "templates", ".staging")).Any(), "Host " + exit + " retires its unpublished private stage");
+                    else Require(!Directory.EnumerateDirectories(NativeBlueprintPackageFixture.Staging(Path.Combine(area, "templates"))).Any(), "Host " + exit + " retires its unpublished private stage");
                     if (exit == "f5")
                     {
                         frame(new[] { Keys.W, Keys.F5 }, 0);
@@ -638,14 +640,14 @@ namespace NativeWorldTextProbe
                 var identity = new BlueprintProjectionIdentity(Guid.NewGuid(), Guid.NewGuid(), "fixture-" + tile, 1, 1);
                 var window = new BlueprintProjectionWindow(identity, 1, new CaptureSummary { Width = cellCount, Height = 1, ContentCount = cellCount }, new BlueprintProjectionBounds(0, 0, cellCount, 1),
                     Enumerable.Range(0, cellCount).Select(x => new CaptureCell { X = x, Layers = CaptureLayer.Tile, TileType = tile }).ToArray(), Array.Empty<CaptureObject>());
-                var entry = NativeBlueprintProjectionVisualChecks.Save(seed, window); string content = Path.Combine(seedRoot, entry.AssetId.ToString("N"), "content");
-                byte[] root = File.ReadAllBytes(Path.Combine(content, "root.bin")), index = File.ReadAllBytes(Path.Combine(content, "index.bin"));
-                string chunk = Directory.EnumerateFiles(Path.Combine(content, "chunks"), "*.bin", SearchOption.AllDirectories).Single();
+                var entry = NativeBlueprintProjectionVisualChecks.Save(seed, window);
+                var package = new NativeBlueprintPackageFixture(seedRoot, entry.AssetId);
+                byte[] root = package.Root, index = package.Index;
                 using (var memory = new MemoryStream()) using (var writer = new BinaryWriter(memory, Encoding.UTF8, true))
                 {
                     writer.Write(new byte[] { 0x4A, 0x4D, 0x52, 0x4A, 0x4D, 0x42, 0x50, 0 }); writer.Write(1); byte[] name = Encoding.UTF8.GetBytes(entry.Name);
                     writer.Write((uint)name.Length); writer.Write(name); writer.Write((uint)root.Length); writer.Write(root); writer.Write((long)index.Length); writer.Write(index);
-                    byte[] bytes = File.ReadAllBytes(chunk); writer.Write((uint)bytes.Length); writer.Write(bytes); writer.Flush();
+                    byte[] bytes = package.Blocks().Single(); writer.Write((uint)bytes.Length); writer.Write(bytes); writer.Flush();
                     using (var hash = SHA256.Create()) writer.Write(hash.ComputeHash(memory.ToArray())); writer.Flush(); File.WriteAllBytes(source, memory.ToArray());
                 }
             }

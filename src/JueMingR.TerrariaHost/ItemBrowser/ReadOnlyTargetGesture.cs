@@ -47,10 +47,14 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         private float gravity;
         private TargetValue frozen, hovered;
         private HotkeyChord claimedChord, requestChord;
+        private Func<HotkeyChord> claimedBinding;
         private long claimedSample, claimedFrame, requestFocus;
         private bool duplicateClaim;
         private bool NeedsSnapshot { get { bool needed = Busy || AnnouncementBinding?.Invoke() != null && CanAnnounce?.Invoke() == true; if (!needed) palms?.Invalidate(); return needed; } }
         internal Func<bool> CanPick { get; set; }
+        internal Func<bool> CanBrowse { get; set; }
+        internal Func<HotkeyChord> QueryBinding { get; set; }
+        internal Func<HotkeyChord> PickBinding { get; set; }
         internal Func<bool> CanAnnounce { get; set; }
         internal Func<bool> CanAbsorbAnnouncement { get; set; }
         internal Func<bool> PointerOwned { get; set; }
@@ -110,7 +114,10 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 Patch(typeof(Terraria.UI.Chat.ChatManager), "DrawColorCodedString", new[] { typeof(SpriteBatch), typeof(ReLogic.Graphics.DynamicSpriteFont), typeof(IEnumerable<Terraria.UI.Chat.PositionedSnippet>), typeof(Vector2), typeof(float), typeof(Vector2), typeof(Vector2), typeof(int).MakeByRefType(), typeof(Color?) }, null, nameof(ActorChatSnippets));
                 Patch(typeof(Terraria.GameContent.UI.Minimap.MinimapFrame), "DrawForeground", new[] { typeof(SpriteBatch) }, null, nameof(ActorMap));
                 palms.Install(harmony, patches);
-                Ready = true; input.ClaimsReadOnlyGesture = Claim; input.ReadOnlyGestureDemand = () => NeedsSnapshot;
+                Ready = true; input.ClaimsReadOnlyGesture = Claim;
+                // A mouse-bound entry needs the press before native mapping,
+                // but does not need idle hover, slot or palm observations.
+                input.ReadOnlyGestureDemand = () => NeedsSnapshot || QueryBinding?.Invoke()?.MainKey >= 256 || PickBinding?.Invoke()?.MainKey >= 256;
 #if JMR_TARGET_GESTURE_DIAGNOSTIC
                 TargetGestureTrace.Install(1);
 #endif
@@ -127,7 +134,11 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal void BeginPick()
         {
             if (!Ready || Busy || CanPick != null && !CanPick()) return;
-            picking = true; released = false; expires = tick + 600; Feedback?.Invoke("松开按钮后点击物品；右键或 Esc 取消");
+            // A keyboard shortcut or page-button release can already provide
+            // this mapping's physical neutral. A mouse-bound start cannot.
+            picking = true; rawPick = false;
+            released = input.CanStartActions && input.TrustedMouseNeutral;
+            requestFocus = input.FocusGeneration;
             player = Main.LocalPlayer; world = Main.ActiveWorldFileData; tiles = Main.tile; connection = Netplay.Connection;
         }
         private int Claim(int down, int pressed)
@@ -136,19 +147,34 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             // HostInputState calls Claim only for a trustworthy physical sample.
             // Neutral is a release fact even over a higher pointer owner; owner
             // arbitration below still decides whether a new press may dispatch.
-            if (picking && down == 0) released = true;
+            if (Picking && input.TrustedMouseNeutral) released = true;
             if (pressed != 0 && input.ReadOnlySystemModifier) return 0;
             if (NativeControlOwnsPointer()) return 0;
-            if (picking)
+            if (Picking)
             {
                 if (CanPick != null && !CanPick() || PointerOwned?.Invoke() == true) return 0;
-                if (released && (pressed & 3) != 0) { rawPick = true; return pressed & 3; }
-                return 0;
+                // A fresh right click cancels even while a prior left click
+                // awaits evidence. A second left press can't replace it.
+                if ((pressed & 3) != 0) { rawPick = true; return pressed & 3; }
+                if (picking) return 0;
             }
-            if (PointerOwned?.Invoke() == true) return 0;
+            if (pressed == 0 || PointerOwned?.Invoke() == true) return 0;
+            if (!Busy && CanBrowse?.Invoke() == true)
+            {
+                int claimed = ClaimBinding(QueryBinding, pressed);
+                if (claimed != 0) return claimed;
+                claimed = ClaimBinding(PickBinding, pressed);
+                if (claimed != 0) return claimed;
+            }
             bool announce = pending != 0 && CanAbsorbAnnouncement != null ? CanAbsorbAnnouncement() : CanAnnounce?.Invoke() == true;
-            var binding = announce ? AnnouncementBinding?.Invoke() : null;
-            if (ClaimBinding(binding, pressed) == 0) return 0;
+            return announce ? ClaimBinding(AnnouncementBinding, pressed) : 0;
+        }
+        private int ClaimBinding(Func<HotkeyChord> resolve, int pressed)
+        {
+            var binding = resolve?.Invoke();
+            if (binding == null || binding.MainKey < 256 || input.ReadOnlyModifiers != binding.Modifiers ||
+                (pressed & 1 << (binding.MainKey - 256)) == 0) return 0;
+            claimedBinding = resolve;
             claimedChord = binding;
             claimedSample = input.MouseSample; claimedFrame = input.Frame;
             // A repeat owns its new physical tail, but never replaces or renews
@@ -156,16 +182,11 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             duplicateClaim = pending != 0;
             return 1 << (claimedChord.MainKey - 256);
         }
-        private int ClaimBinding(HotkeyChord binding, int pressed)
-        {
-            if (binding == null || binding.MainKey < 256) return 0;
-            return input.ReadOnlyModifiers == binding.Modifiers ? pressed & 1 << (binding.MainKey - 256) : 0;
-        }
         internal void ProcessInput()
         {
             if (claimedChord != null && claimedFrame == input.Frame && claimedSample == input.MouseSample &&
                 (duplicateClaim || input.Hotkeys.SystemModifier || input.Hotkeys.Modifiers != claimedChord.Modifiers ||
-                !ReferenceEquals(claimedChord, AnnouncementBinding?.Invoke())))
+                !ReferenceEquals(claimedChord, claimedBinding?.Invoke())))
             {
                 // The mouse was already removed before native mapping. A late
                 // modifier/table change cancels dispatch, never returns its tail.
@@ -175,33 +196,50 @@ namespace JueMingR.TerrariaHost.ItemBrowser
 #if JMR_TARGET_GESTURE_DIAGNOSTIC
             if (picking || pending != 0) Trace(12, (input.CanStartActions ? 1 : 0) | (input.Hotkeys.IsNew(27) ? 2 : 0) | (input.Hotkeys.IsNew(257) ? 4 : 0) | (rawPick ? 8 : 0));
 #endif
-            if (picking && (!SessionMatches() || !input.CanStartActions || CanPick != null && !CanPick())) { Cancel("点选已取消"); return; }
+            if (Picking && (!SessionMatches() || !input.CanStartActions || CanPick != null && !CanPick())) { Cancel(); return; }
             // Only an accepted physical cancellation owns this input frame.
             // System retirement stays in Cancel without consuming unrelated
             // keys. Retain the existing read-only mouse tail until real release.
             if (Busy && input.CanStartActions && SessionMatches() && input.Hotkeys.IsNew(27))
-            { input.ConsumeCancellation(27); Cancel(picking ? "点选已取消" : pending == 2 ? "宣告已取消" : "目标查询已取消"); return; }
-            if (picking && rawPick)
+            { CancelByUser(27); return; }
+            if (Picking && rawPick)
             {
                 rawPick = false;
-                if (input.Hotkeys.IsNew(257)) { input.ConsumeCancellation(257); Cancel("点选已取消"); return; }
-                if (input.Hotkeys.IsNew(256) && (input.ReadOnlyMouseMask & 1) != 0) { picking = false; Request(1); }
+                if (input.Hotkeys.IsNew(257) && (input.ReadOnlyMouseMask & 2) != 0) { CancelByUser(257); return; }
+                if (input.Hotkeys.IsNew(256) && (input.ReadOnlyMouseMask & 1) != 0)
+                {
+                    input.Hotkeys.ConsumePress(256);
+                    if (picking && released) { released = picking = false; Request(1); }
+                }
             }
+        }
+        private void CancelByUser(int key)
+        {
+            bool query = Picking;
+            input.ConsumeCancellation(key);
+            Cancel(query ? "点选已取消" : "宣告已取消");
+            if (query) PickCancelled?.Invoke();
+        }
+        internal bool AcceptBrowse(HotkeyChord gesture, bool pick)
+        {
+            if (!input.CanStartActions || !AcceptGesture(gesture, pick ? PickBinding : QueryBinding)) return false;
+            input.ConsumeUiCommand(gesture.MainKey);
+            return true;
         }
         internal void RequestAnnouncement(HotkeyChord gesture)
         {
             if (!Ready || Busy || !input.CanStartActions || CanAnnounce == null || !CanAnnounce()) return;
-            if (NativeControlOwnsPointer()) return;
-            if (!AcceptGesture(gesture))
+            if (PointerOwned?.Invoke() == true || NativeControlOwnsPointer()) return;
+            if (!AcceptGesture(gesture, AnnouncementBinding))
             { Feedback?.Invoke("这次手势未能安全接管，未发送"); return; }
             requestChord = gesture;
             Request(2);
         }
-        private bool AcceptGesture(HotkeyChord gesture)
+        private bool AcceptGesture(HotkeyChord gesture, Func<HotkeyChord> resolve)
         {
-            if (gesture == null || input.Hotkeys.SystemModifier || PointerOwned?.Invoke() == true || !ReferenceEquals(gesture, AnnouncementBinding?.Invoke())) return false;
+            if (gesture == null || input.Hotkeys.SystemModifier || !ReferenceEquals(gesture, resolve?.Invoke())) return false;
             if (gesture.MainKey < 256) return true;
-            return !duplicateClaim && claimedFrame == input.Frame && claimedSample == input.MouseSample &&
+            return PointerOwned?.Invoke() != true && !duplicateClaim && claimedFrame == input.Frame && claimedSample == input.MouseSample &&
                 ReferenceEquals(gesture, claimedChord) && input.Hotkeys.Modifiers == gesture.Modifiers &&
                 (input.ReadOnlyMouseMask & 1 << (gesture.MainKey - 256)) != 0;
         }
@@ -213,6 +251,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         }
         private void Request(int kind)
         {
+            picking = false;
             pending = kind; preparingPlacement = completed = inPass = seenSlot = uiBlocked = actorOriginProven = false; hovered = null; expires = tick + 4;
 #if JMR_TARGET_GESTURE_DIAGNOSTIC
             TargetGestureTrace.Request(kind, tick, input.Mapping, expires);
@@ -487,15 +526,23 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal void Update(long currentTick)
         {
             tick = currentTick;
-            bool timedOut = preparingPlacement ? Stopwatch.GetTimestamp() >= placementDeadline : tick > expires;
+            bool timedOut = pending != 0 && (preparingPlacement ? Stopwatch.GetTimestamp() >= placementDeadline : tick > expires);
 #if JMR_TARGET_GESTURE_DIAGNOSTIC
             if (Busy) Trace(9, (timedOut ? 1 : 0) | (Main.gameMenu ? 2 : 0) | (!input.IsFocused ? 4 : 0) | (!SessionMatches() ? 8 : 0));
 #endif
-            // Proof/pick leases use the outer clock. Once proof exists, only
+            // Only a frozen click has a proof deadline. Once proof exists, only
             // actual catalog cursor progress renews a separate monotonic stall
             // lease: skipped outer Updates spend no preparation work allowance.
-            if (Busy && (timedOut || Main.gameMenu || !input.IsFocused || !SessionMatches() || picking && CanPick != null && !CanPick())) { Cancel("未取得有效的新目标，点选或宣告已取消"); return; }
-            if (pending != 0 && !Matches()) { Cancel("目标或界面已变化，请重新操作"); return; }
+            if (!Busy) return;
+            if (Main.gameMenu || !input.IsFocused || !SessionMatches() || Picking &&
+                (requestFocus != input.FocusGeneration || !input.CanRetainIntent || CanPick != null && !CanPick()))
+            { Cancel(); return; }
+            if (timedOut || pending != 0 && !Matches())
+            {
+                if (pending == 1) WaitForAnotherClick();
+                else Cancel(timedOut ? "未取得有效的新目标，点选或宣告已取消" : "目标或界面已变化，请重新操作");
+                return;
+            }
             if (pending == 0 || !completed) return;
             int kind = pending; bool valid = Matches() && (kind == 1 ? CanPick == null || CanPick() : CanAnnounce != null && CanAnnounce()); TargetValue target = seenSlot ? hovered : uiBlocked ? null : frozen;
             valid &= target != null && target.StillMatches();
@@ -508,7 +555,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 if (firstPlacementStep)
                 {
                     preparingPlacement = true; placementDeadline = Stopwatch.GetTimestamp() + PlacementStallSeconds * Stopwatch.Frequency;
-                    Feedback?.Invoke("正在准备物品对应资料；移动指针或 Esc 可取消");
+                    if (kind == 2) Feedback?.Invoke("正在准备物品对应资料；移动指针或 Esc 可取消");
                 }
                 try
                 {
@@ -541,9 +588,22 @@ namespace JueMingR.TerrariaHost.ItemBrowser
 #if JMR_TARGET_GESTURE_DIAGNOSTIC
             Trace(10, (valid ? 1 : 0) | (target != null ? 2 : 0) | (target?.Placement != null ? 4 : 0));
 #endif
-            pending = 0; preparingPlacement = completed = actorOriginProven = false; frozen = hovered = null; requestChord = null; uiLease = null; snapshot.Retire();
-            if (!valid || target == null) { Feedback?.Invoke("目标已变化或被界面遮挡，请重新操作"); if (kind == 1) PickCancelled?.Invoke(); return; }
+            if (kind == 1 && (!valid || target == null || target.ItemType <= 0)) { WaitForAnotherClick(); return; }
+            RetireRequest();
+            if (!valid || target == null) { Feedback?.Invoke("目标已变化或被界面遮挡，请重新操作"); return; }
             if (kind == 1) Picked?.Invoke(target); else Announced?.Invoke(target);
+        }
+        private void RetireRequest()
+        {
+            pending = 0; rawPick = inPass = preparingPlacement = completed = actorOriginProven = false;
+            frozen = hovered = null; requestChord = null; uiLease = null; snapshot.Retire();
+        }
+        private void WaitForAnotherClick()
+        {
+            // An empty slot or stale proof retires only that frozen request.
+            // Keep the session and actual release observed by Claim; no new
+            // target may be sampled until a fresh physical press.
+            RetireRequest(); picking = true;
         }
         // The gesture owns no world mutation. Retire it before feedback so
         // even a throwing consumer cannot announce a stale target next frame.
@@ -559,7 +619,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
 #if JMR_TARGET_GESTURE_DIAGNOSTIC
             Trace(11);
 #endif
-            bool returnPick = Picking; picking = rawPick = inPass = completed = preparingPlacement = actorOriginProven = false; pending = 0; frozen = hovered = null; requestChord = null; uiLease = null; snapshot.Retire(); if (message != null) Feedback?.Invoke(message); if (returnPick) PickCancelled?.Invoke();
+            picking = false; RetireRequest(); if (message != null) Feedback?.Invoke(message);
         }
         // Each observed native method can have Blueprint's independent owner.
         // Retiring this lease removes only our own patches and request state.

@@ -51,7 +51,10 @@ namespace NativeWorldTextProbe
         internal static void Save(object host,ObservationOptions value)
         {var settings=(ObservationSettings)Get(host,"Settings");NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return settings.Loaded && !settings.Busy;});Require(settings.Set(value),"observation preference accepted; loaded="+settings.Loaded+" busy="+settings.Busy+" protected="+settings.Protected+" message="+settings.Message);NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return !settings.Busy;});Require(settings.CompletionSucceeded,"observation preference actually committed: "+settings.Message);}
         internal static void Run(object context)
-        {using(var futureSteps=NativeCombatUsageChecks.ObserveDrawSteps())RunCore(context);}
+        {
+            using(var futureSteps=NativeCombatUsageChecks.ObserveDrawSteps())RunCore(context);
+            NativeExplosionRangeChecks.Run(context);
+        }
         private static void RunCore(object context)
         {
             var host=GetOptional(context,"CombatObservation");Require(host!=null,"full candidate has an independent observation owner");

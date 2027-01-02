@@ -129,33 +129,41 @@ namespace JueMingR.TerrariaHost.F5
             // Every body slot fits both the ordinary glyph and a standard button.
             // Short viewports scroll complete slots; header/footer never move.
             float textHeight = measure("测试Ag", .75f).Height; lineHeight = Math.Max(34, textHeight + 10);
-            float quantityCloseWidth = Mode == 1 ? Math.Max(56, measure("关闭", .70f).Width + 16) : 0;
-            float panelWidth = Math.Min(Mode == 1 ? Math.Max(300, measure("地图显示死亡点数量：", .75f).Width + quantityCloseWidth + 36) : 560, w - 24);
+            var quantityTitle = Mode == 1 ? measure("地图显示死亡点数量：", .75f) : default(F5Size);
+            float quantityButtonHeight = Mode == 1 ? QuantityButtonHeight(measure) : 0;
+            float closeSize = Mode == 1 ? Math.Min(32, quantityButtonHeight) : 26;
+            float panelWidth = Math.Min(Mode == 1 ? Math.Max(300, quantityTitle.Width + closeSize + 36) : 560, w - 24);
             // A short list uses only its actual rows. Full text keeps a fixed
             // viewport while incremental wrapping continues, so exit stays put.
             int listSlots = Math.Max(1, (queryReady ? value.Rows.Count : 0) + (nextStatus == null ? 0 : 1));
-            float quantityButtonHeight = Mode == 1 ? QuantityButtonHeight(measure) : 0;
-            float quantityHeight = Mode == 1 ? 32 + Math.Max(measure("地图显示死亡点数量：", .75f).Height, quantityButtonHeight) + quantityButtonHeight : 0;
+            float quantityHeader = Math.Max(quantityTitle.Height, quantityButtonHeight);
+            float quantityHeight = 32 + quantityHeader + quantityButtonHeight;
             float wantedHeight = Mode == 1 ? quantityHeight : Mode == 2 ? (listSlots + 2) * lineHeight + 50 : 6 * lineHeight + 84;
             float panelHeight = Math.Min(wantedHeight, h - 24);
             var oldPanel = Panel;
             preparedAnchor=Anchor;Panel = F5PopupPlacement.Place(Anchor,panelWidth,panelHeight,w,h);
-            if (Mode != 1) AddText("死亡详情", 16, 12, panelWidth - 32, .75f, measure);
-            float footer = panelHeight - lineHeight - 20;
-            if (Mode != 1) AddButton("关闭", 0, panelWidth - 84, footer, 68, true, measure);
-            float bodyTop = lineHeight + 22;
-            Body = new F5Rect(Panel.X + 16, Panel.Y + bodyTop, panelWidth - 32, Math.Max(0, footer - bodyTop - 8));
+            // Command zero always exits. The separate full-text footer action
+            // and Escape return to the same page without closing the popup.
+            float closeY = Mode == 1 ? 12 + (quantityHeader - closeSize) / 2 : 6;
+            var close = new F5Rect(panelWidth - 12 - closeSize, closeY, closeSize, closeSize);
+            Buttons.Add(F5Layout.CloseButton(close, measure("X", 1f)));
+            Commands.Add(0); Enabled.Add(true);
             if (Mode == 1)
             {
-                BuildQuantity(panelWidth, panelHeight, measure);
+                AddText("地图显示死亡点数量：", 12, 12 + (quantityHeader - quantityTitle.Height) / 2, close.X - 24, .75f, measure);
+                BuildQuantity(panelWidth, 20 + quantityHeader, quantityButtonHeight, measure);
             }
             else
             {
+                AddText("死亡详情", 16, 12, close.X - 28, .75f, measure);
+                float footer = panelHeight - lineHeight - 20;
+                float bodyTop = lineHeight + 22;
+                Body = new F5Rect(Panel.X + 16, Panel.Y + bodyTop, panelWidth - 32, Math.Max(0, footer - bodyTop - 8));
                 if (Mode == 2) BuildList(value, bodyTop, footer, measure);
                 else BuildFull(value, bodyTop, footer, measure);
+                if (bodyMax > 0) AddText("滚轮滚动正文", 180, 16, close.X - 192, .65f, measure);
             }
-            if (Mode != 1 && bodyMax > 0) AddText("滚轮滚动正文", 180, 16, panelWidth - 196, .65f, measure);
-            // Text progress alone cannot invalidate a press on a fixed footer.
+            // Text progress alone cannot invalidate a press on a fixed control.
             // Geometry, enabled state, and command identity are the action epoch.
             bool geometryChanged = resources || !oldPanel.Equals(Panel) || oldButtons.Length != Buttons.Count;
             for (int i = 0; !geometryChanged && i < Buttons.Count; i++) geometryChanged = !oldButtons[i].Rect.Equals(Buttons[i].Rect) || oldCommands[i] != Commands[i] || oldEnabled[i] != Enabled[i];
@@ -170,20 +178,12 @@ namespace JueMingR.TerrariaHost.F5
         // Quantity has no description/status slots. Preference failures retain
         // their existing HostDeathRecords.TakeFeedback channel; other modes keep
         // their shared button geometry and scroll behavior.
-        private void BuildQuantity(float panelWidth, float panelHeight, Func<string, float, F5Size> measure)
+        private void BuildQuantity(float panelWidth, float top, float buttonHeight, Func<string, float, F5Size> measure)
         {
-            float titleHeight = measure("地图显示死亡点数量：", .75f).Height;
-            float buttonHeight = QuantityButtonHeight(measure);
-            float closeWidth = Math.Max(56, measure("关闭", .70f).Width + 16);
-            float headerHeight = Math.Max(titleHeight, buttonHeight);
-            float top = 20 + headerHeight, optionWidth = (panelWidth - 42) / 4;
-            // Reserve distinct measured title/close cells. The close action shares
-            // the fixed header; quantity has no footer or empty status row.
-            AddText("地图显示死亡点数量：", 12, 12 + (headerHeight - titleHeight) / 2, panelWidth - closeWidth - 36, .75f, measure);
+            float optionWidth = (panelWidth - 42) / 4;
             int[] choices = { 128, 256, 512, 1024 };
             for (int i = 0; i < choices.Length; i++)
                 AddQuantityButton(choices[i].ToString(CultureInfo.InvariantCulture), choices[i], 12 + i * (optionWidth + 6), top, optionWidth, buttonHeight, host.ControlsEnabled, measure);
-            AddQuantityButton("关闭", 0, panelWidth - closeWidth - 12, 12 + (headerHeight - buttonHeight) / 2, closeWidth, buttonHeight, true, measure);
             Body = new F5Rect(Panel.X + 12, Panel.Y + top, panelWidth - 24, buttonHeight);
             bodyMax = 0; scroll = 0;
         }
@@ -191,7 +191,7 @@ namespace JueMingR.TerrariaHost.F5
         // its two device rows and integer snapping need more than the old six
         // logical units. Panel/header/body and hit controls share this height.
         private static float QuantityButtonHeight(Func<string, float, F5Size> measure)
-        { return Math.Max(24, Math.Max(QuantityTextSize("1024", measure).Height, QuantityTextSize("关闭", measure).Height) + 12); }
+        { return Math.Max(26, QuantityTextSize("1024", measure).Height + 12); }
         private static F5Size QuantityTextSize(string text, Func<string, float, F5Size> measure)
         {
             // PopupMeasure returns raw glyph bounds. Public buttons need the
@@ -222,7 +222,7 @@ namespace JueMingR.TerrariaHost.F5
             }
             AddButton("上一页", 2, 16, footer, 82, ready && value.Known && Offset > 0, measure);
             AddButton("下一页", 3, 104, footer, 82, ready && value.Known && Offset + 6 < value.Count, measure);
-            AddText(value.Known ? "合计 " + value.Count + " · " + (Offset / 6 + 1) + "/" + Math.Max(1, (value.Count + 5) / 6) : "合计 —", 194, footer + 4, Panel.Width - 286, .70f, measure);
+            AddText(value.Known ? "合计 " + value.Count + " · " + (Offset / 6 + 1) + "/" + Math.Max(1, (value.Count + 5) / 6) : "合计 —", 194, footer + 4, Panel.Width - 210, .70f, measure);
         }
         private void BuildFull(DeathHistorySnapshot value, float top, float footer, Func<string, float, F5Size> measure)
         {

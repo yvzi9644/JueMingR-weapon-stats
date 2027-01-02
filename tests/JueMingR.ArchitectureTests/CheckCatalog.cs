@@ -58,6 +58,7 @@ namespace JueMingR.ArchitectureTests
             Add("QuickItemChecks", "quick-items-host", (root, failures) => QuickItemChecks.Check(failures));
             Add("CoinDepositChecks", "coin-deposit-host", (root, failures) => CoinDepositChecks.Check(failures));
             Add("RecoveryChecks", "recovery-host", (root, failures) => RecoveryChecks.Check(failures));
+            Add("InstrumentMusicChecks", "tools-host", (root, failures) => InstrumentMusicChecks.Check(failures));
             Add("ToolsChecks", "tools-host", (root, failures) => ToolsChecks.Check(failures));
             Add("FishingChecks", "fishing-host", (root, failures) => FishingChecks.Check(failures));
             Add("FishingStorageChecks", "fishing-host", (root, failures) => FishingStorageChecks.Check(failures));

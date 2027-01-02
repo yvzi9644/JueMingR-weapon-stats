@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.ChestFavorites;
+using JueMingR.TerrariaHost.CoinDeposit;
 using Terraria;
 using Terraria.ID;
 using Terraria.UI;
@@ -79,6 +81,37 @@ namespace JueMingR.TerrariaHost.Companions
                     ? StoredLoadoutNetworkSlot(change.Area, change.StoredLoadout, slot) : NetworkSlot(change.Area, slot));
         }
 
+        private void ObserveHeldPlacements(List<CompanionItemChange> changes)
+        {
+            // A split swap may first land on the third click, in a different
+            // window. Only the committed owner cells describe that operation.
+            // Neither a projected exchange nor its cancellation reaches here.
+            foreach (var source in changes)
+            {
+                if (!source.Owner || !source.WorldChest && !CompanionResources.IsBank(source.Area)) continue;
+                Item before = source.Before, after = source.After;
+                if (source.Area == CompanionInventoryArea.PiggyBank && !after.IsAir &&
+                    (before?.type != after.type || before.stack < after.stack))
+                    FavoriteSlots.RecordBankPlacement(source.Array, source.Slot);
+                if (before == null || before.IsAir || !before.IsACoin) continue;
+                int removed = before.stack - (after.type == before.type ? after.stack : 0);
+                if (removed <= 0) continue;
+
+                // A real deposit from the AI, or coins sent back to the AI,
+                // are not withdrawals. Follow this specific debited stack to
+                // a growing local wallet cell, even in a denomination swap.
+                foreach (var target in changes)
+                {
+                    if (!target.Owner || target.Array != owner.inventory || target.Slot >= 58 ||
+                        target.After.type != before.type || target.Origins?.Contains(before) != true) continue;
+                    int gained = target.After.stack - (target.Before?.type == before.type ? target.Before.stack : 0);
+                    if (gained <= 0) continue;
+                    CoinWithdrawalHooks.RecordHeldWithdrawal(owner, source.Array, before.type, Math.Min(removed, gained));
+                    break;
+                }
+            }
+        }
+
         private bool CommitHeldItems(Actor actor, string message, Func<bool> beforeApply = null, bool deferCapture = false,
             Func<List<CompanionItemChange>, bool> beforeChanges = null)
         {
@@ -122,6 +155,7 @@ namespace JueMingR.TerrariaHost.Companions
             if (draft.NativeMouse || draft.Cursor.IsAir) CancelItemGesture();
             else draft.ContinueHolding();
 
+            ObserveHeldPlacements(changes);
             if (receipt != null) SendHeldChest(receipt);
             bool result = FinishItemCommit(actor, changes, receipt == null ? message : "正在确认箱内物品。", deferCapture: deferCapture);
             if (trash != null)

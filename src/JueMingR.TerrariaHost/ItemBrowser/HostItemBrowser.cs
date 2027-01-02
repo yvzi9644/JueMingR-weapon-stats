@@ -13,6 +13,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
     // Composition only: each capability retains its own state and outlet.
     internal sealed class HostItemBrowser : IDisposable
     {
+        internal const string QueryActionId = "item-browser.search", PickActionId = "item-browser.pick";
         internal readonly HostItemKnowledge Knowledge;
         internal readonly HostChestLocator Locator;
         internal readonly HostAnnouncements Announcements;
@@ -20,6 +21,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         private readonly HostInputState input;
         private F5Shell shell;
         private BrowserPresentation page;
+        private bool returnToBrowser = true;
         internal F5.F5FailureReport Report { get; set; }
         private bool disposed, targetFailed, locatorFailed, announcementFailed, knowledgeFailed;
         private long generation;
@@ -32,6 +34,24 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             AppDomain.CurrentDomain.ProcessExit += OnExit;
         }
         internal bool CanAnnounce() { return !disposed && !targetFailed && !announcementFailed && Targets.Ready && !Targets.Picking && Announcements.Enabled && shell != null && shell.CanTargetInput; }
+        internal bool CanBrowse() => !disposed && !Targets.Busy && shell?.CanBrowseInput == true;
+        internal void Query(HotkeyChord gesture)
+        {
+            if (CanBrowse() && Targets.AcceptBrowse(gesture, false)) shell.OpenBrowserQuery();
+        }
+        internal void Pick(HotkeyChord gesture)
+        {
+            if (CanBrowse() && Targets.AcceptBrowse(gesture, true)) shell.CloseForBrowserPick(() => StartPick(false));
+        }
+        private void StartPick(bool fromPage)
+        {
+            if (targetFailed || !Targets.Ready) { Announcements.Feedback("只读点选暂不可用"); return; }
+            if (Targets.Busy || disposed) return;
+            if (fromPage) shell.CloseAndSubmitPosition();
+            returnToBrowser = fromPage;
+            Targets.BeginPick();
+            if (!Targets.Picking && fromPage) RestoreBrowser();
+        }
         internal Func<int, bool> CanSearchMap, SearchMap;
         internal void Announce(HotkeyChord gesture) { Targets.RequestAnnouncement(gesture); }
         internal void Attach(F5Shell owner, HostHotkeys hotkeys)
@@ -41,6 +61,9 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             shell.AttachBrowser(page); shell.TargetGestureBusy = () => Targets.Busy;
             Targets.CanPick = () => !disposed && !targetFailed && shell.CanTargetInput;
             Targets.CanAnnounce = CanAnnounce;
+            Targets.CanBrowse = CanBrowse;
+            Targets.QueryBinding = () => hotkeys.Bindings.Get(QueryActionId);
+            Targets.PickBinding = () => hotkeys.Bindings.Get(PickActionId);
             // Recognition while pending is independent of the dispatch Busy
             // gate: the announcement chord still owns its new native mouse edge.
             Targets.CanAbsorbAnnouncement = () => !disposed && !targetFailed && !announcementFailed && Targets.Ready && Announcements.Enabled && shell.CanTargetInput;
@@ -53,9 +76,9 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             Targets.AnnouncementBinding = () => hotkeys.Bindings.Get(AnnouncementControls.SendActionId);
             Targets.Announced = value => { if (!announcementFailed) Announcements.Submit(value); };
             Targets.Feedback = Announcements.Feedback;
-            Targets.PickCancelled = RestoreBrowser;
-            Targets.Picked = target => { RestoreBrowser(); if (target.ItemType > 0) page.Picked(target.ItemType); else Announcements.Feedback(target.UiSlot ? "这里是空槽，未改变查询" : "无法确定对应物品，未改变查询"); };
-            page.PickRequested = () => { if (targetFailed || !Targets.Ready) { Announcements.Feedback("只读点选暂不可用"); return; } shell.CloseAndSubmitPosition(); Targets.BeginPick(); if (!Targets.Picking) RestoreBrowser(); };
+            Targets.PickCancelled = () => { if (returnToBrowser) RestoreBrowser(); };
+            Targets.Picked = target => { if (target.ItemType > 0) { RestoreBrowser(); page.Picked(target.ItemType); } };
+            page.PickRequested = () => StartPick(true);
             page.LocateRequested = Locate; page.ClearLocator = Locator.Clear;
             page.LocateSelectedRequested = type => Locate("#" + type);
             page.LocatorStatus = () => Locator.Status;
@@ -73,6 +96,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal void BeginGeneration(long current)
         {
             if (current == generation) return;
+            if (generation != 0) { Targets.Cancel(); Knowledge.NewSession(); }
             generation = current;
             Locator.ResetDisplay();
             targetFailed = locatorFailed = announcementFailed = knowledgeFailed = false;
@@ -115,8 +139,9 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                     try { Locator.Clear(); } catch (Exception e) { cleanup = e; }
                     Report?.Report("browser", "locate", error, "locator-suspended", cleanup: cleanup);
                 }
-            if (!knowledgeFailed)
-                try { Knowledge.StepChat(); }
+            if (!knowledgeFailed && generation > 0 && !Main.gameMenu && !Main.dedServ && Main.netMode != 2 &&
+                !WorldGen.isGeneratingOrLoadingWorld && Main.tile != null && Main.LocalPlayer?.active == true)
+                try { Knowledge.StepWorld(); }
                 catch (Exception error)
                 {
                     knowledgeFailed = true;

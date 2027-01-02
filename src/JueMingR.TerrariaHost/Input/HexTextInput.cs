@@ -41,7 +41,7 @@ namespace JueMingR.TerrariaHost.Input
             if (!leased) { priorBlock = Main.blockInput; leased = true; }
             Main.CurrentInputTextTakerOverride = token; Main.blockInput = true; PlayerInput.WritingText = true; ime.Toggle(true);
         }
-        internal void Process(bool active)
+        internal void Process(bool active, bool readOnly = false)
         {
             if (!Editing) return;
             if (!active || !input.SampleFocused || OtherTextOwner) { End(true); return; }
@@ -75,12 +75,14 @@ namespace JueMingR.TerrariaHost.Input
             Main.clrInput();
             // The IME's confirmation frame still carries committed characters.
             // Its priority only suppresses control actions, never those characters.
-            if (!control)
+            // A pending tint save freezes edits, not the text lease. Drain
+            // this frame's queue and keep IME priority and cancellation live.
+            if (!control && !readOnly)
             {
                 if (tooLong) editor.SetError("请输入 6 位色码（0–9、A–F）。");
                 else if (committed.Length != 0) editor.Insert(committed.ToString());
             }
-            if (!compositionPriority)
+            if (!compositionPriority && !readOnly)
             {
                 if (control && Pressed(Keys.A)) editor.SelectAll();
                 else if (control && Pressed(Keys.V) || shift && Pressed(Keys.Insert))
@@ -105,6 +107,7 @@ namespace JueMingR.TerrariaHost.Input
                 else if (enter && !enterTail)
                 { editor.CommitHex(); if (editor.Error == null) End(false); }
             }
+            else if (!compositionPriority && (escape && !escapeTail || enter && !enterTail)) End(true);
             previousComposition = composing;
             SuppressKeyboard(); input.ConsumeHotkeyActions();
         }

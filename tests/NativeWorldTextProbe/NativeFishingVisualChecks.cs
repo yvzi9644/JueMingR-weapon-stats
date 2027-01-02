@@ -47,10 +47,23 @@ namespace NativeWorldTextProbe
                 }
                 var plus=NativeFishingUiChecks.Part(ui,"Plus");Call(ui,"Execute",plus);NativeFishingUiChecks.Step(context,false,Vector2.Zero,"鱼");Prepare(context,graphics,size);Image("search");
                 var body=Get(ui,"popupBody");Require((float)Get(body,"Height")>=36,"actual-font minimum logical viewport retains a full candidate-card height");
+                Call(ui,"Execute",NativeFishingUiChecks.Part(ui,"Select"));Prepare(context,graphics,size);Image("selected");
+                if(size[1]>=760)
+                    CheckSelectionPixels(ui,graphics.Pixels(()=>Call(ui,"DrawPopup",Get(shell,"drawKeyboard")),matrix,size[0],size[1]),size[0],scale);
                 long builds=(long)Get(ui,"LayoutBuilds"),rules=(long)Get(Get(host,"Catalog"),"RuleChecks"),tiles=(long)Get(Get(host,"Catalog"),"TileReads");
                 for(int i=0;i<12;i++)Prepare(context,graphics,size);
                 Require((long)Get(ui,"LayoutBuilds")==builds && (long)Get(Get(host,"Catalog"),"RuleChecks")==rules && (long)Get(Get(host,"Catalog"),"TileReads")==tiles,"stable actual-font page performs no new layout or fishing query work");
                 Call(ui,"CloseOverlay");Prepare(context,graphics,size);Call(ui,"Execute",NativeFishingUiChecks.Part(ui,"PresetList"));Prepare(context,graphics,size);Image("presets");Call(ui,"CloseOverlay");
+                Prepare(context,graphics,size);
+                Call(ui,"Execute",NativeFishingUiChecks.Part(ui,"Current"));
+                // A fixed set isolates the current-water picker's display.
+                // The real one-shot water query is covered by FishingObservation.
+                Set(ui,"candidates",list.Exact.ToArray());Prepare(context,graphics,size);
+                Call(ui,"Execute",NativeFishingUiChecks.Part(ui,"Select"));Prepare(context,graphics,size);Image("current-selected");
+                Require((string)Get(Get(NativeFishingUiChecks.Part(ui,"Close"),"Element"),"Text")=="取消","current-water picker retains its cancel action");
+                if(size[1]>=760)
+                    CheckSelectionPixels(ui,graphics.Pixels(()=>Call(ui,"DrawPopup",Get(shell,"drawKeyboard")),matrix,size[0],size[1]),size[0],scale);
+                Call(ui,"CloseOverlay");
                 void Image(string name)
                 {graphics.Image(Path.Combine(output,"fishing-"+name+"-"+size[0]+"-"+size[1]+"-"+size[2]+".png"),()=>{Call(renderer,"Draw",state,matrix,false,false);Call(ui,"Draw",Get(shell,"drawKeyboard"));Call(ui,"DrawPopup",Get(shell,"drawKeyboard"));},matrix,size[0],size[1]);}
             }
@@ -58,9 +71,28 @@ namespace NativeWorldTextProbe
             NativeFishingUiChecks.Save(host,new FishingOptions(filterMode:1,match:1).WithList(1,1,keywords).SavePreset(1,1));
             Prepare(context,graphics,new[]{960,760,100});Call(ui,"Execute",NativeFishingUiChecks.Part(ui,"PresetList"));Prepare(context,graphics,new[]{960,760,100});
             graphics.Image(Path.Combine(output,"fishing-keyword-presets-960-760-100.png"),()=>{Call(renderer,"Draw",state,Matrix.Identity,false,false);Call(ui,"Draw",Get(shell,"drawKeyboard"));Call(ui,"DrawPopup",Get(shell,"drawKeyboard"));},Matrix.Identity,960,760);
+            Call(ui,"CloseOverlay");Prepare(context,graphics,new[]{960,760,100});
+            Call(ui,"Execute",NativeFishingUiChecks.Part(ui,"Plus"));NativeFishingUiChecks.Step(context,false,Vector2.Zero,"匣");Prepare(context,graphics,new[]{960,760,100});
+            graphics.Image(Path.Combine(output,"fishing-keyword-draft.png"),()=>Call(ui,"DrawPopup",Get(shell,"drawKeyboard")),Matrix.Identity,960,760);
             Call(ui,"CloseOverlay");Call(state,"Close");Call(ui,"Suspend");NativeFishingUiChecks.Save(host,new FishingOptions());
             NativeFishingUiChecks.FullBindings(context);
             Console.WriteLine("PASS G10 original-font/texture page, search and presets at normal, 150 percent and short viewports; stable prepared layouts.");
+        }
+        private static void CheckSelectionPixels(object ui,Color[] pixels,int width,float scale)
+        {
+            foreach(bool selected in new[]{true,false})
+            {
+                var part=NativeFishingUiChecks.Part(ui,"Select",p=>(bool)Get(p,"Selected")==selected);
+                var label=Get(Get(part,"Label"),"Rect");
+                int x=(int)(((float)Get(label,"X")+(float)Get(label,"Width")/2)*scale);
+                int start=(int)Math.Ceiling(((float)Get(label,"Bottom")+.5)*scale);
+                for(int row=-1;row<=2;row++)
+                {
+                    var color=pixels[(start+row)*width+x];
+                    Require(color!=Color.IndianRed && (color==Color.LightGreen)==(selected && row>=0 && row<2),
+                        "only a selected fish name has a two-device-pixel green underline");
+                }
+            }
         }
         private static void Prepare(object context,ProbeGraphics graphics,int[] size)
         {

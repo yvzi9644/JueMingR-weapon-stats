@@ -6,13 +6,14 @@ param(
     [switch] $SkipCleanup
 )
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'workload/DevelopmentEnvironment.ps1')
 $repositoryRoot=(& git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
 if($LASTEXITCODE -ne 0){throw 'Git repository is required.'}
 $source=(& git -C $repositoryRoot rev-parse HEAD).Trim()
 # Only the installer is rebuilt. An unrelated preserved workspace asset does not become
 # installer source; uncommitted installer/build-entry changes must not be labelled as HEAD.
 $owned=@('src/JueMingR.Setup','scripts/build-setup-from-existing-pair.ps1','scripts/phase0s/PackageVerification.Support.ps1','scripts/phase0s/Read-TwoFilePackageMetadata.ps1','Directory.Build.props','global.json')
-$owned+=@('scripts/phase0s/PackageCleanup.Support.ps1','scripts/phase0s/TransientBuildCleanup.ps1','scripts/workload/Workload.Cleanup.ps1')
+$owned+=@('scripts/phase0s/PackageCleanup.Support.ps1','scripts/phase0s/TransientBuildCleanup.ps1','scripts/workload/Workload.Cleanup.ps1','scripts/workload/DevelopmentEnvironment.ps1')
 & git -C $repositoryRoot diff --quiet HEAD -- @owned
 if($LASTEXITCODE -ne 0){throw 'Commit the installer and its build entry before delivery.'}
 $untracked=@(& git -C $repositoryRoot ls-files --others --exclude-standard -- @owned)
@@ -37,7 +38,7 @@ if($LASTEXITCODE -ne 0){throw 'Original frozen pair/Setup verification failed.'}
 $originalRecordHash=(Get-FileHash -LiteralPath $PayloadBuildRecord -Algorithm SHA256).Hash
 [void][IO.Directory]::CreateDirectory($OutputDirectory)
 $buildRoot=Join-Path $OutputDirectory '.build'
-& dotnet.exe build (Join-Path $repositoryRoot 'src/JueMingR.Setup/JueMingR.Setup.csproj') -c Release --nologo -p:Platform=x86 "-p:SourceRevisionId=$source" "-p:JueMingRSetupPayloadDirectory=$StandardDirectory" "-p:JueMingRBuildRoot=$buildRoot"
+Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build (Join-Path $repositoryRoot 'src/JueMingR.Setup/JueMingR.Setup.csproj') -c Release --nologo -p:Platform=x86 "-p:SourceRevisionId=$source" "-p:JueMingRSetupPayloadDirectory=$StandardDirectory" "-p:JueMingRBuildRoot=$buildRoot" }
 if($LASTEXITCODE -ne 0){throw 'Installer build failed.'}
 $fileName='JueMingR-Setup-'+$source.Substring(0,8)+'.exe'
 $setupPath=Join-Path $OutputDirectory $fileName

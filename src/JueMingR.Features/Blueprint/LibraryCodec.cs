@@ -9,7 +9,7 @@ using JueMingR.Platform.Settings;
 namespace JueMingR.Features.Blueprint
 {
     // Blueprint schema belongs to its feature. Blocks and their SHA-256 index
-    // are immutable; only the small metadata document publishes visibility/name.
+    // are immutable. Metadata now also serves as the lightweight catalog record.
     internal static class LibraryCodec
     {
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -39,7 +39,7 @@ namespace JueMingR.Features.Blueprint
             // Older candidate tombstones without cleanup proof remain logically
             // deleted, but never authorize deletion of whatever files exist now.
             string error;
-            if (value.AssetId != expectedId || !LibraryName.TryValidate(value.Name, out error) || value.Width < 1 || value.Height < 1 || value.ContentCount < 1 || value.ContentCount > (long)value.Width * value.Height || value.BlockCount < 1 || value.BlockCount > Int64.MaxValue / 32L || value.CreatedTicks < 0 || value.UpdatedTicks < value.CreatedTicks || value.MissingSummary.Length > 8192 || !HashText(value.ContentHash)) throw PreferenceJson.Invalid();
+            if (value.AssetId != expectedId || !LibraryName.TryValidateLegacy(value.Name, out error) || value.Width < 1 || value.Height < 1 || value.ContentCount < 1 || value.ContentCount > (long)value.Width * value.Height || value.BlockCount < 1 || value.BlockCount > Int64.MaxValue / 32L || value.CreatedTicks < 0 || value.UpdatedTicks < value.CreatedTicks || value.MissingSummary.Length > 8192 || !HashText(value.ContentHash)) throw PreferenceJson.Invalid();
             return value;
         }
         internal static byte[] EncodeRoot(LibraryRoot root)

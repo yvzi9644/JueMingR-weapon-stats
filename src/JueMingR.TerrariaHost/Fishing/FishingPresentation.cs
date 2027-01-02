@@ -314,7 +314,9 @@ namespace JueMingR.TerrariaHost.Fishing
                 case Command.Save:Submit(value.SavePreset(p.Mode,p.Match),false,"当前名单已保存为预设。");break;
                 case Command.PresetList:Open(Overlay.Presets);break;
                 case Command.Remove:Submit(value.WithList(p.Mode,p.Match,p.Fish.HasValue?value.List(p.Mode,p.Match).Remove(p.Fish.Value):value.List(p.Mode,p.Match).Remove(p.Name)),false,null);break;
-                case Command.Select:if(!selected.Add(p.Fish.Value))selected.Remove(p.Fish.Value);break;
+                case Command.Select:
+                    if(!selected.Add(p.Fish.Value))selected.Remove(p.Fish.Value);
+                    selectionChanged=true;armed=null;return;
                 case Command.Add:if(selected.Count>0)Submit(value.WithList(scopeMode,scopeMatch,value.List(scopeMode,scopeMatch).Add(selected)),true,"已添加至名单。");break;
                 case Command.Close:CloseOverlay();break;
                 case Command.Confirm:RequestFinish();break;

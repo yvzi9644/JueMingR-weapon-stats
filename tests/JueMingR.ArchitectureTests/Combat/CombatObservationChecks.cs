@@ -1,5 +1,8 @@
 using System;
 using System.Reflection;
+using System.Text;
+using System.Threading;
+using JueMingR.Features.Combat;
 
 namespace JueMingR.ArchitectureTests
 {
@@ -27,6 +30,65 @@ namespace JueMingR.ArchitectureTests
                 catch(TargetInvocationException e){rejected=e.InnerException is ArgumentOutOfRangeException;}
                 Require(rejected,"invalid radius cannot silently normalize");
             }
+            ExplosionPreferences();
+        }
+        private static void ExplosionPreferences()
+        {
+            const string legacy="{\"format\":\"JueMingR.CombatObservation\",\"version\":1,\"collision\":false,\"path\":true,\"clearLine\":true,\"mouseCenter\":false,\"dummy\":false,\"radius\":17";
+            var storage=new HotkeyCoreChecks.MemoryStorage{Bytes=Encoding.UTF8.GetBytes(legacy+"}")};
+            using(var settings=new ObservationSettings(storage))
+            {
+                Settle(settings);
+                var old=settings.Value;
+                Require(settings.Ready && !old.ExplosionRange && old.ExplosionDamage && old.ExplosionTerrain &&
+                    old.Path && old.ClearLine && old.Radius==17 && Encoding.UTF8.GetString(storage.Bytes)==legacy+"}",
+                    "absent v1 explosion preferences default to off/on/on without rewriting the old document");
+                var terrainOff=old.Toggle(ObservationOptions.ExplosionTerrainField);
+                Require(!terrainOff.ExplosionTerrain && terrainOff.ExplosionDamage && !terrainOff.ExplosionRange,"terrain is independent");
+                var bothOff=terrainOff.Toggle(ObservationOptions.ExplosionDamageField).WithRadius(33).Toggle(8);
+                Require(settings.Set(bothOff) && settings.Busy && settings.Value==old,"an accepted edit keeps the committed options until Poll");
+                Settle(settings);
+                Require(settings.CompletionSucceeded && !settings.Value.ExplosionDamage && !settings.Value.ExplosionTerrain,
+                    "both layers can be explicitly disabled with the master switch off");
+            }
+            var restart=new HotkeyCoreChecks.MemoryStorage{Bytes=storage.Bytes};
+            using(var settings=new ObservationSettings(restart))
+            {
+                Settle(settings);
+                var value=settings.Value;
+                Require(settings.Ready && !value.ExplosionRange && !value.ExplosionDamage && !value.ExplosionTerrain &&
+                    value.Path && value.ClearLine && value.Critters && value.Radius==33,"restart preserves both explicit false flags and adjacent preferences");
+                Require(settings.Set(value.Toggle(ObservationOptions.ExplosionRangeField)),"master change accepted");
+                Settle(settings);
+            }
+            var failure=new HotkeyCoreChecks.MemoryStorage{Bytes=restart.Bytes,Fail=true};
+            using(var settings=new ObservationSettings(failure))
+            {
+                Settle(settings);
+                var value=settings.Value;
+                Require(value.ExplosionRange && !value.ExplosionDamage && !value.ExplosionTerrain && value.Path && value.ClearLine,
+                    "turning on only the master leaves both layers and prediction settings untouched");
+                Require(settings.Set(value.Toggle(ObservationOptions.ExplosionDamageField)),"attempt isolated write failure");
+                Settle(settings);
+                Require(!settings.CompletionSucceeded && !settings.CanRun && settings.Value==value && failure.Bytes==restart.Bytes,
+                    "failed write preserves the previous settings and does not authorize drawing");
+            }
+            foreach(var suffix in new[]{",\"explosionTerrain\":0",",\"explosionDamage\":\"false\"",",\"explosionRange\":true,\"explosionRange\":false"})
+            {
+                var bytes=Encoding.UTF8.GetBytes(legacy+suffix+"}");
+                var invalid=new HotkeyCoreChecks.MemoryStorage{Bytes=bytes};
+                using(var settings=new ObservationSettings(invalid))
+                {
+                    Settle(settings);
+                    Require(settings.Protected && !settings.Set(new ObservationOptions()) && invalid.Bytes==bytes,
+                        "invalid or duplicated explosion preferences protect the document");
+                }
+            }
+        }
+        private static void Settle(ObservationSettings settings)
+        {
+            Require(SpinWait.SpinUntil(()=>{settings.Poll();return settings.Loaded && !settings.Busy;},3000),
+                "observation settings worker reached its read or write completion");
         }
         private static void Require(bool condition,string text){if(!condition)throw new InvalidOperationException(text);}
     }

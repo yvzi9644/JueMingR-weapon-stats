@@ -14,8 +14,12 @@ namespace JueMingR.Infrastructure.Blueprint
         internal readonly bool IsImport;
         private readonly Stamp confirmed;
         private bool disposed;
-        private WindowsBlueprintFileTicket(Guid requestId, string path, bool import, BlueprintTargetDisposition disposition, Stamp stamp)
-        { RequestId = requestId; NormalizedPath = Path.GetFullPath(path); IsImport = import; Disposition = disposition; confirmed = stamp; }
+        private WindowsBlueprintFileTicket(Guid requestId, string path, bool import, BlueprintTargetDisposition disposition, Stamp stamp, bool normalized = false)
+        { RequestId = requestId; NormalizedPath = normalized ? path : Path.GetFullPath(path); IsImport = import; Disposition = disposition; confirmed = stamp; }
+        // The STA has normalized every path before publication. Do not repeat
+        // short-name expansion or contact a remote volume on the game thread.
+        internal static WindowsBlueprintFileTicket FromSelection(Guid requestId, string absolutePath)
+        { return new WindowsBlueprintFileTicket(requestId, absolutePath, true, BlueprintTargetDisposition.AutoCreateNew, default(Stamp), true); }
         internal static WindowsBlueprintFileTicket Source(Guid requestId, string path)
         { return new WindowsBlueprintFileTicket(requestId, path, true, BlueprintTargetDisposition.AutoCreateNew, default(Stamp)); }
         internal static WindowsBlueprintFileTicket NewTarget(Guid requestId, string path)

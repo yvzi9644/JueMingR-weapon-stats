@@ -5,8 +5,9 @@ namespace JueMingR.Features.Guidance
     public sealed class EquipmentWarning
     {
         private int[] danger = new int[0], nextDanger = new int[0];
-        // Ten functional slots, up to ten additional active items and five misc.
-        public const int MaximumEquipment = 25;
+        // Three pairs of functional/social rows and five native misc slots.
+        // Size both the source buffer and the risk comparison to the same bound.
+        public const int MaximumEquipment = 3 * 20 + 5;
         private readonly int[] risk = new int[MaximumEquipment], nextRisk = new int[MaximumEquipment];
         private int dangerCount, riskCount, events;
         private double started;

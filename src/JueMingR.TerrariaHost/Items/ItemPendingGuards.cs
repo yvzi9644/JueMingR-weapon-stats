@@ -263,7 +263,9 @@ namespace JueMingR.TerrariaHost.Items
             // Other Player objects may not consume an alias of the real owned
             // item either. Their independent native material searches retain
             // their own inventory semantics, without borrowing this session.
-            if((!current || !PendingDependency(__instance,__0)) && (!Protected(__0) || current && (host.World.AllowsOwnedFallNativeUse?.Invoke(__instance,__0)??false)))return true;
+            if ((!current || !PendingDependency(__instance, __0)) &&
+                (!Protected(__0) || current && ((host.World.AllowsOwnedFallNativeUse?.Invoke(__instance, __0) ?? false) ||
+                    Instruments.InstrumentHooks.Playback?.Active?.AdmitNativeUse(host, __instance, __0) == true))) return true;
             __result=false;return false;
         }
         private static bool Drop(Player __instance, int __0)

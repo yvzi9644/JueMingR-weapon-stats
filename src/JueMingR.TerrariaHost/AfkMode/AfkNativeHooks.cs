@@ -22,9 +22,9 @@ namespace JueMingR.TerrariaHost.AfkMode
             var focus=AccessTools.Method(typeof(FocusHelper),"UpdateFocus",new[]{typeof(bool).MakeByRefType()});
             if(focus?.GetMethodBody()==null)throw new MissingMethodException("afk-abi:UpdateFocus");
             harmony.Patch(focus,postfix:new HarmonyMethod(typeof(AfkNativeHooks),nameof(Focus)));
-            // Focus also serves human and companion fishing. A changed mouse
-            // delay site disables AFK alone. Keep the successful shared callback
-            // until the parent installation itself is rolled back.
+            // Fishing and instrument playback share Focus. A changed delay
+            // site leaves native mouse blocking intact and disables AFK;
+            // keep Focus until the parent installation is rolled back.
             StartupHooks.Install(() => StartupHooks.Patch(harmony, AccessTools.Method(typeof(Player),"Update",new[]{typeof(int)}),
                 transpiler:new HarmonyMethod(typeof(AfkNativeHooks),nameof(DrawMouseDelay))), value.SetupFailed);
         }
@@ -46,13 +46,15 @@ namespace JueMingR.TerrariaHost.AfkMode
             return code;
         }
         private static bool DrawMouseBlocks(Player player)
-        {return player.mouseInterface && !(host?.IgnoreBackgroundDrawMouse(player)??false);}
+        {return player.mouseInterface && host?.IgnoreBackgroundDrawMouse(player)!=true &&
+            Instruments.InstrumentHooks.Playback?.IgnoreBackgroundDrawMouse(player)!=true;}
         private static void Focus(ref bool wantsToPause)
         {
             // Remove only the unfocused single-player auto-pause reason.
             // Focus, settings, audio and later native pause checks stay real.
             if(wantsToPause && host!=null && Main.netMode==0 && !Main.gameMenu &&
-                (host.WantsBackground || host.Tools.FishingBackgroundDemand?.Invoke()==true))wantsToPause=false;
+                (host.WantsBackground || host.Tools.FishingBackgroundDemand?.Invoke()==true ||
+                 Instruments.InstrumentHooks.Playback?.WantsBackground==true))wantsToPause=false;
         }
         private static void AfterTimers(Player __instance){host?.AfterTimers(__instance);}
     }

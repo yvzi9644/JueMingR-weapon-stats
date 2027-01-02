@@ -128,10 +128,10 @@ namespace NativeWorldTextProbe
                 Require((string)Get(Scene(host).Single(item => ((BlueprintProjectionIdentity)Get(item, "Identity")).AssetId == denseEntry.AssetId), "Name") == "跨世界新名字", "restore obtains the reliable current metadata name instead of a saved display label");
                 menu(); Main.ActiveWorldFileData = worldB; enter(); Require(Scene(host).Length == 1 && (int)Get(Scene(host)[0], "OriginX") == 310, "B remains independently saved after returning to A");
                 byte[] beforeDelete = File.ReadAllBytes(pathA);
-                string mixedRoot = Path.Combine(root, "templates", mixed.AssetId.ToString("N"), "content", "root.bin");
+                string mixedRoot = new NativeBlueprintPackageFixture(Path.Combine(root, "templates"), mixed.AssetId).FileName;
                 byte[] goodTemplate = File.ReadAllBytes(mixedRoot), corruptTemplate = (byte[])goodTemplate.Clone();
-                corruptTemplate[0] ^= 1;
-                File.WriteAllBytes(mixedRoot, corruptTemplate);
+                corruptTemplate[NativeBlueprintPackageFixture.RootStart] ^= 1;
+                NativeBlueprintPackageFixture.Replace(mixedRoot, corruptTemplate);
                 menu(); Main.ActiveWorldFileData = worldA; enter();
                 var retry = ((IReadOnlyList<BlueprintMaterialInstance>)Get(host, "PlacedInstances")).Single(item => item.Template.AssetId == mixed.AssetId);
                 Require(red.At(350, 40) != null && !(bool)Get(host, "RedSceneReady") && Scene(host).Length == 3 && history.Protected && (string)Call(host, "PlacedRecoveryReason", retry.ProjectionGeneration) != null,
@@ -147,7 +147,7 @@ namespace NativeWorldTextProbe
                         "occupied scene keeps record-level recovery and live siblings");
                 }
                 retry = ((IReadOnlyList<BlueprintMaterialInstance>)Get(host, "PlacedInstances")).Single(item => item.Template.AssetId == mixed.AssetId);
-                File.WriteAllBytes(mixedRoot, goodTemplate);
+                NativeBlueprintPackageFixture.Replace(mixedRoot, goodTemplate);
                 using (var held = File.Open(pathA + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {
                     Require((bool)Call(host, "RemoveFailedPlacedInstance", retry.SessionGeneration, retry.ProjectionGeneration), "attempt removal while occupied");
@@ -160,10 +160,10 @@ namespace NativeWorldTextProbe
                 Require(Scene(host).Length == 4 && !history.Protected && File.ReadAllBytes(pathA).SequenceEqual(beforeDelete) &&
                     Scene(host).Select(item => (long)Get(item, "CommitOrder")).SequenceEqual(document.Records.Select(record => record.Order)),
                     "actual restore retry reinstates the correct identity and original order without writing the verified archive");
-                File.WriteAllBytes(mixedRoot, corruptTemplate);
+                NativeBlueprintPackageFixture.Replace(mixedRoot, corruptTemplate);
                 menu(); enter();
                 Require(history.Protected && Scene(host).Length == 3, "same asset can fail again");
-                File.WriteAllBytes(mixedRoot, goodTemplate);
+                NativeBlueprintPackageFixture.Replace(mixedRoot, goodTemplate);
                 menu();
                 using (var held = File.Open(pathA + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {

@@ -39,7 +39,6 @@ namespace JueMingR.TerrariaHost.F5
             // first click and open recorder belong to the old view.
             ClearConstructionView();
             hotkeyAnchorSession = 0;
-            tintEditor = ZoneKind.None;
             rename.CancelEdit();
             RetireFishingPane();
             CloseConfigurationPopups();
@@ -48,6 +47,7 @@ namespace JueMingR.TerrariaHost.F5
 
         private void CloseConfigurationPopups()
         {
+            CloseTint();
             CloseSupplyPopup();
             autoTeleportPopup.Close();
             nursePaymentPopup.Close();
@@ -374,17 +374,17 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     if (setting == CompanionSetting.Nurse)
                     {
-                        button.Execute = () => { CloseSupplyPopup(); autoTeleportPopup.Close(); ToggleNursePaymentPopup(profile, button); hint.Hide(); };
+                        button.Execute = () => { CloseTint(); CloseSupplyPopup(); autoTeleportPopup.Close(); ToggleNursePaymentPopup(profile, button); hint.Hide(); };
                         nursePaymentAnchor = button;
                     }
                     else if (automaticTeleport)
                     {
-                        button.Execute = () => { CloseSupplyPopup(); nursePaymentPopup.Close(); autoTeleportPopup.Toggle(profile); hint.Hide(); };
+                        button.Execute = () => { CloseTint(); CloseSupplyPopup(); nursePaymentPopup.Close(); autoTeleportPopup.Toggle(profile); hint.Hide(); };
                         autoTeleportAnchor = button;
                     }
                     else
                     {
-                        button.Execute = () => { autoTeleportPopup.Close(); nursePaymentPopup.Close(); ToggleSupplyPopup(profile, setting, button); };
+                        button.Execute = () => { CloseTint(); autoTeleportPopup.Close(); nursePaymentPopup.Close(); ToggleSupplyPopup(profile, setting, button); };
                         if (supplySetting == setting) supplyAnchor = button;
                     }
                 }

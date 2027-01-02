@@ -232,6 +232,15 @@ namespace Terraria
                     var surface = F5Layout.ButtonSurface(element).Offset(offset, -offset);
                     var line = F5Layout.ButtonUnderline(element, matrix, offset, -offset);
                     CheckDeviceLine(line, surface, label.Bottom, matrix);
+                    var card = new F5Rect(rect.X + offset, rect.Y - offset, 44, 44);
+                    var iconLine = F5Layout.ItemUnderline(card, matrix);
+                    CheckDeviceLine(iconLine, card, card.Y, matrix);
+                    F5InputChecks.Check(iconLine.Width > 0 && iconLine.Bottom <= card.Bottom - 3.99f,
+                        "state ink stays inside the inset item skin");
+                    var fish = F5Layout.LabelUnderline(label, matrix);
+                    CheckDeviceLine(fish, surface, label.Bottom, matrix);
+                    F5InputChecks.Check(fish.Width > 0 && fish.X >= label.X - .01f && fish.Right <= label.Right + .01f,
+                        "the fish name alone determines the selection line");
                     var nav = layout.Navigation(9).Offset(offset, -offset);
                     var navLabel = layout.NavigationLabel(9).Offset(offset, -offset);
                     CheckDeviceLine(layout.NavigationUnderline(9, matrix, offset, -offset), nav, navLabel.Bottom, matrix);
@@ -242,6 +251,18 @@ namespace Terraria
                 for (int i = 0; i < 100; i++) layout.Ensure(1920, 1080, scale, 9, font, Measure);
                 Equal(measures, layout.MeasurementCount, "pixel rule does not remeasure stable pages");
                 Equal(generation, layout.Generation, "pixel rule does not rebuild stable pages");
+            }
+            foreach (float side in new[] { 26f, 32f })
+            {
+                var target = new F5Rect(107, 17, side, side);
+                foreach (bool scaledOutline in new[] { false, true })
+                {
+                    var close = F5Layout.CloseButton(target, new F5Size(38, 28, -2, 3), scaledOutline);
+                    var ink = F5Layout.ButtonLabel(close);
+                    F5InputChecks.Check(close.Text == "X" && close.Rect.Equals(target) && ink.X >= target.X + 3.99f &&
+                        ink.Y >= target.Y && ink.Right <= target.Right - 3.99f && ink.Bottom <= target.Bottom,
+                        "resource-pack X stays inside its original close target under both outline policies");
+                }
             }
         }
         private static void CheckDeviceLine(F5Rect line, F5Rect surface, float textBottom, Microsoft.Xna.Framework.Matrix matrix)

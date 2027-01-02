@@ -171,6 +171,8 @@ namespace JueMingR.TerrariaHost.Combat.Prediction
             // example lacewings and sand elementals). Compare the actual zone
             // bitfields carried by the captured player, not just evil biomes.
             w.Write((byte)p.zone1);w.Write((byte)p.zone2);w.Write((byte)p.zone3);w.Write((byte)p.zone4);w.Write((byte)p.zone5);
+            // Includes the optional extra-equipment identity. A change to a
+            // non-current prefix can alter later motion even at zero velocity.
             NativePlayerMotion.Write(w,p);
             w.Write(NativePlayerMotion.Mechanism(p));w.Write(p.CCed);w.Write(p.teleporting);
             if(p.grappling!=null && p.grappling.Length>0 && p.grappling[0]>=0){w.Write(p.grappling.Length);foreach(int slot in p.grappling)w.Write(slot);}

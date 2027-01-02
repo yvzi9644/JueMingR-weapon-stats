@@ -29,8 +29,11 @@ namespace JueMingR.TerrariaHost.Processing
         private readonly string[] labels=new string[Lang.prefix.Length],tips=new string[Lang.prefix.Length];
         private readonly F5Size[] sizes=new F5Size[Lang.prefix.Length];
         private readonly int[] visible=new int[Lang.prefix.Length];
+        // One ordered slice per group, before folding and viewport clipping.
+        // Only a different slot snapshot can change membership.
+        private readonly int[] filtered=new int[Lang.prefix.Length],starts=new int[Groups.Length+1];
         private readonly bool[] expanded=new bool[Groups.Length];
-        private readonly F5Rect[] folds=new F5Rect[Groups.Length];
+        private readonly F5Rect[] headings=new F5Rect[Groups.Length],folds=new F5Rect[Groups.Length];
         private readonly string[] foldTips=new string[Groups.Length];
         private int count,top,maxTop,rows,rowHeight,armed=-1,hover=-1;
         private F5Element toggle;
@@ -39,6 +42,7 @@ namespace JueMingR.TerrariaHost.Processing
         private Matrix matrix;
         private Vector2 screen;
         private ProcessingOptions selection;
+        private ReforgeAvailability availability;
         private int skin=-1;
         private long session;
         private bool ready,showGrid,measured,dirty,leftWasDown,rightWasDown,leftTail,rightTail;
@@ -52,19 +56,24 @@ namespace JueMingR.TerrariaHost.Processing
         internal GoblinPanel(HostProcessing host){this.host=host;paint=Paint;measureHint=MeasureHint;}
         private bool Visible => Main.playerInventory && Main.InReforgeMenu && !Main.InGuideCraftMenu &&
             Main.npcShop==0 && host.Player!=null && host.Player.chest==-1 && host.Player.talkNPC>=0 && !Main.mapFullscreen && !Main.inFancyUI;
-        private bool Current => ready && Visible && host.Runtime.Generation==session && Main.UIScaleMatrix==matrix &&
-            screen==PlayerInput.OriginalScreenSize && resourceVersion==host.Reforge.Targets.ResourceVersion && renderer.ResourcesCurrent;
-        private bool InGrid(Vector2 point) => showGrid && host.Settings[2].Selection.Enabled && grid.Contains(point.X,point.Y);
-        internal bool Claims(Vector2 point) => Current && (InGrid(point) || toggle.Rect.Contains(point.X,point.Y));
+        private bool GeometryCurrent => ready && host.Runtime.Generation==session && Main.UIScaleMatrix==matrix &&
+            screen==PlayerInput.OriginalScreenSize;
+        private bool Current => GeometryCurrent && Visible && resourceVersion==host.Reforge.Targets.ResourceVersion && renderer.ResourcesCurrent;
+        private bool InGrid(Vector2 point) => showGrid && grid.Contains(point.X,point.Y);
+        internal bool Claims(Vector2 point) => Current && (toggle.Rect.Contains(point.X,point.Y) ||
+            InGrid(point) && ReferenceEquals(availability,host.Reforge.Availability));
 
         internal void Process(bool active,Vector2 point,int wheel)
         {
             bool left=PlayerInput.MouseInfo.LeftButton==ButtonState.Pressed,right=PlayerInput.MouseInfo.RightButton==ButtonState.Pressed;
             hover=-1;ConsumeWheel=false;
             bool valid=active && Current && !PlayerInput.IgnoreMouseInterface;
-            bool inGrid=valid && InGrid(point);
+            // Input can precede the next Draw. Retire stale targets immediately,
+            // even on a same-type swap, without giving back a held press.
+            bool sameSlot=valid && ReferenceEquals(availability,host.Reforge.Availability);
+            bool inGrid=sameSlot && InGrid(point);
             bool over=inGrid || valid && toggle.Rect.Contains(point.X,point.Y);
-            if(!valid || armed>0 && !host.Settings[2].Selection.Enabled)armed=-1;
+            if(!sameSlot)armed=-1;
             if(inGrid && wheel!=0)
             {
                 ConsumeWheel=true;armed=-1;
@@ -129,20 +138,18 @@ namespace JueMingR.TerrariaHost.Processing
             var targets=host.Reforge.Targets;
             var current=targets.Current;
             bool resources=skin!=renderer.Generation || resourceVersion!=targets.ResourceVersion;
-            bool rebuild=resources || !Current || showGrid!=current.Enabled || dirty;
+            var next=host.Reforge.Availability;
+            bool changed=!ReferenceEquals(availability,next) || session!=host.Runtime.Generation;
+            bool rebuild=resources || !GeometryCurrent || changed || dirty;
             if(resources)
             {
                 resourceVersion=targets.ResourceVersion;skin=renderer.Generation;measured=false;hint.Clear();
                 labels[0]=HostProcessing.Names[2];
                 sizes[0]=metrics.Measure(FontAssets.MouseText.Value,labels[0]);
             }
-            if(showGrid && (!current.Enabled || session!=host.Runtime.Generation))
-            {
-                top=0;Array.Clear(expanded,0,expanded.Length);selection=null;
-            }
-            if(current.Enabled && !measured)MeasureCatalog();
-            showGrid=current.Enabled;
-            if(!ReferenceEquals(selection,current))
+            if(changed)Project(next);
+            if(showGrid && !measured)MeasureCatalog();
+            if(changed || !ReferenceEquals(selection,current))
             {
                 Summarize(current);
                 selection=current;
@@ -153,6 +160,21 @@ namespace JueMingR.TerrariaHost.Processing
                 armed=hover=-1;dirty=false;
                 Layout();ready=true;
             }
+        }
+
+        private void Project(ReforgeAvailability next)
+        {
+            availability=next;
+            top=0;Array.Clear(expanded,0,expanded.Length);
+            int end=0;
+            for(int i=0;i<Groups.Length;i++)
+            {
+                if(next!=null)
+                    foreach(var option in Groups[i].Options)
+                        if(next.Shows(option.Id))filtered[end++]=option.Id;
+                starts[i+1]=end;
+            }
+            showGrid=end>0;
         }
 
         private void MeasureCatalog()
@@ -191,15 +213,18 @@ namespace JueMingR.TerrariaHost.Processing
         {
             var legacy=current.Names;
             tips[0]=HostProcessing.Help[2];
+            if(availability!=null && !availability.HasTarget)
+                tips[0]+="\n当前物品没有勾选可获得的前缀，连续重铸已暂停。";
             if(legacy.Count>0)tips[0]+=legacy.Count==1?"\n未识别的旧前缀："+legacy[0]:
                 "\n未识别的旧前缀共 "+legacy.Count+" 项，例如 "+legacy[0];
             if(!showGrid)return;
             for(int i=0;i<Groups.Length;i++)
             {
                 var group=Groups[i];int picked=0;
+                if(Choices(i)<=Columns)continue;
                 if(!expanded[i])
-                    for(int j=Columns;j<group.Options.Length;j++)
-                        if(current.Prefixes.Contains(group.Options[j].Id))picked++;
+                    for(int j=starts[i]+Columns;j<starts[i+1];j++)
+                        if(current.Prefixes.Contains(filtered[j]))picked++;
                 foldTips[i]=expanded[i]?"收起后仍保留所有已选前缀":picked==0?"展开"+group.Title+"的其余前缀":
                     "展开"+group.Title+"的其余前缀，其中已选 "+picked+" 项";
             }
@@ -216,7 +241,8 @@ namespace JueMingR.TerrariaHost.Processing
             size=new F5Size(size.Width*scale,size.Height*scale,size.OffsetX*scale,size.OffsetY*scale);
             return new F5Element(F5ElementKind.Button,rect,labels[id],size,scale,F5Command.None);
         }
-        private int Entries(int i) => expanded[i]?Groups[i].Options.Length:Columns;
+        private int Choices(int i) => starts[i+1]-starts[i];
+        private int Entries(int i) => expanded[i]?Choices(i):Math.Min(Columns,Choices(i));
         private int Start(int group)
         {
             int row=0;
@@ -233,8 +259,8 @@ namespace JueMingR.TerrariaHost.Processing
             var rect=new F5Rect(50,329,(float)Math.Ceiling(sizes[0].Width*.8f)+20,28);
             toggle=Button(0,rect);
             bounds=new F5Rect(0,0,screen.X/matrix.M11,screen.Y/matrix.M22);
-            count=0;grid=default;
-            Array.Clear(cells,0,cells.Length);Array.Clear(folds,0,folds.Length);
+            count=rows=maxTop=0;grid=default;
+            Array.Clear(cells,0,cells.Length);Array.Clear(folds,0,folds.Length);Array.Clear(headings,0,headings.Length);
             if(!showGrid)return;
             int total=Start(Groups.Length);
             float y=rect.Bottom+4;
@@ -248,13 +274,15 @@ namespace JueMingR.TerrariaHost.Processing
                 // Repeat the heading on the first visible line of a section,
                 // so scrolling through a long section never loses its owner.
                 int first=Start(i)-top;
-                if(first>=rows || Start(i+1)<=top)continue;
-                folds[i]=new F5Rect(grid.Right-31,y+5+Math.Max(0,first)*rowHeight,24,rowHeight-2);
+                if(Choices(i)==0 || first>=rows || Start(i+1)<=top)continue;
+                float headingY=y+5+Math.Max(0,first)*rowHeight;
+                headings[i]=new F5Rect(grid.X+8,headingY,38,rowHeight-2);
+                if(Choices(i)>Columns)folds[i]=new F5Rect(grid.Right-31,headingY,24,rowHeight-2);
                 for(int j=0;j<Entries(i);j++)
                 {
                     int row=first+j/Columns;
                     if(row<0 || row>=rows)continue;
-                    int id=Groups[i].Options[j].Id;
+                    int id=filtered[starts[i]+j];
                     visible[count++]=id;
                     cells[id]=Button(id,new F5Rect(grid.X+47+j%Columns*(CellWidth+4),y+5+row*rowHeight,CellWidth,rowHeight-2));
                 }
@@ -273,7 +301,7 @@ namespace JueMingR.TerrariaHost.Processing
         }
         private void Paint()
         {
-            renderer.Button(toggle,true,CanClick(0),!showGrid,hover==0,armed==0);
+            renderer.Button(toggle,true,CanClick(0),!selection.Enabled,hover==0,armed==0);
             if(showGrid)PaintGrid();
             if(!hint.Visible)return;
             renderer.Panel(hint.Panel);
@@ -284,10 +312,9 @@ namespace JueMingR.TerrariaHost.Processing
             renderer.Panel(grid);
             for(int i=0;i<Groups.Length;i++)
             {
-                var fold=folds[i];
-                if(fold.Width==0)continue;
-                renderer.Text(Groups[i].Title,new F5Rect(grid.X+8,fold.Y,38,fold.Height),Color.LightSkyBlue,.78f);
-                Triangle(fold,expanded[i],hover==cells.Length+i?Color.White:Color.Wheat);
+                if(headings[i].Width==0)continue;
+                renderer.Text(Groups[i].Title,headings[i],Color.LightSkyBlue,.78f);
+                if(folds[i].Width>0)Triangle(folds[i],expanded[i],hover==cells.Length+i?Color.White:Color.Wheat);
             }
             for(int j=0;j<count;j++)
             {
@@ -321,7 +348,7 @@ namespace JueMingR.TerrariaHost.Processing
         {
             if(ready)renderer.Dispose();
             if(showGrid){Array.Clear(expanded,0,expanded.Length);top=0;}
-            ready=showGrid=OwnsPointer=false;selection=null;armed=hover=-1;
+            ready=showGrid=OwnsPointer=false;selection=null;availability=null;armed=hover=-1;
         }
     }
 }

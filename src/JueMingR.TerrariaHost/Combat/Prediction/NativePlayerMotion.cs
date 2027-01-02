@@ -13,7 +13,15 @@ namespace JueMingR.TerrariaHost.Combat.Prediction
     // tile destruction or new input edges. Geometry remains the original game.
     internal sealed class NativePlayerMotion
     {
-        private struct Profile { internal bool Complex,AssistedJump; internal float DefaultGravity; internal MovementJumpPhase JumpPhase; }
+        private struct Profile
+        {
+            internal bool Complex,AssistedJump;
+            internal float DefaultGravity;
+            internal MovementJumpPhase JumpPhase;
+            internal byte ExtraGear;
+            internal ulong GearIdentity;
+        }
+        private const byte ExtendedPhase=0x80, GearVersion=0x10, Merfolk=1, Flipper=2;
         private static readonly AccessTools.FieldRef<Player,float> legacyMinionSlots=BindLegacyMinionSlots();
         private readonly Profile[] profiles=new Profile[Main.maxPlayers];
         private readonly Player[] restoredPlayers=new Player[Main.maxPlayers];
@@ -73,7 +81,32 @@ namespace JueMingR.TerrariaHost.Combat.Prediction
             // player updated last. Never treat it as this player's observation.
             writer.Write(profile.DefaultGravity);
             writer.Write(profile.AssistedJump);
-            writer.Write((byte)profile.JumpPhase);
+            // Also written by PlayerPremise. The sandbox re-encodes this
+            // frozen identity, never the worker's own equipment preferences.
+            if(restored==null)CaptureExtraGear(player,ref profile);
+            if(profile.ExtraGear==0){writer.Write((byte)profile.JumpPhase);return;}
+            writer.Write((byte)((byte)profile.JumpPhase|ExtendedPhase));
+            writer.Write(profile.ExtraGear);writer.Write(profile.GearIdentity);
+        }
+        private static void CaptureExtraGear(Player player,ref Profile profile)
+        {
+            if(!SocialEquipment.Enabled(player) && !SocialEquipment.ArmorEnabled(player) && !SocialEquipment.LoadoutsEnabled(player))return;
+            // Only extra grants are missing from the native ten-slot page.
+            // Rank, physical identity and prefix retire stale continuations
+            // even when the old and new items give equal current run speed.
+            ulong key=14695981039346656037UL;
+            foreach(var entry in SocialEquipment.Enumerate(player))
+            {
+                if(entry.Rank==0)continue;
+                int type=entry.Item.type;
+                profile.ExtraGear|=GearVersion;
+                if(NpcPredictionSource.GrantsMerfolk(type))profile.ExtraGear|=Merfolk;
+                if(NpcPredictionSource.GrantsFlipper(type))profile.ExtraGear|=Flipper;
+                int source=((entry.Rank*3+entry.Loadout)*3+entry.SourceLoadout)*20+entry.Slot;
+                key=unchecked((key^(uint)source)*1099511628211UL);
+                key=unchecked((key^((uint)type<<8|entry.Item.prefix))*1099511628211UL);
+            }
+            profile.GearIdentity=key;
         }
         private static Profile Premise(Player player)
         {
@@ -88,7 +121,15 @@ namespace JueMingR.TerrariaHost.Combat.Prediction
         }
         internal void Read(BinaryReader reader,int slot)
         {
-            var profile=new Profile{Complex=reader.ReadBoolean(),DefaultGravity=reader.ReadSingle(),AssistedJump=reader.ReadBoolean(),JumpPhase=(MovementJumpPhase)reader.ReadByte()};
+            var profile=new Profile{Complex=reader.ReadBoolean(),DefaultGravity=reader.ReadSingle(),AssistedJump=reader.ReadBoolean()};
+            byte phase=reader.ReadByte();
+            profile.JumpPhase=(MovementJumpPhase)(phase&~ExtendedPhase);
+            if((phase&ExtendedPhase)!=0)
+            {
+                profile.ExtraGear=reader.ReadByte();
+                if((profile.ExtraGear&~(Merfolk|Flipper))!=GearVersion)throw new InvalidDataException("Extended movement equipment version.");
+                profile.GearIdentity=reader.ReadUInt64();
+            }
             if(profile.JumpPhase>MovementJumpPhase.Coast || !profile.AssistedJump && profile.JumpPhase!=MovementJumpPhase.None)throw new InvalidDataException("Player jump phase premise.");
             if(!Finite(profile.DefaultGravity) || profile.DefaultGravity<0 || profile.DefaultGravity>128)throw new InvalidDataException("Player gravity premise.");
             profiles[slot]=profile;
@@ -161,7 +202,10 @@ namespace JueMingR.TerrariaHost.Combat.Prediction
             // already-started held jump. Stop this exact prefix BEFORE jump=1:
             // the native later flight consumers can run on that same action.
             bool ordinary=!profile.Complex || AssistedOrdinarySpan(p,profile.AssistedJump) && Mechanism(p)==0 && !p.portableStoolInfo.IsInUse && p.controlJump && !p.controlDown && p.jump>1 && p.velocity.Y!=0;
-            if(ordinary && ordinaryBuffs)AdvanceOrdinarySpeed(p,speed);
+            // The ordinary reconstruction only understands ten functional
+            // slots. For expanded gear retain the sampled movement parameters,
+            // including prefix effects. No benefits run on the private player.
+            if(ordinary && ordinaryBuffs && profile.ExtraGear==0)AdvanceOrdinarySpeed(p,speed);
             Vector2 old=p.position;
             // ResetEffects decays the observed gravity timer before the
             // original nearby-brain refresh. The brain page is a real player
@@ -227,8 +271,8 @@ namespace JueMingR.TerrariaHost.Combat.Prediction
                 // The base above consumes old merfolk/fluid, then equipment
                 // rebuilds swimming qualification before JumpMovement. Share
                 // finite owning producers with the live scalar Source.
-                bool flipper=NpcPredictionSource.IndependentFlipper(p);
-                p.merman=NpcPredictionSource.MerfolkEquipment(p) && p.wet && !p.lavaWet && (!p.mount.Active || !p.mount.IsConsideredASlimeMount);
+                bool flipper=(profile.ExtraGear&Flipper)!=0 || NpcPredictionSource.IndependentFlipper(p);
+                p.merman=((profile.ExtraGear&Merfolk)!=0 || NpcPredictionSource.MerfolkEquipment(p)) && p.wet && !p.lavaWet && (!p.mount.Active || !p.mount.IsConsideredASlimeMount);
                 p.accFlipper=flipper || p.merman || p.wet && p.ShouldFloatInWater;
                 if(p.merman)p.releaseJump=true;
                 bool justJumped=false;

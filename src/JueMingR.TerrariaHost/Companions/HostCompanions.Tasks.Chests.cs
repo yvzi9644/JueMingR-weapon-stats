@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.ChestFavorites;
 using Terraria;
 using Terraria.Net.Sockets;
 
@@ -206,6 +207,14 @@ namespace JueMingR.TerrariaHost.Companions
                 if (!profiles.IsRevisionSaved(pending.ProtectedRevision))
                     return TaskOutcome("waiting", "正在保存队友的待确认存入记录。", pending.Completed);
             }
+            // A layout can change while the actor's pending deposit is saved.
+            // Judge an append against the actor's confirmed snapshot, never
+            // the primary connection's possibly stale local contents. Once
+            // sent, continue processing the real receipt even if marked later.
+            var before = pending.Snapshot[slot];
+            if (FavoriteSlots.IsMarked(chest, slot) && (!pending.Deposit || before.IsAir ||
+                !Item.CanStack(before, pending.Expected) || pending.Expected.stack <= before.stack))
+                return TaskOutcome(pending.Completed > 0 ? "partial" : "failed", "这个箱格已受收藏保护。", pending.Completed);
             var original = chest.item[slot];
             try
             {

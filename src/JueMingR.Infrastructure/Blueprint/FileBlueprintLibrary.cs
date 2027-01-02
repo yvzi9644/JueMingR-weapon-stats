@@ -3,25 +3,23 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
-using JueMingR.Infrastructure.Storage;
 using JueMingR.Platform.Blueprint;
 using JueMingR.Platform.Settings;
 
 namespace JueMingR.Infrastructure.Blueprint
 {
-    // The stable library lease spans every asset operation, including the final
-    // removal of an asset lock. Unknown entries and links are never cleanup work.
-    public sealed partial class FileBlueprintLibrary : IBlueprintLibraryFiles, IBlueprintLibraryExchangeSteps
+    // The stable library lease spans every asset operation. Unknown entries
+    // and links are never cleanup work.
+    public sealed partial class FileBlueprintLibrary : IBlueprintLibraryFiles, IBlueprintLibraryExchangeSteps, IBlueprintLibraryCatalog
     {
         public const int MaximumBlockBytes = 1048576;
         private readonly string directory;
         private FileStream lease;
-        private AtomicFileDocument metadata;
+        private bool readingLegacy;
         private readonly byte[] stageKey = NewStageKey();
         private FileStream stageIndex;
         private Guid stageWriter;
         private Guid metadataAsset;
-        private string preparedCleanupIdentity;
         private bool disposed;
         public FileBlueprintLibrary(string fullTemplatesDirectory)
         {
@@ -32,44 +30,46 @@ namespace JueMingR.Infrastructure.Blueprint
         public void Open()
         {
             Alive(); if (lease != null) return;
-            Guard(directory); Directory.CreateDirectory(directory); Guard(directory);
+            Guard(directory); bool fresh = !Directory.Exists(directory);
+            Directory.CreateDirectory(directory); Guard(directory);
             string path = Path.Combine(directory, ".library.lock"); Guard(path);
             lease = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            try { LoadCatalog(fresh); }
+            catch { lease.Dispose(); lease = null; throw; }
         }
-        public IEnumerable<Guid> EnumerateAssets()
-        {
-            Ready(); Guard(directory);
-            foreach (string entry in Directory.EnumerateDirectories(directory))
-            {
-                Guid id; string name = Path.GetFileName(entry);
-                if (!Guid.TryParseExact(name, "N", out id) || id == Guid.Empty || name != id.ToString("N")) continue;
-                // A valid-looking linked asset must be reported as a bad item by
-                // the caller, rather than silently traversed during enumeration.
-                yield return id;
-            }
-        }
+        public IEnumerable<Guid> EnumerateAssets() { Ready(); return catalog.Items.Keys; }
         public PreferenceReadResult OpenMetadata(Guid assetId, bool ownedUnpublishedContent = false)
         {
-            Ready(); CloseMetadata(); string asset = Asset(assetId); Guard(asset);
+            Ready(); CloseMetadata(); metadataAsset = assetId;
+            if (catalog.Items.TryGetValue(assetId, out var entry))
+                return new PreferenceReadResult(PreferenceReadStatus.Loaded, entry.Metadata, entry.Identity, null);
+            if (ownedUnpublishedContent && preparedAsset == assetId)
+                return new PreferenceReadResult(PreferenceReadStatus.Missing, null, "missing", null);
+            // A scene can request one unmigrated UUID before the first explicit
+            // refresh. Never enumerate, adopt a tombstone or revive a backup.
+            string asset = Asset(assetId); Guard(asset);
+            if (catalog.Bindings.ContainsKey(assetId) || File.Exists(DeletedPath(assetId)) ||
+                File.Exists(Migration(assetId) + ".done") || !Directory.Exists(asset))
+                return new PreferenceReadResult(PreferenceReadStatus.Missing, null, "missing", null);
             string path = Path.Combine(asset, "metadata.json"); GuardDocument(path);
-            if (!File.Exists(path) && Directory.Exists(asset) && !ownedUnpublishedContent)
-                foreach (string entry in Directory.EnumerateFileSystemEntries(asset))
-                    if (Path.GetFileName(entry) != "metadata.json.lock") throw new InvalidDataException("blueprint-missing-metadata-with-material");
-            metadataAsset = assetId; metadata = new AtomicFileDocument(path, 65536, true); return metadata.Read();
+            if (!File.Exists(path) || File.Exists(path + ".tmp") || File.Exists(Path.Combine(asset, ".delete.bin")))
+                throw new InvalidDataException("blueprint-legacy-unpublished");
+            // The library lease already excludes the legacy writer. A
+            // read-only lookup must not add a .lock to an archived original.
+            readingLegacy = true;
+            byte[] bytes = ReadBounded(path, 65536);
+            return new PreferenceReadResult(PreferenceReadStatus.Loaded, bytes, Convert.ToBase64String(Hash(bytes)), null);
         }
         public PreferenceWriteResult WriteMetadata(string expectedIdentity, byte[] contents)
         {
-            Ready(); if (metadata == null) throw new InvalidOperationException("blueprint-metadata-not-open");
-            string intentPath = Path.Combine(Asset(metadataAsset), ".delete.bin"); Guard(intentPath);
-            if (File.Exists(intentPath) || Directory.Exists(intentPath))
-            {
-                BlueprintCleanupProof intent = ReadCleanupIntent(metadataAsset);
-                string candidate = Convert.ToBase64String(Hash(contents));
-                if (candidate != preparedCleanupIdentity || candidate != intent.MetadataIdentity || expectedIdentity != intent.SourceMetadataIdentity) throw new InvalidDataException("blueprint-cleanup-recovery-protected");
-            }
-            return metadata.Write(expectedIdentity, contents);
+            Ready();
+            if (metadataAsset == Guid.Empty || readingLegacy) throw new InvalidOperationException("blueprint-refresh-required");
+            return Publish(expectedIdentity, contents);
         }
-        public void CloseMetadata() { if (metadata != null) metadata.Dispose(); metadata = null; metadataAsset = Guid.Empty; preparedCleanupIdentity = null; }
+        public void CloseMetadata()
+        {
+            readingLegacy = false; metadataAsset = Guid.Empty; retireProof = null;
+        }
         public void BeginStage(Guid id)
         {
             Ready(); string path = Content(id, true); Guard(path);
@@ -95,9 +95,33 @@ namespace JueMingR.Infrastructure.Blueprint
             stageIndex.Position = stageIndex.Length; stageIndex.Write(hash, 0, 32); stageIndex.Flush(true);
             owner.Blocks++; owner.Chain = Chain(owner.Chain, hash); WriteOwner(id, owner, false);
         }
-        public byte[] ReadBlock(Guid id, bool stage, long number) { Ready(); return ReadBounded(Block(id, stage, number), MaximumBlockBytes); }
+        public byte[] ReadBlock(Guid id, bool stage, long number)
+        {
+            Ready();
+            if (!stage && TryPackage(id, out var entry))
+            {
+                using (var file = OpenPackage(entry, out var package))
+                {
+#if DEBUG
+                    DebugPackageBlockReads++;
+#endif
+                    return package.Block(file, number);
+                }
+            }
+            return ReadBounded(Block(id, stage, number), MaximumBlockBytes);
+        }
         public Stream OpenIndex(Guid id, bool stage)
-        { Ready(); string path = Path.Combine(Content(id, stage), "index.bin"); Guard(path); return new FileStream(path, FileMode.Open, FileAccess.Read, stage && stageWriter == id && stageIndex != null ? FileShare.ReadWrite : FileShare.Read); }
+        {
+            Ready();
+            if (!stage && TryPackage(id, out var entry))
+            {
+                var file = OpenPackage(entry, out var package);
+                return new PackageIndex(this, id, file, package);
+            }
+            string path = Path.Combine(Content(id, stage), "index.bin"); Guard(path);
+            if (!stage) return new PackageIndex(this, id, new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read), null);
+            return new FileStream(path, FileMode.Open, FileAccess.Read, stageWriter == id && stageIndex != null ? FileShare.ReadWrite : FileShare.Read);
+        }
         public void SealStage(Guid id, byte[] root)
         { foreach (int ignored in SealStageSteps(id, root, 32)) { } }
         public IEnumerable<int> SealStageSteps(Guid id, byte[] root, int budget)
@@ -112,7 +136,12 @@ namespace JueMingR.Infrastructure.Blueprint
         }
         public byte[] ReadRoot(Guid id, bool stage)
         {
-            Ready(); byte[] bytes = ReadBounded(Path.Combine(Content(id, stage), "root.bin"), 65536);
+            Ready();
+            if (!stage && TryPackage(id, out var entry))
+            {
+                using (var file = OpenPackage(entry, out var package)) return package.Root;
+            }
+            byte[] bytes = ReadBounded(Path.Combine(Content(id, stage), "root.bin"), 65536);
             // External-sort roots are trusted through this process's signed
             // owner, not by hashing whichever root/index pair is found today.
             if (stage && !Equal(Hash(bytes), ReadOwner(id).Root)) throw new InvalidDataException("blueprint-stage-root-identity");
@@ -131,19 +160,27 @@ namespace JueMingR.Infrastructure.Blueprint
             ValidateCleanupNames(stageId, true);
             VerifyFile(Path.Combine(source, "root.bin"), owner.Root, false);
             using (Stream index = OpenIndex(stageId, true)) foreach (int count in VerifyStageIndexSteps(index, owner, budget)) yield return count;
-            if (Directory.Exists(asset) || File.Exists(asset)) throw new InvalidDataException("blueprint-asset-conflict");
-            // Negative progress marks the next MoveNext as the irreversible
-            // owner-removal/promotion boundary; consumers latch the stable ID.
+            if (HasIdentity(assetId) || File.Exists(asset)) throw new InvalidDataException("blueprint-asset-conflict");
+            byte[] root = ReadRoot(stageId, true);
+            // Pack only into a private recovery file. The next metadata
+            // command supplies the name and commits the verified handle.
+            string packing = Path.Combine(Store, Guid.NewGuid().ToString("N") + ".packing");
+            byte[] digest = null;
+            foreach (int n in Pack(assetId, source, root, packing, bytes => digest = bytes)) yield return n;
+            // A cancelled or partial pack never reserves an import UUID.
+            Guard(packing); Guard(Pending(assetId)); File.Move(packing, Pending(assetId));
             yield return -1;
-            DeleteVerified(Path.Combine(source, ".owner.bin"), owner.OwnerIdentity, false);
-            Directory.CreateDirectory(asset); Guard(asset);
-            Directory.Move(source, Path.Combine(asset, "content"));
+            preparedAsset = assetId; preparedDigest = digest;
+            try { while (!CleanupStep(stageId, true, owner.Blocks, budget)) yield return budget; }
+            finally { CloseCleanup(); }
         }
         public void PrepareCleanup(Guid assetId, BlueprintCleanupProof proof)
         {
-            Ready(); byte[] bytes = CleanupIntentBytes(assetId, proof); string path = Path.Combine(Asset(assetId), ".delete.bin"); Guard(path);
-            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); stream.Position = 0; if (!Equal(Hash(stream), Hash(bytes))) throw new InvalidDataException("blueprint-cleanup-intent-readback"); }
-            preparedCleanupIdentity = proof.MetadataIdentity;
+            Ready();
+            if (metadataAsset != assetId || !catalog.Items.TryGetValue(assetId, out var row) || proof == null ||
+                proof.SourceMetadataIdentity != row.Identity || proof.RootIdentity != row.ContentHash)
+                throw new InvalidDataException("blueprint-delete-identity");
+            retireProof = proof;
         }
         public void Dispose() { if (disposed) return; CloseCleanup(); CloseStageWriter(); CloseMetadata(); if (lease != null) lease.Dispose(); lease = null; Array.Clear(stageKey, 0, stageKey.Length); disposed = true; }
         private sealed class StageOwner
@@ -239,29 +276,21 @@ namespace JueMingR.Infrastructure.Blueprint
         private static byte[] IdentityBytes(string identity)
         { try { byte[] hash = Convert.FromBase64String(identity ?? ""); if (hash.Length != 32) throw new InvalidDataException("blueprint-cleanup-invalid-identity"); return hash; } catch (FormatException) { throw new InvalidDataException("blueprint-cleanup-invalid-identity"); } }
         private static byte[] NewStageKey() { var key = new byte[32]; using (var random = RandomNumberGenerator.Create()) random.GetBytes(key); return key; }
-        private static byte[] CleanupIntentBytes(Guid id, BlueprintCleanupProof proof)
-        {
-            if (proof == null) throw new InvalidDataException("blueprint-cleanup-proof-required");
-            using (var stream = new MemoryStream()) using (var writer = new BinaryWriter(stream))
-            { writer.Write(0x44424D4A); writer.Write(1); writer.Write(id.ToByteArray()); writer.Write(IdentityBytes(proof.MetadataIdentity)); writer.Write(IdentityBytes(proof.SourceMetadataIdentity)); writer.Write(IdentityBytes(proof.RootIdentity)); writer.Write(IdentityBytes(proof.IndexIdentity)); writer.Flush(); return stream.ToArray(); }
-        }
-        private BlueprintCleanupProof ReadCleanupIntent(Guid id)
-        {
-            byte[] bytes = ReadBounded(Path.Combine(Asset(id), ".delete.bin"), 256);
-            if (bytes.Length != 152) throw new InvalidDataException("blueprint-cleanup-intent-format");
-            using (var stream = new MemoryStream(bytes, false)) using (var reader = new BinaryReader(stream))
-            {
-                if (reader.ReadInt32() != 0x44424D4A || reader.ReadInt32() != 1 || new Guid(reader.ReadBytes(16)) != id) throw new InvalidDataException("blueprint-cleanup-intent-version");
-                return new BlueprintCleanupProof(Convert.ToBase64String(reader.ReadBytes(32)), Convert.ToBase64String(reader.ReadBytes(32)), Convert.ToBase64String(reader.ReadBytes(32)), Convert.ToBase64String(reader.ReadBytes(32)));
-            }
-        }
-        private static bool SameProof(BlueprintCleanupProof a, BlueprintCleanupProof b)
-        { return a.MetadataIdentity == b.MetadataIdentity && a.SourceMetadataIdentity == b.SourceMetadataIdentity && a.RootIdentity == b.RootIdentity && a.IndexIdentity == b.IndexIdentity; }
+
         private static byte[] Chain(byte[] previous, byte[] hash) { var bytes = new byte[64]; Array.Copy(previous, bytes, 32); Array.Copy(hash, 0, bytes, 32, 32); return Hash(bytes); }
         private static byte[] Hash(byte[] bytes) { using (var hash = SHA256.Create()) return hash.ComputeHash(bytes); }
         public void CloseStageWriter() { FileStream writer = stageIndex; stageIndex = null; stageWriter = Guid.Empty; if (writer != null) writer.Dispose(); }
-        private string Asset(Guid id) { if (id == Guid.Empty) throw new ArgumentException("blueprint-empty-id"); return Path.Combine(directory, id.ToString("N")); }
-        private string Content(Guid id, bool stage) { if (id == Guid.Empty) throw new ArgumentException("blueprint-empty-id"); return stage ? Path.Combine(directory, ".staging", id.ToString("N")) : Path.Combine(Asset(id), "content"); }
+        private string Asset(Guid id)
+        {
+            if (id == Guid.Empty) throw new ArgumentException("blueprint-empty-id");
+            string original = Path.Combine(directory, id.ToString("N"));
+            return File.Exists(Migration(id)) && !Directory.Exists(original) ? Backup(id) : original;
+        }
+        private string Content(Guid id, bool stage)
+        {
+            if (id == Guid.Empty) throw new ArgumentException("blueprint-empty-id");
+            return stage ? Path.Combine(Store, "staging", id.ToString("N")) : Path.Combine(Asset(id), "content");
+        }
         private string Block(Guid id, bool stage, long number) { if (number < 0) throw new ArgumentOutOfRangeException(nameof(number)); return Path.Combine(Content(id, stage), "chunks", number.ToString("D20", CultureInfo.InvariantCulture) + ".bin"); }
         private static bool BlockNumber(string name, out long number) { number = -1; return name.Length == 24 && name.EndsWith(".bin", StringComparison.Ordinal) && Int64.TryParse(name.Substring(0, 20), NumberStyles.None, CultureInfo.InvariantCulture, out number) && number >= 0 && name == number.ToString("D20", CultureInfo.InvariantCulture) + ".bin"; }
         private static byte[] ReadBounded(string path, int maximum) { Guard(path); using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) { if (stream.Length < 1 || stream.Length > maximum) throw new InvalidDataException("blueprint-file-size"); byte[] bytes = new byte[(int)stream.Length]; ReadExactly(stream, bytes); if (stream.ReadByte() != -1) throw new InvalidDataException("blueprint-file-grew"); return bytes; } }

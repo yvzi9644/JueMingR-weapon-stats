@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using HarmonyLib;
 using JueMingR.Features.CoinDeposit;
+using JueMingR.TerrariaHost.ChestFavorites;
 using Terraria;
 using Terraria.GameContent;
 using Terraria.UI;
@@ -57,9 +58,18 @@ namespace JueMingR.TerrariaHost.Recovery
             {__result=false;return false;}return true;
         }
         private static bool Current(){return !Active || !Any(Main.LocalPlayer.GetCurrentContainer()?.item);}
-        private static bool Sources(Item[] array,int first,int count)
-        {for(int i=first;i<first+count;i++)if(Owned(array,i) && !array[i].IsAir && !array[i].favorited && !array[i].IsACoin)return true;return false;}
-        private static bool Deposit(){return !Active || Current() && !Sources(host.Player.inventory,10,40);}
+        private static bool Deposit()
+        {
+            if(!Active)return true;
+            if(!Current())return false;
+            // After MoveCoins, ordinary DepositAll can still clone leftover
+            // currency in pack slots 10..49 into a reserved bank position.
+            var array=host.Player.inventory;
+            bool reserved=FavoriteSlots.For(Main.LocalPlayer.GetCurrentContainer()).HasMarks;
+            for(int i=10;i<50;i++)
+                if(Owned(array,i) && !array[i].IsAir && !array[i].favorited && (reserved || !array[i].IsACoin))return false;
+            return true;
+        }
         private static bool Stack(bool __0)
         {
             if(!Active)return true;
@@ -79,15 +89,16 @@ namespace JueMingR.TerrariaHost.Recovery
 
             // Personal QuickStack runs MoveCoins before selecting noncoins.
             // Even a full bank can gain a free cell (e.g. two single silvers)
-            // or consume the last one. Only count the normalized denominations;
-            // assignment, overflow and all actual writes belong to vanilla.
+            // or consume the last one. An earmarked slot cannot accept a
+            // noncoin even when the whole currency was spent.
+            var layout=FavoriteSlots.For(chest);
             int spaces=0,coins=0;
             long value=0;
             for(int j=0;j<chest.maxItems;j++)
             {
                 Item target=chest.item[j];
                 if(target==null)return false;
-                if(target.IsAir)spaces++;
+                if(target.IsAir){if(!layout.IsMarked(j))spaces++;}
                 else if(personal && CoinRules.TryValue(target.type,target.stack,out long amount))
                 {coins++;value+=amount;}
             }
@@ -105,7 +116,19 @@ namespace JueMingR.TerrariaHost.Recovery
                 for(int k=0;k<count;k++)if(i!=k && ReferenceEquals(item,source[k]))return false;
                 for(int j=0;j<chest.maxItems;j++)if(ReferenceEquals(item,chest.item[j]))return false;
             }
-            if(coins!=0)
+            if(coins!=0 && layout.HasMarks)
+            {
+                // Use the same read-only plan as MoveCoins. If another guard
+                // refuses the transaction the existing gaps remain usable.
+                if(spaces==0 && layout.Ready)
+                {
+                    var plan=FavoriteCoinSlots.Prepare(source,chest.item,layout,null);
+                    if(plan!=null)
+                        for(int j=0;j<chest.maxItems;j++)
+                            if(!layout.IsMarked(j) && plan.EmptyAfter(j)){spaces++;break;}
+                }
+            }
+            else if(coins!=0)
             {
                 spaces+=coins;
                 for(int d=0;d<3;d++,value/=100)if(value%100!=0)spaces--;

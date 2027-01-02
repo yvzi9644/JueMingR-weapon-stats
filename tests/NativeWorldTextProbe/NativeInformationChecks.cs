@@ -79,7 +79,7 @@ namespace NativeWorldTextProbe
                 var blueprint = GetOptional(context, "Blueprint"); if (blueprint != null) Call(blueprint, "ExitProcess", null, EventArgs.Empty);
                 var fishing=GetOptional(context,"Fishing");if(fishing!=null)Call(fishing,"Exit",null,EventArgs.Empty);
                 var hooks = GetOptional(context, "informationHooks"); if (hooks != null) Call(hooks, "Dispose");
-                foreach (string name in new[] { "Movement", "Footprints", "MapFeatures", "DeathRecords", "Guidance", "Information", "Labels", "WorldTargets", "WorldObjects", "items", "notes", "preferences" })
+                foreach (string name in new[] { "InstrumentLibrary", "Guide", "Movement", "Footprints", "MapFeatures", "DeathRecords", "Guidance", "Information", "Labels", "WorldTargets", "WorldObjects", "items", "notes", "preferences" })
                 {
                     var owner = GetOptional(context, name);
                     (owner?.GetType().GetMethod("OnExit", Flags) ?? owner?.GetType().GetMethod("OnProcessExit", Flags))?.Invoke(owner, new object[] { null, EventArgs.Empty });

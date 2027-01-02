@@ -30,7 +30,9 @@ namespace JueMingR.TerrariaHost.Combat.Prediction
             // Resolve only the ten functional equipment slots at capture.
             // Native NPC logic uses GetEffectiveArmor, which may choose a
             // favorited item from another loadout. The fixed-input continuation
-            // materializes these values, not unused loadout/vanity subtrees.
+            // materializes these values. NativePlayerMotion separately carries
+            // extra swim sources and their premise, without granting benefits
+            // a second time or copying inactive loadout/vanity subtrees.
             for(int slot=0;slot<10;slot++)WriteItem(writer,player.GetEffectiveArmor(slot));
             var seat=player.sitting;writer.Write(seat.isSitting);writer.Write(seat.details.IsAToilet);
             writer.Write(seat.offsetForSeat.X);writer.Write(seat.offsetForSeat.Y);writer.Write(seat.sittingIndex);

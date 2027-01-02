@@ -32,8 +32,8 @@ namespace NativeWorldTextProbe
             var bindings = (HotkeyBindings)Get(Get(shell, "hotkeys"), "Bindings");
             var registry = (HotkeyRegistry)Get(Get(shell, "hotkeys"), "Registry");
             var popup = Get(shell, "HotkeyPopup");
-            string[] ids = { "movement.simulated-jump", "movement.continuous-dash", "movement.teleport-correction", "movement.smart-fall-protection" };
-            string[] names = { "模拟连跳", "连续冲刺", "传送修正", "智能防摔" };
+            string[] ids = { "movement.simulated-jump", "movement.continuous-dash", "movement.teleport-correction", "movement.smart-fall-protection", "movement.grapple-range" };
+            string[] names = { "模拟连跳", "连续冲刺", "传送修正", "智能防摔", "抓钩射程预览" };
             var observer = new Harmony("JueMingR.Tests.Movement.UiOwners");
             observer.Patch(typeof(Player).GetMethod("JumpMovement", F), postfix: new HarmonyMethod(typeof(NativeMovementUiChecks), nameof(InWorldJump)));
             observer.Patch(typeof(Player).GetMethod("LimitPointToPlayerReachableArea", F), prefix: new HarmonyMethod(typeof(NativeMovementUiChecks), nameof(Limited)));
@@ -51,11 +51,12 @@ namespace NativeWorldTextProbe
                 Call(movement, "SetDashMode", Enum.Parse(mode, "DoubleTap"));
                 h.Open(); h.Navigate(11);
                 var rows = h.Elements().Where(e => names.Contains((string)GetOptional(e, "Text"))).ToArray();
-                Require(rows.Select(e => (string)Get(e, "Text")).SequenceEqual(names), "real movement page has four ordered names");
-                Require(h.Elements().Count(e => ids.Contains((string)GetOptional(e, "HotkeyTarget"))) == ids.Length, "four standard row-end binding slots");
+                Require(rows.Select(e => (string)Get(e, "Text")).SequenceEqual(names), "real movement page has five ordered names");
+                Require(h.Elements().Count(e => ids.Contains((string)GetOptional(e, "HotkeyTarget"))) == ids.Length, "five standard row-end binding slots");
                 Require(h.Elements().Any(e => GetOptional(e, "Command")?.ToString() == "MovementFallConfigure"), "Fall configuration has a visible standard button and real command.");
                 var savedPermissions = Get(movement, "SmartFallProtection");
                 SmartFallPopup(game, h, movement, shell, state, savedPermissions, output);
+                GrapplePopup(game, h, movement, shell, output);
                 for (int i = 0; i < ids.Length; i++) Require(registry.Find(ids[i]) != null, "real shared registry owns action " + ids[i]);
                 Require(Get(movement, "DashMode").ToString() == "DoubleTap", "OFF presentation begins with the specified mode");
                 h.ClickCommand("MovementDashMode");
@@ -94,7 +95,7 @@ namespace NativeWorldTextProbe
                         Require((bool)Call(movement, "SetEnabled", 2, true), "prepare gated teleport preference");
                         Gate(game, context, false, "actual-recording-owner");
                     }
-                    Keys key = feature == 0 ? Keys.F20 : feature == 1 ? Keys.F21 : feature == 2 ? Keys.F22 : Keys.F23;
+                    Keys key = feature == 0 ? Keys.F20 : feature == 1 ? Keys.F21 : feature == 2 ? Keys.F22 : feature == 3 ? Keys.F23 : Keys.F19;
                     h.Frame(Keys.LeftControl); h.Frame(Keys.LeftControl, key); h.Frame(Keys.LeftControl, key); h.Frame(); h.Frame();
                     NativeQuickItemChecks.Until(() => { h.Frame(); return !bindings.Busy; });
                     Require(bindings.CompletionSucceeded && bindings.Get(id) != null && bindings.Get(id).MainKey == (int)key, "actual shared recorder saved " + id);
@@ -130,12 +131,61 @@ namespace NativeWorldTextProbe
                 Require((bool)Get(popup, "Visible") && !(bool)Get(popup, "Capturing"), "real non-recording modal remains open");
                 Gate(game, context, false, "actual-binding-modal-outside");
                 h.ClickPopup("Close"); h.Frame(); h.Frame();
-                Console.WriteLine("PASS MOVEMENT UI actual native input/F5 navigation/four rows, anchored internally scrolling smart-fall popup, OFF mode/owning settings,100/150% renderer+hitboxes,four shared record/save/toggle feedback,real world Session and F5/backpack/text/record/modal pointer gates; physical focus/IME/owner-experience=NOT_EVALUATED");
+                Console.WriteLine("PASS MOVEMENT UI actual native input/F5 navigation/five rows, smart-fall and grapple range popups, OFF mode/owning settings,100/150% renderer+hitboxes,five shared record/save/toggle feedback,real world Session and F5/backpack/text/record/modal pointer gates; physical focus/IME/owner-experience=NOT_EVALUATED");
             }
             finally
             {
                 onJump = null; observer.UnpatchAll(observer.Id); Main.UIScale = scale; Main.drawingPlayerChat = false; PlayerInput.WritingText = false;
                 Call(popup, "Close"); Call(shell, "CloseAndSubmitPosition"); h.Pointer(1400, 540, false); h.Frame(); h.Frame();
+            }
+        }
+
+        private static void GrapplePopup(Main game, Frames h, object movement, object shell, string output)
+        {
+            var popup = Get(shell, "GrappleRangePopup");
+            var editor = Get(popup, "ColorPage");
+            var saved = Get(movement, "GrappleRange");
+            object Options() => Get(movement, "GrappleRange");
+            Vector2 Button(string part) => ToScreen(Get(Get(popup, part), "Rect"));
+            int width = Main.screenWidth, height = Main.screenHeight;
+            float scale = Main.UIScale;
+            try
+            {
+                Main.screenWidth = 1280; Main.screenHeight = 720; Main.UIScale = 1.5f;
+                PlayerInput.CacheOriginalScreenDimensions(); h.Frame(); h.Frame();
+                h.Reveal("MovementGrappleConfigure"); h.ClickCommand("MovementGrappleConfigure");
+                Require((bool)Get(popup, "Visible") && !(bool)Get(Get(shell, "smartFallPopup"), "Visible"), "range has an independent configuration popup");
+                h.Click(Button("Circle")); h.Click(Button("Off"));
+                Render(game, shell, Path.Combine(output, "movement-grapple-plain.png"), Get(Get(popup, "Off"), "Rect"), false);
+                h.Click(Button("Arc")); h.Click(Button("On"));
+                Require((bool)Get(Options(), "ArcOnly") && !(bool)Get(Options(), "Emphasize"), "forced arc ignores disabled buttons");
+                Render(game, shell, Path.Combine(output, "movement-grapple-arc.png"), Get(Get(popup, "Arc"), "Rect"), true);
+                h.Click(ToScreen(Get(popup, "AngleTrack"))); h.Click(Button("Circle"));
+                Require(!(bool)Get(Options(), "EmphasisActive") && Math.Abs((int)Get(Options(), "Angle") - 55) <= 1, "stored angle survives returning to an unaccented ring");
+                var panel = Get(popup, "Panel");
+                h.Click(Button("EditColor"));
+                var layout = Get(editor, "Layout");
+                Require((bool)Get(editor, "Visible") && panel.Equals(Get(layout, "Panel")), "same rectangle becomes the color page");
+                Render(game, shell, Path.Combine(output, "movement-grapple-color.png"));
+                var hue = ((IList)Get(layout, "Sliders"))[0];
+                var point = ToScreen(hue) + new Vector2(Coord(panel, "X"), Coord(panel, "Y")) * Main.UIScale;
+                var before = Options();
+                h.Mouse(point, true);
+                Require(GetOptional(movement, "rangePreview") != null && before.Equals(Options()), "color drag previews before submitting");
+                h.Mouse(point, false);
+                Require(GetOptional(movement, "rangePreview") == null && (int)Get(Options(), "Rgb") == (int)Get(Get(editor, "Editor"), "Rgb"), "release commits the preview to the live owner");
+                int angle = (int)Get(Options(), "Angle");
+                h.ClickPopup("Reset", editor); h.ClickPopup("Back", editor);
+                Require((int)Get(Options(), "Rgb") == 0xC5F4FC && (int)Get(Options(), "Angle") == angle &&
+                    !(bool)Get(editor, "Visible") && (bool)Get(popup, "Visible"), "reset changes color only and Back returns");
+                h.Click(Button("EditColor")); h.ClickPopup("Close", editor);
+                Require(!(bool)Get(popup, "Visible") && !(bool)Get(popup, "OwnsTextToken") && !(bool)Call(movement, "IsEnabled", 4), "color X closes the whole popup without enabling range");
+            }
+            finally
+            {
+                Call(popup, "Close"); Call(movement, "SetGrappleRange", saved);
+                Main.screenWidth = width; Main.screenHeight = height; Main.UIScale = scale;
+                PlayerInput.CacheOriginalScreenDimensions(); h.Frame(); h.Frame();
             }
         }
 
@@ -265,7 +315,7 @@ namespace NativeWorldTextProbe
                 Require((string)Get(cell, "Text") == permissionLabels[i] && Get(cell, "Kind").ToString() == "Button" &&
                     Coord(rect, "Width") - Coord(Get(cell, "TextSize"), "Width") >= 35.99f &&
                     Coord(rect, "Y") >= Coord(view, "Y") && Coord(rect, "Bottom") <= Coord(view, "Bottom"),
-                    "one complete measured label with corner clearance per visible option");
+                    "one complete measured label with side clearance per visible option");
                 if (i % 2 == 1)
                 {
                     var previous = Call(popup, "CellRect", i - 1);
@@ -364,11 +414,11 @@ namespace NativeWorldTextProbe
             object mode = Get(frames.Command("MovementDashMode"), "Rect"), on = Get(frames.Command("MovementDashOn"), "Rect"), off = Get(frames.Command("MovementDashOff"), "Rect");
             float onX = (float)Get(on, "X"), offX = (float)Get(off, "X");
             Require((float)Get(mode, "X") + (float)Get(mode, "Width") < onX && onX + (float)Get(on, "Width") < offX, "final dash order is mode, ON, OFF");
-            foreach (string feature in new[] { "Jump", "Teleport", "Fall" })
+            foreach (string feature in new[] { "Jump", "Teleport", "Fall", "Grapple" })
             {
                 Require(Math.Abs((float)Get(Get(frames.Command("Movement" + feature + "On"), "Rect"), "X") - onX) < .01f &&
                     Math.Abs((float)Get(Get(frames.Command("Movement" + feature + "Off"), "Rect"), "X") - offX) < .01f,
-                    "all four rows share ON/OFF columns at actual UI scale=" + Main.UIScale);
+                    "all five rows share ON/OFF columns at actual UI scale=" + Main.UIScale);
             }
         }
         private static void Limited() { limiterCalls++; }
@@ -382,24 +432,25 @@ namespace NativeWorldTextProbe
                 try { Call(shell, "DrawLayer"); }
                 finally { Main.spriteBatch.End(); device.SetRenderTargets(old); }
                 Require(!(bool)Get(shell, "Failed"), "production movement renderer stays healthy");
-                if (cell != null) CheckCornerMark(target, cell, marked);
+                if (cell != null) CheckPermissionLine(target, cell, marked);
                 if (path != null) using (var file = File.Create(path)) target.SaveAsPng(file, target.Width, target.Height);
             }
         }
-        private static void CheckCornerMark(RenderTarget2D target, object cell, bool marked)
+        private static void CheckPermissionLine(RenderTarget2D target, object cell, bool allowed)
         {
             var pixels = new Color[target.Width * target.Height]; target.GetData(pixels);
             float scale = Main.UIScale, x = Coord(cell, "X"), y = Coord(cell, "Y"), right = Coord(cell, "Right"), bottom = Coord(cell, "Bottom");
-            int green = 0;
+            Color expected = allowed ? Color.LightGreen : Color.IndianRed;
+            int first = int.MaxValue, last = -1, ink = 0;
             for (int py = (int)Math.Ceiling(y * scale); py < (int)Math.Floor(bottom * scale); py++)
                 for (int px = (int)Math.Ceiling(x * scale); px < (int)Math.Floor(right * scale); px++)
                 {
                     Color pixel = pixels[py * target.Width + px];
-                    if (pixel.G < 225 || pixel.G - pixel.R < 65 || pixel.G - pixel.B < 65) continue;
-                    Require(px >= (right - 16) * scale && py < (y + 13) * scale, "green selection ink stays in the upper right corner, never underneath the text");
-                    green++;
+                    if (pixel != Color.LightGreen && pixel != Color.IndianRed) continue;
+                    Require(pixel == expected && py >= (bottom - 6) * scale, "only the stored permission color appears below the scrolled label");
+                    first = Math.Min(first, py); last = Math.Max(last, py); ink++;
                 }
-            Require(marked ? green > 0 : green == 0, "selected cells render a green corner mark and unselected cells have none");
+            Require(last - first == 1 && ink > 20, "permission produces a two-device-pixel green or red underline");
         }
         private sealed class Frames
         {
@@ -449,9 +500,9 @@ namespace NativeWorldTextProbe
                     (float)Get(state, "Y") + (float)Get(rect, "Y") + (float)Get(rect, "Height") / 2)) * Main.UIScale);
                 Require((int)Get(state, "Page") == page, "actual navigation selects movement page");
             }
-            internal void ClickPopup(string command)
+            internal void ClickPopup(string command, object owner = null)
             {
-                var layout = Get(Get(shell, "HotkeyPopup"), "Layout"); var commands = ((IEnumerable)Get(layout, "Commands")).Cast<object>().ToArray();
+                var layout = Get(owner ?? Get(shell, "HotkeyPopup"), "Layout"); var commands = ((IEnumerable)Get(layout, "Commands")).Cast<object>().ToArray();
                 var buttons = ((IEnumerable)Get(layout, "Buttons")).Cast<object>().ToArray(); int index = Array.FindIndex(commands, c => c.ToString() == command);
                 Require(index >= 0, "shared popup command " + command); var panel = Get(layout, "Panel"); var rect = Get(buttons[index], "Rect");
                 Click((new Vector2((float)Get(panel, "X") + (float)Get(rect, "X") + (float)Get(rect, "Width") / 2,

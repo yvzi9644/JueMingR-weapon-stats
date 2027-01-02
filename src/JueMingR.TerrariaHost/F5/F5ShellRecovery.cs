@@ -363,6 +363,12 @@ namespace JueMingR.TerrariaHost.F5
             if((feedbackDisabled & (1u<<23))==0)
                 try { Onboarding?.State.TakeFeedback(displayPreferenceFeedback); }
                 catch(Exception error) { SuspendFeedback(23,"Onboarding",error); }
+            if((feedbackDisabled & (1u<<24))==0)
+                try { MiscUi?.Guide?.TakeFeedback(displayPreferenceFeedback); }
+                catch(Exception error) { SuspendFeedback(24,"instrument-guide",error); }
+            if((feedbackDisabled & (1u<<25))==0)
+                try { ChestFavorites.FavoriteSlots.TakeFeedback(displayPreferenceFeedback); }
+                catch(Exception error) { SuspendFeedback(25,"chest-favorites",error); }
         }
         private void SuspendFeedback(int index,string owner,Exception error)
         {

@@ -30,6 +30,8 @@ namespace JueMingR.TerrariaHost.Combat
         internal readonly CombatGeometry Geometry=new CombatGeometry();
         internal readonly CombatGeometryHooks Hooks;
         internal readonly CombatObservationWorldLayer World;
+        internal readonly ExplosionRangeWorldLayer Explosions;
+        private bool reportedExplosion;
         internal readonly CombatPredictionWork PredictionWork=new CombatPredictionWork(6);
         internal HostAttackAim Attack;
         internal HostCombatExperiments Experiments;
@@ -72,6 +74,7 @@ namespace JueMingR.TerrariaHost.Combat
             Settings = new ObservationSettings(new AtomicFileDocument(path, 65536, false, true, false),
                 () => new AtomicFileDocument(path, 65536, false, true, true));
             Selection=new CombatSelection(npcs);World=new CombatObservationWorldLayer(this);Hooks=new CombatGeometryHooks(this);
+            Explosions=new ExplosionRangeWorldLayer(this);
             AppDomain.CurrentDomain.ProcessExit+=Exit;
         }
         public ObservationOptions Options {get{return Settings.Value;}}
@@ -86,6 +89,13 @@ namespace JueMingR.TerrariaHost.Combat
         internal bool Marker {get{return !World.Failed && !World.Marker.Failed && !selectionFailed && Settings.CanRun && Options.Marker && (Path || SharedSelectionDemand) && LayerStatus!=Rendering.WorldLayerStatus.Unavailable;}}
         public string Unavailable(int field)
         {
+            // The explosion overlay reads its own world samples. It has no
+            // target-selection, collision-hook or NPC prediction dependency.
+            if(field==ObservationOptions.ExplosionRangeField)
+            {
+                if(LayerStatus==Rendering.WorldLayerStatus.Unavailable)return "世界显示入口不可用，设置已保留。请重新进入游戏。";
+                return Explosions.Failed?"爆炸范围显示暂不可用，设置已保留。可点击开启重试。":null;
+            }
             if(selectionFailed)return "战斗目标观察暂不可用，设置已保留；可点击开启重试。";
             if(field==7)return Hooks.Ready?null:"瞄准锁定暂不可用，需要重新进入游戏。";
             if(field==6)return selectionFailed?"战斗目标观察暂不可用，设置已保留；可点击开启重试。":pathFailed || Attack?.Failed==true?"预测增强暂不可用，基础瞄准仍可运行；可点击开启重试增强。":null;
@@ -133,7 +143,8 @@ namespace JueMingR.TerrariaHost.Combat
             }
             if(value && (field==0 || field==1 || field==5))selectionFailed=false;
             if(value && (field==0 || field==1 || field==5))World.Recover();
-            bool prior=field==0?Options.Collision:field==1?Options.Path:field==2?Options.ClearLine:field==3?Options.MouseCenter:field==4?Options.Dummy:field==5?Options.Marker:field==6?Options.Aim:field==7?Options.AimLock:field==8?Options.Critters:throw new ArgumentOutOfRangeException(nameof(field));
+            bool prior=Options.IsEnabled(field);
+            if(field==ObservationOptions.ExplosionRangeField && value){reportedExplosion=false;Explosions.Recover();}
             if(field==0 && value){collisionFailed=reportedCollision=false;Geometry.Failed=false;}
             if(field==1 && value){pathFailed=reportedPath=false;Array.Clear(failedTargets,0,failedTargets.Length);Attack?.RetryFaults();if(Prediction.Native!=null && Prediction.Native.Failed)Prediction.Native.Retry();}
             if(field==5 && value){reportedMarker=false;World.Marker.Reset();}
@@ -192,7 +203,14 @@ namespace JueMingR.TerrariaHost.Combat
         internal void CollisionFailed(){collisionFailed=true;Geometry.Clear();}
         public void OnSessionStarted(){Clear();Geometry.Session=runtime.Generation;}
         public void OnSessionEnded(){Clear();}
-        private void Clear(){announcedLock=false;Routes.Clear();actionFrame=optionalTick=displayLeaseTick=previewOptionalTick=displayShortTick=-1;displayPath=null;displayTerrain=null;displayFlight=default(FlightCondition);displayLeasePlayer=default(PredictionPlayerMotion);OptionalPreparation=false;Attack?.Reset();Geometry.Clear();Prediction.Cache.EndSession();Prediction.EndWorld();Selection.Clear();World.Recover();World.Marker.Reset();Array.Clear(failedTargets,0,failedTargets.Length);selectionFailed=collisionFailed=pathFailed=reportedCollision=reportedPath=reportedMarker=false;}
+        private void Clear()
+        {
+            announcedLock=false;Routes.Clear();actionFrame=optionalTick=displayLeaseTick=previewOptionalTick=displayShortTick=-1;
+            displayPath=null;displayTerrain=null;displayFlight=default(FlightCondition);displayLeasePlayer=default(PredictionPlayerMotion);
+            OptionalPreparation=false;Attack?.Reset();Geometry.Clear();Prediction.Cache.EndSession();Prediction.EndWorld();Selection.Clear();
+            World.Recover();World.Marker.Reset();Explosions.Recover();Array.Clear(failedTargets,0,failedTargets.Length);
+            selectionFailed=collisionFailed=pathFailed=reportedCollision=reportedPath=reportedMarker=reportedExplosion=false;
+        }
         public void FailClosed(){Clear();Prediction.Stop();selectionFailed=collisionFailed=pathFailed=true;}
         public void Update(ulong tick)
         {
@@ -609,6 +627,13 @@ namespace JueMingR.TerrariaHost.Combat
             registry.Register(new HotkeyAction("combat.aim","辅助瞄准",HotkeyContext.Gameplay,()=>CanConfigure,aimCommand));
             aimFeedback=feedback;
             registry.Register(new HotkeyAction(AimLockAction,"瞄准锁定",HotkeyContext.Gameplay,()=>LockEnabled,ToggleAimLock));
+            const int explosionField=ObservationOptions.ExplosionRangeField;
+            const string explosionId=F5.CombatObservationControls.ExplosionAction, explosionName=F5.CombatObservationControls.ExplosionName;
+            Action explosionCommand=()=>Set(explosionField,!Options.ExplosionRange);
+            if(feedback!=null)explosionCommand=feedback.Committed(explosionId,explosionName,explosionCommand,
+                ()=>Settings.CanRun && Options.ExplosionRange?1:0,()=>CanConfigure && Unavailable(explosionField)==null,
+                ()=>Settings.AcceptedCommandId,()=>Settings.CompletedCommandId,()=>Settings.CompletionSucceeded);
+            registry.RegisterReserved(new HotkeyAction(explosionId,explosionName,HotkeyContext.Gameplay,()=>CanConfigure,explosionCommand));
             for(int i=0;i<F5.CombatObservationControls.Actions.Length;i++)
             {
                 int field=i;string id=F5.CombatObservationControls.Actions[i],name=F5.CombatObservationControls.Names[i];
@@ -621,6 +646,11 @@ namespace JueMingR.TerrariaHost.Combat
         internal void TakeFeedback(Action<string> show)
         {
             Settings.TakeFeedback(show);
+            if(Options.ExplosionRange && !reportedExplosion)
+            {
+                string reason=Unavailable(ObservationOptions.ExplosionRangeField);
+                if(reason!=null){reportedExplosion=true;show(reason);}
+            }
             if(Unavailable(5)!=null && Options.Marker && !reportedMarker){reportedMarker=true;show(Unavailable(5));}
             if(Unavailable(0)!=null && Options.Collision && !reportedCollision){reportedCollision=true;show(Unavailable(0));}
             if(Unavailable(1)!=null && Options.Path && !reportedPath){reportedPath=true;show(Unavailable(1));}

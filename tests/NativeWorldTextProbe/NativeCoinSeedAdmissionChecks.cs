@@ -66,6 +66,7 @@ namespace NativeWorldTextProbe
                 Main.gamePaused=false; NativeCoinMatrix.Reset(p,host); Array.Clear(p.inventoryChestStack,0,p.inventoryChestStack.Length);
             }
             Console.WriteLine("PASS: actual native zero-path seed rejects replacement, slot/value mutation, identities, locks, protection, occupancy, exception and unreadable results; no old request rebinding.");
+            NativeFavoriteCoinChecks.Run(context, host);
         }
         internal static void Fresh(object context, object host, int kind=0)
         {

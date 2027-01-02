@@ -76,22 +76,25 @@ namespace JueMingR.Features.Combat
         }
         private static ObservationOptions Decode(byte[] bytes)
         {
-            var root=PreferenceJson.ReadOptionals(bytes,"JueMingR.CombatObservation",new[]{"marker","aim","aimLock","critters"},new[]{"format","version","collision","path","clearLine","mouseCenter","dummy","radius"});
+            var root=PreferenceJson.ReadOptionals(bytes,"JueMingR.CombatObservation",new[]{"marker","aim","aimLock","critters","explosionRange","explosionTerrain","explosionDamage"},new[]{"format","version","collision","path","clearLine","mouseCenter","dummy","radius"});
             Func<string,bool> flag=name=>{var node=PreferenceJson.Required(root,name,"boolean");bool value;if(node.HasElements || !bool.TryParse(node.Value,out value))throw PreferenceJson.Invalid();return value;};
             var radius=PreferenceJson.Required(root,"radius","number");int amount;
             if(radius.HasElements || !int.TryParse(radius.Value,NumberStyles.None,CultureInfo.InvariantCulture,out amount))throw PreferenceJson.Invalid();
             try{return new ObservationOptions(flag("collision"),flag("path"),flag("clearLine"),flag("mouseCenter"),flag("dummy"),amount,
                 root.Element("marker")!=null && flag("marker"),root.Element("aim")!=null && flag("aim"),root.Element("aimLock")!=null && flag("aimLock"),
-                root.Element("critters")!=null && flag("critters"));}
+                root.Element("critters")!=null && flag("critters"),root.Element("explosionRange")!=null && flag("explosionRange"),
+                root.Element("explosionTerrain")==null || flag("explosionTerrain"),root.Element("explosionDamage")==null || flag("explosionDamage"));}
             catch(ArgumentException){throw PreferenceJson.Invalid();}
         }
         private static byte[] Encode(ObservationOptions value)
         {
-            // Missing means OFF. Omit that default so earlier v1 readers still
-            // accept unrelated edits and a saved switch back to OFF.
+            // Omit only default values so unrelated edits stay readable by
+            // earlier v1 clients. Both layers may be explicitly OFF, even
+            // while the master switch is OFF.
             string critters=value.Critters?",\"critters\":true":string.Empty;
             string aimLock=value.AimLock?",\"aimLock\":true":string.Empty;
-            return new UTF8Encoding(false,true).GetBytes("{\"format\":\"JueMingR.CombatObservation\",\"version\":1,\"collision\":"+B(value.Collision)+",\"path\":"+B(value.Path)+",\"clearLine\":"+B(value.ClearLine)+",\"mouseCenter\":"+B(value.MouseCenter)+",\"dummy\":"+B(value.Dummy)+",\"radius\":"+value.Radius.ToString(CultureInfo.InvariantCulture)+",\"marker\":"+B(value.Marker)+",\"aim\":"+B(value.Aim)+aimLock+critters+"}\n");
+            string explosion=(value.ExplosionRange?",\"explosionRange\":true":"")+(value.ExplosionTerrain?"":",\"explosionTerrain\":false")+(value.ExplosionDamage?"":",\"explosionDamage\":false");
+            return new UTF8Encoding(false,true).GetBytes("{\"format\":\"JueMingR.CombatObservation\",\"version\":1,\"collision\":"+B(value.Collision)+",\"path\":"+B(value.Path)+",\"clearLine\":"+B(value.ClearLine)+",\"mouseCenter\":"+B(value.MouseCenter)+",\"dummy\":"+B(value.Dummy)+",\"radius\":"+value.Radius.ToString(CultureInfo.InvariantCulture)+",\"marker\":"+B(value.Marker)+",\"aim\":"+B(value.Aim)+aimLock+critters+explosion+"}\n");
         }
         private static string B(bool value){return value?"true":"false";}
     }

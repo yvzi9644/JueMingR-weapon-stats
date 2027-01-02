@@ -36,7 +36,23 @@ namespace NativeWorldTextProbe
                 Require(library.TrySealDraft(handle, new CaptureSummary { Left = 60 + i, Top = 80, Width = 1, Height = 1, ContentCount = 1 }), "visual fixed draft sealed"); Complete(library);
                 Require(library.TryCreate(handle, "蓝图库样本 " + (i + 1), token), "visual actual asset created"); Require(Complete(library).Status == LibraryStatus.Saved, "visual asset reliably published");
             }
-            Capture(context, 51, 31);
+            // CaptureContent leaves a chest's four real tiles but restores
+            // the old chest registry. Selecting its lower-right member must
+            // expand a *known* object in this save-eligible workspace case.
+            var coordinates = typeof(Chest).GetField("_chestsByCoords", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            var previousChests = Main.chest;
+            object previousCoordinates = coordinates.GetValue(null);
+            try
+            {
+                Main.chest = new Chest[8000];
+                coordinates.SetValue(null, new Dictionary<Point, Chest>());
+                Chest.CreateWorldChest(0, 50, 30).name = "箱名";
+                Capture(context, 51, 31);
+                var original = ((BlueprintCaptureFlow)Get(host, "Flow")).Summary;
+                Require(original.UnreliableObjectCount == 0 && original.ContentCount == 4,
+                    "capture workspace starts with a complete named 2x2 chest, before the separate incomplete-object cases");
+            }
+            finally { Main.chest = previousChests; coordinates.SetValue(null, previousCoordinates); }
             CaptureWorkspace(context, graphics, output);
             var flow = (BlueprintCaptureFlow)Get(host, "Flow");
             NativeQuickItemChecks.Until(() => { Step(context); Call(host, "Poll"); return flow.Status == BlueprintCaptureStatus.Saved; });
@@ -53,6 +69,20 @@ namespace NativeWorldTextProbe
                     return library.Snapshot.Page != null && library.Snapshot.Page.TotalCount == 6 && !library.Snapshot.Busy && (int)Get(ui, "PreviewCount") >= Math.Min(4, library.Snapshot.Page.Entries.Count);
                 });
                 string suffix = scale.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var parts = ((IEnumerable)Get(ui, "parts")).Cast<object>().ToList();
+                var commands = new[] { "OpenFolder", "Refresh", "Import", "Previous", "Next", "Back" };
+                var labels = new[] { "打开蓝图文件夹", "刷新", "导入", "上一页", "下一页", "返回" };
+                var buttons = parts.Where(part => commands.Contains(Get(part, "Command").ToString())).ToList();
+                Require(buttons.Count == commands.Length && parts.Any(p => (string)Get(Get(p, "Element"), "Text") == "共保存 6 个蓝图"),
+                    "real library exposes count and six commands at " + suffix);
+                for (int i = 0; i < buttons.Count; i++)
+                {
+                    var element = Get(buttons[i], "Element"); var rect = Get(element, "Rect");
+                    float x = (float)Get(rect, "X"), y = (float)Get(rect, "Y"), w = (float)Get(rect, "Width"), h = (float)Get(rect, "Height");
+                    Require(Get(buttons[i], "Command").ToString() == commands[i] && (string)Get(element, "Text") == labels[i] &&
+                        ReferenceEquals(Call(ui, "Hit", x + w / 2, y + h / 2 - (float)Get(state, "Scroll")), buttons[i]),
+                        "measured " + labels[i] + " uses its complete caption and drawing rectangle for hit testing at " + suffix);
+                }
                 Action draw = () => { Call(renderer, "Draw", state, Main.UIScaleMatrix, false, false); Call(ui, "Draw"); };
                 var pixels = graphics.Pixels(draw, Main.UIScaleMatrix, 1280, 900);
                 Require(pixels.Any(c => c.A > 0 && c.R > 100 && c.G > 100), "library actual native resource draw produces visible pixels at UI " + suffix);
@@ -207,7 +237,17 @@ namespace NativeWorldTextProbe
             int priorHeight = Main.screenHeight; Main.screenHeight += 30; PlayerInput.CacheOriginalScreenDimensions(); reject("预览");
             Main.screenHeight = priorHeight; PlayerInput.CacheOriginalScreenDimensions();
             Call(cache, "Reset", null, EventArgs.Empty); reject("预览");
-            NativeQuickItemChecks.Until(() => { prepare(); return !library.Snapshot.Busy && Call(ui, "GetDraftSaveEligibility") == null; });
+            try { NativeQuickItemChecks.Until(() => { prepare(); return !library.Snapshot.Busy && Call(ui, "GetDraftSaveEligibility") == null; }); }
+            catch
+            {
+                var key = Call(ui, "DraftKey");
+                Console.Error.WriteLine("CAPTURE reset eligibility=" + Call(ui, "GetDraftSaveEligibility") +
+                    " flow=" + flow.Status + " busy=" + library.Snapshot.Busy + " accepted=" + library.AcceptedCommandId +
+                    " key=" + key + " current=" + GetOptional(ui, "draftPreviewKey") + " pending=" + GetOptional(ui, "pendingPreviewKey") +
+                    " texture=" + (Call(cache, "Get", key) != null) + " screen=" + Get(ui, "screen") + "/" + PlayerInput.OriginalScreenSize +
+                    " ready=" + Get(ui, "ready") + " resources=" + Get(Get(ui, "renderer"), "ResourcesCurrent"));
+                throw;
+            }
             Require(library.AcceptedCommandId >= command, "after reset the actual worker is permitted to regenerate the current preview");
         }
         private static void FinalRendererPixels(object context, ProbeGraphics graphics, string output)

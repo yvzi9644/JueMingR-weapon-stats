@@ -105,6 +105,7 @@ namespace JueMingR.TerrariaHost.QuickItems
                     ()=>Settings.AcceptedCommandId,()=>Settings.CompletedCommandId,()=>Settings.CompletionSucceeded);
             }
             registry.Register(new HotkeyAction(FavoriteAction,"保持收藏",HotkeyContext.Gameplay,()=>FavoriteControlsEnabled,favorite));
+            ChestFavorites.FavoriteSlots.Register(registry, feedback);
             registry.Register(new HotkeyAction(ToggleAction,"快捷物品开关",HotkeyContext.Gameplay,()=>ControlsEnabled,quick));
             actions = registry.CreateDynamicOwner("items.quick-use.");
         }

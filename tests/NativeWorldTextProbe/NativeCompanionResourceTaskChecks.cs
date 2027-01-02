@@ -12,7 +12,7 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionResourceTaskChecks
     {
-        internal static void Run(object host, Player human, Player body, Action tick, bool chestRevival = false)
+        internal static void Run(object context, object host, Player human, Player body, Action tick, bool chestRevival = false)
         {
             var actor = Call(host, "Owned", body);
             var profile = (CompanionProfile)Get(actor, "Profile");
@@ -85,6 +85,9 @@ namespace NativeWorldTextProbe
                     NativeCompanionCraftWireChecks.Run(host, actor, body, human, chest, anchor, chestRevival: true);
                     return;
                 }
+                chest.item[1].stack = 6;
+                chest.item[3] = new Item(ItemID.StoneBlock) { stack = 4 };
+                NativeChestFavoriteInputChecks.SetMarks(context, chest, true, 0, 1, 2);
                 var estimate = Query("craft_availability", ("item_type", ItemID.Torch), ("amount", 3), ("allow_nearby", true));
                 Require(estimate.Completed >= 3 && estimate.Value.StartsWith("recipe:", StringComparison.Ordinal),
                     "real native current recipe sees permitted nearby Gel: " + estimate.Detail);
@@ -111,9 +114,23 @@ namespace NativeWorldTextProbe
                 Vector2 beforePull = body.Bottom;
                 var pull = RunStep("transfer_item", ("item_type", ItemID.StoneBlock), ("amount", 4), ("source", reference),
                     ("destination", "self_inventory"));
-                Require(pull.State == "succeeded" && chest.item[1].stack == 6 && Quantity(body.inventory, ItemID.StoneBlock) == 4 &&
+                Require(pull.State == "succeeded" && chest.item[1].stack == 6 && chest.item[3].IsAir &&
+                    Quantity(body.inventory, ItemID.StoneBlock) == 4 &&
                     (!startedOutside || Vector2.DistanceSquared(body.Bottom, beforePull) > 16 * 16),
-                    "the real chest and player resource move together");
+                    "automatic withdrawal leaves the earlier marked stack intact and takes only the unmarked stock");
+                var deposit = RunStep("transfer_item", ("item_type", ItemID.CopperHelmet), ("amount", 1),
+                    ("source", "self_inventory"), ("destination", reference));
+                Require(deposit.State == "succeeded" && chest.item[2].IsAir && chest.item[3].type == ItemID.CopperHelmet &&
+                    Quantity(body.inventory, ItemID.CopperHelmet) == 0, "automatic deposit skips the earlier protected blank");
+                var append = RunStep("transfer_item", ("item_type", ItemID.StoneBlock), ("amount", 4),
+                    ("source", "self_inventory"), ("destination", reference));
+                Require(append.State == "succeeded" && chest.item[1].stack == 10 &&
+                    Quantity(body.inventory, ItemID.StoneBlock) == 0, "compatible additions to a marked stack remain legal");
+                NativeChestFavoriteInputChecks.SetMarks(context, chest, false, 0, 1, 2);
+                var unmarked = RunStep("transfer_item", ("item_type", ItemID.StoneBlock), ("amount", 4),
+                    ("source", reference), ("destination", "self_inventory"));
+                Require(unmarked.State == "succeeded" && chest.item[1].stack == 6 && Quantity(body.inventory, ItemID.StoneBlock) == 4,
+                    "releasing the position restores normal automated withdrawals");
                 VerifyPersonalBank(body, RunStep);
                 NativeCompanionShimmerTaskChecks.Run(host, actor, body, anchor, tick);
                 NativeCompanionCraftWireChecks.Run(host, actor, body, human, chest, anchor);

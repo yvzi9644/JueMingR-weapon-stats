@@ -58,13 +58,16 @@ namespace JueMingR.TerrariaHost.Combat
             Settings.Reload();
             if (!equipmentFailed) EquipmentSettings?.Reload();
         }
-        // Equipment has its own saved switch. Only attack modifiers belong
+        // Equipment has its own saved document. Only attack modifiers belong
         // in EffectiveMask, which disables ordinary attack prediction.
         private bool EquipmentReady {get{return !equipmentFailed && SocialEquipment!=null && SocialEquipment.Ready;}}
-        internal bool EquipmentEnabled
+        internal bool EquipmentEnabled => EquipmentActive(0);
+        internal bool ArmorEnabled => EquipmentActive(1);
+        internal bool LoadoutsEnabled => EquipmentActive(2);
+        private bool EquipmentActive(int index)
         {
-            get{return Access && EquipmentSettings!=null && EquipmentSettings.Value && EquipmentSettings.CanRun &&
-                EquipmentReady && combat.Runtime.IsSessionActive && LocalPlayer(combat.Player);}
+            return Access && EquipmentSettings!=null && EquipmentSettings.Value.Enabled(index) && EquipmentSettings.CanRun &&
+                EquipmentReady && combat.Runtime.IsSessionActive && SocialEquipment.IsLocalOwner(combat.Player);
         }
         internal int EffectiveMask
         {
@@ -80,19 +83,21 @@ namespace JueMingR.TerrariaHost.Combat
         public bool CanConfigure(int field)
         {
             if(!Access || !combat.Runtime.IsSessionActive)return false;
-            if(field==EquipmentField)return EquipmentReady && EquipmentSettings!=null && EquipmentSettings.Ready && LocalPlayer(combat.Player);
+            if(field>=EquipmentField)return field<Actions.Length && EquipmentReady && EquipmentSettings!=null &&
+                EquipmentSettings.Ready && SocialEquipment.IsLocalOwner(combat.Player);
             return field>=0 && field<3 && Settings.Ready && ready[field];
         }
         public bool IsEnabled(int field)
-        {return field==EquipmentField?EquipmentEnabled:field>=0 && field<3 && (EffectiveMask&(1<<field))!=0;}
+        {return field>=EquipmentField ? field<Actions.Length && EquipmentActive(field-EquipmentField) : field>=0 && (EffectiveMask&(1<<field))!=0;}
         public string Unavailable(int field)
         {
             if(field<0 || field>=Actions.Length || !Access)return "隐藏战斗功能尚未解锁。";
-            if(field==EquipmentField)
+            if(field>=EquipmentField)
             {
-                if(!EquipmentReady)return "饰品解锁暂不可用，请重新进入游戏。";
-                if(EquipmentSettings==null || !EquipmentSettings.Loaded)return "正在读取饰品解锁设置。";
+                if(!EquipmentReady)return "装备解锁暂不可用，请重新进入游戏。";
+                if(EquipmentSettings==null || !EquipmentSettings.Loaded)return "正在读取装备解锁设置。";
                 if(!EquipmentSettings.CanRun)return EquipmentSettings.Message;
+                if(!SocialEquipment.IsLocalOwner(combat.Player))return "当前无法使用装备解锁，设置已保留。";
             }
             else
             {
@@ -106,13 +111,15 @@ namespace JueMingR.TerrariaHost.Combat
         public void Set(int field,bool enabled)
         {
             if(!CanConfigure(field))return;
-            if(field==EquipmentField)
+            if(field>=EquipmentField)
             {
-                if(EquipmentSettings.Value!=enabled)EquipmentSettings.Set(enabled);
+                var prior=EquipmentSettings.Value;
+                var next=prior.WithEnabled(field-EquipmentField,enabled);
+                if(prior!=next)EquipmentSettings.Set(next);
             }
             else if(Settings.Value.Enabled(field)!=enabled)Settings.Set(Settings.Value.WithEnabled(field,enabled));
         }
-        public bool Enabled {get{return EffectiveMask!=0 || EquipmentEnabled;}}
+        public bool Enabled {get{return EffectiveMask!=0 || EquipmentEnabled || ArmorEnabled || LoadoutsEnabled;}}
         internal F5.F5FailureReport FaultReport { get; set; }
         internal void Poll()
         {
@@ -213,12 +220,14 @@ namespace JueMingR.TerrariaHost.Combat
             for(int i=0;i<Actions.Length;i++)
             {
                 int field=i;
-                Action command=()=>Set(field,field==EquipmentField?!EquipmentEnabled:!Settings.Value.Enabled(field));
+                bool equipment=field>=EquipmentField;
+                Action command=()=>Set(field,equipment ? !EquipmentSettings.Value.Enabled(field-EquipmentField) : !Settings.Value.Enabled(field));
                 if(feedback!=null)command=feedback.Committed(Actions[i],Names[i],command,()=>IsEnabled(field)?1:0,()=>CanConfigure(field),
-                    ()=>field==EquipmentField?EquipmentSettings.AcceptedCommandId:Settings.AcceptedCommandId,
-                    ()=>field==EquipmentField?EquipmentSettings.CompletedCommandId:Settings.CompletedCommandId,
-                    ()=>field==EquipmentField?EquipmentSettings.CompletionSucceeded:Settings.CompletionSucceeded);
-                registrations[i]=registry.CreateDynamicActionOwner(Actions[i]);
+                    ()=>equipment?EquipmentSettings.AcceptedCommandId:Settings.AcceptedCommandId,
+                    ()=>equipment?EquipmentSettings.CompletedCommandId:Settings.CompletedCommandId,
+                    ()=>equipment?EquipmentSettings.CompletionSucceeded:Settings.CompletionSucceeded);
+                // New hidden IDs must not consume existing quick-item capacity.
+                registrations[i]=registry.CreateDynamicActionOwner(Actions[i], field>EquipmentField ? 1 : 0);
                 registeredActions[i]=new[]{new HotkeyAction(Actions[i],Names[i],HotkeyContext.Gameplay,()=>CanConfigure(field),command,()=>Access)};
             }
             RefreshHiddenRegistration();
@@ -239,7 +248,9 @@ namespace JueMingR.TerrariaHost.Combat
             if(!Access)return;
             for(int i=0;i<3;i++)if(errors[i]!=null && Settings.Value.Enabled(i) && !reported[i]){reported[i]=true;show(Unavailable(i));}
             EquipmentSettings?.TakeFeedback(show);
-            if(!equipmentReported && !EquipmentReady && (equipmentFailed || EquipmentSettings?.Value==true))
+            var preferences=EquipmentSettings?.Value;
+            if(!equipmentReported && !EquipmentReady && (equipmentFailed || preferences!=null &&
+                (preferences.Accessories || preferences.Armor || preferences.Loadouts)))
             {equipmentReported=true;show(Unavailable(EquipmentField));}
         }
         private void Exit(object sender,EventArgs e){Dispose();}

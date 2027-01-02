@@ -19,6 +19,8 @@ namespace JueMingR.TerrariaHost.Fishing
         private bool renameAllowed;
         private long editRevision=-1,caretRevision=-1;
         private string composition,inputError,draftError,hostError;
+        private bool selectionChanged;
+        private int summaryStart,summaryLines;
         private float editWidth;
         private long projection;
         private static readonly FishPreset TrashPreset=new FishPreset(2,0,new FishList(new[]{new FishKey(FishKind.Item,ItemID.OldShoe),new FishKey(FishKind.Item,ItemID.FishingSeaweed),new FishKey(FishKind.Item,ItemID.TinCan)}),"builtin-trash");
@@ -50,6 +52,8 @@ namespace JueMingR.TerrariaHost.Fishing
             var next=PaneViewport;
             bool shape=dirty || hostError!=host?.Error || inputError!=TextInput.Error || draftError!=draft?.Error || renameRevision!=RenameRevision || renameAllowed!=RenameAllowed || generation!=PaneGeneration || skin!=renderer.Generation || revision!=ValueRevision || canConfigure!=Controls || session!=PaneSession || !ReferenceEquals(culture,Language.ActiveCulture) || playerName!=host?.Player?.name || view.X!=next.X || view.Y!=next.Y || view.Width!=next.Width || view.Height!=next.Height;
             view=next;ready=true;
+            if(selectionChanged && !shape)shape=!RefreshSelection();
+            selectionChanged=false;
             if(shape)
             {
                 LayoutBuilds++;armed=null;inputError=TextInput.Error;draftError=draft?.Error;hostError=host?.Error;
@@ -65,7 +69,7 @@ namespace JueMingR.TerrariaHost.Fishing
                 listRect=F5HintLayout.Intersect(listLocal.Offset(view.X,view.Y-PaneScroll),view);
                 foreach(var p in pageParts)Project(p,view.X,view.Y-PaneScroll,view);
                 foreach(var p in listParts)Project(p,view.X+listLocal.X,view.Y+listLocal.Y-PaneScroll-listScroll,listRect);
-                foreach(var p in popupParts)Project(p,p.Region==3?popupBody.X:popupRect.X,p.Region==3?popupBody.Y-popupScroll:popupRect.Y,p.Region==3?popupBody:popupRect);
+                ProjectPopup();
                 scroll=PaneScroll;
             }
             if(Editor!=null && editRect.Width>0 && (shape || editRevision!=draft.Revision || caretRevision!=draft.CaretRevision || composition!=TextInput.Composition || editWidth!=editRect.Width))
@@ -232,6 +236,48 @@ namespace JueMingR.TerrariaHost.Fishing
                 }, fill: true);
         }
 
+        private string SelectionSummary() =>
+            (overlay==Overlay.Search?"名称 / #ID · ":"")+(candidates.Length>96?"共 "+candidates.Length+" 项，显示前 96 项；已选 "+selected.Count+" 项":"已选 "+selected.Count+" 项");
+
+        private bool RefreshSelection()
+        {
+            // Only the count can change layout. Keep both the local parts and
+            // their clipped projection current without remeasuring fish names
+            // or invalidating the icon cache. Reflow if the count wraps.
+            var lines=new List<F5Element>();
+            float y=0;
+            new F5RowLayout(lines,DynamicMeasure).TextLines(SelectionSummary(),0,ref y,popupBody.Width,.7f);
+            if(lines.Count!=summaryLines)return false;
+            for(int i=0;i<lines.Count;i++)
+                if(lines[i].Rect.Height!=popupParts[summaryStart+i].Element.Rect.Height)return false;
+            foreach(var part in popupParts)
+            {
+                if(part.Command==Command.Select)part.Selected=selected.Contains(part.Fish.Value);
+                else if(part.Command==Command.Add)part.Enabled=PresentationAvailable && selected.Count>0;
+            }
+            for(int i=0;i<lines.Count;i++)popupParts[summaryStart+i].Element=lines[i];
+            Parts.RemoveAll(p=>p.Region>=2);
+            ProjectPopup();
+            return true;
+        }
+
+        private void ProjectPopup()
+        {
+            foreach(var p in popupParts)Project(p,p.Region==3?popupBody.X:popupRect.X,p.Region==3?popupBody.Y-popupScroll:popupRect.Y,p.Region==3?popupBody:popupRect);
+        }
+
+        private const float CloseSide = 26;
+        private F5Rect AddHeaderClose(float width, float y, float height)
+        {
+            // Presets and keyword drafts dismiss without committing. Candidate
+            // pickers keep their paired Add / Cancel footer instead.
+            var rect = new F5Rect(width - 12 - CloseSide, y + (height - CloseSide) / 2, CloseSide, CloseSide);
+            var close = Make(Element(F5ElementKind.Button, rect, "X"), Command.Close, 2);
+            close.Enabled = true;
+            popupParts.Add(close);
+            return rect;
+        }
+
         private void BuildPopup()
         {
             if(!Visible)return;
@@ -254,18 +300,26 @@ namespace JueMingR.TerrariaHost.Fishing
             float y=10;string title=overlay==Overlay.Search?"添加鱼获":overlay==Overlay.Current?"当前水域候选":overlay==Overlay.Keyword?"添加关键词":"名单预设";
             if(overlay==Overlay.Presets)
             {
-                float closeWidth=DynamicMeasure("关闭",.6f).Width+16;
                 var titleSize=DynamicMeasure(title,.85f);
-                popupParts.Add(Make(Fit(title,new F5Rect(14,y,titleSize.Width,titleSize.Height+4),.85f,0),region:2));
-                var close=Make(Element(F5ElementKind.Button,new F5Rect(width-closeWidth-12,y,closeWidth,titleSize.Height+4)),Command.Close,2);close.Label=Fit("关闭",close.Element.Rect,.6f,4);close.Enabled=true;popupParts.Add(close);
                 string context=(scopeMode==1?"白名单":"黑名单")+" · "+(scopeMatch==0?"精确匹配":"关键词");
                 var contextSize=DynamicMeasure(context,.55f);float contextX=22+titleSize.Width;
-                bool inline=contextX+contextSize.Width+8<=close.Element.Rect.X;
-                var contextPart=Make(Fit(context,new F5Rect(inline?contextX:14,inline?y:y+titleSize.Height+6,inline?contextSize.Width+1:bodyWidth,inline?titleSize.Height+4:contextSize.Height),.55f,0),region:2);contextPart.Ink=Color.LightSteelBlue;popupParts.Add(contextPart);
-                y+=titleSize.Height+10+(inline?0:contextSize.Height+6);
+                float headerHeight=Math.Max(CloseSide,Math.Max(titleSize.Height,contextSize.Height));
+                var close=AddHeaderClose(width,y,headerHeight);
+                popupParts.Add(Make(Fit(title,new F5Rect(14,y,close.X-22,headerHeight),.85f,0),region:2));
+                bool inline=contextX+contextSize.Width+8<=close.X;
+                var contextPart=Make(Fit(context,new F5Rect(inline?contextX:14,inline?y:y+headerHeight+2,inline?contextSize.Width+1:bodyWidth,inline?headerHeight:contextSize.Height),.55f,0),region:2);contextPart.Ink=Color.LightSteelBlue;popupParts.Add(contextPart);
+                y+=headerHeight+6+(inline?0:contextSize.Height+2);
                 popupParts.Add(Make(Element(F5ElementKind.Divider,new F5Rect(14,y,bodyWidth-4,1)),region:2));y+=5;
                 nameWidth=Math.Min(nameWidth,Math.Max(64,bodyWidth*.34f));
                 contentWidth=bodyWidth-nameWidth-12-deleteWidth-8;
+            }
+            else if(overlay==Overlay.Keyword)
+            {
+                title+=" · "+(scopeMode==1?"白名单":"黑名单");
+                float headerHeight=Math.Max(CloseSide,DynamicMeasure(title,.7f).Height);
+                var close=AddHeaderClose(width,y,headerHeight);
+                popupParts.Add(Make(Fit(title,new F5Rect(12,y,close.X-20,headerHeight),.7f,0),region:2));
+                y+=headerHeight+6;
             }
             else Text(popupParts,title+" · "+(scopeMode==1?"白名单":"黑名单"),12,ref y,width-24,2);
             if(overlay==Overlay.Search || overlay==Overlay.Keyword)
@@ -275,17 +329,29 @@ namespace JueMingR.TerrariaHost.Fishing
             }
             string popupMessage=TextInput.Error??draft?.Error??validation;
             var footer=new List<Part>();float fy=0;
-            if(overlay!=Overlay.Presets)Buttons(footer,ref fy,12,width-24,overlay==Overlay.Keyword?new[]{"确认","取消"}:new[]{"添加至名单","取消"},overlay==Overlay.Keyword?new[]{Command.Confirm,Command.Close}:new[]{Command.Add,Command.Close},2,p=>{if(p.Command==Command.Close)p.Enabled=true;else if(p.Command==Command.Add)p.Enabled=PresentationAvailable && selected.Count>0;},fill:true);
+            if(overlay==Overlay.Keyword)
+            {
+                float confirmWidth=Math.Min(bodyWidth,Math.Max((bodyWidth-4)/2,DynamicMeasure("确认",.7f).Width+16));
+                Buttons(footer,ref fy,(width-confirmWidth)/2,confirmWidth,new[]{"确认"},new[]{Command.Confirm},2,fill:true);
+            }
+            else if(overlay!=Overlay.Presets)
+                Buttons(footer,ref fy,12,bodyWidth,new[]{"添加至名单","取消"},new[]{Command.Add,Command.Close},2,
+                    p=>p.Enabled=p.Command==Command.Close || PresentationAvailable && selected.Count>0,fill:true);
             // Errors belong to the scrolling body; long file-system messages
             // cannot push the input field or confirmation footer out of reach.
             // Only the title/input and footer are fixed. Explanations, counts
             // and errors scroll with the body, preserving a usable short view.
             float bodyStart=0;
-            string summary=overlay==Overlay.Presets || overlay==Overlay.Keyword?null:
-                (overlay==Overlay.Search?"名称 / #ID · ":"")+(candidates.Length>96?"共 "+candidates.Length+" 项，显示前 96 项；已选 "+selected.Count+" 项":"已选 "+selected.Count+" 项");
-            if(summary!=null){Text(popupParts,summary,0,ref bodyStart,bodyWidth,3);bodyStart+=4;}
+            if(overlay==Overlay.Search || overlay==Overlay.Current)
+            {
+                summaryStart=popupParts.Count;
+                Text(popupParts,SelectionSummary(),0,ref bodyStart,bodyWidth,3);
+                summaryLines=popupParts.Count-summaryStart;
+                bodyStart+=4;
+            }
             if(popupMessage!=null){Text(popupParts,popupMessage,0,ref bodyStart,bodyWidth,3);bodyStart+=6;}
-            float row=CardHeight()+4;int count=Math.Min(96,candidates.Length),columns=CardColumns(bodyWidth,true);
+            float candidateHeight=Math.Max(CardHeight(),Measure("鱼获",.7f).Height+7.5f+3/matrix.M22);
+            float row=candidateHeight+4;int count=Math.Min(96,candidates.Length),columns=CardColumns(bodyWidth,true);
             popupHeight=bodyStart;
             if(overlay==Overlay.Presets)foreach(var preset in presets)popupHeight+=PreparePreset(preset,contentWidth).Height+6;
             else popupHeight+=((count+columns-1)/columns)*row;
@@ -323,7 +389,7 @@ namespace JueMingR.TerrariaHost.Fishing
             else if(count>0)
             {
                 int first=Math.Max(0,(int)((popupScroll-bodyStart)/row)*columns),last=Math.Min(count,first+((int)(popupBody.Height/row)+2)*columns);
-                for(int i=first;i<last;i++)Card(popupParts,new F5Rect(i%columns*(popupBody.Width+4)/columns,bodyStart+i/columns*row,(popupBody.Width-4*(columns-1))/columns,CardHeight()),candidates[i],FishingCatalog.Name(candidates[i]),Command.Select,3);
+                for(int i=first;i<last;i++)Card(popupParts,new F5Rect(i%columns*(popupBody.Width+4)/columns,bodyStart+i/columns*row,(popupBody.Width-4*(columns-1))/columns,candidateHeight),candidates[i],FishingCatalog.Name(candidates[i]),Command.Select,3);
             }
         }
         private void PositionPopup()
@@ -396,8 +462,15 @@ namespace JueMingR.TerrariaHost.Fishing
         {float minimum=icons?Math.Max(112,36+DynamicMeasure("鱼获",.7f).Width+28):140;return Math.Max(1,Math.Min(icons?3:2,(int)((width+4)/(minimum+4))));}
         private void Card(List<Part> list,F5Rect rect,FishKey? fish,string name,Command command,int region)
         {
-            var p=Make(Element(F5ElementKind.Button,rect),command,region);p.Fish=fish;p.Name=name;p.Selected=fish.HasValue && selected.Contains(fish.Value);p.Hint=name+(fish.HasValue?" #"+fish.Value.Id+(fish.Value.Kind==FishKind.Npc?"（NPC）":""):"");
+            var p=Make(Element(F5ElementKind.Button,rect),command,region);p.Fish=fish;p.Name=name;p.Selected=command==Command.Select && fish.HasValue && selected.Contains(fish.Value);p.Hint=name+(fish.HasValue?" #"+fish.Value.Id+(fish.Value.Kind==FishKind.Npc?"（NPC）":""):"");
             float inset=fish.HasValue?36:6;p.Label=Fit(name,new F5Rect(rect.X+inset,rect.Y,rect.Width-inset-(command==Command.Remove?22:8),rect.Height),.7f,0);
+            if(command==Command.Select)
+            {
+                // Reserve the inset skin, two logical units at its edge and up
+                // to three device pixels for line + snap, even before selection.
+                float bottom=rect.Bottom-4.5f-3/matrix.M22;
+                if(p.Label.Rect.Bottom>bottom)p.Label=Move(p.Label,0,bottom-p.Label.Rect.Bottom);
+            }
             if(command==Command.Remove)
             {
                 var remove=Make(Element(F5ElementKind.Button,new F5Rect(rect.Right-24,rect.Y,24,rect.Height)),Command.Remove,region);remove.Fish=fish;remove.Name=name;remove.Hint="移除「"+name+"」";list.Add(remove);p.Command=Command.None;

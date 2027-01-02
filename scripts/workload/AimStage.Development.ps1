@@ -693,7 +693,10 @@ function Test-AimStageDevelopmentBuild {
             -not (Test-WorkloadOutputs (Join-Path $Root 'artifacts/build/Release/work') $Record.outputs)){return $false}
         $stage=Read-AimStageDevelopment $Root $Path $identity $inputs
         return ($Record.workload | ConvertTo-Json -Depth 6 -Compress) -ceq ($stage | ConvertTo-Json -Depth 6 -Compress)
-    } catch {return $false}
+    } catch {
+        if ($_.Exception.Data['WorkloadFailureKind'] -ceq 'DevelopmentEnvironment') { throw }
+        return $false
+    }
 }
 
 # One owner-authorized #118 candidate contract. This preserves the formal

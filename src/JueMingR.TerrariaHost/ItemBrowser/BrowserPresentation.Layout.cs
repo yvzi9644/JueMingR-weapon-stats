@@ -70,22 +70,34 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             }
         }
 
+        internal static bool IsHeader(int command) => command == 1 || command == 26 || command == 7 || command == ClearQuery || command == BindAction;
+
+        private void Binding(string id, string hint, float x, float y)
+        {
+            Parts.Add(new BrowserPart { Command = BindAction, Enabled = hotkeyClicked != null, FullText = hint,
+                Element = new F5Element(F5ElementKind.Hotkey, new F5Rect(x, y, 32, row), "", default, 1, F5Command.None, id) });
+        }
+
         private void Build()
         {
             Parts.Clear(); recipeTitle = null;
-            EditRect = catalogArea = detailArea = locatorArea = feedback = Body = LocatorDivider = default(F5Rect);
+            EditRect = catalogArea = detailArea = locatorArea = feedback = Body = LocatorDivider = QueryBar = PickBar = default(F5Rect);
             var s = host.Workspace;
             float x = View.X, y = View.Y, w = View.Width;
             if (View.Height < row * 9 + 20)
             {
                 CloseChoice(); Label("窗口过矮，请降低 UI 缩放或增大窗口。", x, y, w, row); return;
             }
-            float field = w - 144 - (query.Text.Length == 0 ? 0 : 38);
-            Button(1, 0, editing == 1 ? "" : query.Text.Length == 0 ? "名称 / 内部名 / ID" : query.Text, x, y, field, row);
+            QueryBar = new F5Rect(x, y, w - 98, row);
+            PickBar = new F5Rect(QueryBar.Right + 8, y, 90, row);
+            float field = QueryBar.Width - 90 - (query.Text.Length == 0 ? 0 : 30);
+            Button(1, 0, editing == 1 ? "" : query.Text.Length == 0 ? "名称 / 拼音 / 首字母 / 内部名 / ID" : query.Text, x, y, field, row);
             if (editing == 1) EditRect = new F5Rect(x, y, field, row);
-            if (query.Text.Length != 0) Button(ClearQuery, 0, "×", x + field + 4, y, 34, row);
-            Button(26, 0, "查询", x + w - 140, y, 68, row);
-            Button(7, 0, "点选", x + w - 68, y, 68, row, PickRequested != null);
+            if (query.Text.Length != 0) Button(ClearQuery, 0, "×", x + field, y, 30, row);
+            Button(26, 0, "查询", QueryBar.Right - 90, y, 58, row);
+            Binding(HostItemBrowser.QueryActionId, "双击设置打开物品查询的快捷键", QueryBar.Right - 32, y);
+            Button(7, 0, "点选", PickBar.X, y, 58, row, PickRequested != null);
+            Binding(HostItemBrowser.PickActionId, "双击设置进入点选模式的快捷键", PickBar.Right - 32, y);
             y += row + 4;
             bool narrow = View.Height < Math.Max(400, row * 11 + 20);
             Button(3, 0, CategoryLabels[Array.IndexOf(Categories, s.Category)], x, y, 94, row);

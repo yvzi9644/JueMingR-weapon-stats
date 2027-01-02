@@ -18,6 +18,7 @@ if (-not $DeferGraphics -and -not [string]::IsNullOrWhiteSpace($GraphicsDeferral
 if ($DeferGraphics) { Write-Host ('DEFERRED graphics by explicit task authorization: ' + $GraphicsDeferralReason) }
 
 . (Join-Path $PSScriptRoot 'TestSupport.ps1')
+. (Join-Path $PSScriptRoot '../../scripts/workload/DevelopmentEnvironment.ps1')
 . (Join-Path $PSScriptRoot '..\..\scripts\phase0s\Phase0S.ScriptSupport.ps1')
 
 function Get-Phase0SReflectionIdentity {
@@ -36,7 +37,7 @@ function Get-Phase0SFixtureExecutable {
     param([Parameter(Mandatory = $true)][string] $RepositoryRoot)
 
     $projectPath = Join-Path $RepositoryRoot 'tests\Phase0SFixtureTerraria\Phase0SFixtureTerraria.csproj'
-    $buildOutput = @(& dotnet.exe build $projectPath --configuration Debug --nologo -p:Platform=x86 2>&1)
+    $buildOutput = @(Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build $projectPath --configuration Debug --nologo -p:Platform=x86 2>&1 })
     foreach ($line in $buildOutput) {
         Write-Host $line
     }
@@ -86,7 +87,7 @@ function Get-Phase0SFixtureDriverExecutable {
     $projectPath = Join-Path $RepositoryRoot 'tests\Phase0SFixtureTerraria\Phase0SFixtureTerraria.csproj'
     $outputRoot = Join-Path $RepositoryRoot 'artifacts\phase0s-fixture-driver\bin\'
     $objectRoot = Join-Path $RepositoryRoot 'artifacts\phase0s-fixture-driver\obj\'
-    $buildOutput = @(& dotnet.exe build $projectPath --configuration Debug --nologo -p:Platform=x86 -p:AssemblyName=Phase0SFixtureDriver -p:EmbedReLogicResource=false -p:BaseOutputPath=$outputRoot -p:BaseIntermediateOutputPath=$objectRoot 2>&1)
+    $buildOutput = @(Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build $projectPath --configuration Debug --nologo -p:Platform=x86 -p:AssemblyName=Phase0SFixtureDriver -p:EmbedReLogicResource=false -p:BaseOutputPath=$outputRoot -p:BaseIntermediateOutputPath=$objectRoot 2>&1 })
     foreach ($line in $buildOutput) {
         Write-Host $line
     }

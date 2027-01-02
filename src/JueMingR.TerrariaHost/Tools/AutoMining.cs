@@ -51,9 +51,10 @@ namespace JueMingR.TerrariaHost.Tools
         // Dirt is an active type-zero tile. Keep it distinct from confirmed
         // air (zero) and unreadable (-1) in gravity occupancy observations.
         private static int Read(int x,int y){var t=WorldTileObservation.ReadCurrent(x,y);return !t.Readable?-1:t.Active?(t.Type==0?int.MaxValue:t.Type):0;}
+        internal static bool HasPick(Player p) => p!=null && p.selectedItem>=0 && p.selectedItem<50 && p.HeldItem.pick>0;
         internal bool Select(Player p,int x,int y,int seedType,bool removed)
         {
-            if(p==null || p.selectedItem<0 || p.selectedItem>=50 || p.HeldItem.pick<=0)return false;
+            if(!HasPick(p))return false;
             var candidate=new MiningRegion();if(!candidate.Select(x,y,seedType,Read,removed))return false;
             Adopt(p,candidate,CaptureGravity(candidate));return true;
         }
@@ -98,15 +99,33 @@ namespace JueMingR.TerrariaHost.Tools
             if(!hit.Automatic && host.Mode(2)==2){consumedGesture=gesture;if(hit.BeforeRegion!=null)Adopt(p,hit.BeforeRegion,hit.BeforeGravity);else Select(p,hit.X,hit.Y,hit.Type,true);}
             if(hit.Type==123 || hit.Type==224)WaitForFalling(hit.X,hit.Y,hit.Type,hit.Below);
         }
+        // A native override can borrow another slot without giving up the
+        // original pick. Manual selection changes the intent even if the
+        // player switches back before the next update.
+        private bool KeepsSelection(Player p)
+        {
+            return host.KeepsIntent(2) && p!=null && !p.dead && (tool==null ||
+                session==host.Runtime.Generation && selection==host.SelectionIntent && ReferenceEquals(p.inventory[slot],tool) &&
+                tool.type==type && tool.stack>0 && tool.pick>0 && !Region.TooFar((int)(p.Center.X/16),(int)(p.Center.Y/16)));
+        }
+        internal bool HasLiveRegion(Player p)
+        {
+            // HandleInput precedes Update. Confirm one surviving member only
+            // on a failed selection. Unknown tiles and falling witnesses
+            // alone cannot justify a promise or authorize early retirement.
+            if(tool==null || !host.MatchesRetainedSession(p) || !KeepsSelection(p))return false;
+            for(int i=0;i<Region.Count;i++)
+            {
+                var point=Region[i];
+                if(Read(point.X,point.Y)==point.Type)return true;
+            }
+            return false;
+        }
         internal void Update()
         {
             Player p=host.Player;
-            // A native override temporarily borrows another slot. The original
-            // pick remains the owner; only new explicit intent or replacement
-            // of that exact source cancels the retained mining region.
-            if(!host.KeepsIntent(2) || p==null || p.dead || tool!=null && (session!=host.Runtime.Generation || selection!=host.SelectionIntent || !ReferenceEquals(p.inventory[slot],tool) || tool.type!=type || tool.stack<=0 || tool.pick<=0)) {Clear();return;}
+            if(!KeepsSelection(p)){Clear();return;}
             if(tool==null)return;
-            if(Region.TooFar((int)(p.Center.X/16),(int)(p.Center.Y/16))){Clear();return;}
             vacated.Clear();
             for(int i=Region.Count-1;i>=0;i--)
             {

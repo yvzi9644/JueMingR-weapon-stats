@@ -19,7 +19,7 @@ namespace JueMingR.TerrariaHost.Combat
             current=this;
             // Install once at host startup, before equipment methods can be
             // inlined. The delegate stays inert until this process unlocks.
-            if(SocialEquipment==null)SocialEquipment=new SocialEquipment(()=>EquipmentEnabled);
+            if(SocialEquipment==null)SocialEquipment=new SocialEquipment(()=>EquipmentEnabled,()=>ArmorEnabled,()=>LoadoutsEnabled);
             for(int field=0;field<3;field++)
             {
                 if(hooks[field]!=null)continue;

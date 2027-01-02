@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using JueMingR.Features.Movement;
 using JueMingR.TerrariaHost.F5;
+using JueMingR.TerrariaHost.Input;
 using Microsoft.Xna.Framework;
 
 namespace Terraria
@@ -18,7 +19,9 @@ namespace Terraria
             object font = new object();
             Func<string, F5Size> measure = text => new F5Size(text.Length * 14, 22);
             layout.Ensure(1280, 720, 1.5f, 11, font, measure);
-            Require(layout.Elements.Count(e => e.Kind == F5ElementKind.Hotkey) == 4, "four row-end shared bindings");
+            Require(layout.Elements.Count(e => e.Kind == F5ElementKind.Hotkey) == 5, "five row-end shared bindings");
+            Require(layout.Elements.Single(e => e.Command == F5Command.MovementGrappleConfigure).Rect.Y >
+                layout.Elements.Single(e => e.Command == F5Command.MovementFallConfigure).Rect.Y, "range configuration follows rescue");
             Require(layout.Elements.Count(e => e.Text == "智能防摔") == 1, "one standard rescue row");
             Require(!controls.ConfigurationExpanded && layout.Elements.Any(e => e.Command == F5Command.MovementFallConfigure), "configuration starts closed with a visible entry");
             Require(!layout.Elements.Any(e => Labels.Contains(e.Text)), "no inline permission hit targets or text rows");
@@ -48,11 +51,13 @@ namespace Terraria
             {
                 var rect = popup.CellRect(i);
                 var label = F5Layout.ButtonLabel(cells[i], scaled.M22).Offset(popup.View.X, popup.CellOffsetY);
+                var line = F5Layout.ButtonUnderline(cells[i], scaled, popup.View.X, popup.CellOffsetY);
                 Require(cells[i].Kind == F5ElementKind.Button && cells[i].Text == Labels[i] && cells[i].Command == F5Command.None && cells[i].TextScale == .70f,
                     "one full readable labeled cell per capability, in storage order");
                 Require(rect.X >= popup.View.X && rect.Right <= popup.View.Right && rect.Y >= popup.View.Y && rect.Bottom <= popup.View.Bottom &&
-                    label.X >= rect.X + 18 && label.Right <= rect.Right - 17 && label.Y >= rect.Y && label.Bottom <= rect.Bottom,
-                    "the measured outlined label fits, with independent space for the upper corner check");
+                    label.X >= rect.X + 18 && label.Right <= rect.Right - 17 && label.Y >= rect.Y &&
+                    line.Y >= label.Bottom + .49f && line.Bottom <= rect.Bottom - 1.99f && line.Width > 0,
+                    "the measured outlined label and permission underline fit the same projected hit cell");
                 if (i % 2 == 1) Require(rect.Y == popup.CellRect(i - 1).Y && rect.X > popup.CellRect(i - 1).Right, "each paired row has two disjoint cells");
                 if (i >= 2) Require(rect.X == popup.CellRect(i - 2).X && rect.Y > popup.CellRect(i - 2).Bottom, "rows align without overlapping");
 
@@ -134,7 +139,58 @@ namespace Terraria
             Require(!popup.ConsumeLeft && popup.ConsumeRight && owner.Writes == 27, "left and right tails retire independently without committing on dismissal");
             Sample(popup, Vector2.Zero);
             Require(!popup.OwnsPointer, "the popup no longer owns the pointer after both tails complete");
+            CheckRange();
             Console.WriteLine("PASS movement layout: compact measured permission cells, independent native-style gestures and bounded layout work; CPU only");
+        }
+
+        private static void CheckRange()
+        {
+            var owner = new Controls();
+            var input = new HostInputState(() => new IntPtr(1), () => new IntPtr(1));
+            int measures = 0;
+            var popup = new GrappleRangePopup(new MovementControls(owner), input,
+                (text, scale) => { measures++; return new F5Size(text.Length * 18 * scale, 20 * scale); });
+            var font = new object();
+            var anchor = new F5Rect(450, 350, 50, 30);
+            var matrix = Matrix.CreateScale(1.5f);
+            var screen = new Vector2(1280, 720);
+            void Prepare() => popup.Prepare(anchor, matrix, screen, font, 1, 1);
+            void SampleAt(Vector2 point, bool down, bool focused = true)
+            {
+                popup.Process(true, focused, true, point, down, false, down, false, false, 0);
+                Prepare();
+            }
+            void ClickAt(F5Rect rect) { SampleAt(Center(rect), true); SampleAt(Center(rect), false); }
+            popup.Open(); Prepare();
+            Require(popup.Visible && Fits(popup.Panel, matrix, screen) && popup.Panel.Bottom < anchor.Y &&
+                popup.CloseButton.Text == "X", "all five controls fit above the anchor in the scaled viewport");
+            var angle = popup.AngleTrack;
+            var circle = popup.Circle;
+            int baseline = measures;
+            for (int i = 0; i < 100; i++) Prepare();
+            ClickAt(popup.Off.Rect); ClickAt(angle);
+            Require(owner.Writes == 1 && !owner.GrappleRange.Emphasize && owner.GrappleRange.Angle == 25, "disabled angle is inert");
+            ClickAt(popup.Arc.Rect); ClickAt(popup.On.Rect);
+            Require(owner.Writes == 2 && owner.GrappleRange.EmphasisActive && !owner.GrappleRange.Emphasize &&
+                popup.AngleTrack.Equals(angle) && popup.Circle == circle && measures == baseline, "arc keeps full-circle preference and reuses measured cells");
+            SampleAt(Center(angle), true);
+            Require(owner.Preview?.Angle == 55 && owner.GrappleRange.Angle == 25 && owner.Writes == 2, "live preview is not a save");
+            SampleAt(Center(angle), false); ClickAt(popup.Circle.Rect);
+            Require(owner.Preview == null && owner.GrappleRange.Angle == 55 && !owner.GrappleRange.EmphasisActive &&
+                !owner.IsEnabled(4) && owner.Writes == 4, "one angle commit survives the switch back to the plain ring");
+            var start = new Vector2(popup.OpacityTrack.X, Center(popup.OpacityTrack).Y);
+            SampleAt(start, true); Require(owner.Preview?.Opacity == 10, "left end previews minimum opacity");
+            font = new object(); Prepare(); SampleAt(start, false);
+            Require(owner.Preview == null && owner.GrappleRange.Opacity == 55 && owner.Writes == 4, "font replacement cancels a held preview");
+            ClickAt(popup.EditColor.Rect);
+            Require(popup.ColorPage.Visible && popup.ColorPage.Layout.Panel.Equals(popup.Panel) &&
+                popup.ColorPage.Layout.Sliders.Length == 3, "same panel swaps to the information color editor without opacity");
+            popup.Close(); popup.Open(); Prepare();
+            SampleAt(start, true); SampleAt(start, false, false);
+            Require(!popup.Visible && owner.Preview == null && popup.Captured, "focus loss retires preview but keeps untrusted mouse tail");
+            baseline = measures;
+            SampleAt(start, false); Require(popup.ConsumeLeft && !popup.Captured, "credible release is consumed once");
+            SampleAt(start, false); Require(!popup.OwnsPointer && measures == baseline && owner.Writes == 4, "closed popup stops preparing and writing");
         }
 
         private static bool SameCells(SmartFallConfigurationPopup popup, F5Element[] cells) => cells.SequenceEqual(Enumerable.Range(0, 13).Select(popup.Cell));
@@ -157,6 +213,11 @@ namespace Terraria
             public bool IsEnabled(int feature) => options.Enabled(feature);
             public ContinuousDashMode DashMode => options.DashMode;
             public SmartFallProtectionOptions SmartFallProtection => options.SmartFallProtection;
+            public GrappleRangeOptions GrappleRange => options.GrappleRange;
+            internal GrappleRangeOptions Preview;
+            public void PreviewGrappleRange(GrappleRangeOptions value) => Preview = value;
+            public bool SetGrappleRange(GrappleRangeOptions value)
+            { Writes++; options = options.WithGrappleRange(value); return true; }
             public bool SetEnabled(int feature, bool enabled) { options = options.WithEnabled(feature, enabled); return true; }
             public bool SetDashMode(ContinuousDashMode mode) { options = options.WithMode(mode); return true; }
             public bool SetSmartFallPermission(int capability, bool allowed)

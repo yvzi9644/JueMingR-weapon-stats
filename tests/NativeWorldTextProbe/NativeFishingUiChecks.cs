@@ -54,6 +54,7 @@ namespace NativeWorldTextProbe
             var hotkey=Part(ui,"Hotkey");var hr=Get(Get(hotkey,"Element"),"Rect");var hintArgs=new object[]{(float)Get(hr,"X")+2,(float)Get(hr,"Y")+2,null,null};
             Require((string)Call(ui,"Hint",hintArgs)=="双击设置功能开关快捷键","background row panels do not swallow keyboard hints");
             NativeQuickUiChecks.FinalHint(shell,Get(hotkey,"Element"),"双击设置功能开关快捷键");
+            PickerSelection(context,ui,settings);
             Click(context,Part(ui,"Plus"));Require((bool)Get(ui,"Visible") && GetOptional(ui,"Editor")!=null,"plus enters real search draft and candidate overlay");
             Require(((FishKey[])Get(ui,"candidates")).Length==0,"blank search opens without global expansion");
             Step(context,false,new Vector2(0,0),"#2290");Prepare(context);
@@ -70,14 +71,25 @@ namespace NativeWorldTextProbe
             foreach(var entry in new[]{Tuple.Create("Width",(object)960f),Tuple.Create("Height",(object)760f),Tuple.Create("Scale",(object)1f),Tuple.Create("X",(object)pp.X),Tuple.Create("Y",(object)pp.Y),Tuple.Create("Active",(object)true),Tuple.Create("Focused",(object)true),Tuple.Create("BlockPointer",(object)true)})stateInput.GetType().GetField(entry.Item1,BindingFlags.Instance|BindingFlags.NonPublic).SetValue(stateInput,entry.Item2);
             Call(state,"Update",stateInput);var popupHint=new object[]{state,null,false,false,null,null};
             Require(!((bool)Get(state,"CanShowHint")) && Call(renderer,"ResolveHint",popupHint)==null,"preset contents are visible inline without a hover reminder");
+            HeaderClose(ui);
             Click(context,Part(ui,"Close"));
+            Require(settings.Value.Presets.Count==1 && !settings.Busy && !(bool)Get(ui,"Visible"),"preset X dismisses without applying or deleting the saved row");
             Click(context,Part(ui,"Match",p=>(int)Get(p,"Value")==1));Drain(host);Prepare(context);Click(context,Part(ui,"Plus"));
             Click(context,Part(ui,"Confirm"));Prepare(context);
             Require((bool)Get(ui,"Visible") && ((IEnumerable)Get(ui,"popupParts")).Cast<object>().Any(p=>(string)GetOptional(Get(p,"Element"),"Text")=="请输入关键词。"),"empty keyword confirmation retains its draft and shows validation inside the popup");
             Step(context,false,new Vector2(0,0),"鱼");Prepare(context);Click(context,Part(ui,"Confirm"));Drain(host);Prepare(context);
             Require(settings.Value.List(1,1).Keywords.SequenceEqual(new[]{"鱼"}) && settings.Value.List(1,0).Exact.Count==1,"Chinese committed character enters independent keyword scope");
-            Click(context,Part(ui,"Plus"));Step(context,false,new Vector2(0,0),"取消草稿");Prepare(context);Click(context,Part(ui,"Close"));
-            Require(settings.Value.List(1,1).Keywords.Count==1 && GetOptional(ui,"Editor")==null && !(bool)Get(ui,"OwnsTextToken"),"cancel closes uncommitted Chinese draft and its native text lease");
+            Click(context,Part(ui,"Plus"));Step(context,false,Vector2.Zero,"匣");Prepare(context);
+            var closePoint=HeaderClose(ui);
+            Step(context,true,closePoint);Step(context,false,Vector2.Zero);Prepare(context);
+            Require((bool)Get(ui,"Visible") && (string)Get(Get(ui,"Editor"),"Text")=="匣","releasing outside the X preserves the keyword draft");
+            long beforeCancel=settings.AcceptedCommandId;
+            Click(context,Part(ui,"Close"));
+            Require((bool)Get(ui,"ConsumeLeft") && settings.AcceptedCommandId==beforeCancel && settings.Value.List(1,1).Keywords.Count==1 && GetOptional(ui,"Editor")==null && !(bool)Get(ui,"OwnsTextToken"),"X consumes its release and discards the Chinese draft without submitting");
+            Click(context,Part(ui,"Plus"));
+            Require((string)Get(Get(ui,"Editor"),"Text")==string.Empty,"keyword X reopens with an empty draft");
+            Step(context,false,Vector2.Zero,"匣");Prepare(context);Click(context,Part(ui,"Confirm"));Drain(host);Prepare(context);
+            Require(settings.Value.List(1,1).Keywords.Contains("匣"),"only confirming the reopened keyword adds it");
             Click(context,Part(ui,"Plus"));Step(context,false,Vector2.Zero,"草稿");var editor=Get(ui,"Editor");ime.Composition="候选";
             Step(context,false,Vector2.Zero,"\u001b",new KeyboardState(Keys.Escape));Require((bool)Get(ui,"Visible") && ReferenceEquals(GetOptional(ui,"Editor"),editor),"IME Escape cancels composition without discarding the fishing draft");
             ime.Composition="";Step(context,false,Vector2.Zero);Step(context,false,Vector2.Zero,"\u001b",new KeyboardState(Keys.Escape));
@@ -87,6 +99,31 @@ namespace NativeWorldTextProbe
             Require(!(bool)Get(ui,"Visible") && GetOptional(ui,"Editor")==null,"Prepare retires old-session drafts before recording the new generation");
             Call(state,"Close");Call(ui,"Suspend");Save(host,new FishingOptions());
             Console.WriteLine("PASS G10 physical list/search selection, save receipt, clear/preset replacement, Chinese keyword scope and cancellation; CPU layout only.");
+        }
+        private static Vector2 HeaderClose(object ui)
+        {
+            var close=((IEnumerable)Get(ui,"Parts")).Cast<object>().Single(p=>Get(p,"Command").ToString()=="Close");
+            var element=Get(close,"Element");var rect=Get(element,"Rect");
+            Require((string)Get(element,"Text")=="X" && (float)Get(rect,"Width")==26 && (float)Get(rect,"Height")==26 &&
+                (float)Get(rect,"Bottom")<(float)Get(Get(ui,"popupBody"),"Y") &&
+                (float)Get(Get(ui,"popupRect"),"Right")-(float)Get(rect,"Right")<16,"one compact X occupies the upper right, outside scrollable rows");
+            return NativeToolsUiChecks.Point(rect);
+        }
+        private static void PickerSelection(object context,object ui,FishingSettings settings)
+        {
+            Click(context,Part(ui,"Plus"));Step(context,false,Vector2.Zero,"fish");Prepare(context);
+            var before=settings.AcceptedCommandId;
+            var keys=((FishKey[])Get(ui,"candidates")).Take(3).ToArray();
+            object Choice(int index)=>Part(ui,"Select",p=>keys[index].Equals((FishKey)Get(p,"Fish")));
+            var parent=Part(ui,"Plus");
+            var builds=(long)Get(ui,"LayoutBuilds");var projection=(long)Get(ui,"projection");
+            Click(context,Choice(0));Click(context,Choice(1));Click(context,Choice(0));
+            Require(!(bool)Get(Choice(0),"Selected") && (bool)Get(Choice(1),"Selected") && !(bool)Get(Choice(2),"Selected") &&
+                (bool)Get(Part(ui,"Add"),"Enabled") && (string)Get(Get(Part(ui,"Close"),"Element"),"Text")=="取消","multi-select updates only the chosen fish and retains Add / Cancel");
+            Require((long)Get(ui,"LayoutBuilds")==builds && (long)Get(ui,"projection")==projection && ReferenceEquals(parent,Part(ui,"Plus")),
+                "selection-only changes preserve page layout and prepared icon generation");
+            Click(context,Choice(0));Click(context,Part(ui,"Close"));
+            Require(!(bool)Get(ui,"Visible") && settings.AcceptedCommandId==before && settings.Value.List(1,0).Exact.Count==0,"cancel two selections without a settings write");
         }
         private static void SettingsRecovery(object context,object host,object ui,FishingSettings settings)
         {

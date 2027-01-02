@@ -52,6 +52,9 @@ namespace JueMingR.Features.Blueprint
     }
     public sealed class LibraryReceipt
     {
+        public bool Refreshed { get; internal set; }
+        public long RefreshSession { get; internal set; }
+        public System.Collections.Generic.IReadOnlyDictionary<BlueprintTemplateKey, string> RefreshedTemplates { get; internal set; }
         // Protected is a broad durable-data guard, not proof that a delete
         // reached its metadata commit. Only the mechanical writer can set this
         // narrower fact before the receipt is published to the Host owner.

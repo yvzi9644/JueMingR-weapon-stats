@@ -43,7 +43,7 @@ if($toolOnly){
 } else {
     & (Join-Path $PSScriptRoot 'prepare-terraria-references.ps1') -VerifyOnly | Out-Host
     & (Join-Path $PSScriptRoot 'prepare-harmony.ps1') -VerifyOnly | Out-Host
-    if ((& dotnet.exe --version).Trim() -cne '10.0.203' -or $LASTEXITCODE -ne 0) { throw 'Locked SDK unavailable.' }
+    if ((Invoke-JmrDevelopmentCommand -Action { & dotnet.exe --version }).Trim() -cne '10.0.203' -or $LASTEXITCODE -ne 0) { throw 'Locked SDK unavailable.' }
     if (-not (Test-WorkloadBuildMatch $repositoryRoot $record $identity $inputIdentity)) {throw 'Debug detection binaries do not match current compile inputs/SDK/output hashes.'}
     $catalog=@(& $architecture --list-checks)
     if($LASTEXITCODE -ne 0 -or $catalog.Count -eq 0){throw 'The business check catalogue is unavailable.'}
@@ -260,11 +260,26 @@ try {
     }
     # Successful siblings are useful only if the entire observed input set
     # stayed fixed. An input race discards this invocation's pending evidence.
-    try { Assert-StableInputs; Complete-WorkloadCheckpointQualification $repositoryRoot @($completedReceipts.ToArray()) $batch; foreach ($name in $pending.Keys) {$entries[$name]=$pending[$name]}; foreach ($item in $results) {if ($item.result -ceq 'AWAITING_STABILITY' -and $item.disposition -ceq 'EXECUTED') {$item.result='PASS'}}; Save-Evidence } catch { }
+    # Rechecking stability may launch MSBuild. A guard failure forbids that
+    # retry, including qualification of pending siblings. If the check itself
+    # discovers drift, surface it through the same failed aggregate.
+    $fatal = $_
+    if ($fatal.Exception.Data['WorkloadFailureKind'] -cne 'DevelopmentEnvironment') {
+        try {
+            Assert-StableInputs
+            Complete-WorkloadCheckpointQualification $repositoryRoot @($completedReceipts.ToArray()) $batch
+            foreach ($name in $pending.Keys) {$entries[$name]=$pending[$name]}
+            foreach ($item in $results) {if ($item.result -ceq 'AWAITING_STABILITY' -and $item.disposition -ceq 'EXECUTED') {$item.result='PASS'}}
+            Save-Evidence
+        } catch {
+            if ($_.Exception.Data['WorkloadFailureKind'] -ceq 'DevelopmentEnvironment') { $fatal = $_ }
+        }
+    }
     foreach($name in $required){if(@($results | Where-Object {$_.name -ceq $name}).Count -eq 0){$results.Add([ordered]@{name=$name;result='NOT_RUN';disposition='NOT_RUN';reason='Fatal failure or interruption before trustworthy completion'})}}
-    $failure=[ordered]@{status='FAILED'; mode=$Mode; commit=$identity.commit; sourceFingerprint=$identity.fingerprint; inputFingerprint=$inputIdentity.fingerprint;requiredChecks=$required;checkCount=$results.Count; failedCheck=$currentCheck; reason=$_.Exception.Message; results=@($results.ToArray());completedResults=@($results.ToArray()); remaining='not covered after failure'}
+    $failure=[ordered]@{status='FAILED'; mode=$Mode; commit=$identity.commit; sourceFingerprint=$identity.fingerprint; inputFingerprint=$inputIdentity.fingerprint;requiredChecks=$required;checkCount=$results.Count; failedCheck=$currentCheck; reason=$fatal.Exception.Message; results=@($results.ToArray());completedResults=@($results.ToArray()); remaining='not covered after failure'}
     if ($null -ne $applicability) {$failure.applicabilityRecord=$applicability.path;$failure.applicabilitySha256=$applicability.sha256}
     $record.workload=$failure; Write-WorkloadJson $recordPath $record
-    $_.Exception.Data['workload']=$failure
+    $fatal.Exception.Data['workload']=$failure
+    if ($fatal -ne $_) { throw $fatal }
     throw
 } finally {Stop-WorkloadReadWindow}

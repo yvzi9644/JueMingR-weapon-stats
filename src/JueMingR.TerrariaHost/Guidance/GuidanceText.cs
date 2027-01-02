@@ -13,7 +13,8 @@ namespace JueMingR.TerrariaHost.Guidance
         private readonly F5Size[] sizes = new F5Size[3];
         private DynamicSpriteFont font;
         private string content;
-        private float scale, maxWidth;
+        private float scale, requestedScale, maxWidth;
+        internal bool FitSingleLine;
         private int count;
         private bool prepared;
         internal void Invalidate() { prepared = false; }
@@ -24,9 +25,9 @@ namespace JueMingR.TerrariaHost.Guidance
 #endif
         internal void Prepare(DynamicSpriteFont current, string text, float size, float width)
         {
-            if (prepared && ReferenceEquals(font, current) && content == text && scale == size && maxWidth == width) return;
+            if (prepared && ReferenceEquals(font, current) && content == text && requestedScale == size && maxWidth == width) return;
             prepared = false;
-            font = current; content = text; scale = size; maxWidth = width; count = 0; Width = Height = 0;
+            font = current; content = text; requestedScale = scale = size; maxWidth = width; count = 0; Width = Height = 0;
             if (font == null || string.IsNullOrEmpty(text) || width < 24) { prepared = true; return; }
 #if DEBUG
             Layouts++;
@@ -36,7 +37,9 @@ namespace JueMingR.TerrariaHost.Guidance
                 if (count == 3) break;
                 string line = original.Length > 128 ? original.Substring(0, 128) + "…" : original;
                 var measured = metrics.Measure(font, line);
-                if (measured.Width * scale + 4 > width)
+                // Keep the cancellation keys visible even on a narrow viewport.
+                if (FitSingleLine && measured.Width * scale + 4 > width) scale = (width - 4) / measured.Width;
+                else if (measured.Width * scale + 4 > width)
                 {
                     int low = 0, high = line.Length;
                     while (low < high)

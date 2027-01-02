@@ -250,7 +250,8 @@ namespace JueMingR.TerrariaHost.Items
                 target = F5HintLayout.Intersect(control.Rect, visible);
                 if (control.Command == ItemUiCommand.Hotkey || control.Command == ItemUiCommand.QuickHotkey)
                     return control.Command == ItemUiCommand.Hotkey || control.Element.HotkeyTarget == QuickItems.HostQuickItems.ToggleAction ||
-                        control.Element.HotkeyTarget == QuickItems.HostQuickItems.FavoriteAction ? F5HotkeyHints.Toggle : F5HotkeyHints.ItemUse(control.Element.Text);
+                        control.Element.HotkeyTarget == QuickItems.HostQuickItems.FavoriteAction ||
+                        control.Element.HotkeyTarget == ChestFavorites.FavoriteSlots.ActionId ? F5HotkeyHints.Toggle : F5HotkeyHints.ItemUse(control.Element.Text);
                 // Preserve projection order: the remove cross precedes its card
                 // body, so hint identity agrees with the one-gesture hit owner.
                 if (control.Command == ItemUiCommand.Remove) return Lang.GetItemNameValue(control.Type) + "·点击移除";
@@ -293,7 +294,8 @@ namespace JueMingR.TerrariaHost.Items
                     {
                         renderer.ItemButton(c.Rect, c.Enabled, hover);
                         renderer.Item(c.Type, ItemsLayout.IconBounds(c.Rect, c.Command == ItemUiCommand.Select));
-                        if (c.Selected) renderer.Selection(c.Rect);
+                        // A draft selection is independent of whether this list is enabled or can accept more entries.
+                        if (c.Command == ItemUiCommand.Select && c.Selected) renderer.ItemUnderline(c.Rect);
                         if (c.Command == ItemUiCommand.Replace && hover)
                             renderer.Cross(new F5Rect(c.Rect.Right - ItemsLayout.CrossSize, c.Rect.Y, ItemsLayout.CrossSize, ItemsLayout.CrossSize), c.Enabled);
                     }

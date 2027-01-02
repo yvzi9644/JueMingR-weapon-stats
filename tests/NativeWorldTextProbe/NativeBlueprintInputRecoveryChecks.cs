@@ -262,8 +262,14 @@ namespace NativeWorldTextProbe
 
         internal static void Visual(object context, ProbeGraphics graphics)
         {
-            Cpu(context);
             var host = Get(context, "Blueprint"); var input = Get(context, "Input"); var shell = Get(context, "Shell");
+            // The preceding modal closed after a real pointer interaction.
+            // The CPU fixture samples only the blueprint owner. First let
+            // the shell observe a mapped release, in production owner order.
+            bool claimed = (bool)Get(shell, "OwnsPointer");
+            NativeBlueprintMaterialsUiChecks.Frame(shell, input, 1, 1, false);
+            Console.WriteLine("PLACEMENT preceding shell pointer=" + claimed + " after release=" + Get(shell, "OwnsPointer"));
+            Cpu(context);
             var state = Get(shell, "State"); var renderer = Get(shell, "renderer"); var ui = Get(shell, "BlueprintUi");
             var capture = (BlueprintCaptureState)Get(host, "State"); var flow = (BlueprintCaptureFlow)Get(host, "Flow");
             var libraryField = host.GetType().GetField("<Library>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -301,6 +307,10 @@ namespace NativeWorldTextProbe
                     Set(host, "deletePending", false); prepare(); Require((bool)Get(place(), "Enabled"), "business recovery rebuilds the real enabled card");
                     ToolbarPhases(host, input, shell, toolbar, controls, commands, graphics, library, entry);
                     Call(shell, "CloseAndSubmitPosition"); NativeQuickItemChecks.Until(() => { Call(host, "Poll"); return !library.Snapshot.Busy; });
+                    // A warm catalog now shows the retained wall's icon even
+                    // while the seven incomplete objects await exclusion.
+                    var wall = (GetOptional(host, "MaterialCatalog") as BlueprintPlacementCatalog)?.Wall(2);
+                    if (wall != null && wall.ConsumeItemType > 0) graphics.LoadItemTextures(new[] { wall.ConsumeItemType });
                     SevenObjects(host, ui, shell, state, renderer, library, flow, prepare);
                     Console.WriteLine("PASS Blueprint actual F5/Toolbar display and cached-card phase stability, business invalidation and seven-object two-page focus recovery; OS physical input/IME NOT_RUN.");
                 }

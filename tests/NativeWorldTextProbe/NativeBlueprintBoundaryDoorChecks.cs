@@ -150,7 +150,7 @@ namespace NativeWorldTextProbe
             Require(summary.Left == left && summary.Top == 40 && summary.Width == width && summary.Height == 3 && summary.UnreliableObjectCount == 0,
                 "nonzero source origin and literal edge footprint survive capture");
             Finish(library, library.TrySealDraft(handle, summary), LibraryStatus.Completed);
-            var saved = Finish(library, library.TryCreate(handle, "边界门" + hinge + "/" + direction, token), LibraryStatus.Saved);
+            var saved = Finish(library, library.TryCreate(handle, "边界门" + hinge + "方向" + direction, token), LibraryStatus.Saved);
             Require(library.TryList(80171, 0, saved.AssetId), "saved edge template is listed");
             return NativeBlueprintLibraryWait.AcceptedList(library, "native edge template").Page.Entries.Single(e => e.AssetId == saved.AssetId);
         }
@@ -415,10 +415,10 @@ namespace NativeWorldTextProbe
             // byte is toggled, making chunk hash mismatch the independent cause.
             var worker = Get(library, "worker");
             lock (Get(worker, "gate")) { ((IList)Get(worker, "projectionCache")).Clear(); Set(worker, "projectionCacheSize", 0L); }
-            string chunk = Directory.EnumerateFiles(Path.Combine(templatePath, door.AssetId.ToString("N"), "content", "chunks")).First();
-            byte[] bytes = File.ReadAllBytes(chunk);
-            bytes[bytes.Length - 1] ^= 1;
-            File.WriteAllBytes(chunk, bytes);
+            var package = new NativeBlueprintPackageFixture(templatePath, door.AssetId);
+            byte[] bytes = File.ReadAllBytes(package.FileName);
+            bytes[package.FirstBlockStart] ^= 1;
+            NativeBlueprintPackageFixture.Replace(package.FileName, bytes);
             Require(library.RequestProjectionSource(b.Identity, 25, range), "worker accepts a demand before discovering the actual changed hash");
             for (int i = 0; i < 2; i++)
             {

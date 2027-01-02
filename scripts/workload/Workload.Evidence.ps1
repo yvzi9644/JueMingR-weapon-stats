@@ -38,7 +38,7 @@ function Get-WorkloadCompileInputs {
     # consumes a historical behavior conclusion. Architecture assertions are
     # part of the solution; other fixture projects prepare their own inputs.
     $ordinary=@($InputIdentity.inputs | Where-Object {
-        $_ -match '^(src/|tests/JueMingR.ArchitectureTests/|eng/|external/|framework-x86/|sdk:|os:|environment:|Directory\.Build\.|global\.json:|JueMingR\.sln:|NuGet\.Config:|scripts/build\.ps1:)'
+        $_ -match '^(src/|tests/JueMingR.ArchitectureTests/|eng/|external/|framework-x86/|sdk:|os:|environment:|Directory\.Build\.|global\.json:|JueMingR\.sln:|NuGet\.Config:|scripts/build\.ps1:|scripts/workload/DevelopmentEnvironment\.ps1:)'
     })
     # Live evidence identities carry the real evaluated graph. Historical
     # records keep their original rows; they are never upgraded or re-signed.
@@ -200,7 +200,7 @@ function Ensure-WorkloadFixture {
         Write-Host ('PREPARED fixture reused: '+$Project+'; original source='+$previous.sourceCommit)
         return $exe
     }
-    & dotnet.exe build (Join-Path $Root ('tests/'+$Project+'/'+$Project+'.csproj')) --configuration Debug --nologo -p:Platform=x86 "-p:JueMingRBuildRoot=$checks" | Out-Host
+    Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build (Join-Path $Root ('tests/'+$Project+'/'+$Project+'.csproj')) --configuration Debug --nologo -p:Platform=x86 "-p:JueMingRBuildRoot=$checks" } | Out-Host
     if($LASTEXITCODE -ne 0){throw ('Workload fixture build failed: '+$Project)}
     if($before -cne (Get-WorkloadFixtureInputFingerprint $Root $Project $InputIdentity)){throw 'Fixture inputs changed during compilation.'}
     $outputs=@(Get-ChildItem -LiteralPath (Split-Path -Parent $exe) -File | ForEach-Object {[ordered]@{path=$_.FullName;length=$_.Length;sha256=(Get-WorkloadFileHash -LiteralPath $_.FullName).Hash}})
@@ -885,5 +885,8 @@ function Test-WorkloadDelivery {
                 -not (Test-WorkloadReusable $Root $found[0] $inputIdentity $check.name (Get-WorkloadHash (@($check.executable)+@($check.arguments))))) { return $false }
         }
         return $true
-    } catch { return $false }
+    } catch {
+        if ($_.Exception.Data['WorkloadFailureKind'] -ceq 'DevelopmentEnvironment') { throw }
+        return $false
+    }
 }

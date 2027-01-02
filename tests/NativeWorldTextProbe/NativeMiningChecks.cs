@@ -3,6 +3,7 @@ using System.Linq;
 using System.Reflection;
 using JueMingR.Features.Tools;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
@@ -98,7 +99,9 @@ namespace NativeWorldTextProbe
             Require((bool)Call(mining,"Select",p,41,38,123,false),"gravity observation fixture selected");
             Main.tile[41,38].ClearEverything();Main.tile[41,39].ClearEverything();NativeToolsChecks.Tile(41,44,123);NativeToolsChecks.Tile(41,45,123);Call(mining,"Update");
             var region=(MiningRegion)Get(mining,"Region");Require(region.Count==3 && Enumerable.Range(0,region.Count).Select(i=>region[i].Y).OrderBy(y=>y).SequenceEqual(new[]{42,44,45}),"multiple disappeared selected members retain separate bounded falling opportunities and ignore pre-existing lower cells");
-            var unreadable=Main.tile[41,44];Main.tile[41,44]=null;Call(mining,"Update");Require(region.Count==3,"unreadable gravity member remains unknown, not removed");Main.tile[41,44]=unreadable;NativeToolsChecks.SetMode(host,2,0);
+            var unreadable=Main.tile[41,44];Main.tile[41,44]=null;Call(mining,"Update");Require(region.Count==3,"unreadable gravity member remains unknown, not removed");
+            Require((bool)Call(mining,"HasLiveRegion",p),"one unreadable member does not hide surviving members");
+            Main.tile[41,44]=unreadable;NativeToolsChecks.SetMode(host,2,0);
             for(int x=37;x<48;x++)for(int y=34;y<65;y++)Main.tile[x,y].ClearEverything();NativeToolsChecks.Tile(41,38,123);NativeToolsChecks.Tile(41,39,123);NativeToolsChecks.Tile(41,44,0);NativeToolsChecks.SetMode(host,2,1);Require((bool)Call(mining,"Select",p,41,38,123,false),"dirt replacement evidence fixture");
             Main.tile[41,38].ClearEverything();NativeToolsChecks.Tile(41,39,0);Call(mining,"Update");NativeToolsChecks.Tile(41,39,123);NativeToolsChecks.Tile(41,44,123);Call(mining,"Update");Require(((MiningRegion)Get(mining,"Region")).Count==0,"active Dirt is occupied, never proof of air for prior or replaced selected cells");NativeToolsChecks.SetMode(host,2,0);
             GravityCapacity(context,host,mining,p);
@@ -107,11 +110,58 @@ namespace NativeWorldTextProbe
             Console.WriteLine("PASS G09 held-tool causal first hit, foreign PickTile exclusion and bounded multiple-member gravity observations (physics not simulated).");
         }
         private static bool SkipAchievement(){return false;}
+        // Exercise the saved action through the shell, including the update
+        // that follows dispatch. Inspect the actual short result, not a
+        // second formatter or the return from the selection helper.
+        internal static void SelectionFeedback(object context)
+        {
+            var host=Get(context,"Tools");var mining=Get(host,"Mining");var display=Get(context,"ShortFeedback");
+            var p=Main.LocalPlayer;var aim=new Vector2(42*16+8,40*16+8);
+            var dirt=aim+new Vector2(16,0);
+            const string id="tools.mining.select";
+            Func<object> entry=()=>NativeShortFeedbackChecks.Entries(display).SingleOrDefault(e=>(string)Get(e,"Id")==id);
+            Action<Vector2,string,bool,int> check=(point,expected,success,count)=>
+            {
+                object previous=entry();int slot=p.selectedItem;
+                NativeToolsUiChecks.UiFrame(context,point,false,Keys.LeftControl,Keys.F10);
+                object current=entry();
+                Require(current!=null && !ReferenceEquals(previous,current) && (string)Get(current,"Text")==expected && (bool)Get(current,"On")==success,
+                    "selection short feedback expected "+expected+", got "+(current==null?"<none>":Get(current,"Text")));
+                NativeToolsUiChecks.UiFrame(context,point,false,Keys.LeftControl,Keys.F10);
+                Require(ReferenceEquals(current,entry()),"holding the chord must not republish the result");
+                NativeToolsUiChecks.UiFrame(context,point,false);
+                Require(((MiningRegion)Get(mining,"Region")).Count==count && p.selectedItem==slot && !(bool)Get(Get(host,"Use"),"Active"),
+                    "feedback matches the retained region without borrowing a slot or starting tool use: "+expected);
+            };
+            Main.tile[42,40].ClearEverything();NativeToolsChecks.Tile(43,40,0);
+            check(aim,"请将光标对准矿物",false,0);
+            check(dirt,"该方块不支持自动挖矿",false,0);
+            var cell=Main.tile[42,40];Main.tile[42,40]=null;
+            try{check(aim,"暂时无法识别目标方块",false,0);}
+            finally{Main.tile[42,40]=cell;}
+            NativeToolsChecks.Tile(42,40,211);p.inventory[0].SetDefaults(ItemID.CopperPickaxe);
+            check(aim,"已选中 1 格挖矿区域",true,1);
+            Require(!(bool)Get(Get(mining,"Coverage"),"Any"),"a copper pick can select chlorophyte without authorizing a hit");
+            check(dirt,"该方块不支持自动挖矿，保留原区域",false,1);
+            p.inventory[1].SetDefaults(ItemID.CopperShortsword);p.selectedItemState.Select(1);p.selectedItemState.Update();
+            check(aim,"请先手持镐或钻头",false,0);
+            p.inventory[0].SetDefaults(388);p.selectedItemState.Select(0);p.selectedItemState.Update();
+            check(aim,"已选中 1 格挖矿区域",true,1);
+            Main.tile[42,40].ClearEverything();
+            check(dirt,"该方块不支持自动挖矿",false,0);
+            for(int x=30;x<62;x++)for(int y=30;y<46;y++)NativeToolsChecks.Tile(x,y,6);
+            check(aim,"已选中 512 格挖矿区域",true,512);
+            NativeToolsChecks.Tile(62,40,6);
+            check(aim,"已选中 512 格，超出部分未加入",true,512);
+            for(int x=30;x<=62;x++)for(int y=30;y<46;y++)Main.tile[x,y].ClearEverything();
+            Call(display,"Remove",id);
+        }
         private static void GravityCapacity(object context,object host,object mining,Player p)
         {
             for(int x=25;x<67;x++)for(int y=25;y<66;y++)Main.tile[x,y].ClearEverything();
             for(int x=30;x<62;x++)for(int y=30;y<46;y++)NativeToolsChecks.Tile(x,y,123);NativeToolsChecks.SetMode(host,2,1);Require((bool)Call(mining,"Select",p,42,40,123,false) && ((MiningRegion)Get(mining,"Region")).Count==512,"full 512-member gravity observation region");
             for(int x=30;x<62;x++)for(int y=30;y<46;y++)Main.tile[x,y].ClearEverything();Call(context,"UpdateRuntime");Require((int)Get(mining,"falls")==512,"all observed disappeared members receive bounded witnesses");
+            Require(!(bool)Call(mining,"HasLiveRegion",p) && (int)Get(mining,"falls")==512,"pending falls alone neither promise a retained region nor end observation");
             for(int f=0;f<25;f++){NativeQuickItemChecks.BeginWorldStep();Call(context,"UpdateRuntime");}for(int x=30;x<62;x++)NativeToolsChecks.Tile(x,47,123);
             for(int f=0;f<105;f++){NativeQuickItemChecks.BeginWorldStep();Call(context,"UpdateRuntime");}
             Require(((MiningRegion)Get(mining,"Region")).Count==32 && (int)Get(mining,"falls")>0,"full queue observes all delayed lower columns before its bounded observation window closes");

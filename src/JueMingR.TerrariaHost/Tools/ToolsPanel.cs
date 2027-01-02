@@ -69,7 +69,7 @@ namespace JueMingR.TerrariaHost.Tools
                 if(e.Kind==F5ElementKind.Button)
                 {
                     if(e.Text=="配置"){int disabled=0;for(int i=0;i<8;i++)if((host.Settings[0].Value.Categories&(1<<i))==0)disabled++;return disabled==0?"选择允许主动捕捉的分类":disabled+" 个捕捉分类已关闭";}
-                    if(mining)return e.Text=="快捷键"?"光标指到矿物上按快捷键选中挖矿区域":e.Text=="自动"?"挖下第一个矿物开始接管":null;
+                    if(mining)return e.Text=="快捷键"?"手持镐或钻头，光标对准矿物按快捷键选中挖矿区域":e.Text=="自动"?"挖下第一个矿物开始接管":null;
                     if(e.Text=="手持")return "必须手持虫网";if(e.Text=="自动")return "身上带着虫网就行";
                 }
             }

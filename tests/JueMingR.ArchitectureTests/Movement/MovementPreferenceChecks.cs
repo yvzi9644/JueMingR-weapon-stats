@@ -30,6 +30,7 @@ namespace JueMingR.ArchitectureTests
             Require(new SmartFallProtectionOptions(false,4096).GetHashCode()!=new SmartFallProtectionOptions(true,0).GetHashCode(),"new thirteenth permission cannot overlap enabled in hash");
             const string legacy = "{\"format\":\"JueMingR.Movement\",\"version\":1,\"simulatedJump\":true,\"continuousDash\":false,\"teleportCorrection\":true,\"dashMode\":\"hold\"}";
             var migrated = codec.Decode(Encoding.UTF8.GetBytes(legacy));
+            GrapplePreferences(codec, migrated, valid, legacy);
             Require(migrated.SimulatedJumpEnabled && migrated.TeleportCorrectionEnabled && migrated.DashMode == ContinuousDashMode.Hold && !migrated.SmartFallProtection.Enabled, "old v1 preserves original settings and leaves rescue OFF");
             for (int i = 0; i < SmartFallProtectionOptions.CapabilityCount; i++)
             {
@@ -49,6 +50,32 @@ namespace JueMingR.ArchitectureTests
             Reject(codec, valid.Replace("\"dashMode\":", "\"unknown\":true,\"dashMode\":"), PreferenceStatus.UnknownFields);
             Reject(codec, valid.Replace("\"continuousDash\":false", "\"continuousDash\":false,\"continuousDash\":true"), PreferenceStatus.Invalid);
         }
+        private static void GrapplePreferences(MovementPreferenceCodec codec, MovementOptions old, string valid, string legacy)
+        {
+            var defaults = old.GrappleRange;
+            Require(!old.Enabled(4) && !defaults.ArcOnly && defaults.Emphasize && defaults.Opacity == 55 &&
+                defaults.Angle == 25 && defaults.Rgb == 0xC5F4FC, "old movement v1 supplies all grapple defaults");
+            string beforeRange = valid.Substring(0, valid.IndexOf(",\"grappleRange\":", StringComparison.Ordinal)) + "}";
+            Require(codec.Decode(Encoding.UTF8.GetBytes(beforeRange)).GrappleRange.Equals(defaults), "smart fall without preview remains valid");
+            string onlyRange = legacy.TrimEnd('}') + ",\"grappleRange\":{\"enabled\":true,\"arcOnly\":true,\"emphasize\":false,\"opacity\":10,\"angle\":20,\"rgb\":0}}";
+            var arc = codec.Decode(Encoding.UTF8.GetBytes(onlyRange));
+            Require(arc.Enabled(4) && !arc.Enabled(3) && arc.GrappleRange.EmphasisActive && !arc.GrappleRange.Emphasize, "arc uses forced emphasis independently of rescue");
+            var ring = arc.GrappleRange.WithAngle(90).WithOpacity(100).WithRgb(0xffffff).WithArcOnly(false);
+            Require(!ring.EmphasisActive && !ring.Emphasize && ring.Angle == 90, "return restores full-ring switch and shares angle");
+            var edited = arc.WithGrappleRange(ring).WithMode(ContinuousDashMode.DoubleTap)
+                .WithSmartFallProtection(arc.SmartFallProtection.WithPermission(6, false)).WithEnabled(3, true).WithEnabled(4, false);
+            var copy = codec.Decode(codec.Encode(edited));
+            Require(!copy.Enabled(4) && copy.Enabled(3) && !copy.SmartFallProtection.Allows(6) && copy.GrappleRange.Equals(ring.WithEnabled(false)),
+                "mode, rescue and preview retain one another's choices");
+            Require(!copy.Equals(copy.WithGrappleRange(copy.GrappleRange.WithEmphasize(true))), "editing only the line style is a real revision");
+            Reject(codec, onlyRange.Replace("\"opacity\":10", "\"opacity\":9"), PreferenceStatus.Invalid);
+            Reject(codec, onlyRange.Replace("\"angle\":20", "\"angle\":91"), PreferenceStatus.Invalid);
+            Reject(codec, onlyRange.Replace("\"rgb\":0", "\"rgb\":16777216"), PreferenceStatus.Invalid);
+            Reject(codec, onlyRange.Replace("\"rgb\":0", "\"rgb\":0,\"rgb\":1"), PreferenceStatus.Invalid);
+            Reject(codec, onlyRange.Replace("\"arcOnly\":true,", ""), PreferenceStatus.Invalid);
+            Reject(codec, onlyRange.Replace("\"arcOnly\":true", "\"arcOnly\":1"), PreferenceStatus.Invalid);
+            Reject(codec, onlyRange.Replace("\"rgb\":0", "\"rgb\":0,\"future\":1"), PreferenceStatus.UnknownFields);
+        }
         private static void Storage()
         {
             string root = Path.Combine(Path.GetTempPath(), "JueMingR-movement-preferences-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
@@ -60,10 +87,14 @@ namespace JueMingR.ArchitectureTests
                     Require(!File.Exists(path), "missing defaults do not write a document");
                     Require(document.Set(document.Snapshot.Value.WithMode(ContinuousDashMode.Hold)), "mode changes while dash disabled");
                     Require(!document.Snapshot.Value.ContinuousDashEnabled, "mode change does not enable dash");
+                    var current = document.Snapshot.Value;
+                    Require(document.Set(current.WithGrappleRange(current.GrappleRange.WithArcOnly(true).WithRgb(0x112233))), "preview style saves while off");
                 }, ref stopped);
                 With(path, document =>
                 {
                     Require(document.Snapshot.Value.DashMode == ContinuousDashMode.Hold && !document.Snapshot.Value.ContinuousDashEnabled, "disabled mode persists across owner restart");
+                    var range = document.Snapshot.Value.GrappleRange;
+                    Require(!range.Enabled && range.ArcOnly && range.Rgb == 0x112233, "preview preference survives owner restart");
                     document.Set(document.Snapshot.Value.WithEnabled(1, true));
                     Require(document.Snapshot.Value.DashMode == ContinuousDashMode.Hold, "reenable keeps current mode");
                 }, ref stopped);

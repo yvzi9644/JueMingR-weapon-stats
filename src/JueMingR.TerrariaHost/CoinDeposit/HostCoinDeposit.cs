@@ -6,6 +6,7 @@ using JueMingR.Infrastructure.Storage;
 using JueMingR.Platform.Hotkeys;
 using JueMingR.Platform.Runtime;
 using JueMingR.TerrariaHost.Input;
+using JueMingR.TerrariaHost.ChestFavorites;
 using JueMingR.TerrariaHost.Items;
 using Terraria;
 using Terraria.GameInput;
@@ -221,7 +222,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
 #if DEBUG
                 CapacityReads += entrance.Bank.item?.Length ?? 0;
 #endif
-                if (!bank.Read(entrance.Bank.item)) { Status = "等待可读状态"; break; }
+                if (!bank.ReadBank(entrance.Bank)) { Status = "等待可读状态"; break; }
                 if (triedWallet[kind] == wallet.Revision && triedBank[kind] == bank.Revision &&
                     triedIntent[kind] == Intent.Generation) continue;
                 if (!freshOrder)
@@ -245,7 +246,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 if (AdmitSources(entrance, commitGeneration, out sourceMask) &&
                     ReadTargetConflict(entrance, out targetBlocked) && targetBlocked) continue;
                 CoinOutcome result = Transfer.Execute(entrance, commitGeneration);
-                bool observed = ReadWallet(p) && bank.Read(entrance.Bank.item);
+                bool observed = ReadWallet(p) && bank.ReadBank(entrance.Bank);
                 // These cached facts only explain the last verified result.
                 // Hover never re-reads inventory, bank capacity or native state.
                 hintBank = result == CoinOutcome.None && observed ? kind : -1;
@@ -302,7 +303,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
             // Invalid members are not an account-local conflict or a fallback
             // license; even a later bad slot invalidates the entire read.
             Item[] target = entrance.Bank?.item;
-            if (target == null || target.Length != 40) return false;
+            if (target == null || target.Length != 40 || !FavoriteSlots.For(entrance.Bank).Ready) return false;
             for (int i = 0; i < 40; i++)
             {
                 Item item = target[i];
@@ -341,8 +342,18 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         {
             private struct Slot { internal Item Ref; internal int Type, Stack, Max; internal byte Prefix; internal bool Favorite; }
             private readonly Slot[] values; private Item[] array;
+            private long layoutRevision;
             internal long Revision { get; private set; }
             internal Facts(int count) { values = new Slot[count]; }
+            internal bool ReadBank(Chest bank)
+            {
+                SlotLayout layout = FavoriteSlots.For(bank);
+                if (!layout.Ready || !Read(bank.item)) return false;
+                // A reserved blank can become usable without changing a
+                // single item. Retire only this account's no-progress proof.
+                if (layoutRevision != layout.Revision) { layoutRevision = layout.Revision; Revision++; }
+                return true;
+            }
             internal bool Read(Item[] current)
             {
                 if (current == null || current.Length < values.Length) return false;

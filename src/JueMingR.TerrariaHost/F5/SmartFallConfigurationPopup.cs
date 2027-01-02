@@ -3,12 +3,30 @@ using Microsoft.Xna.Framework;
 
 namespace JueMingR.TerrariaHost.F5
 {
-    internal sealed class SmartFallConfigurationPopup
+    // The shell owns mutual exclusion and the parent projection. Each popup
+    // keeps its own button/slider gestures until a trusted physical release.
+    internal interface IAnchoredConfigurationPopup
+    {
+        bool Visible { get; }
+        bool Captured { get; }
+        bool OwnsPointer { get; }
+        bool ConsumeLeft { get; }
+        bool ConsumeRight { get; }
+        bool ConsumeWheel { get; }
+        bool Contains(Vector2 point);
+        void Close();
+        bool Matches(F5Rect target, Matrix transform, Vector2 physical, object fontIdentity, int skinGeneration, int layoutGeneration);
+        void Prepare(F5Rect target, Matrix transform, Vector2 physical, object fontIdentity, int skinGeneration, int layoutGeneration);
+        void Process(bool active, bool focused, bool geometryCurrent, Vector2 point,
+            bool left, bool right, bool newLeft, bool newRight, bool dismiss, int wheel);
+    }
+    internal sealed class SmartFallConfigurationPopup : IAnchoredConfigurationPopup
     {
         private const string TitleText = "智能防摔设置";
         private const float TextScale = .70f, TitleScale = .75f;
         private const float Inset = 8, ColumnGap = 8, RowGap = 4, ScrollGutter = 6, CloseSize = 30;
-        private const int NoTarget = -1, CloseTarget = -2;
+        private const int NoTarget = -1;
+        internal const int CloseTarget = -2;
         private readonly MovementControls controls;
         private readonly Func<string, float, F5Size> measure;
         private readonly F5Size[] sizes = new F5Size[MovementControls.CapabilityNames.Length];
@@ -24,12 +42,12 @@ namespace JueMingR.TerrariaHost.F5
         internal SmartFallConfigurationPopup(MovementControls controls, Func<string, float, F5Size> measure)
         { this.controls = controls; this.measure = measure; }
 
-        internal bool Visible => controls.ConfigurationExpanded;
-        internal bool Captured => leftTail || rightTail;
-        internal bool OwnsPointer => Captured || ConsumeLeft || ConsumeRight || ConsumeWheel || Contains(pointer);
-        internal bool ConsumeLeft { get; private set; }
-        internal bool ConsumeRight { get; private set; }
-        internal bool ConsumeWheel { get; private set; }
+        public bool Visible => controls.ConfigurationExpanded;
+        public bool Captured => leftTail || rightTail;
+        public bool OwnsPointer => Captured || ConsumeLeft || ConsumeRight || ConsumeWheel || Contains(pointer);
+        public bool ConsumeLeft { get; private set; }
+        public bool ConsumeRight { get; private set; }
+        public bool ConsumeWheel { get; private set; }
         internal bool Enabled => controls.CanEditProtection;
         internal bool IsAllowed(int index) => controls.Protection.Allows(index);
         internal F5Rect Panel { get; private set; }
@@ -47,9 +65,9 @@ namespace JueMingR.TerrariaHost.F5
         internal int Pressed => pressed;
         internal F5Element Cell(int index) => cells[index];
         internal F5Rect CellRect(int index) => cells[index].Rect.Offset(View.X, CellOffsetY);
-        internal bool Contains(Vector2 point) => Visible && ready && Panel.Contains(point.X, point.Y);
+        public bool Contains(Vector2 point) => Visible && ready && Panel.Contains(point.X, point.Y);
 
-        internal void Close()
+        public void Close()
         {
             controls.CloseConfiguration();
             ready = false;
@@ -59,12 +77,12 @@ namespace JueMingR.TerrariaHost.F5
             // Only Process can return it on a trusted release sample.
         }
 
-        internal bool Matches(F5Rect target, Matrix transform, Vector2 physical, object fontIdentity,
+        public bool Matches(F5Rect target, Matrix transform, Vector2 physical, object fontIdentity,
             int skinGeneration, int layoutGeneration) => ready && F5PopupPlacement.SameAnchor(anchor, target) &&
             Transform == transform && screen == physical && ReferenceEquals(font, fontIdentity) &&
             skin == skinGeneration && sourceGeneration == layoutGeneration;
 
-        internal void Prepare(F5Rect target, Matrix transform, Vector2 physical, object fontIdentity,
+        public void Prepare(F5Rect target, Matrix transform, Vector2 physical, object fontIdentity,
             int skinGeneration, int layoutGeneration)
         {
             if (!Visible || Matches(target, transform, physical, fontIdentity, skinGeneration, layoutGeneration)) return;
@@ -82,8 +100,8 @@ namespace JueMingR.TerrariaHost.F5
                     longest = Math.Max(longest, size.Width);
                     tallest = Math.Max(tallest, size.Height);
                 }
-                // The same symmetric corner clearance as CaptureWindow, based
-                // on the outlined label. The check must not cover the text.
+                // Preserve the two-column hit targets. The extra height fits
+                // the outlined text and the two device rows at minimum scale.
                 cellWidth = (float)Math.Ceiling(Math.Max(30, longest + 36));
                 cellHeight = (float)Math.Ceiling(Math.Max(30, tallest + 12));
             }
@@ -146,7 +164,7 @@ namespace JueMingR.TerrariaHost.F5
             return MovementControls.CobwebHint;
         }
 
-        internal void Process(bool active, bool focused, bool geometryCurrent, Vector2 point,
+        public void Process(bool active, bool focused, bool geometryCurrent, Vector2 point,
             bool left, bool right, bool newLeft, bool newRight, bool dismiss, int wheel)
         {
             pointer = point;

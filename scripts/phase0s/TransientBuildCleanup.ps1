@@ -2,7 +2,8 @@
 # search for old bin/obj folders, evidence references, or plausible timestamps.
 . (Join-Path $PSScriptRoot 'PackageCleanup.Support.ps1')
 
-function New-JmrTransientBuildRoot([string]$RepositoryRoot, [switch]$SetupChecks) {
+function New-JmrTransientBuildRoot([string]$RepositoryRoot, [switch]$SetupChecks,
+    [Collections.Generic.List[IDisposable]]$ExperimentLeases) {
     $ErrorActionPreference = 'Stop'
     Initialize-WorkloadCleanupLease
     $leases = [Collections.Generic.List[IDisposable]]::new()
@@ -15,10 +16,16 @@ function New-JmrTransientBuildRoot([string]$RepositoryRoot, [switch]$SetupChecks
             $leases.Add([JueMingR.WorkloadDeleteLease]::new($path, $true, $false, $true))
         }
         # Short paths leave room for Framework MAX_PATH in Setup fixtures.
-        $prefix = if ($SetupChecks) { 's-' } else { 'b-' }
+        # Experiments never issue .ready markers. Hand their caller the pinned
+        # path directly so it remains the same private root through cleanup.
+        $prefix = if ($null -ne $ExperimentLeases) { 'e-' } elseif ($SetupChecks) { 's-' } else { 'b-' }
         $run = [IO.Path]::Combine($path, $prefix + [guid]::NewGuid().ToString('N'))
         [void](New-Item -ItemType Directory -Path $run)
         $leases.Add([JueMingR.WorkloadDeleteLease]::new($run, $true, $false, $true))
+        if ($null -ne $ExperimentLeases) {
+            $ExperimentLeases.AddRange($leases)
+            $leases.Clear()
+        }
         return $run
     } finally { foreach ($lease in $leases) { $lease.Dispose() } }
 }

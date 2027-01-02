@@ -19,7 +19,7 @@ $logs=Join-Path $root 'logs';[IO.Directory]::CreateDirectory($logs)|Out-Null
 $scenarioRoot=Join-Path ([IO.Path]::GetTempPath()) ('JmrCold-'+[Guid]::NewGuid().ToString('N').Substring(0,12))
 [IO.Directory]::CreateDirectory($scenarioRoot)|Out-Null
 foreach($project in @('src/JueMingR.TerrariaHost/JueMingR.TerrariaHost.csproj','tests/TwoFileColdStart/TwoFileColdStart.csproj')){
-    & dotnet.exe build (Join-Path $RepositoryRoot $project) --configuration Release --nologo -p:Platform=x86 "-p:SourceRevisionId=$source" "-p:JueMingRBuildRoot=$build"
+    Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build (Join-Path $RepositoryRoot $project) --configuration Release --nologo -p:Platform=x86 "-p:SourceRevisionId=$source" "-p:JueMingRBuildRoot=$build" }
     if($LASTEXITCODE -ne 0){throw 'Cold-start component build failed.'}
 }
 $internal=Join-Path $root 'internal';[IO.Directory]::CreateDirectory($internal)|Out-Null

@@ -107,6 +107,14 @@ namespace NativeWorldTextProbe
                 Require(Current(first.Id).Fishing.FilterMode == 1 && Current(first.Id).Fishing.Match == 1, "the shared filter mode and match controls save to the AI instead of the owner");
                 Click(PartPoint("Plus")); Prepare();
                 Require(Get(pane,"Editor") != null && (bool)Get(pane,"Visible"), "the shared keyword editor owns a real draft");
+                Require((string)Get(Get(FilterPart("Close"),"Element"),"Text")=="X" && (bool)Call(Get(pane,"Editor"),"Insert","匣"),
+                    "the AI keyword pane shares the header X and accepts a draft");
+                Click(PartPoint("Close")); Prepare();
+                Require(!(bool)Get(pane,"Visible") && GetOptional(pane,"Editor")==null &&
+                    Current(first.Id).Fishing.List(1,1).Keywords.Count==0 && Current(second.Id).Fishing.List(1,1).Keywords.Count==0,
+                    "dismissing the AI keyword draft leaves both profiles untouched");
+                Click(PartPoint("Plus")); Prepare();
+                Require((string)Get(Get(pane,"Editor"),"Text")==string.Empty,"reopening the AI keyword pane starts empty");
                 // The first press on the rail dismisses the popup and owns its
                 // release, the next press selects the other character.
                 ClickControl("profile:" + second.Id);

@@ -50,12 +50,13 @@ $standalone = Join-Path $OutputRoot 'standalone'
 [void][IO.Directory]::CreateDirectory($standalone)
 $testExe = Join-Path $standalone 'JueMingR-Setup.exe'
 [IO.File]::Copy([IO.Path]::GetFullPath($SetupExecutable), $testExe)
+. (Join-Path $PSScriptRoot '../../scripts/workload/DevelopmentEnvironment.ps1')
 . (Join-Path $PSScriptRoot '../../scripts/phase0s/TransientBuildCleanup.ps1')
 # Keep result files in the requested location even if a consumer fails. The
 # separate, short sandbox is never registered until every check has passed.
 $build = New-JmrTransientBuildRoot -RepositoryRoot $repositoryRoot -SetupChecks
 [IO.File]::WriteAllText((Join-Path $OutputRoot 'transient-root.txt'), $build)
-& dotnet build (Join-Path $PSScriptRoot 'SetupServiceChecks.csproj') -c Release ('-p:JueMingRBuildRoot=' + $build) --nologo
+Invoke-JmrDevelopmentCommand -Action { & dotnet build (Join-Path $PSScriptRoot 'SetupServiceChecks.csproj') -c Release ('-p:JueMingRBuildRoot=' + $build) --nologo }
 if ($LASTEXITCODE -ne 0) { throw 'Setup service test compile failed.' }
 $checks = Join-Path $build 'bin/SetupServiceChecks/Release/net472/SetupServiceChecks.exe'
 & $checks --extract $testExe $OutputRoot

@@ -206,6 +206,12 @@ namespace NativeWorldTextProbe
                 Require(player.selectedItemState.Hotbar == hotbar && PlayerInput.ScrollWheelDelta == 0 && PlayerInput.ScrollWheelDeltaForUI == 0, "actual native hotbar consumer sees no wheel at material list top/bottom");
                 Prepare(shell, graphics);
                 var close = Objects(Get(popup, "buttons"))[0]; var r = Get(close, "Rect"); x = (float)Get(r, "X") + (float)Get(r, "Width") / 2; y = (float)Get(r, "Y") + (float)Get(r, "Height") / 2;
+                var titleBar = Get(popup, "titleBar");
+                Require((string)Get(close, "Text") == "X" && (float)Get(r, "Width") == (float)Get(r, "Height") &&
+                    (float)Get(r, "Right") < (float)Get(titleBar, "Right") && (float)Get(r, "Bottom") <= (float)Get(titleBar, "Bottom") &&
+                    Objects(Get(popup, "labels")).Where(label => (float)Get(Get(label, "Rect"), "Y") < (float)Get(titleBar, "Bottom"))
+                        .All(label => (float)Get(Get(label, "Rect"), "Right") < (float)Get(r, "X")),
+                    "the measured material heading leaves the top-right square for its sole X action");
                 Frame(shell, input, x, y, true); PlayerInput.Triggers.Current.CopyInto(player);
                 Require(!player.controlUseItem && (bool)Get(popup, "Visible"), "material press passes production CopyInto with no extra world use");
                 Frame(shell, input, x, y, false); PlayerInput.Triggers.Current.CopyInto(player);

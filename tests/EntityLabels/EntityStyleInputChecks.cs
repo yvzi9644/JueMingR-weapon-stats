@@ -3,6 +3,7 @@ using JueMingR.TerrariaHost.EntityLabels;
 using JueMingR.TerrariaHost.Input;
 using JueMingR.TerrariaHost.Notes;
 using Microsoft.Xna.Framework.Input;
+using Color = Microsoft.Xna.Framework.Color;
 using Terraria.GameInput;
 using System.IO;
 using System.Reflection;
@@ -96,7 +97,8 @@ namespace Terraria
             {
                 Check(SpinWait.SpinUntil(() => host.Preferences.IsLoaded, 3000), "popup isolated preferences ready");
                 var input = new HostInputState(() => new IntPtr(1), () => focused ? new IntPtr(1) : new IntPtr(2));
-                var popup = new StylePopup(host, input, new Clipboard(), new Ime()); object font = new object();
+                var clipboard = new Clipboard();
+                var popup = new StylePopup(host, input, clipboard, new Ime()); object font = new object();
                 var anchor = new F5Rect(200, 100, 44, 30); int measurements = 0;
                 Func<string, float, F5Size> measure = (s, scale) => { measurements++; return new F5Size(s.Length * 14 * scale, 24 * scale); };
                 Action prepare = () => popup.Prepare(800, 600, 1, font, measure, 0, anchor);
@@ -145,6 +147,18 @@ namespace Terraria
                 for (int i = 0; i < 100; i++) popup.Close();
                 Check(popup.Editor == null && !popup.Visible && !popup.HasCapture && retired.Revision == retiredRevision,
                     "closed popup retires its draft once and repeated Close leaves it untouched");
+                TintInput(popup, clipboard, prepare, frame, () => measurements);
+                var originalAnchor = anchor;
+                foreach (int height in new[] { 252, 220 })
+                {
+                    anchor = new F5Rect(80, 120, 352, height);
+                    ColorPage(popup, anchor, prepare, frame);
+                }
+                anchor = originalAnchor;
+                popup.Click(EntityLabelKind.Enemy, anchor, 9); prepare();
+                Check(popup.NameSize == 90 && popup.Layout.Sliders.Length == 3 && popup.Layout.Commands.Contains(StylePopupCommand.Larger) &&
+                    popup.Editor.Opacity == 255 && host.Preferences.Revision == revision, "returning to labels restores only the original size and HSL controls");
+                popup.Close();
             }
             finally
             {
@@ -155,6 +169,107 @@ namespace Terraria
                 if (stopped) Directory.Delete(full, true);
             }
             Check(stopped, "popup worker stopped before releasing exact isolated root");
+        }
+        private static void TintInput(StylePopup popup, Clipboard clipboard, Action prepare,
+            Action<float, float, bool, bool, Keys[]> frame, Func<int> measurements)
+        {
+            // Substitute just the asynchronous command boundary. The native
+            // companion probe exercises the actual world snapshot and worker.
+            int submits = 0;
+            bool writable = true, accept = true;
+            Color defaults = new Color(255, 207, 49, 145), last = defaults;
+            popup.OpenTint("拆建禁区", 9, defaults, defaults, value => { submits++; last = value; return accept; }, () => writable);
+            prepare();
+            var layout = popup.Layout;
+            Check(layout.Sliders.Length == 4 && layout.Text[0].Text == "拆建禁区 · 显示设置" && popup.NameSize == 0 &&
+                !layout.Commands.Contains(StylePopupCommand.Larger), "world tint exposes opacity in place of size");
+            var none = new Keys[0];
+            Func<F5Rect, F5Rect> absolute = rect => rect.Offset(layout.Panel.X, layout.Panel.Y);
+            Action<F5Rect> click = rect =>
+            {
+                frame(rect.X + 2, rect.Y + 2, true, true, none);
+                frame(rect.X + 2, rect.Y + 2, false, true, none);
+            };
+            click(absolute(layout.HexField));
+            clipboard.Text = "#336699";
+            frame(0, 0, false, true, new[] { Keys.LeftControl, Keys.V });
+            Check(submits == 1 && last == new Color(51, 102, 153, 145) && popup.TextInput.OwnsTextToken, "complete pasted RGB keeps raw A");
+            writable = false;
+            frame(0, 0, false, true, none);
+            frame(0, 0, false, true, new[] { Keys.Enter });
+            Check(!popup.TextInput.Editing && !Main.blockInput && submits == 1, "pending HEX accepts Enter to exit without a duplicate write");
+            var alpha = absolute(layout.Sliders[3]);
+            click(alpha);
+            Check(submits == 1 && popup.Editor.Opacity == 145, "busy target refuses further edits");
+            writable = true; popup.SyncTint(last);
+            float x = alpha.X + alpha.Width / 2, y = alpha.Y + 2;
+            frame(x, y, true, true, none);
+            int measured = measurements();
+            for (int i = 0; i < 100; i++) frame(x, y, true, true, none);
+            Check(submits == 1 && popup.ActiveSlider == 3 && popup.Editor.Opacity == 128 && measurements() == measured,
+                "stationary opacity remains a local preview without repeated layout or saves");
+            frame(x, y, false, true, none);
+            Check(submits == 2 && last == new Color(51, 102, 153, 128), "one genuine release changes only opacity");
+            click(absolute(layout.HexField)); clipboard.Text = "ABC";
+            frame(0, 0, false, true, new[] { Keys.LeftControl, Keys.V });
+            popup.SyncTint(last);
+            Check(popup.Editor.Hex == "ABC", "matching receipt preserves unfinished HEX");
+            frame(0, 0, false, true, new[] { Keys.Escape });
+            Check(popup.Visible && !popup.TextInput.Editing && popup.Editor.Hex == "336699" && popup.Editor.Opacity == 128 &&
+                submits == 2 && !Main.blockInput, "Esc discards only incomplete text and returns its lease");
+            frame(alpha.X, y, true, true, none); frame(alpha.X, y, false, false, none);
+            Check(submits == 2 && popup.Editor.Opacity == 128, "stale alpha gesture cannot publish");
+            Func<F5Rect> reset = () => absolute(layout.Buttons[layout.Commands.IndexOf(StylePopupCommand.Reset)].Rect);
+            Color published = last;
+            accept = false; click(reset());
+            Check(submits == 3 && last == defaults && popup.Editor.Error != null && popup.Editor.Hex == "336699" && popup.Editor.Opacity == 128,
+                "immediate refusal leaves the previous RGBA editable");
+            accept = true; click(reset());
+            Check(submits == 4 && last == defaults && popup.Editor.Opacity == 145, "retry after immediate refusal keeps the accepted preview");
+            popup.SyncTint(published);
+            Check(popup.Editor.Hex == "336699" && popup.Editor.Opacity == 128, "failed receipt restores the last authoritative RGBA");
+            click(reset());
+            Check(submits == 5 && last == defaults, "same reset is resubmitted after asynchronous failure");
+            frame(alpha.X, y, true, true, none); frame(alpha.X, y, false, true, none);
+            Check(submits == 6 && last == new Color(255, 207, 49, 0), "zero alpha retains straight RGB");
+            click(reset()); click(reset());
+            Check(submits == 7 && last == defaults, "alpha-only reset submits once, unchanged reset skips");
+            writable = false;
+            click(absolute(layout.Buttons[layout.Commands.IndexOf(StylePopupCommand.Close)].Rect));
+            Check(!popup.Visible && !popup.HasCapture && submits == 7, "busy tint closes without cancelling its accepted command");
+        }
+        private static void ColorPage(StylePopup popup, F5Rect panel, Action prepare, Action<float, float, bool, bool, Keys[]> frame)
+        {
+            int submitted = 0, returned = 0, last = 0x123456;
+            string title = "抓钩射程预览 · 线条颜色";
+            Action open = () =>
+            {
+                popup.OpenColorPage(title, 9, last, 0xC5F4FC, rgb => { submitted++; last = rgb; return true; }, () => true,
+                    () => { Check(!popup.Visible && !popup.TextInput.Editing, "return retires the old page first"); returned++; });
+                prepare();
+            };
+            var layout = popup.Layout;
+            var none = new Keys[0];
+            Action<F5Rect> click = rect =>
+            {
+                frame(panel.X + rect.X + 2, panel.Y + rect.Y + 2, true, true, none);
+                frame(panel.X + rect.X + 2, panel.Y + rect.Y + 2, false, true, none);
+            };
+            Action<StylePopupCommand> button = command => click(layout.Buttons[layout.Commands.IndexOf(command)].Rect);
+            open();
+            Check(layout.Panel.Equals(panel) && layout.Text[0].Text == title && layout.Sliders.Length == 3 && layout.Commands.Count == 3,
+                "line color replaces the parent at exactly the same size without opacity or size controls");
+            button(StylePopupCommand.Reset); button(StylePopupCommand.Reset);
+            Check(submitted == 1 && last == 0xC5F4FC, "only a changed line color is reset");
+            click(layout.HexField); popup.Editor.Insert("ABC");
+            frame(0, 0, false, true, new[] { Keys.Enter });
+            Check(popup.TextInput.Editing && popup.Editor.Error != null && layout.Panel.Equals(panel) &&
+                layout.Text[layout.ErrorStartIndex].Rect.Bottom <= layout.Buttons[layout.Commands.IndexOf(StylePopupCommand.Back)].Rect.Y,
+                "an incomplete HEX error fits above the fixed footer and preserves the lease");
+            button(StylePopupCommand.Back);
+            Check(returned == 1 && !popup.Visible && submitted == 1, "return cancels incomplete HEX without undoing a submitted edit");
+            open(); button(StylePopupCommand.Close);
+            Check(returned == 1 && !popup.Visible && submitted == 1, "the white cross closes rather than returning");
         }
         private sealed class Probe : IGameSessionProbe { public bool IsSessionActive { get { return true; } } }
         private sealed class Idle : IRuntimeFeature

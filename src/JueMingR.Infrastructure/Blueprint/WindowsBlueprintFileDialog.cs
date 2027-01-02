@@ -10,6 +10,19 @@ namespace JueMingR.Infrastructure.Blueprint
     public sealed class WindowsBlueprintFileDialog : IBlueprintFileDialog
     {
         private static int processSlot;
+        private readonly string sourceTitle, sourceFilter, sourcePattern;
+        private readonly Action<string[]> sourceSelected;
+        private readonly int sourceLimit;
+        public WindowsBlueprintFileDialog() { }
+
+        // The instrument adapter shares the HWND checks, STA and process slot.
+        // Only its own infrastructure callback ever sees the selected path.
+        internal WindowsBlueprintFileDialog(string title, string filterName, string pattern, int limit, Action<string[]> selected)
+        {
+            sourceTitle = title; sourceFilter = filterName; sourcePattern = pattern;
+            sourceLimit = limit;
+            sourceSelected = selected ?? throw new ArgumentNullException(nameof(selected));
+        }
         private readonly object gate = new object();
         private BlueprintFileDialogRequest active;
         private BlueprintFileDialogResult result;
@@ -20,7 +33,7 @@ namespace JueMingR.Infrastructure.Blueprint
 
         public bool TryShow(BlueprintFileDialogRequest request)
         {
-            if (request == null) return false;
+            if (request == null || (sourceSelected != null && request.Kind != BlueprintFileDialogKind.Import)) return false;
             uint ownerProcess;
             uint ownerThread = GetWindowThreadProcessId(request.OwnerWindow, out ownerProcess);
             if (ownerThread == 0 || ownerProcess != GetCurrentProcessId() || !IsWindow(request.OwnerWindow)) return false;
@@ -41,7 +54,7 @@ namespace JueMingR.Infrastructure.Blueprint
             lock (gate)
             {
                 value = result; if (value == null) return false;
-                result = null; active = null; Interlocked.Exchange(ref processSlot, 0); return true;
+                result = null; ReleaseSlot(); return true;
             }
         }
         public void RequestClose(Guid requestId)
@@ -58,10 +71,79 @@ namespace JueMingR.Infrastructure.Blueprint
             lock (gate)
             {
                 stopping = true; closeRequested = true;
+                if (result != null && active != null)
+                {
+                    result.Ticket?.Dispose(); result.Batch?.Dispose();
+                    result = new BlueprintFileDialogResult(active, BlueprintFileDialogOutcome.Cancelled, null, result.CounterCandidate, null);
+                    ReleaseSlot();
+                }
                 if (messageWindow != IntPtr.Zero) PostMessage(messageWindow, CloseMessage, IntPtr.Zero, IntPtr.Zero);
             }
         }
+        // The host may retire without polling again. Release exactly once,
+        // only after STA cleanup, even if TryTake later drains a stopped modal.
+        private void ReleaseSlot()
+        {
+            if (active == null) return;
+            active = null; Interlocked.Exchange(ref processSlot, 0);
+        }
         private bool Closing { get { lock (gate) return closeRequested || stopping; } }
+
+        internal const uint AllowMultiSelect = 0x200;
+        internal uint DialogOptions(uint options, BlueprintFileDialogKind kind)
+        {
+            // Filesystem, existing parent, no process CWD change or recent-list persistence.
+            options |= 0x40 | 0x800 | 0x8 | 0x02000000;
+            options &= ~(AllowMultiSelect | 0x20u);
+            if (kind == BlueprintFileDialogKind.Export) return options | 0x2u | 0x4u | 0x8000u;
+            return options | 0x1000u | AllowMultiSelect;
+        }
+
+        internal sealed class Selection : IBlueprintImportSelection
+        {
+            private readonly Guid id;
+            private string[] paths;
+            private int cursor;
+            public int Count { get; private set; }
+            internal Selection(Guid id, string[] paths) { this.id = id; this.paths = paths; Count = paths.Length; }
+            public IBlueprintExchangeTicket TakeNext(out string leaf)
+            {
+                var path = paths[cursor]; paths[cursor++] = null;
+                leaf = path == null ? null : Path.GetFileName(path);
+                string extension = Path.GetExtension(leaf);
+                return string.Equals(extension, ".jmbp", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase)
+                    ? WindowsBlueprintFileTicket.FromSelection(id, path) : null;
+            }
+            public void Dispose() { paths = null; }
+        }
+
+        private string[] ReadSelection(IFileOpenDialog dialog)
+        {
+            IShellItemArray items = null;
+            try
+            {
+                dialog.GetResults(out items);
+                uint count; items.GetCount(out count);
+                if (count == 0) throw new IOException("dialog-empty");
+                // Reject an oversized score selection before retaining any
+                // paths. Blueprint import still uses its own streaming tickets.
+                if (sourceSelected != null && count > sourceLimit) return Array.Empty<string>();
+                var paths = new string[checked((int)count)];
+                for (uint i = 0; i < count; i++)
+                {
+                    if (Closing) return null;
+                    IShellItem item = null;
+                    // A shell item can vanish while a large selection is
+                    // marshalled. Preserve its ordinal and continue its peers.
+                    try { items.GetItemAt(i, out item); paths[i] = Path.GetFullPath(PathOf(item)); }
+                    catch (Exception e) when (e is COMException || e is IOException || e is ArgumentException || e is NotSupportedException) { }
+                    finally { Release(item); }
+                }
+                return paths;
+            }
+            finally { Release(items); }
+        }
 
         private void Run(BlueprintFileDialogRequest request, uint ownerThread)
         {
@@ -69,6 +151,7 @@ namespace JueMingR.Infrastructure.Blueprint
             Events events = null; PumpWindow pump = null; uint cookie = 0; bool advised = false, initialized = false;
             BlueprintFileDialogOutcome outcome = BlueprintFileDialogOutcome.Failed;
             WindowsBlueprintFileTicket ticket = null; string error = "dialog-unavailable"; long counter = request.CounterCandidate;
+            Selection batch = null; string leaf = null;
             try
             {
                 int init = CoInitializeEx(IntPtr.Zero, 0x2 | 0x4);
@@ -94,16 +177,14 @@ namespace JueMingR.Infrastructure.Blueprint
                 };
                 lock (gate) messageWindow = pump.Handle;
                 uint options; dialog.GetOptions(out options);
-                options |= 0x40 | 0x800 | 0x8 | 0x02000000; // filesystem, path exists, no process CWD mutation, no recent-list path persistence
-                options &= ~(0x200u | 0x20u); // one file, no folder picker
-                options |= request.Kind == BlueprintFileDialogKind.Import ? 0x1000u : 0x2u | 0x4u | 0x8000u;
-                dialog.SetOptions(options);
-                Filter[] filters = request.Kind == BlueprintFileDialogKind.Import
+                dialog.SetOptions(DialogOptions(options, request.Kind));
+                Filter[] filters = sourceSelected != null ? new[] { new Filter { Name = sourceFilter, Pattern = sourcePattern } } : request.Kind == BlueprintFileDialogKind.Import
                     ? new[] { new Filter { Name = "蓝图 (*.jmbp;*.json)", Pattern = "*.jmbp;*.json" }, new Filter { Name = "JueMingR 蓝图 (*.jmbp)", Pattern = "*.jmbp" }, new Filter { Name = "小助手蓝图 (*.json)", Pattern = "*.json" } }
                     : new[] { new Filter { Name = "JueMingR 蓝图 (*.jmbp)", Pattern = "*.jmbp" } };
                 dialog.SetFileTypes((uint)filters.Length, filters);
-                dialog.SetFileTypeIndex(1); dialog.SetDefaultExtension("jmbp");
-                dialog.SetTitle(request.Kind == BlueprintFileDialogKind.Import ? "导入蓝图" : "导出蓝图");
+                dialog.SetFileTypeIndex(1);
+                if (sourceSelected == null) dialog.SetDefaultExtension("jmbp");
+                dialog.SetTitle(sourceTitle ?? (request.Kind == BlueprintFileDialogKind.Import ? "导入蓝图" : "导出蓝图"));
                 if (request.Kind == BlueprintFileDialogKind.Export) dialog.SetFileName(request.SuggestedLeaf);
                 dialog.Advise(events, out cookie); advised = true;
                 uint pid;
@@ -119,15 +200,37 @@ namespace JueMingR.Infrastructure.Blueprint
                     if (Closing || show == Cancelled) outcome = BlueprintFileDialogOutcome.Cancelled;
                     else if (show < 0) { error = "dialog-show-failed"; }
                     else if (events.HasFailed) error = "dialog-selection-failed";
+                    else if (request.Kind == BlueprintFileDialogKind.Import)
+                    {
+                        string[] paths = ReadSelection((IFileOpenDialog)dialog);
+                        if (paths == null) outcome = BlueprintFileDialogOutcome.Cancelled;
+                        else if (paths.Length == 0) error = "dialog-selection-limit";
+                        else if (sourceSelected != null)
+                        {
+                            // File validation belongs to each score read. A bad
+                            // extension or vanished item must not discard its peers.
+                            sourceSelected(paths);
+                            outcome = BlueprintFileDialogOutcome.Selected; error = null;
+                        }
+                        else
+                        {
+                            batch = new Selection(request.RequestId, paths);
+                            if (batch.Count == 1)
+                            {
+                                ticket = (WindowsBlueprintFileTicket)batch.TakeNext(out leaf);
+                                batch.Dispose(); batch = null;
+                            }
+                            if (ticket != null || batch != null) { outcome = BlueprintFileDialogOutcome.Selected; error = null; }
+                            else error = "dialog-extension";
+                        }
+                    }
                     else
                     {
                         dialog.GetResult(out selected);
                         string path = Path.GetFullPath(PathOf(selected));
                         string extension = Path.GetExtension(path);
-                        if (!string.Equals(extension, ".jmbp", StringComparison.OrdinalIgnoreCase) &&
-                            !(request.Kind == BlueprintFileDialogKind.Import && string.Equals(extension, ".json", StringComparison.OrdinalIgnoreCase))) throw new IOException("dialog-extension");
-                        if (request.Kind == BlueprintFileDialogKind.Import) ticket = WindowsBlueprintFileTicket.Source(request.RequestId, path);
-                        else ticket = events.Finish(path);
+                        if (!string.Equals(extension, ".jmbp", StringComparison.OrdinalIgnoreCase)) throw new IOException("dialog-extension");
+                        ticket = events.Finish(path);
                         outcome = BlueprintFileDialogOutcome.Selected; error = null;
                     }
                 }
@@ -144,8 +247,13 @@ namespace JueMingR.Infrastructure.Blueprint
                 lock (gate) { messageWindow = IntPtr.Zero; showing = false; }
                 if (pump != null) pump.Dispose();
                 if (initialized) CoUninitialize();
-                if (outcome != BlueprintFileDialogOutcome.Selected) { if (ticket != null) ticket.Dispose(); ticket = null; }
-                lock (gate) result = new BlueprintFileDialogResult(request, outcome, ticket, counter, outcome == BlueprintFileDialogOutcome.Cancelled ? null : error);
+                lock (gate)
+                {
+                    if (stopping || closeRequested) outcome = BlueprintFileDialogOutcome.Cancelled;
+                    if (outcome != BlueprintFileDialogOutcome.Selected) { ticket?.Dispose(); ticket = null; batch?.Dispose(); batch = null; }
+                    result = new BlueprintFileDialogResult(request, outcome, ticket, counter, outcome == BlueprintFileDialogOutcome.Cancelled ? null : error, leaf, batch);
+                    if (stopping) ReleaseSlot();
+                }
             }
         }
 

@@ -44,7 +44,8 @@ namespace Terraria
                 foreach (var button in d.Popup.Buttons) Require(button.Rect.Bottom <= d.Popup.Panel.Height && button.Rect.Right <= d.Popup.Panel.Width, "small view keeps controls in panel");
                 d.Click(0); Require(!d.Popup.Visible, "close stays reachable"); d.Popup.Open(true); d.Prepare();
                 d.Height = 600; d.Prepare();
-                Require(d.Popup.Panel.Width <= 320 && d.Popup.Buttons[d.Popup.Commands.IndexOf(0)].Rect.Y < d.Popup.Body.Y - d.Popup.Panel.Y, "narrow details keep close in the header");
+                Require(d.Popup.Panel.Width <= 320, "details stay narrow");
+                CheckHeader(d.Popup);
                 Require(!d.Popup.Text.Any(t => t.Text.StartsWith("开启后")), "dynamic explanation does not occupy a permanent body row");
                 Require(d.Popup.Sections.Count == 1, "three control rows share one frame");
                 var scanAction = d.Popup.Buttons[d.Popup.Commands.IndexOf(23)].Rect;
@@ -82,8 +83,8 @@ namespace Terraria
                 Require(summary.Rect.Y <= details.Rect.Y && summary.Rect.Bottom >= details.Rect.Bottom && summary.Rect.Right < details.Rect.X, "menu summary stays inside the feature row beside details");
                 d.Click(0); for (int i = 2; i <= 11; i++) { long op = owner.Markers.Create(new MarkerRecord(i.ToString("x32"), i, i, 48, "同名")); Until(owner.Markers.Poll, () => owner.Markers.LastOperation == op); }
                 d.Height = 800; d.Popup.Open(false); d.Prepare(); Require(d.Popup.Icons.Count == 10, "normal first page shows all ten rows");
-                d.Height = 220; d.Prepare(); var close = d.Popup.Buttons[d.Popup.Commands.IndexOf(0)].Rect; var seen = new HashSet<string>();
-                for (int n = 0; n < 12; n++) { foreach (var id in d.Popup.Targets) if (id != null) seen.Add(id); d.Wheel(-120); Require(d.Popup.Buttons[d.Popup.Commands.IndexOf(0)].Rect.Equals(close), "scroll keeps close in a fixed footer"); }
+                d.Height = 220; d.Prepare(); CheckHeader(d.Popup); var close = d.Popup.Buttons[d.Popup.Commands.IndexOf(0)].Rect; var seen = new HashSet<string>();
+                for (int n = 0; n < 12; n++) { foreach (var id in d.Popup.Targets) if (id != null) seen.Add(id); d.Wheel(-120); Require(d.Popup.Buttons[d.Popup.Commands.IndexOf(0)].Rect.Equals(close), "scroll keeps close in a fixed header"); }
                 Require(seen.Count == 10, "every stable ID on a full page is reachable in a short viewport");
                 d.Height = 800; d.Popup.Suspend(); d.Popup.Open(false); d.Prepare(); d.Click(2); Require(d.Popup.Icons.Count == 1 && d.Popup.Text.Any(t => t.Text == "第 2 / 2 页"), "second page states its identity explicitly"); d.Click(12); d.Click(12); Until(() => { owner.Markers.Poll(); owner.Workspace.Poll(); }, () => owner.Markers.Saved.Records.Count == 10); d.Prepare();
                 Require(d.Popup.Icons.Count == 10 && d.Popup.Panel.Height > 400, "deleting second-page tail clamps page before deriving first-page geometry");
@@ -91,8 +92,21 @@ namespace Terraria
             CheckSafeLeave();
             Console.WriteLine("PASS: map management physical clicks, name/IME transaction, confirmation identity and fixed progress geometry.");
         }
+        private static void CheckHeader(MapManagementPopup popup)
+        {
+            int index = popup.Commands.IndexOf(0);
+            var close = popup.Buttons[index];
+            Require(index == popup.Commands.LastIndexOf(0) && popup.Enabled[index] && close.Text == "X" &&
+                close.Rect.X > popup.Panel.Width / 2 && close.Rect.Right <= popup.Panel.Width &&
+                close.Rect.Bottom <= popup.Body.Y - popup.Panel.Y, "the sole X sits in the fixed upper right");
+            foreach (var text in popup.Text)
+                Require(text.Rect.Y >= close.Rect.Bottom || text.Rect.X + text.TextSize.Width <= close.Rect.X, "title and capacity stop before the X");
+        }
         private static void CheckSafeLeave()
         {
+            // Verify both navigation and the actual close hitbox against a
+            // controlled delayed write. Suspending before receipt retires either.
+            foreach (bool clickClose in new[] { false, true })
             foreach(int mode in new[]{0,1,2})
             {
                 var storage=new GateStorage();
@@ -102,11 +116,13 @@ namespace Terraria
                     Require(owner.Workspace.Editor!=null,"safe leave starts from real marker editor");
                     owner.Workspace.Editor.SelectAll();owner.Workspace.Editor.Insert("保存草稿");
                     storage.Fail=mode==1;storage.Entered.Reset();storage.Release.Reset();int navigations=0;
-                    Require(!driver.Popup.TryLeave(()=>navigations++),"dirty marker safe leave defers navigation");
+                    if (clickClose) { driver.Prepare(); driver.Click(0); }
+                    else Require(!driver.Popup.TryLeave(()=>navigations++),"dirty marker safe leave defers navigation");
                     Require(storage.Entered.Wait(3000) && driver.Popup.Visible && owner.Workspace.Editor!=null && navigations==0,"accepted save keeps draft and old popup while waiting");
                     if(mode==2)driver.Popup.Suspend();
                     storage.Release.Set();Until(()=>{owner.Markers.Poll();owner.Workspace.Poll();},()=>!owner.Markers.Busy);
-                    if(mode==0)Require(navigations==1 && !driver.Popup.Visible && owner.Workspace.Editor==null,"reliable save navigates once after safe close");
+                    if(mode==0)Require(navigations==(clickClose ? 0 : 1) && !driver.Popup.Visible && owner.Workspace.Editor==null &&
+                        owner.Markers.Saved.Records[0].Name=="保存草稿","reliable save closes and performs only the requested navigation");
                     else if(mode==1)Require(navigations==0 && driver.Popup.Visible && owner.Workspace.Editor?.Text=="保存草稿","failed save leaves draft and window intact");
                     else Require(navigations==0 && !driver.Popup.Visible,"late saved receipt cannot reopen suspended popup");
                 }

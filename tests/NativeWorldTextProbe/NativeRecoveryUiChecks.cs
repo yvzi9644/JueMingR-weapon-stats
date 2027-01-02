@@ -147,10 +147,38 @@ namespace NativeWorldTextProbe
         {
             var input=Get(context,"Input");var screen=new Vector2(960,760);Call(ui,"PreparePopup",Matrix.Identity,screen,false);
             var cell=((IEnumerable)Get(popup,"cells")).Cast<object>().First();var point=new Vector2((float)Get(cell,"X")+10,(float)Get(cell,"Y")+10);int type=((int[])Get(popup,"Candidates"))[0];
-            Action<int,bool,Vector2> step=(mouse,focus,size)=>{NativeQuickGestureChecks.Sample(input,mouse);Call(popup,"Process",true,new Microsoft.Xna.Framework.Input.KeyboardState(),point,Matrix.Identity,size,focus,0);};
+            int builds=(int)Get(popup,"LayoutBuilds"),wheel=0;
+            Action<int,bool,Vector2> step=(mouse,focus,size)=>{NativeQuickGestureChecks.Sample(input,mouse);Call(popup,"Process",true,new Microsoft.Xna.Framework.Input.KeyboardState(),point,Matrix.Identity,size,focus,wheel);};
             step(0,true,screen);step(1,true,screen);Require((bool)Get(popup,"ConsumeLeft"),"popup claims physical press before underlying page");step(0,true,screen);
+            Require(settings.Busy && (bool)Call(popup,"Allowed",type),"pending save keeps the previous medication permission");
             NativeQuickItemChecks.Until(()=>{settings.Poll();return !settings.Busy;});Require(!settings.Value.LifeAllowed(type),"real popup press/release reliably disables clicked medication");
+            for(int i=0;i<120;i++)Call(ui,"PreparePopup",Matrix.Identity,screen,false);
+            Require(!(bool)Call(popup,"Allowed",type) && builds==(int)Get(popup,"LayoutBuilds"),"permission changes and stable frames reuse the visible cells");
             Call(ui,"PreparePopup",Matrix.Identity,screen,false);step(1,true,screen);step(0,true,new Vector2(960,440));Require(!settings.Value.LifeAllowed(type),"resize invalidates old captured cell before release");
+            // Constrain just the popup to one row so the real catalogue must
+            // scroll even with the fixture's compact font and few medicines.
+            var small=new Vector2(960,160);Call(ui,"PreparePopup",Matrix.Identity,small,false);
+            var cells=(IList)Get(popup,"cells");int columns=(int)Get(popup,"columns");
+            Require(cells.Count==columns && columns<((int[])Get(popup,"Candidates")).Length,"only one complete row is prepared");
+            point=NativeToolsUiChecks.Point(cells[0]);long before=settings.AcceptedCommandId;
+            step(1,true,small);wheel=-120;step(1,true,small);wheel=0;
+            Require((bool)Get(popup,"ConsumeWheel"),"popup consumes local scrolling");
+            Call(ui,"PreparePopup",Matrix.Identity,small,false);step(0,true,small);
+            Require(settings.AcceptedCommandId==before && (int)Get(popup,"firstRow")==1,"scrolling retires a held press without committing either row");
+            int next=((int[])Get(popup,"Candidates"))[columns];
+            step(1,true,small);step(0,true,small);NativeQuickItemChecks.Until(()=>{settings.Poll();return !settings.Busy;});
+            Require(settings.AcceptedCommandId==before+1 && !settings.Value.LifeAllowed(next) && !settings.Value.LifeAllowed(type) &&
+                settings.Value.ManaAllowed(next),"a fresh click changes only the scrolled life permission");
+            point=NativeToolsUiChecks.Point(Get(popup,"close"));Call(ui,"PreparePopup",Matrix.Identity,small,false);
+            step(1,true,small);step(0,true,small);
+            Require(!(bool)Get(popup,"Visible") && (bool)Get(popup,"ConsumeLeft") && settings.AcceptedCommandId==before+1,
+                "clicking the close surface consumes the release without changing a permission");
+            builds=(int)Get(popup,"LayoutBuilds");Call(ui,"PreparePopup",Matrix.Identity,screen,false);
+            Require(cells.Count==0 && builds==(int)Get(popup,"LayoutBuilds"),"closed popup retires the visible projection");
+            var mana=((IEnumerable)Get(ui,"visible")).Cast<object>().Single(p=>(int)Get(p,"Command")==-2 && (int)Get(p,"Value")==1);
+            Call(ui,"Execute",mana);Call(ui,"PreparePopup",Matrix.Identity,screen,false);
+            Require((int)Get(popup,"firstRow")==0 && (bool)Call(popup,"Allowed",type),"mana starts at the top with its own permission list");
+            point=NativeToolsUiChecks.Point(cells[0]);
             Call(ui,"PreparePopup",Matrix.Identity,screen,false);step(1,true,screen);step(0,false,screen);
             Require(!(bool)Get(popup,"Visible") && (bool)Get(popup,"ConsumeLeft"),"focus close preserves owned mouse tail without applying cell");step(0,true,screen);
             Call(Get(context,"Shell"),"ConsumeSample");Require(!Terraria.GameInput.PlayerInput.Triggers.Current.MouseLeft,"shell consumer suppresses popup mouse tail");

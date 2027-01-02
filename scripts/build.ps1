@@ -95,10 +95,13 @@ if (-not [System.IO.File]::Exists($solutionPath)) {
 }
 
 $dotnetCommand = Get-Command dotnet.exe -ErrorAction Stop
-$sdkVersionOutput = @(& $dotnetCommand.Source --version)
-$sdkCommandSucceeded = $?
+$sdkVersionOutput = @(Invoke-JmrDevelopmentCommand -Action {
+    & $dotnetCommand.Source --version
+    $sdkCommandSucceeded = $?
+    if (-not $sdkCommandSucceeded -or $LASTEXITCODE -ne 0) { throw 'The locked SDK version query failed.' }
+})
 $sdkVersion = [string] ($sdkVersionOutput | Select-Object -First 1)
-if (-not $sdkCommandSucceeded -or $sdkVersion.Trim() -cne '10.0.203') {
+if ($sdkVersion.Trim() -cne '10.0.203') {
     throw "The locked .NET SDK 10.0.203 is unavailable; actual: $sdkVersion."
 }
 
@@ -174,7 +177,7 @@ $buildArguments = @(
     ('-p:JueMingRBlueprintDiagnostic='+([bool]$BlueprintDiagnostic).ToString().ToLowerInvariant())
     ('-p:JueMingRTargetGestureDiagnostic='+([bool]$TargetGestureDiagnostic).ToString().ToLowerInvariant())
 )
-& $dotnetCommand.Source @buildArguments
+Invoke-JmrDevelopmentCommand -Action { & $dotnetCommand.Source @buildArguments }
 if ($LASTEXITCODE -ne 0) {
     throw "The $Configuration solution build failed."
 }
@@ -261,7 +264,7 @@ if ($Configuration -ceq 'Release') {
         if (-not $debugRoot.StartsWith($repositoryRoot.TrimEnd('\') + '\artifacts\build\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Detection cleanup escaped its workspace output root.' }
         if ([IO.Directory]::Exists($debugRoot)) { Remove-Item -LiteralPath $debugRoot -Recurse -Force }
         $debugWork = Join-Path $debugRoot 'work'; [IO.Directory]::CreateDirectory($debugWork) | Out-Null
-        & $dotnetCommand.Source build $solutionPath --configuration Debug --no-incremental --nologo -p:Platform=x86 -p:JueMingRBundleLogicOnly=true -p:JueMingRSetupLogicOnly=true "-p:JueMingRBuildRoot=$debugWork" "-p:TerrariaReferencesDirectory=$referencesDirectory" "-p:HarmonyReferencesDirectory=$harmonyReferencesDirectory" "-p:SourceRevisionId=$commit" -p:JueMingRBlueprintDiagnostic=false -p:JueMingRTargetGestureDiagnostic=false
+        Invoke-JmrDevelopmentCommand -Action { & $dotnetCommand.Source build $solutionPath --configuration Debug --no-incremental --nologo -p:Platform=x86 -p:JueMingRBundleLogicOnly=true -p:JueMingRSetupLogicOnly=true "-p:JueMingRBuildRoot=$debugWork" "-p:TerrariaReferencesDirectory=$referencesDirectory" "-p:HarmonyReferencesDirectory=$harmonyReferencesDirectory" "-p:SourceRevisionId=$commit" -p:JueMingRBlueprintDiagnostic=false -p:JueMingRTargetGestureDiagnostic=false }
         if ($LASTEXITCODE -ne 0) { throw 'Same-source Debug detection build failed.' }
         $debugRecord = [ordered]@{}
         foreach ($key in $record.Keys) { $debugRecord[$key] = $record[$key] }

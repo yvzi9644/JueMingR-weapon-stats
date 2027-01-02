@@ -178,8 +178,10 @@ namespace NativeWorldTextProbe
                     if(budgetCode){files.ReadFailureCode="blueprint-projection-window-budget";files.DemandBudget=viewport;}
                     else
                     {
-                        sourcePath=Path.Combine(directory,asset.AssetId.ToString("N"),"content","chunks",0L.ToString("D20")+".bin");
-                        sourceBytes=File.ReadAllBytes(sourcePath);var damaged=(byte[])sourceBytes.Clone();damaged[0]^=1;File.WriteAllBytes(sourcePath,damaged);
+                        var package=new NativeBlueprintPackageFixture(directory,asset.AssetId);
+                        sourcePath=package.FileName;sourceBytes=File.ReadAllBytes(sourcePath);
+                        var damaged=(byte[])sourceBytes.Clone();damaged[package.FirstBlockStart]^=1;
+                        NativeBlueprintPackageFixture.Replace(sourcePath,damaged);
                     }
                     release.Set();
                     BlueprintProjectionReceipt failed=null;
@@ -207,7 +209,7 @@ namespace NativeWorldTextProbe
                     var active=GetOptional(host,"projectionMatchRead");Require(active==null || !((BlueprintProjectionIdentity)Get(Get(active,"Owner"),"Identity")).Equals(identity),"failed restore leaves no orphan scene-wide source slot");
                     Require(!((IDictionary)Get(host,"projectionMatchWork")).Contains(identity),"fatal identity releases every pending/ready transport and partial sample alias");
                     Require(!((IEnumerable)Get(host,"projectionMatchWatches")).Cast<object>().Any(pair=>((BlueprintProjectionIdentity)Get(Get(Get(pair,"Value"),"Owner"),"Identity")).Equals(identity)),"failed identity leaves no match watch owner");
-                    if(sourceBytes!=null){File.WriteAllBytes(sourcePath,sourceBytes);Require(File.ReadAllBytes(sourcePath).SequenceEqual(sourceBytes),"isolated fault bytes are restored exactly; template is not consumed as empty");}
+                    if(sourceBytes!=null){NativeBlueprintPackageFixture.Replace(sourcePath,sourceBytes);Require(File.ReadAllBytes(sourcePath).SequenceEqual(sourceBytes),"isolated fault bytes are restored exactly; template is not consumed as empty");sourceBytes=null;}
                     NativeQuickItemChecks.Until(()=>{step();return !Scene(host).Contains(other);});
                     Require((long)Get(otherMatch,"WorldReads")>otherReads,"different template resumes actual world reads and naturally completes without another click");
                     for(int i=0;i<12;i++)step();
@@ -230,7 +232,7 @@ namespace NativeWorldTextProbe
             finally
             {
                 try{release.Set();}catch(ObjectDisposedException){}
-                if(sourcePath!=null && sourceBytes!=null)File.WriteAllBytes(sourcePath,sourceBytes);
+                if(sourcePath!=null && sourceBytes!=null)NativeBlueprintPackageFixture.Replace(sourcePath,sourceBytes);
                 Call(host,"ClearProjection");field.SetValue(host,original);
             }
         }
@@ -256,12 +258,11 @@ namespace NativeWorldTextProbe
         // One finite read gate wraps the real file adapter. Hash cases damage
         // actual isolated bytes; the overlapping-code cases throw only after
         // a real ReadBlock to exercise worker lifetime versus demand semantics.
-        private sealed class ProjectionReadFiles : IBlueprintLibraryFiles
+        private sealed class ProjectionReadFiles : NativeBlueprintCatalogProxy, IBlueprintLibraryFiles
         {
-            private readonly FileBlueprintLibrary inner;
             internal Guid HoldAsset;internal long HoldBlock=-1;internal string ReadFailureCode;internal bool DemandBudget;
             internal readonly ManualResetEvent ReadEntered=new ManualResetEvent(false),ReadRelease=new ManualResetEvent(true);
-            internal ProjectionReadFiles(string directory){inner=new FileBlueprintLibrary(directory);}
+            internal ProjectionReadFiles(string directory) : base(directory) { }
             public byte[] ReadBlock(Guid id,bool stage,long number)
             {
                 if(!stage && id==HoldAsset && number==HoldBlock){HoldBlock=-1;ReadEntered.Set();if(!ReadRelease.WaitOne(10000))throw new TimeoutException("isolated identity read gate was not released");}

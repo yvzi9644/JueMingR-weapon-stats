@@ -52,6 +52,16 @@ namespace JueMingR.Platform.Hotkeys
             foreach (var owner in owners) if (owner.Owns(action.Id)) throw new InvalidOperationException("Reserved dynamic action namespace.");
             core.Add(action); Publish(null, null);
         }
+        // A new fixed action must not displace entries in an existing full
+        // quick-item list. Reserve just this ID at composition and keep the
+        // replacement capability private. Binding-file limits are unchanged.
+        public void RegisterReserved(HotkeyAction action)
+        {
+            if (frozen || action == null || action.Id.EndsWith(".", StringComparison.Ordinal))
+                throw new InvalidOperationException("Invalid or late reserved action.");
+            if (!Reserve(action.Id, true, 1).TryReplace(new[] { action }, out string reason))
+                throw new InvalidOperationException(reason);
+        }
         // Created only at composition time. The capability reserves a namespace;
         // it never permits reopening, replacing or deleting the frozen core.
         public DynamicHotkeyOwner CreateDynamicOwner(string prefix, int reservedCapacity = 0)
@@ -62,11 +72,13 @@ namespace JueMingR.Platform.Hotkeys
         }
         // A hidden action may share its namespace with ordinary core actions.
         // Reserve its exact ID without granting ownership of any sibling/child ID.
-        public DynamicHotkeyOwner CreateDynamicActionOwner(string id)
+        public DynamicHotkeyOwner CreateDynamicActionOwner(string id) => CreateDynamicActionOwner(id, 0);
+        public DynamicHotkeyOwner CreateDynamicActionOwner(string id, int reservedCapacity)
         {
-            if (frozen || !HotkeyAction.ValidId(id) || id.EndsWith(".", StringComparison.Ordinal))
+            if (frozen || !HotkeyAction.ValidId(id) || id.EndsWith(".", StringComparison.Ordinal) ||
+                reservedCapacity < 0 || reservedCapacity > 1)
                 throw new InvalidOperationException("Invalid or late dynamic action owner.");
-            return Reserve(id, true);
+            return Reserve(id, true, reservedCapacity);
         }
         private DynamicHotkeyOwner Reserve(string scope, bool exact, int reservedCapacity = 0)
         {

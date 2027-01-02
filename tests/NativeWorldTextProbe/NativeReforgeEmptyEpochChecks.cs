@@ -89,18 +89,32 @@ namespace NativeWorldTextProbe
                 NativeProcessingChecks.EmptyOuterUpdate(host,input);Call(owner,"Observe",true,120,310,15,fee);
                 Require((bool)Call(owner,"NativePayment",p,fee,-1),"R5 original manual single payment survives empty mapping and pause");roll.Invoke(null,null);
                 Require(!(bool)Call(owner,"NativePayment",p,fee,-1) && money-NativeReforgeChecks.Total(p)==fee && rolls==count+1,"R5 same hold retains exactly one manual paid roll");Main.gamePaused=false;
+                // R5b: the game was already auto-paused before the first
+                // reliable input. An eligible target must never start a loop
+                // on resume merely because the manual click remains held.
+                Fresh(owner,input,settings);Main.gamePaused=true;
+                money=NativeReforgeChecks.Total(p);count=rolls;fee=Fee();
+                NativeReforgeChecks.Sample(input,true);Call(owner,"Update");Call(owner,"Observe",true,120,310,15,fee);
+                Require((bool)Get(owner,"manual") && !(bool)Get(owner,"owned") && money==NativeReforgeChecks.Total(p) &&
+                    rolls==count,"R5b already paused, no automatic debit or roll");
+                Require((bool)Call(owner,"NativePayment",p,fee,-1),"R5b authentic paused click remains manual");roll.Invoke(null,null);
+                Main.gamePaused=false;
+                Call(owner,"Observe",true,120,310,15,Fee());NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");
+                Require(!(bool)Call(owner,"NativePayment",p,Fee(),-1) && money-NativeReforgeChecks.Total(p)==fee && rolls==count+1,
+                    "R5b resuming cannot authorize a second debit on that same press");
                 // R6: real invalidation in an empty epoch cancels immediately;
                 // restoring context cannot rearm the still-held old gesture.
-                for(int change=0;change<3;change++)
+                for(int change=0;change<4;change++)
                 {
-                    Fresh(owner,input,settings);NativeReforgeChecks.Sample(input,true);Call(owner,"Update");Call(owner,"Observe",true,120,310,15,Fee());
+                    Fresh(owner,input,settings);Main.gamePaused=change==3;
+                    NativeReforgeChecks.Sample(input,true);Call(owner,"Update");Call(owner,"Observe",true,120,310,15,Fee());
                     money=NativeReforgeChecks.Total(p);count=rolls;
                     if(change==0)Main.InReforgeMenu=false;
                     if(change==1)Main.reforgeItem=Main.reforgeItem.Clone();
-                    if(change==2)Set(input,"foregroundWindow",(Func<IntPtr>)(()=>new IntPtr(2)));
-                    NativeProcessingChecks.EmptyOuterUpdate(host,input,change!=2);
+                    if(change>=2)Set(input,"foregroundWindow",(Func<IntPtr>)(()=>new IntPtr(2)));
+                    NativeProcessingChecks.EmptyOuterUpdate(host,input,change<2);
                     Require(!(bool)Get(owner,"owned") && !(bool)Get(owner,"pressReady") && !(bool)Get(owner,"manual"),"R6 empty epoch observes real menu/item/focus invalidation: "+change);
-                    Main.InReforgeMenu=true;Set(input,"foregroundWindow",foreground);FocusHelper.IsSelectedApplication=true;
+                    Main.gamePaused=false;Main.InReforgeMenu=true;Set(input,"foregroundWindow",foreground);FocusHelper.IsSelectedApplication=true;
                     Call(owner,"Observe",true,120,310,15,Fee());NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");
                     Require(money==NativeReforgeChecks.Total(p) && rolls==count,"R6 restored context cannot revive old hold: "+change);
                     NativeReforgeChecks.Sample(input,false);Call(owner,"Update");NativeReforgeChecks.Sample(input,false);Call(owner,"Update");

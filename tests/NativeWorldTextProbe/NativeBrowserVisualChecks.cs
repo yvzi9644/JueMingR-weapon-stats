@@ -31,6 +31,11 @@ namespace NativeWorldTextProbe
             {
                 Main.gameMenu = Main.hideUI = false; Set(shell, "Ready", true); Call(shell, "Navigate", 3); Call(shell, "RestoreVisible");
                 Call(renderer, "RefreshResources");
+                string binding = null;
+                typeof(NativeBrowserVisualChecks).GetMethod(nameof(AttachBindings), Flags)
+                    .MakeGenericMethod(assembly.GetType("JueMingR.TerrariaHost.F5.F5Rect"))
+                    .Invoke(null, new object[] { page, renderer, (Action<string>)(id => binding = id) });
+                Set(page, "PickRequested", (Action)(() => throw new InvalidOperationException("Binding also invoked pick")));
                 var state = Get(host, "Workspace"); Call(state, "Navigate", 172, false);
                 Action<int, int, float, string> draw = (width, height, scale, name) =>
                 {
@@ -40,10 +45,11 @@ namespace NativeWorldTextProbe
                     // original XNBs are then loaded into the native Asset slots.
                     Set(page, "View", Get(Get(shell, "Layout"), "Viewport")); Set(page, "row", 30f);
                     object directory = GetOptional(Get(host, "Native"), "Catalog");
-                    Set(page, "matches", directory == null ? new int[0] : Call(directory, "Search", (string)Get(state, "Query"), 0, false));
+                    Set(page, "matches", directory == null ? new int[0] : Call(directory, "SearchTop", (string)Get(state, "Query"), 0, false));
                     Set(page, "shownStatus", Get(Get(host, "Native"), "Status")); Set(page, "shownLocatorStatus", "附近箱内定位"); Call(page, "Build");
                     graphics.LoadItemTextures(((IEnumerable)Get(page, "Parts")).Cast<object>().Select(p => (int)Get(p, "Type")).Where(i => i > 0).Distinct());
                     Set(page, "dirty", true); Call(page, "Prepare", true, transform);
+                    CheckHeader(page);
                     graphics.Image(Path.Combine(output, name), () => { Call(renderer, "Draw", shell, transform, false, false); Call(page, "Draw"); }, transform, width, height);
                     long layouts = (long)Get(page, "LayoutBuilds"), searches = (long)Get(page, "Searches"); object icons = Get(page, "renderer");
                     long loads = (long)Get(icons, "IconLoads"), sets = (long)Get(icons, "VisibleSetBuilds");
@@ -53,9 +59,43 @@ namespace NativeWorldTextProbe
                         Require((long)Get(page, "LayoutBuilds") == layouts && (long)Get(page, "Searches") == searches && (long)Get(icons, "IconLoads") == loads && (long)Get(icons, "VisibleSetBuilds") == sets, "steady visible browser does no layout/search/icon-set/texture rebuild");
                     }
                 };
+                var query = Get(page, "query"); Call(query, "Insert", "#2"); Call(page, "Filter", 0);
                 draw(960, 760, 1, "browser-loading.png");
+                Require((bool)Get(page, "selectUnique"), "cold catalog retains the latest search");
+                var originalMouse = PlayerInput.MouseInfo;
+                try
+                {
+                    foreach (string key in new[] { "mapped", "nativePermission", "IsFocused", "finalized" }) Set(input, key, true);
+                    foreach (var id in new[] { "item-browser.search", "item-browser.pick" })
+                    {
+                        var part = ((IEnumerable)Get(page, "Parts")).Cast<object>()
+                            .Single(p => (string)GetOptional(Get(p, "Element"), "HotkeyTarget") == id);
+                        var point = NativeToolsUiChecks.Point(Get(Get(part, "Element"), "Rect"));
+                        NativeToolsUiChecks.Mouse(point, true); Call(page, "Process", true, point, false, true);
+                        Require(((IEnumerable)Get(page, "HintLines")).Cast<object>().Any(), "keyboard hint " + id);
+                        // A new status batch can rebuild the body while a header
+                        // button remains held at exactly the same coordinates.
+                        Set(page, "dirty", true); Call(page, "Prepare", true, Matrix.Identity);
+                        NativeToolsUiChecks.Mouse(point, false); Call(page, "Process", true, point, false, true);
+                        Require(binding == id && !(bool)Get(page, "confirmed"), "physical release survives a body refresh " + id);
+                    }
+                }
+                finally { PlayerInput.MouseInfo = originalMouse; }
                 for (int i = 0; i < 1800; i++) { catalogMapping++;Call(host, "Step", true); }
                 Require((bool)Get(Get(host, "Native"), "Ready"), "visual native catalog ready");
+                Call(page, "RefreshResults");
+                Require((int)Get(state, "Selected") == 2 && !(bool)Get(page, "selectUnique"), "cold unique search resolves without resubmission");
+                Call(query, "SelectAll"); Call(query, "DeleteSelection"); Call(page, "Filter", 0);
+                // Use a current type that is visible in the first catalog row.
+                // Check both the catalog and the smaller detail icon on the same frame.
+                Call(state, "Navigate", 2, false);
+                draw(960, 760, 1, "browser-current-item.png");
+                var pixels = graphics.Pixels(() => Call(page, "Draw"), Matrix.Identity, 960, 760);
+                var cards = ((IEnumerable)Get(page, "Parts")).Cast<object>().Where(p => (int)Get(p, "Command") == 19).ToArray();
+                Require(cards.Count(p => (int)Get(p, "Type") == 2) >= 2 && cards.Any(p => (int)Get(p, "Type") != 2),
+                    "current item appears in both panes alongside other candidates");
+                foreach (var card in cards)
+                    NativePageCompositionPickerInputChecks.CandidateMark(pixels, 960, Get(Get(card, "Element"), "Rect"), 1, (int)Get(card, "Type") == 2);
                 Call(state, "Navigate", 4956, false);
                 CheckRecipePin(graphics, output, assembly, host, shell, input, renderer, page, draw);
                 Call(state, "Navigate", 172, false);
@@ -82,6 +122,31 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS: original XNB browser drawings produced; inspect each PNG before delivery.");
             }
             finally { ((IDisposable)page).Dispose(); ((IDisposable)host).Dispose(); }
+        }
+
+        private static void AttachBindings<TRect>(object page, object renderer, Action<string> click)
+        {
+            Call(page, "AttachBindings", (Action<string, TRect>)((id, rect) => click(id)),
+                (Action<TRect>)(rect => Call(renderer, "Keyboard", Main.spriteBatch, rect)));
+        }
+
+        private static void CheckHeader(object page)
+        {
+            var query = Get(page, "QueryBar"); var pick = Get(page, "PickBar");
+            var parts = ((IEnumerable)Get(page, "Parts")).Cast<object>()
+                .Where(p => new[] { 1, 26, 7, 31, 36 }.Contains((int)Get(p, "Command"))).Select(p => Get(p, "Element")).ToArray();
+            if ((float)Get(query, "Width") == 0) { Require(parts.Length == 0, "no hidden targets in a short viewport"); return; }
+            var keys = parts.Select(e => (string)GetOptional(e, "HotkeyTarget")).Where(id => id != null);
+            Require(keys.SequenceEqual(new[] { "item-browser.search", "item-browser.pick" }) &&
+                (float)Get(query, "Right") < (float)Get(pick, "X") && (float)Get(pick, "Right") <= (float)Get(Get(page, "View"), "Right") + .01f,
+                "query and pick each end with an independent keyboard icon");
+            float right = (float)Get(query, "X");
+            foreach (var element in parts)
+            {
+                var rect = Get(element, "Rect");
+                Require((float)Get(rect, "X") + .01f >= right && (float)Get(rect, "Width") >= 30, "header hits do not overlap");
+                right = (float)Get(rect, "Right");
+            }
         }
 
         private static void CheckRecipePin(ProbeGraphics graphics, string output, Assembly assembly, object host,

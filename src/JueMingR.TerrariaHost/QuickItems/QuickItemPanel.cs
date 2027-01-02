@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using JueMingR.Features.QuickItems;
+using JueMingR.TerrariaHost.ChestFavorites;
 using JueMingR.TerrariaHost.F5;
 using JueMingR.TerrariaHost.Items;
 using Microsoft.Xna.Framework;
@@ -17,7 +18,7 @@ namespace JueMingR.TerrariaHost.QuickItems
     // owner. Inventory/mode editing never acquires a native text lease.
     internal sealed class QuickItemPanel
     {
-        private enum Command { None, FavoriteOn, FavoriteOff, QuickOn, QuickOff, Add, Edit, Enable, Delete, Cancel, Pick, Mode, Policy, RetryCleanup }
+        private enum Command { None, FavoriteOn, FavoriteOff, QuickOn, QuickOff, Add, Edit, Enable, Delete, Cancel, Pick, Mode, Policy, RetryCleanup, ChestOn, ChestOff }
         private sealed class Part
         {
             internal F5Element Element;
@@ -25,7 +26,7 @@ namespace JueMingR.TerrariaHost.QuickItems
             internal string Id, Hint;
             internal int Type;
             internal bool Enabled=true, Selected, Icon, Cross, CurrentOff;
-            internal bool Off { get { return Command == Command.QuickOff || Command == Command.FavoriteOff || CurrentOff; } }
+            internal bool Off { get { return Command == Command.QuickOff || Command == Command.FavoriteOff || Command == Command.ChestOff || CurrentOff; } }
         }
         private readonly HostQuickItems host;
         private readonly F5Interaction shell;
@@ -35,6 +36,8 @@ namespace JueMingR.TerrariaHost.QuickItems
         private readonly HashSet<int> visibleTypes=new HashSet<int>();
         private string draftId;
         private int target,generation;
+        private bool builtChestEnabled;
+        private int builtChestSelection;
         private QuickItemMode mode;
         private bool compatible,entryEnabled,dirty=true,builtQuickAvailable,builtFavoriteAvailable,builtFavoriteCapability,builtQuickCapability,builtCleanup;
         private long editSession,builtRevision=-1,builtBindings=-1;
@@ -49,6 +52,7 @@ namespace JueMingR.TerrariaHost.QuickItems
         internal long IconLoads {get;private set;}
 #endif
         internal bool NeedsBuild {get{return dirty || builtRevision!=host.Settings.Revision || builtBindings!=host.BindingRevision ||
+            builtChestEnabled!=FavoriteSlots.ControlsEnabled || builtChestSelection!=FavoriteSlots.Selection ||
             builtQuickAvailable!=host.ControlsEnabled || builtFavoriteAvailable!=host.FavoriteControlsEnabled ||
             builtFavoriteCapability!=host.FavoriteAvailable || builtQuickCapability!=host.Available || builtCleanup!=host.CanRetryCleanup;}}
         internal QuickItemPanel(HostQuickItems host,F5Interaction shell) {this.host=host;this.shell=shell;}
@@ -67,6 +71,8 @@ namespace JueMingR.TerrariaHost.QuickItems
             {
                 case Command.FavoriteOn: if(!host.Settings.KeepFavorited)host.ToggleFavorite();break;
                 case Command.FavoriteOff: if(host.Settings.KeepFavorited)host.ToggleFavorite();break;
+                case Command.ChestOn: FavoriteSlots.SetEnabled(true);break;
+                case Command.ChestOff: FavoriteSlots.SetEnabled(false);break;
                 case Command.QuickOn: if(!host.Settings.Enabled)host.ToggleQuick();break;
                 case Command.QuickOff: if(host.Settings.Enabled)host.ToggleQuick();break;
                 case Command.Add: Open(null);break;
@@ -146,6 +152,10 @@ namespace JueMingR.TerrariaHost.QuickItems
             float y=start;
             Row(ref y,"保持收藏",new[]{"开启","关闭","键"},new[]{Command.FavoriteOn,Command.FavoriteOff,Command.None},host.FavoriteControlsEnabled,HostQuickItems.FavoriteAction,
                 "保持随身物品的收藏标记。",!host.FavoriteAvailable || !host.Settings.Loaded || host.Settings.Protected?-1:host.Settings.Current.KeepFavorited?0:1);
+            builtChestEnabled=FavoriteSlots.ControlsEnabled;
+            builtChestSelection=FavoriteSlots.Selection;
+            Row(ref y,"箱内收藏",new[]{"开启","关闭","键"},new[]{Command.ChestOn,Command.ChestOff,Command.None},builtChestEnabled,FavoriteSlots.ActionId,
+                "允许收藏箱子内的格子，防止整理和补货破坏物品布局",builtChestSelection);
             Height=y;
         }
         private void BuildPicker(ref float y,bool can)
@@ -228,7 +238,8 @@ namespace JueMingR.TerrariaHost.QuickItems
                 {
                     renderer.ItemButton(e.Rect,part.Enabled,hover);Texture2D icon;
                     if(icons.TryGetValue(part.Type,out icon))renderer.PreparedItem(part.Type,icon,ItemsLayout.IconBounds(e.Rect,part.Command==Command.Pick));
-                    if(part.Selected)renderer.Selection(e.Rect);
+                    // Only the current picker target is marked. A saved shortcut owns the hover-only removal cross.
+                    if(part.Command==Command.Pick && part.Selected)renderer.ItemUnderline(e.Rect);
                     if(part.Command==Command.Edit && hover)renderer.Cross(new F5Rect(e.Rect.Right-ItemsLayout.CrossSize,e.Rect.Y,ItemsLayout.CrossSize,ItemsLayout.CrossSize),part.Enabled);
                 }
                 else if(e.Kind==F5ElementKind.Button)
@@ -247,7 +258,9 @@ namespace JueMingR.TerrariaHost.QuickItems
             foreach(var p in visible)
             {if(p.Hint!=null && p.Element.Rect.Contains(x,y)){rect=p.Element.Rect;return p.Hint;}
                 if(p.Element.Description!=null && p.Element.HintRect.Contains(x,y))
-                {rect=p.Element.HintRect;return (p.Element.Description.Id==HostQuickItems.FavoriteAction?host.FavoriteHint:host.QuickHint)??p.Element.Description.Text;}}
+                {rect=p.Element.HintRect;
+                    if(p.Element.Description.Id==FavoriteSlots.ActionId)return p.Element.Description.Text;
+                    return (p.Element.Description.Id==HostQuickItems.FavoriteAction?host.FavoriteHint:host.QuickHint)??p.Element.Description.Text;}}
             rect=default(F5Rect);return null;
         }
     }

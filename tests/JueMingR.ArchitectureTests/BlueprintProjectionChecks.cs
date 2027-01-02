@@ -237,12 +237,24 @@ namespace JueMingR.ArchitectureTests
             Require(receipt.Kind == BlueprintProjectionReceiptKind.Window && receipt.Window != null, "only complete halo publishes: " + receipt.FailureCode); return receipt.Window;
         }
         private static CaptureCell Tile(int x, int y) { return new CaptureCell { X = x, Y = y, Layers = CaptureLayer.Tile, TileType = 1, FrameX = 54, FrameY = 72 }; }
+        // List, rename and delete address only catalogued assets. Other
+        // projection cases still exercise exact-ID reads of legacy v1 data.
+        private static void MigrateProjectionFixture(string path, Fixture fixture)
+        {
+            using (var seed = new LibraryState(new FileBlueprintLibrary(path)))
+            {
+                var result = Library(seed, seed.TryRefresh(1, 0, fixture.Id));
+                Require(result.Refreshed && result.Page.Entries.Single(e => e.AssetId == fixture.Id).ContentHash == fixture.Hash,
+                    "explicit refresh preserves the independently encoded template identity");
+            }
+        }
         private static void Mixed(string path)
         {
             CaptureCell[] cells = { Tile(37, 91), new CaptureCell { X = 38, Y = 91, Layers = CaptureLayer.Wall, WallType = 2 }, new CaptureCell { X = 39, Y = 91, Layers = CaptureLayer.Wire, Wires = 5 }, new CaptureCell { X = 40, Y = 91, Layers = CaptureLayer.Actuator, Actuator = true }, new CaptureCell { X = 41, Y = 91, Layers = CaptureLayer.Liquid, LiquidAmount = 64, LiquidKind = 2 }, Tile(42, 91), Tile(43, 91), Tile(42, 92), Tile(43, 92) };
             for (int i = 5; i < cells.Length; i++) { cells[i].ObjectId = 17; cells[i].TileType = 10; cells[i].FrameX = (short)(100 + (cells[i].X - 42) * 18); cells[i].FrameY = (short)(200 + (cells[i].Y - 91) * 20); }
             var obj = new CaptureObject { Id = 17, X = 42, Y = 91, Width = 2, Height = 2, Type = 10, Reliable = true, Direction = 2, RandomVariant = 3 };
             Fixture fixture = Write(path, 7, 2, cells.LongLength, n => cells[n], new[] { obj });
+            MigrateProjectionFixture(path, fixture);
             using (var counted = new CountedFiles(path)) using (var state = new LibraryState(counted))
             {
                 BlueprintProjectionIdentity identity = Open(state, fixture); var bounds = new BlueprintProjectionBounds(-5, -5, 17, 12);
@@ -314,6 +326,9 @@ namespace JueMingR.ArchitectureTests
         }
         private static void Scheduling(string path)
         {
+            // The small entry gives List real metadata work. Keep the large
+            // layout in v1 so its directory walk still spans multiple batches.
+            MigrateProjectionFixture(path, Write(path, 1, 1, 1, n => Tile(37, 91)));
             Fixture fixture = Write(path, 262144, 1, 262144, n => Tile(37 + (int)n, 91));
             using (var counted = new CountedFiles(path)) using (var state = new LibraryState(counted))
             {
@@ -383,6 +398,7 @@ namespace JueMingR.ArchitectureTests
             foreach (int mode in new[] { 0, 1, 2 })
             {
                 string part = Path.Combine(path, mode.ToString()); Fixture fixture = Write(part, 32, 1, 32, n => Tile(37 + (int)n, 91));
+                MigrateProjectionFixture(part, fixture);
                 using (var counted = new CountedFiles(part)) using (var state = new LibraryState(counted))
                 {
                     BlueprintProjectionIdentity identity = Open(state, fixture); Window(state, identity, 1, new BlueprintProjectionBounds(0, 0, 32, 1));
@@ -392,12 +408,14 @@ namespace JueMingR.ArchitectureTests
                     if (mode == 0) Require(deleted.Status == LibraryStatus.Deleted, "successful delete retires content and handle; status=" + deleted.Status + " error=" + deleted.Error + " failure=" + deleted.FailureCode);
                     else if (mode == 1)
                     {
-                        Require(deleted.Status == LibraryStatus.Protected && !deleted.Error.Contains("无法确认"), "known uncommitted delete stays distinguishable");
+                        Require(deleted.Status == LibraryStatus.Failed && deleted.DeleteProvenUncommitted && !deleted.IsProtected &&
+                            !deleted.Error.Contains("无法确认"), "verified uncommitted delete restores instances without locking the template");
                         Open(state, fixture, 2); Require(Window(state, new BlueprintProjectionIdentity(fixture.Id, fixture.Revision, fixture.Hash, 11, 2), 2, new BlueprintProjectionBounds(0, 0, 2, 1)).Cells.Count == 2, "known precommit failure may reopen verified old content");
                     }
                     else
                     {
-                        Require(deleted.Status == LibraryStatus.CommitUnconfirmed, "unknown real commit is preserved as unknown");
+                        Require(deleted.Status == LibraryStatus.CommitUnconfirmed && !deleted.DeleteProvenUncommitted &&
+                            deleted.IsProtected, "unknown real commit stays protected without restoring old instances");
                         Require(state.RequestProjectionOpen(new BlueprintProjectionIdentity(fixture.Id, fixture.Revision, fixture.Hash, 11, 2)), "unknown open reaches worker rejection");
                         BlueprintProjectionReceipt refused = Await(state, BlueprintProjectionReceiptKind.Failed);
                         Require(refused.FailureCode == "blueprint-projection-delete-unconfirmed", "unknown delete blocks further reads of that ID");

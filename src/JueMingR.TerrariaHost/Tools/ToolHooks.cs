@@ -19,6 +19,7 @@ namespace JueMingR.TerrariaHost.Tools
         private static NativeMiningScope miningScope;
         private static bool manualBuffered;
         private static Player deferredSync;
+        private static bool instrumentSync;
         private static uint deferredSyncStep;
         private static long deferredSyncSession;
         internal static void EndCombatFrame(){deferredSync=null;}
@@ -101,21 +102,23 @@ namespace JueMingR.TerrariaHost.Tools
         {
             var code=instructions.ToList();var native=AccessTools.Method(typeof(Player),"TryUpdateChannel",new[]{typeof(Projectile)});
             var bridge=AccessTools.Method(typeof(ToolHooks),nameof(NativeChannelAndBirth));int matches=0;
-            foreach(var instruction in code)if(instruction.Calls(native))
+            for(int i=0;i<code.Count;i++)if(code[i].Calls(native))
             {
-                // Identical stack shape: the actual Player and newly finalized
-                // Projectile are already on the stack. Labels/exception blocks
-                // remain attached; no pool lookup, adoption or second birth.
-                instruction.opcode=OpCodes.Call;instruction.operand=bridge;matches++;
+                // Keep labels on the first instruction. Forward the factory
+                // source alongside its actual Player and finalized Projectile
+                // so a harp observer cannot adopt another producer's note.
+                code[i].opcode=OpCodes.Ldarg_0;code[i].operand=null;
+                code.Insert(++i,new CodeInstruction(OpCodes.Call,bridge));matches++;
             }
             if(matches!=1)throw new InvalidOperationException("tools-abi:NewProjectile channel outlet must be unique");
             return code;
         }
-        private static void NativeChannelAndBirth(Player player,Projectile projectile)
+        private static void NativeChannelAndBirth(Player player,Projectile projectile,IEntitySource source)
         {
             // Keep native channel-cache effects and exceptions first. The
             // original factory's Owner==myPlayer branch alone reaches here.
             player.TryUpdateChannel(projectile);Companions.CompanionHooks.ProjectileBorn(player,projectile);ProjectileCreated(player,projectile);
+            if(projectile.type>=76 && projectile.type<=78)Instruments.InstrumentHooks.Born(player,projectile,source);
         }
         internal static Exception FoxsparksSetupError {get;private set;}
         private static void InstallFoxsparks()
@@ -253,7 +256,15 @@ namespace JueMingR.TerrariaHost.Tools
             if(arrays==0 || selections==0 || overrides==0)throw new InvalidOperationException("Original hotbar presentation reads changed.");
         }
         private static void ShotBefore(Player __instance,Item __1,bool __3,out Combat.HostAttackControl.ShotReceipt __state)
-        {__state=null;var attack=host?.Combat?.Attack;if(attack==null)return;Combat.CombatCursorScope cursor=null;try{cursor=attack.BeginShot(__instance,__1,__3);__state=attack.Control.BeginShot(__instance,__1,cursor);}catch(Exception error){cursor?.End();attack.FailLocal(error);}}
+        {
+            __state=null;
+            // The note is already aimed at a validated pitch. A second
+            // borrower here would change the actual magical-harp sound.
+            if(Instruments.InstrumentHooks.Playback?.Active?.Owns(__instance,__1)==true)return;
+            var attack=host?.Combat?.Attack;if(attack==null)return;Combat.CombatCursorScope cursor=null;
+            try{cursor=attack.BeginShot(__instance,__1,__3);__state=attack.Control.BeginShot(__instance,__1,cursor);}
+            catch(Exception error){cursor?.End();attack.FailLocal(error);}
+        }
         private static void ShotAfter(Combat.HostAttackControl.ShotReceipt __state){__state?.Owner.EndShot(__state);}
         private static Exception ShotFinal(Combat.HostAttackControl.ShotReceipt __state,Exception __exception){__state?.Owner.EndShot(__state);return __exception;}
         private static void PlacementCheckBefore(Player __instance,Item __0,out Combat.CombatCursorScope __state)
@@ -279,7 +290,7 @@ namespace JueMingR.TerrariaHost.Tools
         private static void TargetAfter(Player __0,bool __runOriginal)
         {if(__runOriginal)host?.Use.AfterTargetResolution(__0);else host?.Use.TargetResolutionSkipped(__0);}
         private static Exception TargetFinal(Player __0,Exception __exception){if(__exception!=null)host?.Use.TargetResolutionFailed(__0);return __exception;}
-        private static void PlayerUpdateAfter(Player __instance){host?.Use.FinishPlayerUpdate(__instance,null);}
+        private static void PlayerUpdateAfter(Player __instance){FinishInstrumentSync(__instance);host?.Use.FinishPlayerUpdate(__instance,null);}
         private static Exception PlayerUpdateFinal(Player __instance,Exception __exception){if(__exception!=null)host?.Use.FinishPlayerUpdate(__instance,__exception);return __exception;}
         [HarmonyPriority(Priority.First)]
         private static bool Sync(Player __instance)
@@ -288,7 +299,12 @@ namespace JueMingR.TerrariaHost.Tools
             if(ReferenceEquals(__instance,host?.Player))
             {deferredSync=null;host.Mining.ObserveManual();host.Afk?.BeforeSync(__instance);host.Combat?.Use.BeforeSync(__instance);defer=Main.netMode==1 && (host.Combat?.Use.DeferSync??false);}
             host?.Use.BeforeSync(__instance);
-            if(defer){deferredSync=__instance;deferredSyncStep=Main.GameUpdateCount;deferredSyncSession=host.Combat.Runtime.Generation;}
+            if(ReferenceEquals(__instance,host?.Player))
+            {
+                instrumentSync=!defer && Main.netMode==1 && Instruments.InstrumentHooks.Playback?.WantsSync(__instance)==true;
+                defer|=instrumentSync;
+            }
+            if(defer){deferredSync=__instance;deferredSyncStep=Main.GameUpdateCount;deferredSyncSession=host.Runtime.Generation;}
             return !defer;
         }
         // The original diff-based packet outlet runs once after right-click
@@ -300,13 +316,35 @@ namespace JueMingR.TerrariaHost.Tools
         {
             if(!ReferenceEquals(__instance,host?.Player))return;
             host.Combat?.Use.AfterInteractions(__instance);host.Combat?.Handoff.AfterInteractions(__instance);
-            if(ReferenceEquals(deferredSync,__instance))
+            if(!instrumentSync && ReferenceEquals(deferredSync,__instance))
             {deferredSync=null;if(deferredSyncStep==Main.GameUpdateCount && deferredSyncSession==host.Combat.Runtime.Generation && host.Combat.Runtime.IsSessionActive)NativeSync(__instance);}
+        }
+        // Flush once even if a menu or a competing owner vetoes this note
+        // after Sync. A player update which skipped ItemCheck also owes the
+        // original control diff. Never replay it in another world step.
+        private static void FinishInstrumentSync(Player player)
+        {
+            if(!instrumentSync || !ReferenceEquals(deferredSync,player))return;
+            deferredSync=null;instrumentSync=false;
+            if(deferredSyncStep==Main.GameUpdateCount && deferredSyncSession==host.Runtime.Generation &&
+                ReferenceEquals(player,host.Player))NativeSync(player);
+        }
+        internal static void ReleaseInstrumentInput(Player player, long session)
+        {
+            // Packet 13 records the pressed input in OnControlsSynced, but
+            // Main.TrySyncingMyPlayer will clone the restored hand later in
+            // this same step. Ask vanilla to diff the returned input now,
+            // before that clone can hide the release from the next update.
+            if (Main.netMode == 1 && !player.controlUseItem && Main.clientPlayer.controlUseItem &&
+                ReferenceEquals(host?.Player, player) && host.Runtime.Generation == session)
+                NativeSync(player);
         }
         private static Exception InteractionsFinal(Player __instance,Exception __exception)
         {if(__exception!=null && ReferenceEquals(__instance,host?.Player)){deferredSync=null;host.Combat?.Handoff.Interrupted();host.Combat?.Use.Stop();}return __exception;}
         private static void Started(Player __instance,Item __0)
         {
+            var use=Instruments.InstrumentHooks.Playback?.Active;
+            if(use!=null && use.Owns(__instance,__0)){use.OnStarted();return;}
             host?.Use.Started(__instance);host?.Fishing.ObserveCast(__instance,__0);host?.FishingStarted?.Invoke(__instance,__0);host?.Combat?.Use.Started(__instance,__0);host?.Combat?.WhipSwitch.Started(__instance,__0);
             host?.Afk?.Started(__instance,__0);
             try{host?.Combat?.Attack?.StartedHand(__instance,__0);}catch(Exception error){host?.Combat?.Attack?.FailLocal(error);}
@@ -336,6 +374,7 @@ namespace JueMingR.TerrariaHost.Tools
         // stopped or another one began. A value receipt adds no idle allocation;
         // the out scope is published before Combat borrows any input.
         private struct ProjectileLease {internal long Token;internal ToolUse Tool;internal Combat.CombatUse Combat;internal Combat.CombatInputScope Scope;internal Combat.CombatCursorScope Attack;internal Combat.HostAttackControl.ShotReceipt Derived;internal AfkMode.HostAfkMode Afk;internal AfkMode.HostAfkMode.Scope AfkScope;
+            internal bool FirstNoteAI;
 #if JMR_AIM_LIGHT
             internal bool Prism;
 #endif
@@ -347,6 +386,7 @@ namespace JueMingR.TerrariaHost.Tools
             __state.Prism=Combat.Prediction.AimLightTrace.PrismToolBefore(current?.Combat,__instance);
 #endif
             if(current==null)return;
+            __state.FirstNoteAI=__instance.aiStyle==21 && __instance.soundDelay==0 && __instance.type>=76 && __instance.type<=78;
             __state.Afk=current.Afk;__state.AfkScope=__state.Afk?.BeginProjectile(__instance);
             __state.Combat=current.Combat?.Use;
             __state.Combat?.BeginProjectile(__instance,out __state.Scope);
@@ -369,6 +409,7 @@ namespace JueMingR.TerrariaHost.Tools
             // Consume before dispatch: Postfix plus a later failing postfix's
             // Finalizer must not notify/return twice or touch a successor.
             var receipt=state;state=default(ProjectileLease);
+            if(receipt.FirstNoteAI)Instruments.InstrumentHooks.AfterAI(shot,error);
             receipt.Attack?.End();
             receipt.Derived?.Owner.EndShot(receipt.Derived);
             try{receipt.Afk?.AfterProjectile(shot);}finally{receipt.AfkScope?.End(error);}
@@ -396,7 +437,7 @@ namespace JueMingR.TerrariaHost.Tools
         {Items.ItemMaterialPreparation.LeaveDeathCall(__state);return __exception;}
         // Reference state exists before Begin; even a Prefix exception midway
         // through temporary input borrowing reaches the same idempotent cleanup.
-        private sealed class Lease {internal long Token,Generation;internal Combat.CombatInputScope Combat;internal Combat.HostAttackAim.PlacementUse Placement;internal Blueprint.BlueprintHooks.MouseLease Blueprint;internal AfkMode.HostAfkMode.Scope Afk;}
+        private sealed class Lease {internal long Token,Generation;internal Combat.CombatInputScope Combat;internal Combat.HostAttackAim.PlacementUse Placement;internal Blueprint.BlueprintHooks.MouseLease Blueprint;internal AfkMode.HostAfkMode.Scope Afk;internal Instruments.InstrumentUse Instrument;}
         private static void SeedBoundary(Player player){if(ReferenceEquals(player,host?.Player))host.Herbs.InvalidateSeeds();}
         // Select from the captured physical sample before optional Facing and
         // before vanilla builds this action's pose; input leases follow it.
@@ -410,6 +451,19 @@ namespace JueMingR.TerrariaHost.Tools
             {__state=new Lease{Blueprint=Blueprint.BlueprintHooks.BeginHeld(__instance)};return;}
             if(ReferenceEquals(__instance,host.Player))
             {
+                var player=Instruments.InstrumentHooks.Playback;
+                if(player!=null)
+                {
+                    try
+                    {
+                        var note=player.Begin(__instance,instrumentSync && ReferenceEquals(deferredSync,__instance) &&
+                            deferredSyncStep==Main.GameUpdateCount && deferredSyncSession==host.Runtime.Generation);
+                        if(note!=null)__state=new Lease{Instrument=note};
+                    }
+                    catch(Exception){player.Suspend("演奏操作未能完成");}
+                    FinishInstrumentSync(__instance);
+                    if(__state?.Instrument!=null)return;
+                }
                 if(host.Afk?.Running==true){__state=new Lease();__state.Afk=host.Afk.Begin(__instance);}
                 host.Combat?.Attack?.PrepareNatural();host.Combat?.Facing.Apply(__instance);
                 if(Combat.HostPlacementAttack.Handles(__instance.HeldItem))
@@ -419,9 +473,15 @@ namespace JueMingR.TerrariaHost.Tools
             if(!host.Use.Active)return;if(__state==null)__state=new Lease();__state.Token=host.Use.Operation;__state.Generation=host.Use.NativeGeneration+1;host.Use.Begin(__instance);
         }
         private static void After(Player __instance,Lease __state)
-        {try{SeedBoundary(__instance);host?.Use.End(__instance,__state?.Token??0,null,__state?.Generation??0);host?.Combat?.Use.End(__state?.Combat,null);if(ReferenceEquals(__instance,host?.Player))host.Combat?.Facing.Apply(__instance);}finally{try{__state?.Placement?.End();__state?.Blueprint?.End();}finally{__state?.Afk?.End(null);}}}
+        {
+            if(__state?.Instrument!=null){__state.Instrument.End(true);return;}
+            try{SeedBoundary(__instance);host?.Use.End(__instance,__state?.Token??0,null,__state?.Generation??0);host?.Combat?.Use.End(__state?.Combat,null);if(ReferenceEquals(__instance,host?.Player))host.Combat?.Facing.Apply(__instance);}finally{try{__state?.Placement?.End();__state?.Blueprint?.End();}finally{__state?.Afk?.End(null);}}
+        }
         private static Exception Final(Player __instance,Lease __state,Exception __exception)
-        {try{if(__exception!=null){SeedBoundary(__instance);host?.Use.End(__instance,__state?.Token??0,__exception,__state?.Generation??0);host?.Combat?.Use.End(__state?.Combat,__exception);}}finally{try{__state?.Placement?.End();__state?.Blueprint?.End();}finally{__state?.Afk?.End(__exception);}}return __exception;}
+        {
+            if(__state?.Instrument!=null){__state.Instrument.End(false);return __exception;}
+            try{if(__exception!=null){SeedBoundary(__instance);host?.Use.End(__instance,__state?.Token??0,__exception,__state?.Generation??0);host?.Combat?.Use.End(__state?.Combat,__exception);}}finally{try{__state?.Placement?.End();__state?.Blueprint?.End();}finally{__state?.Afk?.End(__exception);}}return __exception;
+        }
         // Closing/failure can leave an exact Using/Returning receipt alive.
         // Observe selection for that finite duty without enabling world tools;
         // native cursor override 58 otherwise consumes the buffered change
@@ -475,8 +535,9 @@ namespace JueMingR.TerrariaHost.Tools
         }
         private static bool AllowReplant(Player __instance) =>
             !(host!=null && ReferenceEquals(__instance,host.Player) && host.Use.Demolishing) && !HostCompanions.IsConstructionHand(__instance);
-        private static bool BeforeConstructionSweep(Player __instance,ref Microsoft.Xna.Framework.Rectangle __1)
+        private static bool BeforeConstructionSweep(Player __instance,Item __0,ref Microsoft.Xna.Framework.Rectangle __1,bool[] __2,bool __3)
         {
+            if(__0.type==1305 && Instruments.InstrumentHooks.Playback?.Axe(__instance,__0)?.AllowCut(__instance,__1,__2,__3)==false)return false;
             // Only the aimed plant inside the original melee rectangle may
             // be cut. A later animation tail cannot sweep the next region.
             if (AllowReplant(__instance)) return true;
@@ -549,6 +610,10 @@ namespace JueMingR.TerrariaHost.Tools
         private static void AfterWiring(Action<Exception> __state){__state?.Invoke(null);}
         private static Exception FinalWiring(Action<Exception> __state,Exception __exception){if(__exception!=null)__state?.Invoke(__exception);return __exception;}
         private static bool Catch(Player __instance){return host==null || !ReferenceEquals(__instance,host.Player) || !host.Use.Is(ToolKind.Capture) || host.Use.ActionValid;}
-        private static bool Mine(Player __instance){return host==null || !ReferenceEquals(__instance,host.Player) || !host.Use.Is(ToolKind.Mining) || host.Use.ActionValid;}
+        private static bool Mine(Player __instance,Item __0)
+        {
+            if(__0.type==1305 && __instance.controlUseItem && Instruments.InstrumentHooks.Playback?.Axe(__instance,__0)?.AllowMining(__instance)==false)return false;
+            return host==null || !ReferenceEquals(__instance,host.Player) || !host.Use.Is(ToolKind.Mining) || host.Use.ActionValid;
+        }
     }
 }

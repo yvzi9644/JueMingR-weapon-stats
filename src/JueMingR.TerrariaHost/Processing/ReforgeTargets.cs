@@ -10,7 +10,7 @@ namespace JueMingR.TerrariaHost.Processing
 {
     // The only shared choice is Legendary (81/84), irrespective of translation.
     // Project either old singleton to both IDs without saving on read. Both
-    // the checklist and the actual rolled-prefix comparison use this projection.
+    // the checklist and the slot-specific intersection use this projection.
     internal sealed class ReforgeTargets
     {
         private readonly HostProcessing host;
@@ -51,7 +51,6 @@ namespace JueMingR.TerrariaHost.Processing
                 return resolved=new ProcessingOptions(selection.Enabled,unknown,ids);
             }
         }
-        internal bool Matches(Item item) => Current.Prefixes.Contains(item.prefix);
         internal ProcessingOptions WithEnabled(bool value)
         {
             var current=Current;

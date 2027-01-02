@@ -407,8 +407,22 @@ namespace NativeWorldTextProbe
             {
                 Directory.CreateDirectory(output);Terraria.Program.SavePath=Path.Combine(Path.GetFullPath(output),"isolated-user");Directory.CreateDirectory(Terraria.Program.SavePath);NativeTestAudio.Install(typeof(Terraria.Main).Assembly);
                 NativeQuickItemChecks.Run(context=>{
-                    if(scope=="AfkModeVisual")using(var graphics=new ProbeGraphics(content))NativeAfkUiChecks.Run(context,graphics,output);
+                    if(scope=="AfkModeCpu" || scope=="AfkModeCompletionCpu") NativeInstrumentPitchChecks.Run(context);
+                    if(scope=="AfkModeVisual")
+                    {
+                        using(var graphics=new ProbeGraphics(content))
+                        {
+                            NativeAfkUiChecks.Run(context,graphics,output);
+                            NativeInstrumentGuideVisualChecks.Run(context,graphics,output);
+                            NativeInstrumentPanelChecks.Visual(context,graphics,output);
+                        }
+                    }
                     else NativeAfkModeChecks.Run(context,scope=="AfkModeBackgroundCpu"?"background":scope=="AfkModeBorrowCpu"?"borrow":scope=="AfkModeCompletionCpu"?"completion":"all");
+                    if(scope=="AfkModeCpu" || scope=="AfkModeCompletionCpu")
+                    {
+                        NativeInstrumentLibraryChecks.Run(context);
+                        NativeInstrumentUseChecks.Run(context);
+                    }
                     NativeScopeDispatch.Enter(scope=="AfkModeBackgroundCpu"?"afk-background":scope=="AfkModeVisual"?"afk-ui":scope=="AfkModeBorrowCpu"?"afk-borrow":scope=="AfkModeCompletionCpu"?"afk-completion":"afk-mode");
                 },processing:true,shortFeedback:true,candidateAssembly:Environment.GetEnvironmentVariable("JUEMINGR_COMBAT_GEOMETRY_CANDIDATE"));return 0;
             }
@@ -766,7 +780,7 @@ namespace NativeWorldTextProbe
                     using (NativeSmartFallRiskActionsChecks.UseNativeHookFacts())
                     {
                     // Independent responsibility bodies restore their own
-                    // native fixture state. Collect both narrow results in this
+                    // native fixture state. Collect the narrow results in this
                     // one composition; any failure keeps the leaf failed.
                     Exception first = null;
                     try { NativeSmartFallBorrowChecks.Run(context); }
@@ -775,6 +789,8 @@ namespace NativeWorldTextProbe
                     catch (Exception error) { Console.Error.WriteLine("SMART-FALL ACTIONS: " + error); if (first == null) first = error; }
                     try { NativeSmartFallScopeChecks.Run(context); }
                     catch (Exception error) { Console.Error.WriteLine("SMART-FALL SCOPE: " + error); if (first == null) first = error; }
+                    try { NativeMovementGrappleRangeChecks.Run(context); }
+                    catch (Exception error) { Console.Error.WriteLine("GRAPPLE RANGE: " + error); if (first == null) first = error; }
                     if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
                     }
                     NativeCombatHandoffChecks.RunCobweb(context);

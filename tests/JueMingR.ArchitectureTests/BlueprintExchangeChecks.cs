@@ -20,7 +20,7 @@ namespace JueMingR.ArchitectureTests
         internal static void Check(IList<string> failures)
         {
             string area = Path.Combine(Path.GetTempPath(), "JueMingR-exchange-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(area);
-            try { RoundTrip(area); Corruption(area); MultiBlockAndFlood(area); PreviewCooperation(area); PublishFaults(area); CounterFailure(area); ExportOutcomes(area); MechanicalTargets(area); SlowLane(area); foreach (string mode in new[] { "Read", "Write", "Flush" }) BlockedStreamLane(area, mode); Console.WriteLine("BlueprintExchange: literal byte vector, continuous identity, dedup, reliable files, upper-owner outcomes, naming and blocked external lane passed."); }
+            try { RoundTrip(area); Packages(area); Corruption(area); MultiBlockAndFlood(area); PreviewCooperation(area); PublishFaults(area); CounterFailure(area); ExportOutcomes(area); MechanicalTargets(area); SlowLane(area); foreach (string mode in new[] { "Read", "Write", "Flush" }) BlockedStreamLane(area, mode); Console.WriteLine("BlueprintExchange: v1/v2 vectors, refresh, continuous identity, dedup, reliable files, upper-owner outcomes, naming and blocked external lane passed."); }
             catch (Exception error) { failures.Add("BlueprintExchange " + error + "; retained=" + area); }
         }
         private static void Need(bool value, string reason) { if (!value) throw new InvalidOperationException(reason); }
@@ -40,7 +40,7 @@ namespace JueMingR.ArchitectureTests
         { return (IBlueprintExchangeTicket)typeof(WindowsBlueprintFileTicket).GetMethod(kind, BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { id, path }); }
         private static BlueprintExchangeReceipt Import(LibraryState state, string source)
         {
-            Guid id = Guid.NewGuid(); Need(state.TryBeginExchange(new BlueprintExchangeRequest { RequestId = id, Kind = BlueprintExchangeKind.Import, Ticket = Ticket("Source", id, source), SupportedTargetVersion = "1.4.5.8" }), "import admitted"); return Await(state);
+            Guid id = Guid.NewGuid(); Need(state.TryBeginExchange(new BlueprintExchangeRequest { RequestId = id, Kind = BlueprintExchangeKind.Import, Name = Path.GetFileNameWithoutExtension(source), Ticket = Ticket("Source", id, source), SupportedTargetVersion = "1.4.5.8" }), "import admitted"); return Await(state);
         }
         private static LibraryState State(string path, string counter, IBlueprintExchangeIo io = null)
         { var result = new LibraryState(new FileBlueprintLibrary(path)); result.ConfigureExchange(io ?? new FileBlueprintExchange(), new AtomicFileDocument(counter, 65536, true), () => new DateTime(2026, 11, 1, 23, 59, 0)); return result; }
@@ -51,9 +51,8 @@ namespace JueMingR.ArchitectureTests
             using (var state = State(path, counter))
             {
                 var imported = Import(state, source); Need(imported.Status == BlueprintExchangeStatus.Completed && imported.AssetId != revision, "new local asset rather than capture/revision identity");
-                string content = Path.Combine(path, imported.AssetId.ToString("N"), "content");
-                Need(File.ReadAllBytes(Path.Combine(content, "root.bin")).SequenceEqual(root), "original root bytes/revision retained");
-                string block = Directory.EnumerateFiles(content, "*.bin", SearchOption.AllDirectories).Single(p => File.ReadAllBytes(p).SequenceEqual(chunk)); Need(block != null, "original chunk byte identity");
+                string content = Path.Combine(path, "图名与文件名独立.jmbp");
+                Need(File.ReadAllBytes(content).SequenceEqual(V2(imported.AssetId, root, chunk)), "v2 preserves UUID, original root/revision, index, chunk, offset and checksum");
                 var page = Ordinary(state, state.TryList(1, 0)).Page; Need(page.TotalCount == 1 && page.Entries[0].Name == "图名与文件名独立", "normal visible library asset");
                 var duplicate = Import(state, source); Need(duplicate.Status == BlueprintExchangeStatus.AlreadyExists && duplicate.AssetId == imported.AssetId, "healthy duplicate selects exact existing asset");
                 byte[] renamed = Literal("容器名改变", revision, 4, out root, out chunk); string otherName = Path.Combine(area, "renamed.jmbp"); File.WriteAllBytes(otherName, renamed);
@@ -87,11 +86,67 @@ namespace JueMingR.ArchitectureTests
             {
                 Guid request = Guid.NewGuid(); Need(state.TryBeginExchange(new BlueprintExchangeRequest { RequestId = request, Kind = BlueprintExchangeKind.PrepareExport }), "restart prepare"); Need(Await(state).Proposal.CounterCandidate == 4, "restart continues all three committed exports"); state.CancelExchange(request);
                 // Same claimed hash with a missing body must never hide a valid import.
-                string asset = Directory.EnumerateDirectories(path).First(p => Path.GetFileName(p).Length == 32); string body = Path.Combine(asset, "content");
-                File.Delete(Directory.EnumerateFiles(body, "*.bin", SearchOption.AllDirectories).First(p => Path.GetFileName(p) != "root.bin" && Path.GetFileName(p) != "index.bin"));
+                string body = Path.Combine(path, "图名与文件名独立.jmbp");
+                using (var stream = File.OpenWrite(body)) stream.SetLength(stream.Length - 1);
                 Need(Import(state, source).Status == BlueprintExchangeStatus.Completed, "broken same-hash candidate cannot dedup");
+                Need(File.Exists(Path.Combine(path, "图名与文件名独立 (2).jmbp")), "corrupt original is reserved and preserved");
             }
             Need(BlueprintExportNameProposal.Leaf(new DateTime(2026, 11, 1), 1000) == "JM11011000.jmbp", "999 never wraps");
+        }
+        private static byte[] V2(Guid asset, byte[] root, byte[] chunk, int offsetError = 0)
+        {
+            using (var s = new MemoryStream()) using (var w = new BinaryWriter(s, Encoding.UTF8, true))
+            {
+                w.Write(new byte[] { 0x4A, 0x4D, 0x52, 0x4A, 0x4D, 0x42, 0x50, 0 }); w.Write(2);
+                w.Write(asset.ToByteArray()); w.Write(root.Length); w.Write(root); w.Write(32L); w.Write(Hash(chunk));
+                long offset = s.Position; w.Write(chunk.Length); w.Write(chunk); w.Write(offset + offsetError);
+                w.Flush(); w.Write(Hash(s.ToArray())); w.Flush(); return s.ToArray();
+            }
+        }
+        private static void Packages(string area)
+        {
+            string path = Path.Combine(area, "packages"), source = Path.Combine(area, "木屋.jmbp");
+            byte[] root, chunk; var asset = Guid.NewGuid(); var revision = Guid.NewGuid();
+            byte[] legacy = Literal("CON:旧图", revision, 4, out root, out chunk);
+            var library = new FileBlueprintLibrary(path);
+            using (var state = new LibraryState(library))
+            {
+                state.ConfigureExchange(new FileBlueprintExchange(), new AtomicFileDocument(Path.Combine(area, "packages-counter.json"), 65536, true));
+                File.WriteAllBytes(source, V2(asset, root, chunk, 1));
+                Need(Import(state, source).Status == BlueprintExchangeStatus.Failed, "re-signed but shifted offset rejected");
+                File.WriteAllBytes(source, V2(asset, root, chunk));
+                var imported = Import(state, source);
+                Need(imported.Status == BlueprintExchangeStatus.Completed && imported.AssetId == asset, "new v2 import retains UUID");
+                Need(Import(state, source).Status == BlueprintExchangeStatus.AlreadyExists, "identical v2 reimport is not duplicated");
+                string renamed = Path.Combine(path, "外部改名.jmbp");
+                File.Move(Path.Combine(path, "木屋.jmbp"), renamed);
+                var copied = Guid.NewGuid();
+                File.WriteAllBytes(Path.Combine(path, "同正文.jmbp"), V2(copied, root, chunk));
+                File.WriteAllBytes(Path.Combine(path, "旧图.jmbp"), legacy);
+                for (int i = 0; i < 5; i++)
+                    Need(Ordinary(state, state.TryList(30 + i, 0)).Page.TotalCount == 1, "ordinary opens do not discover copies");
+#if DEBUG
+                Need(library.DebugTemplateScans == 0, "ordinary imports and lists perform zero template scans");
+#endif
+                Need(state.TryRefresh(40, 0, asset, 7) && !state.TryRefresh(41, 0), "single occupied refresh slot");
+                var receipt = Ordinary(state, true);
+                var key = new BlueprintTemplateKey(asset, revision, Convert.ToBase64String(Hash(root)));
+                Need(receipt.Refreshed && receipt.RefreshSession == 7 && receipt.RefreshedTemplates[key] == "外部改名" &&
+                    receipt.Page.TotalCount == 2 && receipt.Page.IsolatedCount == 1 && receipt.Page.Entries.Any(e => e.AssetId == copied),
+                    "refresh keeps same-body distinct IDs and routes old v1 to import only");
+#if DEBUG
+                Need(library.DebugTemplateScans == 1, "explicit refresh performs one directory enumeration");
+#endif
+                var entry = receipt.Page.Entries.Single(e => e.AssetId == asset);
+                Need(Ordinary(state, state.TryRename(asset, entry.MetadataIdentity, "同正文")).Status == LibraryStatus.Failed &&
+                    File.ReadAllBytes(renamed).SequenceEqual(File.ReadAllBytes(source)), "rename collision preserves original bytes");
+                Literal("其他", Guid.NewGuid(), 6, out root, out chunk);
+                File.WriteAllBytes(source, V2(asset, root, chunk));
+                Need(Import(state, source).Status == BlueprintExchangeStatus.Failed, "occupied UUID may not take over a different body");
+                File.WriteAllBytes(source, Literal("CON:旧图", Guid.NewGuid(), 7, out root, out chunk));
+                Need(Import(state, source).Status == BlueprintExchangeStatus.Completed && File.Exists(Path.Combine(path, "CON_旧图.jmbp")),
+                    "legal old title decoded before Windows filename assignment");
+            }
         }
         private static void CounterBytes(string path, int sequence)
         {
@@ -102,7 +157,7 @@ namespace JueMingR.ArchitectureTests
         {
             byte[] root, chunk; byte[] good = Literal("同名", Guid.NewGuid(), 8, out root, out chunk); string path = Path.Combine(area, "bad-templates");
             var cases = new List<byte[]> { good.Take(15).ToArray(), good.Take(good.Length - 1).ToArray(), good.Concat(new byte[] { 0 }).ToArray() };
-            var future = (byte[])good.Clone(); future[8] = 2; cases.Add(future);
+            var future = (byte[])good.Clone(); future[8] = 3; cases.Add(future);
             var wrong = (byte[])good.Clone(); wrong[wrong.Length - 1] ^= 1; cases.Add(wrong);
             var tooLong = (byte[])good.Clone(); for (int i = 12; i < 16; i++) tooLong[i] = 255; cases.Add(tooLong);
             var invalidUtf8 = (byte[])good.Clone(); invalidUtf8[16] = 255; cases.Add(invalidUtf8);
@@ -213,7 +268,11 @@ namespace JueMingR.ArchitectureTests
                     Need(File.ReadAllBytes(source).SequenceEqual(bytes), "fault source untouched " + fault);
                     var page = Ordinary(state, state.TryList(500, 0)).Page;
                     if (fault != "metadata") Need(page.TotalCount == 0, "unpublished/unknown body not presented as imported " + fault);
-                    if (fault != "block") Need(result.AssetId != Guid.Empty && Directory.Exists(Path.Combine(path, result.AssetId.ToString("N"), "content")), "stable uncertain asset retained " + fault);
+                    if (fault != "block")
+                    {
+                        string retained = fault == "promote" ? Path.Combine(path, ".templates-store", result.AssetId.ToString("N") + ".candidate") : Path.Combine(path, "故障原件.jmbp");
+                        Need(result.AssetId != Guid.Empty && File.ReadAllBytes(retained).SequenceEqual(V2(result.AssetId, root, chunk)), "stable uncertain asset retained " + fault);
+                    }
                 }
             }
         }

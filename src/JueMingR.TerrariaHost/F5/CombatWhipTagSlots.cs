@@ -24,36 +24,43 @@ namespace JueMingR.TerrariaHost.F5
         {
             if(TextIndex(player)==0)return null;
             Item silver=null,mobius=null,wicked=null;
-            // The native counters and flags own the result. Name the first
-            // effective source, preferring functional gear to active social gear.
+            // maxTagEffects and the three native flags own capacity. Name only
+            // the first effective source in the same priority as settlement.
             if(player.accSilverBracer || player.accMobiusStrip || player.accWickedArmlet)
             {
-                int end=SocialEquipment.Enabled(player)?20:10;
-                for(int slot=3;slot<end;slot++)
+                if(SocialEquipment.Enabled(player) || SocialEquipment.LoadoutsEnabled(player))
                 {
-                    if(slot>=10 && slot<13 || !player.IsItemSlotUnlockedAndUsable(slot))continue;
-                    Item item=slot<10?player.GetEffectiveArmor(slot):SocialEquipment.ActiveItem(player,slot);
-                    if(item==null || item.IsAir || item.expertOnly && !Main.expertMode)continue;
-                    switch(item.type)
-                    {
-                        case ItemID.TwilightGrasp:
-                            if(silver==null)silver=item;
-                            if(wicked==null)wicked=item;
-                            break;
-                        case ItemID.SilverBracer:
-                        case ItemID.SilverShield:
-                            if(silver==null)silver=item;
-                            break;
-                        case ItemID.MobiusStrip:
-                        case ItemID.OuroborosRing:
-                            if(mobius==null)mobius=item;
-                            break;
-                        case ItemID.WickedArmlet:
-                        case ItemID.ArmletOfRuin:
-                        case ItemID.WickedClaws:
-                            if(wicked==null)wicked=item;
-                            break;
-                    }
+                    foreach(var entry in SocialEquipment.Enumerate(player))
+                        if(entry.Slot%10>=3)Remember(entry.Item);
+                }
+                else for(int slot=3;slot<10;slot++)
+                {
+                    if(!player.IsItemSlotUnlockedAndUsable(slot))continue;
+                    var native=player.GetEffectiveArmor(slot);
+                    if(native!=null && !native.IsAir && (!native.expertOnly || Main.expertMode))Remember(native);
+                }
+            }
+            void Remember(Item item)
+            {
+                switch(item.type)
+                {
+                    case ItemID.TwilightGrasp:
+                        if(silver==null)silver=item;
+                        if(wicked==null)wicked=item;
+                        break;
+                    case ItemID.SilverBracer:
+                    case ItemID.SilverShield:
+                        if(silver==null)silver=item;
+                        break;
+                    case ItemID.MobiusStrip:
+                    case ItemID.OuroborosRing:
+                        if(mobius==null)mobius=item;
+                        break;
+                    case ItemID.WickedArmlet:
+                    case ItemID.ArmletOfRuin:
+                    case ItemID.WickedClaws:
+                        if(wicked==null)wicked=item;
+                        break;
                 }
             }
             string nextSilver=player.accSilverBracer?silver?.Name:null;

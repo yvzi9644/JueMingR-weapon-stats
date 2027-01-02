@@ -125,12 +125,12 @@ namespace NativeWorldTextProbe
                 long cost=(long)Get(host,"ForgePrice");
                 Require(cost>30000 && !Roll() && ai.inventory[14]==source && Copper(ai)==30000 && Copper(human)==0,
                     "unaffordable reforge leaves the source and both balances untouched, cost="+cost);
-                human.inventory[52]=new Item(ItemID.PlatinumCoin){stack=2};
-                Require(Roll() && Copper(ai)==0 && Copper(human)==2030000-cost && Main.reforgeItem.IsAir &&
+                human.inventory[52]=new Item(ItemID.PlatinumCoin){stack=20};
+                Require(Roll() && Copper(ai)==0 && Copper(human)==20030000-cost && Main.reforgeItem.IsAir &&
                     ai.inventory[14].prefix!=0 && (long)Get(host,"forgeOwnerPaid")==cost-30000,
                     "only the exact shortfall is charged: "+Get(host,"Feedback"));
                 long next=(long)Get(host,"ForgePrice");
-                Require(Roll() && Copper(human)==2030000-cost-next && (long)Get(host,"forgePaid")==cost+next,
+                Require(Roll() && Copper(human)==20030000-cost-next && (long)Get(host,"forgePaid")==cost+next,
                     "a repeat obtains a fresh price and accumulates the two receipts: "+Get(host,"Feedback"));
                 var input = Get(context,"Input");
                 var processing = Get(context,"Processing");
@@ -138,25 +138,86 @@ namespace NativeWorldTextProbe
                 var settings = ((ProcessingSettings[])Get(processing,"Settings"))[2];
                 NativeQuickItemChecks.Until(()=>{settings.Poll();return settings.Ready;});
                 var saved = settings.Value;
+                var random = Main.rand;
+                bool paused=Main.gamePaused;
                 try
                 {
-                    NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true));
+                    // Keep the native RNG deterministic so a top-tier cooldown
+                    // cannot mask a repeated charge on the projected hammer.
+                    int seed=0;
+                    int RollId(int n)
+                    {
+                        Main.rand=new Terraria.Utilities.UnifiedRandom(n);
+                        var probe=new Item(ItemID.TerraBlade);
+                        return probe.Prefix(-2,out var best) && !best ? probe.prefix : 0;
+                    }
+                    while(seed<128 && RollId(seed)==0)seed++;
+                    Require(seed<128,"a deterministic ordinary sword roll exists");
+                    int first=RollId(seed);
+                    foreach(bool autoPaused in new[]{false,true})
+                    foreach(var ids in new[]{Array.Empty<int>(),new[]{82,83},new[]{first}})
+                    {
+                        // In the final case the preceding manual result is
+                        // already the requested target on this exact draft.
+                        Main.gamePaused=autoPaused;
+                        NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,prefixes:ids));
+                        NativeReforgeChecks.Sample(input,false);Call(automatic,"Update");
+                        long balance=Copper(human),quoted=(long)Get(host,"ForgePrice"),paid=(long)Get(host,"forgePaid");
+                        var previousItem=ai.inventory[14];
+                        Call(automatic,"Observe",true,120,310,15,quoted);
+                        if(autoPaused)NativeReforgeChecks.Sample(input,true);
+                        else NativeReforgeChecks.SampleWorld(input,true);
+                        Call(automatic,"Update");
+                        Call(automatic,"Observe",true,120,310,15,quoted);
+                        Require(Copper(human)==balance && Copper(ai)==0 && ai.inventory[14]==previousItem &&
+                            !(bool)Get(automatic,"owned") && (bool)Get(automatic,"manual"),"empty/filtered/hit permits only manual AI payment, paused="+autoPaused);
+                        Main.rand=new Terraria.Utilities.UnifiedRandom(seed);
+                        Call(automatic,"Observe",true,120,310,15,quoted);
+                        Call(automatic,"ClickCompanionHammer",Get(host,"ForgeItem"));
+                        Require(balance-Copper(human)==quoted && ai.inventory[14].prefix==first && Main.reforgeItem.IsAir,
+                            "the projected manual hammer charges the owner shortfall once and replaces the AI item");
+                        Call(automatic,"Observe",true,120,310,15,Get(host,"ForgePrice"));
+                        Call(automatic,"ClickCompanionHammer",Get(host,"ForgeItem"));
+                        if(autoPaused)NativeReforgeChecks.Sample(input,true);
+                        else NativeReforgeChecks.SampleWorld(input,true);
+                        Call(automatic,"Update");
+                        Call(automatic,"ClickCompanionHammer",Get(host,"ForgeItem"));
+                        Require(balance-Copper(human)==quoted && Copper(ai)==0 && (long)Get(host,"forgePaid")==paid+quoted,
+                            "repeated projected hammer and held updates cannot charge again");
+                    }
+                    Main.gamePaused=false;
+                    int hitSeed=seed+1;
+                    while(hitSeed<256 && (RollId(hitSeed)==0 || RollId(hitSeed)==first))hitSeed++;
+                    Require(hitSeed<256,"another non-top sword roll is available");
+                    int target=RollId(hitSeed);
+                    NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,prefixes:new[]{82,target}));
                     long prior = Copper(human);
                     long fee = (long)Get(host,"ForgePrice");
                     NativeReforgeChecks.Sample(input,false);
                     Call(automatic,"Update");
                     Call(automatic,"Observe",true,120,310,15,fee);
+                    var candidates=Get(automatic,"Availability");
                     NativeReforgeChecks.SampleWorld(input,true);
+                    Main.rand=new Terraria.Utilities.UnifiedRandom(seed);
                     Call(automatic,"Update");
                     Call(automatic,"Update");
-                    Require(prior-Copper(human)==fee && (bool)Get(automatic,"owned") && Main.reforgeItem.IsAir,
+                    Require(prior-Copper(human)==fee && (bool)Get(automatic,"owned") && Main.reforgeItem.IsAir &&
+                        ReferenceEquals(candidates,Get(automatic,"Availability")),
                         "one physical hold update spends the projected fee only once: "+Get(host,"Feedback"));
+                    long secondFee=(long)Get(host,"ForgePrice");
+                    Call(automatic,"Observe",true,120,310,15,secondFee);
+                    NativeReforgeChecks.SampleWorld(input,true);
+                    Main.rand=new Terraria.Utilities.UnifiedRandom(hitSeed);
+                    Call(automatic,"Update");
+                    Require(prior-Copper(human)==fee+secondFee && ai.inventory[14].prefix==target && !(bool)Get(automatic,"owned"),
+                        "only the committed AI replacement can continue the hold, then its reachable hit stops");
                     Call(automatic,"Observe",true,120,310,15,Get(host,"ForgePrice"));
+                    NativeReforgeChecks.SampleWorld(input,true);Call(automatic,"Update");
                     NativeReforgeChecks.SampleWorld(input,false);
                     Call(automatic,"Update");
-                    Require(prior-Copper(human)==fee && !(bool)Get(automatic,"owned"),"release retires the paid hold");
+                    Require(prior-Copper(human)==fee+secondFee && !(bool)Get(automatic,"owned"),"no post-hit debit before or on release");
                 }
-                finally { NativeProcessingUiChecks.Save(settings,saved); }
+                finally { Main.gamePaused=paused;Main.rand=random;NativeProcessingUiChecks.Save(settings,saved); }
                 Press(5);
                 Require(!(bool)Get(host,"ReforgeSlotOccupied") && ((Item)Get(host,"CursorItem")).prefix==ai.inventory[14].prefix,
                     "projected slot returns the actual rolled result to the same AI cursor");
@@ -189,6 +250,7 @@ namespace NativeWorldTextProbe
                 Main.mouseLeft=click;
                 Main.mouseLeftRelease=release;
             }
+            NativeArmorWearChecks.Companion(context,human,ai,actor);
         }
     }
 }

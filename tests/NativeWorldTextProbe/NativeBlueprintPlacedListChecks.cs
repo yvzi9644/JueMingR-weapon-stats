@@ -215,7 +215,15 @@ namespace NativeWorldTextProbe
                 // setup before invoking the real PlaceWall retirement writer.
                 NativeBlueprintWorldMatchChecks.InitializeMetadata(); Framing.Initialize(); Main.SetupTileMerge();
                 Main.screenWidth = 960; Main.screenHeight = 640; NativeBlueprintUiChecks.SetScale(1f); PlayerInput.CacheOriginalScreenDimensions();
-                Action step = () => { NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime"); };
+                // These isolated steps do not run Main.DoUpdate. The shared
+                // placement catalog needs a fresh mapping before each world
+                // step. Preserve the actual held list press and its triggers
+                // rather than injecting a release while matching advances.
+                Action step = () =>
+                {
+                    Call(input, "BeginUpdate"); Call(input, "AfterMapping"); Call(input, "AfterKeyboardRefresh");
+                    NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime");
+                };
                 var cells = new[] { new CaptureCell { Layers = CaptureLayer.Wall, WallType = 7 }, new CaptureCell { X = 1, Y = 3, Layers = CaptureLayer.Wall, WallType = 7 } };
                 var entry = NativeBlueprintProjectionVisualChecks.Save(library, new BlueprintProjectionWindow(
                     new BlueprintProjectionIdentity(Guid.NewGuid(), Guid.NewGuid(), "qualification", 1, 1), 1,
@@ -295,7 +303,15 @@ namespace NativeWorldTextProbe
                 catch
                 {
                     var match = GetOptional(first, "Match");
-                    Console.WriteLine("LIST retirement evidence wall=" + Main.tile[40, 70].wall + "/" + Main.tile[41, 73].wall + " paint=" + Main.tile[40, 70].wallColor() + "/" + Main.tile[41, 73].wallColor() + " origin=" + Get(first, "OriginX") + "/" + Get(first, "OriginY") + " mode=" + Get(host, "ProjectionMode") + " current=" + GetOptional(match, "Current") + " targets=" + GetOptional(match, "Targets") + " matches=" + GetOptional(match, "Matches") + " unknown=" + GetOptional(match, "Unknown") + " reads=" + GetOptional(match, "WorldReads") + " sourceRead=" + Get(host, "ProjectionMatchReading"));
+                    string proof = match == null ? " match=not-ready" :
+                        " current=" + GetOptional(match, "Current") + " targets=" + GetOptional(match, "Targets") +
+                        " matches=" + GetOptional(match, "Matches") + " unknown=" + GetOptional(match, "Unknown") +
+                        " reads=" + GetOptional(match, "WorldReads");
+                    Console.WriteLine("LIST retirement evidence wall=" + Main.tile[40, 70].wall + "/" + Main.tile[41, 73].wall +
+                        " paint=" + Main.tile[40, 70].wallColor() + "/" + Main.tile[41, 73].wallColor() +
+                        " origin=" + Get(first, "OriginX") + "/" + Get(first, "OriginY") + " mode=" + Get(host, "ProjectionMode") +
+                        " mapping=" + Get(input, "Mapping") + " worldStep=" + Main.GameUpdateCount + proof +
+                        " sourceRead=" + Get(host, "ProjectionMatchReading"));
                     throw;
                 }
                 prepare(); NativeBlueprintMaterialsUiChecks.Frame(shell, input, oldPoint.X, oldPoint.Y, false); prepare();

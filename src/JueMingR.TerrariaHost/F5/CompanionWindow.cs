@@ -26,7 +26,7 @@ namespace JueMingR.TerrariaHost.F5
             internal bool Enabled = true, Selected, Off;
             internal Action Execute;
             internal int ItemType, Stack, Prefix=-1;
-            internal int TintChannel;
+            internal ZoneKind TintKind;
             internal Player Portrait;
             internal F5Element Element;
             internal string Hint, Placeholder, StackText, Availability, StateText;
@@ -135,13 +135,13 @@ namespace JueMingR.TerrariaHost.F5
         TextEditBuffer ITextEditSession.Editor => editor;
         internal bool Visible { get; private set; }
         internal bool Captured => dragging || armedKey != null || leftTail || rightTail || ModelDropdownOpen ||
-            fishingPane?.Captured == true || nursePaymentPopup?.Captured == true;
+            fishingPane?.Captured == true || nursePaymentPopup?.Captured == true || tintPopup.HasCapture;
         // A retired auto-teleport click is already filtered by physical source.
         // Retain its pointer tail without blanking co-bound keyboard actions.
         internal bool ClaimsMappedPointer => dragging || armedKey != null || leftTail && !autoTeleportLeftTail ||
             rightTail && !autoTeleportRightTail || ModelDropdownOpen || fishingPane?.Captured == true;
         internal bool BlocksOpenBagUse => Captured || Visible && (PasswordPromptVisible || SupplyPopupVisible ||
-            autoTeleportPopup.Visible || nursePaymentPopup.Visible || fishingPane?.Visible == true ||
+            autoTeleportPopup.Visible || nursePaymentPopup.Visible || tintPopup.Visible || fishingPane?.Visible == true ||
             Editor != null || weaponDraft != null || onceSelection.HasValue || rightSlot != null);
         internal bool Independent { get; private set; }
         internal bool Dragging { get { return dragging; } }
@@ -149,7 +149,8 @@ namespace JueMingR.TerrariaHost.F5
         internal bool ConsumeLeft { get; private set; }
         internal bool ConsumeRight { get; private set; }
         internal bool ConsumeWheel { get; private set; }
-        internal bool OwnsTextToken => textInput.OwnsTextToken || rename.Input.OwnsTextToken || aiInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken || fishingPane?.OwnsTextToken == true;
+        internal bool OwnsTextToken => textInput.OwnsTextToken || rename.Input.OwnsTextToken || aiInput.OwnsTextToken ||
+            autoTeleportPopup.OwnsTextToken || tintPopup.TextInput.OwnsTextToken || fishingPane?.OwnsTextToken == true;
         internal int LayoutBuilds { get; private set; }
         internal int ItemPresentationUpdates { get; private set; }
         internal Action<string, F5Rect> HotkeyClicked;
@@ -157,7 +158,7 @@ namespace JueMingR.TerrariaHost.F5
         internal Guid HotkeyProfile => Visible && SettingsPage ? selected : Guid.Empty;
         internal int HotkeyGeneration => generation;
         internal bool HasHotkeyAnchor(string id, F5Rect bounds) => Visible && ready && SettingsPage && !PasswordPromptVisible && !SupplyPopupVisible &&
-            !autoTeleportPopup.Visible && !nursePaymentPopup.Visible && fishingPane?.Visible != true &&
+            !autoTeleportPopup.Visible && !nursePaymentPopup.Visible && !tintPopup.Visible && fishingPane?.Visible != true &&
             hotkeyAnchorSession != 0 && hotkeyAnchorSession == host.DeletionViewSession &&
             (CurrentProfile()?.DataEpoch ?? 0) == viewDataEpoch &&
             controls.Exists(c => c.Enabled && c.HotkeyId == id && c.Rect.Equals(bounds));
@@ -182,6 +183,7 @@ namespace JueMingR.TerrariaHost.F5
             aiInput = new CompanionAiInput(this);
             autoTeleportPopup = new AutoTeleportPopup(this);
             nursePaymentPopup = new NursePaymentPopup(this);
+            tintPopup = new EntityLabels.StylePopup(null, input);
         }
         internal void Toggle(F5Rect anchor)
         { ToggleCore(false); }
@@ -205,17 +207,19 @@ namespace JueMingR.TerrariaHost.F5
         }
         internal bool Contains(float x, float y) => Visible && ready &&
             (panel.Contains(x, y) || SupplyPopupVisible && supplyPanel.Contains(x, y) || autoTeleportPopup.Contains(x, y) ||
-                fishingPane?.Contains(x, y) == true);
+                tintPopup.ContainsPointer(x, y) || fishingPane?.Contains(x, y) == true);
         internal void BeforeInput(bool active)
         {
             SyncViewSession();
             if (!active && editor != null) Close();
             RetireInvalidPasswordOwner();
-            if (active && (!textInput.OtherTextOwner || rename.Input.OwnsTextToken || aiInput.OwnsTextToken || autoTeleportPopup.OwnsTextToken)) SyncPasswordPrompt();
+            if (active && (!textInput.OtherTextOwner || rename.Input.OwnsTextToken || aiInput.OwnsTextToken ||
+                autoTeleportPopup.OwnsTextToken || tintPopup.TextInput.OwnsTextToken)) SyncPasswordPrompt();
             rename.BeforeSample(active && Visible && !PasswordPromptVisible);
             textInput.BeforeSample(active && Visible);
             aiInput.BeforeSample(active && Visible && !PasswordPromptVisible);
             autoTeleportPopup.BeforeInput(active && Visible && !PasswordPromptVisible);
+            if (tintPopup.Visible) tintPopup.BeforeInput(active && Visible && !PasswordPromptVisible);
             fishingPane?.BeforeInput(active && FishingPageVisible);
         }
 
@@ -268,7 +272,7 @@ namespace JueMingR.TerrariaHost.F5
         internal void Close()
         {
             ClearConstructionView();
-            tintEditor = ZoneKind.None;
+            CloseTint();
             shownZones = null;
             rename.CancelEdit();
             if (!Visible && !ready && editor == null) return;
@@ -305,6 +309,7 @@ namespace JueMingR.TerrariaHost.F5
             if (SupplyPopupVisible) PrepareSupplyPopup(resources);
             autoTeleportPopup.Prepare();
             nursePaymentPopup.Prepare();
+            if (tintPopup.Visible) PrepareTint();
             PrepareFishingPane(transform, physical, resources);
         }
         private void PrepareWindow(Matrix transform, Vector2 physical, bool resources)
@@ -555,7 +560,7 @@ namespace JueMingR.TerrariaHost.F5
         // A normal action result has its own short lifetime. Let it finish
         // and let overlapping popups close before acknowledging a stored event.
         private bool CanDisplayFishNotice() => fishNotice!=null && String.IsNullOrEmpty(displayedNotice) &&
-            !ModelDropdownOpen && !SupplyPopupVisible && !autoTeleportPopup.Visible && !nursePaymentPopup.Visible &&
+            !ModelDropdownOpen && !SupplyPopupVisible && !autoTeleportPopup.Visible && !nursePaymentPopup.Visible && !tintPopup.Visible &&
             fishingPane?.Visible!=true && !PasswordPromptVisible && Editor==null && !hint.Visible &&
             (fishNoticeClock.IsRunning ? host.FishNoticeVisible(fishNotice) : ReferenceEquals(fishNotice,host.PendingFishNotice()));
 
@@ -667,6 +672,7 @@ namespace JueMingR.TerrariaHost.F5
             if (!panel.Contains(point.X, point.Y)) rightSlot = null;
             bool hadModelDropdown = ModelDropdownOpen;
             if (!hadSupplyPopup) PrepareCore(transform, physical, resources);
+            if (tintPopup.Visible && ProcessTint(point, left, right, wheel)) return;
             if (autoTeleportPopup.Process(keys, point, left, right, wheel) ||
                 nursePaymentPopup.Process(point, left, right, wheel)) return;
             if (ProcessFishingPane(keys, point, focused, wheel, left, right)) return;
@@ -743,7 +749,7 @@ namespace JueMingR.TerrariaHost.F5
                         !hit.Key.StartsWith("inventory/", StringComparison.Ordinal) && !hit.Key.StartsWith("close/", StringComparison.Ordinal) &&
                         !hit.Key.StartsWith("configuration-", StringComparison.Ordinal)) hit = null;
                 }
-                if (hit != null && (ReferenceEquals(hit, autoTeleportAnchor) || hit.ManualRecall))
+                if (hit != null && (ReferenceEquals(hit, autoTeleportAnchor) || hit.ManualRecall || hit.TintKind != ZoneKind.None))
                     ClaimAutoTeleportClick(left, right);
                 if (hit?.ModelSelector == true) input.ClaimUiMousePress(256);
                 if (hit == null && ready && titleBar.Contains(point.X, point.Y))
@@ -761,8 +767,6 @@ namespace JueMingR.TerrariaHost.F5
                     if (hit == null && aiInput.Editor != null) BlurAiInput();
                 }
             }
-            if (tintEditor != ZoneKind.None && armedKey != null && armedGeneration == generation)
-                UpdateTint(point.X);
             if (!wasDragging && !left && previousLeft && armedKey != null && armedGeneration == generation &&
                 hit?.Key == armedKey && hit.ActionVersion == armedActionVersion)
             {
@@ -817,7 +821,7 @@ namespace JueMingR.TerrariaHost.F5
         private void PrepareHint()
         {
             if (ModelDropdownOpen || SupplyPopupVisible && supplyPanel.Contains(pointer.X, pointer.Y) ||
-                autoTeleportPopup.Contains(pointer.X, pointer.Y)) { hint.Hide(); return; }
+                autoTeleportPopup.Contains(pointer.X, pointer.Y) || tintPopup.ContainsPointer(pointer.X, pointer.Y)) { hint.Hide(); return; }
             string hintText = null; F5Rect target = default(F5Rect);
             if (fishingPane?.Visible == true) hintText = fishingPane.Hint(pointer.X, pointer.Y, out target);
             if (Visible && ready && Editor == null && !Captured && fishingPane?.Visible != true) foreach (var c in controls)
@@ -839,7 +843,7 @@ namespace JueMingR.TerrariaHost.F5
             if (page == InventoryPage)
             { if (!OwnerHidden) ownerPreview.Prepare(Main.LocalPlayer,CreationShell,"owner",renderer.Generation); companionPreview.Prepare(host.GetBody(selected),CreationShell,"companion",renderer.Generation); resourceDisplay.Prepare(); }
 
-            bool noticeHover=NoticeBounds(CanDisplayFishNotice()).Contains(pointer.X,pointer.Y);
+            bool noticeHover=NoticeBounds(CanDisplayFishNotice()).Contains(pointer.X,pointer.Y) || tintPopup.ContainsPointer(pointer.X, pointer.Y);
             renderer.Pass(matrix, panel, () =>
             {
                 UiSurface.Panel(Main.spriteBatch,Terraria.GameContent.TextureAssets.MagicPixel.Value,panel,Terraria.GameContent.TextureAssets.InventoryBack.Value,new Color(165,180,205),roundedOuter:true);
@@ -861,7 +865,6 @@ namespace JueMingR.TerrariaHost.F5
                         renderer.Text(c.Text, c.Rect, Color.White, .75f);
                     }
                     else if (c.InventoryIcon != 0) DrawInventoryIcon(c, hover);
-                    else if (c.TintChannel != 0) DrawTint(c);
                     else if (c.Element != null) renderer.Button(c.Element, c.Selected, c.Enabled, c.Off, hover,hover&&armedKey==c.Key);
                     else if (c.IsSlot)
                     {
@@ -914,6 +917,7 @@ namespace JueMingR.TerrariaHost.F5
             if (SupplyPopupVisible) DrawSupplyPopup();
             autoTeleportPopup.Draw();
             nursePaymentPopup.Draw();
+            if (tintPopup.Visible) DrawTintPopup();
             fishingPane?.DrawPopup(null);
             if (page == ModelPage) DrawModelDropdown();
             if (hint.Visible && Editor == null && !Captured) renderer.Pass(matrix, hint.Panel, () => { renderer.Panel(hint.Panel); foreach (var line in hint.Lines) renderer.Label(new F5Element(F5ElementKind.Text,line.Rect.Offset(hint.Panel.X+8,hint.Panel.Y+8),line.Text,line.TextSize,line.TextScale,F5Command.None)); });

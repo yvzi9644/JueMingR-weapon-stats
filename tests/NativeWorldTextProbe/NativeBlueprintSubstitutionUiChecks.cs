@@ -126,7 +126,7 @@ namespace NativeWorldTextProbe
             {
                 var rect = Get(cell, "Rect"); var size = Get(cell, "TextSize");
                 Require((float)Get(size, "Height") >= 41.99f && H(rect) >= (float)Get(size, "Height") + 16 && W(rect) >= (float)Get(size, "Width") + 34,
-                    "tall category glyphs keep readable label padding and a separate checkmark corner without shrinking navigation or text");
+                    "tall category glyphs keep their padding and permission line clearance without shrinking navigation or text");
             }
             var point = Center(Get(PopupCells(tall)[0], "Rect"));
             PopupFrame(tall, input, point, false, matrix, screen);
@@ -201,7 +201,15 @@ namespace NativeWorldTextProbe
                     (int)Get(popup, "Generation") == buildGeneration && Get(PopupCells(popup).Single(), "Rect").Equals(card),
                     "entire card toggles only conflict removal, with no geometry shift. Changed=" + toggle + " state=" + preferences.Snapshot.Value.RemoveConflicts + " initial=" + original.RemoveConflicts + " generation=" + buildGeneration + "/" + Get(popup, "Generation"));
             }
-            Call(shell, "CloseBlueprintReplacementConfiguration");
+            Call(shell, "PrepareBlueprintReplacement", Main.UIScaleMatrix, new Vector2(1280, 720), false);
+            var buildClose = Center(Get(popup, "CloseRect"));
+            PhysicalFrame(input, shell, buildClose, false); PhysicalFrame(input, shell, buildClose, true);
+            PhysicalFrame(input, shell, Center(card), false);
+            Require((bool)Get(popup, "Visible") && preferences.Snapshot.Value.Equals(original),
+                "releasing the compact X over the build card cannot close or change permission");
+            PhysicalFrame(input, shell, buildClose, true); PhysicalFrame(input, shell, buildClose, false);
+            Require(!(bool)Get(popup, "Visible") && (bool)Get(state, "Visible") && (bool)Get(popup, "ConsumeLeft") &&
+                preferences.Snapshot.Value.Equals(original), "compact build X closes only its popup and consumes its release");
             PhysicalFrame(input, shell, Vector2.Zero, false);
             var configure = Objects(Get(layout, "Elements")).Single(e => Get(e, "Command").ToString() == "BlueprintSubstitutionConfigure");
             Reveal(state, configure); var configurePoint = MainPoint(state, configure);
@@ -220,7 +228,7 @@ namespace NativeWorldTextProbe
             Call(shell, "PrepareBlueprintReplacement", Matrix.CreateScale(1.5f, 1.5f, 1f), new Vector2(1280, 720), false);
             Require(generation == (int)Get(layout, "Generation") && measured == (int)Get(layout, "MeasurementCount") &&
                 popupGeneration == (int)Get(popup, "Generation") && popupMeasured == (int)Get(popup, "MeasurementCount"),
-                "preference selection changes project checkmarks without rebuilding popup or home geometry");
+                "preference changes project permission lines without rebuilding popup or home geometry");
             foreach (bool enabled in new[] { true, false })
             {
                 var button = Objects(Get(layout, "Elements")).Single(e => Get(e, "Command").ToString() == (enabled ? "BlueprintSubstitutionOn" : "BlueprintSubstitutionOff"));
@@ -334,7 +342,7 @@ namespace NativeWorldTextProbe
             var original = preference.Snapshot.Value; float oldScale = Main.UIScale; int oldWidth = Main.screenWidth, oldHeight = Main.screenHeight;
             try
             {
-                Call(shell, "CloseAndSubmitPosition"); Call(host, "SetReplacementCategories", 4095);
+                Call(shell, "CloseAndSubmitPosition"); Call(host, "SetReplacementCategories", 0x555);
                 foreach (float scale in new[] { 1f, 1.5f })
                 {
                     Main.screenWidth = 1280; Main.screenHeight = scale == 1f ? 900 : 720; PlayerInput.CacheOriginalScreenDimensions(); Main.UIScale = scale;
@@ -371,8 +379,10 @@ namespace NativeWorldTextProbe
                     int homeGeneration = (int)Get(layout, "Generation"), homeCount = (int)Get(layout, "MeasurementCount");
                     PhysicalFrame(input, shell, Vector2.Zero, false);
                     var pixels = graphics.Pixels(draw, Main.UIScaleMatrix, 1280, Main.screenHeight);
+                    int categoryIndex = 0;
                     foreach (var cell in PopupCells(popup))
-                        Require(SelectedPixels(pixels, Get(cell, "Rect"), Main.UIScaleMatrix, 1280, Main.screenHeight), "each actual category card renders the Recovery-style light-green checkmark on the original XNA device: " + Get(cell, "Text"));
+                        CheckPermissionLine(pixels, Get(cell, "Rect"), Main.UIScaleMatrix, 1280, categoryIndex++ % 2 == 0);
+                    var cachedClose = Get(Get(popup, "renderer"), "closeButton");
                     graphics.Image(Path.Combine(output, "blueprint-substitution-popup-" + suffix + ".png"), draw, Main.UIScaleMatrix, 1280, Main.screenHeight);
                     foreach (int category in new[] { 1, 10, 11 })
                     {
@@ -384,25 +394,27 @@ namespace NativeWorldTextProbe
                         Require((bool)Get(Get(renderer, "HintLayout"), "Visible") && shown == expected, "actual independent popup hover draws the exact category hint: " + expected);
                     }
                     Require(generation == (int)Get(popup, "Generation") && count == (int)Get(popup, "MeasurementCount") &&
-                        homeGeneration == (int)Get(layout, "Generation") && homeCount == (int)Get(layout, "MeasurementCount") && !(bool)Get(shell, "Failed"),
-                        "real popup/checkmark/hint Draws retain both fixed layout caches and the healthy shell");
+                        homeGeneration == (int)Get(layout, "Generation") && homeCount == (int)Get(layout, "MeasurementCount") && !(bool)Get(shell, "Failed") &&
+                        ReferenceEquals(cachedClose, Get(Get(popup, "renderer"), "closeButton")),
+                        "real popup/permission/hint Draws retain the close glyph, both fixed layout caches and the healthy shell");
                     Require(Main.UIScale == scale && Main.UIScaleMatrix == expectedMatrix, "actual main/popup Draws retain the requested presentation scale and full UI matrix");
                     Call(shell, "CloseBlueprintReplacementConfiguration");
                     Call(shell, "OpenBlueprintConfiguration", true);
                     Call(shell, "PrepareBlueprintReplacement", Main.UIScaleMatrix, new Vector2(1280, Main.screenHeight), true);
+                    AssertPopupBounds(popup, new Vector2(1280, Main.screenHeight), Main.UIScaleMatrix);
                     var card = Get(PopupCells(popup).Single(), "Rect");
                     foreach (bool enabled in new[] { false, true })
                     {
                         Call(host, "SetRemoveConflicts", enabled);
                         var buildPixels = graphics.Pixels(draw, Main.UIScaleMatrix, 1280, Main.screenHeight);
-                        Require(SelectedPixels(buildPixels, card, Main.UIScaleMatrix, 1280, Main.screenHeight) == enabled &&
-                            Get(PopupCells(popup).Single(), "Rect").Equals(card), "build card check changes independently at the same position");
+                        CheckPermissionLine(buildPixels, card, Main.UIScaleMatrix, 1280, enabled);
+                        Require(Get(PopupCells(popup).Single(), "Rect").Equals(card), "build permission changes independently at the same position");
                         graphics.Image(Path.Combine(output, "blueprint-build-" + suffix + (enabled ? "-on.png" : "-off.png")), draw, Main.UIScaleMatrix, 1280, Main.screenHeight);
                     }
                     Call(host, "SetRemoveConflicts", original.RemoveConflicts);
                     Call(shell, "CloseAndSubmitPosition");
                 }
-                Console.WriteLine("PASS Blueprint substitution F5 GPU: actual retained home and independent Recovery-style four-by-three popup Draw/checkmarks/three hints at 1280x900/100% native setter and 1280x720/150% explicit presentation fixture, requested/native-effective/presentation-effective scale samples, complete twelve-category popup snapshots, stable page metrics. Hidden isolated XNA; OS/IME/FPS/multiplayer/owner acceptance NOT_EXECUTED.");
+                Console.WriteLine("PASS Blueprint substitution F5 GPU: actual retained home, four-by-three permission lines, three hints and both build states at 1280x900/100% native setter and 1280x720/150% explicit presentation fixture, requested/native-effective/presentation-effective scale samples, complete twelve-category popup snapshots, stable page metrics. Hidden isolated XNA; OS/IME/FPS/multiplayer/owner acceptance NOT_EXECUTED.");
             }
             finally
             {
@@ -437,9 +449,13 @@ namespace NativeWorldTextProbe
         private static void AssertPopupBounds(object popup, Vector2 screen, Matrix matrix)
         {
             var panel = Get(popup, "Panel"); var body = Get(popup, "Body"); var close = Get(popup, "CloseRect");
+            bool build = (bool)Get(popup, "Build");
+            var title = Get(Get(popup, "title"), "Rect");
             Require(X(panel) >= 12 && Y(panel) >= 12 && X(panel) + W(panel) <= screen.X / matrix.M11 - 11.99f &&
-                Y(panel) + H(panel) <= screen.Y / matrix.M22 - 11.99f && W(close) == 30 && H(close) == 30,
-                "Recovery-style independent panel and full close hitbox fit the actual logical viewport");
+                Y(panel) + H(panel) <= screen.Y / matrix.M22 - 11.99f && W(close) == (build ? 26 : 32) && H(close) == W(close) &&
+                X(title) + W(title) < X(close) && X(close) + W(close) < X(panel) + W(panel) && Y(close) + H(close) < Y(body) &&
+                (!build || Math.Abs(Center(title).X - Center(panel).X) < .01f),
+                "close target clears the heading and cards while the compact build title stays centered");
             foreach (var cell in PopupCells(popup))
             {
                 var rect = Get(cell, "Rect");
@@ -447,14 +463,20 @@ namespace NativeWorldTextProbe
                     "each displayed category keeps its complete drawable and clickable surface inside the popup body");
             }
         }
-        private static bool SelectedPixels(Color[] pixels, object rect, Matrix matrix, int width, int height)
+        private static void CheckPermissionLine(Color[] pixels, object rect, Matrix matrix, int width, bool allowed)
         {
-            int left = Math.Max(0, (int)Math.Floor((X(rect) + W(rect) - 17) * matrix.M11));
-            int right = Math.Min(width, (int)Math.Ceiling((X(rect) + W(rect) - 1) * matrix.M11));
-            int top = Math.Max(0, (int)Math.Floor((Y(rect) + 1) * matrix.M22));
-            int bottom = Math.Min(height, (int)Math.Ceiling((Y(rect) + 13) * matrix.M22));
-            for (int y = top; y < bottom; y++) for (int x = left; x < right; x++) if (pixels[y * width + x] == Color.LightGreen) return true;
-            return false;
+            int left = (int)Math.Ceiling(X(rect) * matrix.M11), right = (int)Math.Floor((X(rect) + W(rect)) * matrix.M11);
+            int top = (int)Math.Ceiling(Y(rect) * matrix.M22), bottom = (int)Math.Floor((Y(rect) + H(rect)) * matrix.M22);
+            int first = bottom, last = -1, count = 0;
+            for (int y = top; y < bottom; y++) for (int x = left; x < right; x++)
+            {
+                Color pixel = pixels[y * width + x];
+                if (pixel != Color.LightGreen && pixel != Color.IndianRed) continue;
+                Require(pixel == (allowed ? Color.LightGreen : Color.IndianRed) && y >= bottom - 8,
+                    "only the stored permission color appears at the foot of the card");
+                first = Math.Min(first, y); last = Math.Max(last, y); count++;
+            }
+            Require(last - first == 1 && count > 10, "the actual XNA permission line covers two device rows");
         }
         private static void Reveal(object state, object element) { Call(state, "ScrollTo", Math.Max(0f, Y(Get(element, "Rect")) - 8)); }
         private static void Sample(object state, object element, bool left, int wheel = 0, float width = 1280, float height = 720, float scale = 1.5f)

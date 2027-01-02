@@ -143,6 +143,10 @@ namespace NativeWorldTextProbe
             finally
             {
                 Main.gameMenu=true;Call(context,"UpdateRuntime");
+                // End the real session first so its last edits are included
+                // before the isolated fixture releases the file workers.
+                var favorites=assembly.GetType("JueMingR.TerrariaHost.ChestFavorites.FavoriteSlots")?.GetProperty("Owner",Flags)?.GetValue(null);
+                if(favorites!=null)Call(favorites,"Exit",null,EventArgs.Empty);
                 var quick=GetOptional(context,"QuickItems");if(quick!=null)Call(quick,"Exit",null,EventArgs.Empty);
                 var coin=GetOptional(context,"CoinDeposit");if(coin!=null)Call(coin,"Exit",null,EventArgs.Empty);
                 var recoveryHost=GetOptional(context,"Recovery");if(recoveryHost!=null){Call(recoveryHost,"Exit",null,EventArgs.Empty);assembly.GetType("JueMingR.TerrariaHost.Recovery.RecoveryHooks").GetMethod("Uninstall",Flags).Invoke(null,null);}
@@ -154,6 +158,7 @@ namespace NativeWorldTextProbe
                 foreach(var method in inputHooks.GetPatchedMethods().ToArray())inputHooks.Unpatch(method,HarmonyPatchType.All,inputHooks.Id);
                 assembly.GetType("JueMingR.TerrariaHost.QuickItems.QuickItemHooks").GetMethod("Uninstall",Flags).Invoke(null,null);
                 assembly.GetType("JueMingR.TerrariaHost.KeepFavorited.FavoriteHooks").GetMethod("Uninstall",Flags).Invoke(null,null);
+                assembly.GetType("JueMingR.TerrariaHost.ChestFavorites.FavoriteChestLifecycle")?.GetMethod("Uninstall",Flags)?.Invoke(null,null);
             }
         }
         private static void Initialize()

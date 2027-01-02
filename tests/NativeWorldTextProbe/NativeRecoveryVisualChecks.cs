@@ -29,7 +29,27 @@ namespace NativeWorldTextProbe
             draw(960,760,1,"recovery-controls.png");draw(1280,720,1.5f,"recovery-controls-150.png");
             Call(renderer,"Prepare",state,960f,760f,1f);Call(ui,"PrepareLayout",Matrix.Identity);
             var button=((IEnumerable)Get(ui,"visible")).Cast<object>().First(part=>(int)Get(part,"Command")==-2 && (int)Get(part,"Value")==0);
-            Call(ui,"Execute",button);draw(960,760,1,"recovery-life-catalogue.png");draw(960,440,1,"recovery-small-viewport.png");
+            var popup=Get(ui,"PotionPopup");var potions=(RecoverySettings)Get(host,"Potions");var original=potions.Value;
+            Call(ui,"Execute",button);
+            int life=((int[])Get(popup,"Candidates"))[0];
+            NativeRecoveryChecks.Save(potions,new RecoveryOptions(noLife:new[]{life}));
+            draw(960,760,1,"recovery-life-catalogue.png");draw(960,440,1,"recovery-small-viewport.png");
+            var mana=((IEnumerable)Get(ui,"visible")).Cast<object>().First(part=>(int)Get(part,"Command")==-2 && (int)Get(part,"Value")==1);
+            Call(ui,"Execute",mana);int excluded=((int[])Get(popup,"Candidates"))[1];
+            NativeRecoveryChecks.Save(potions,new RecoveryOptions(noMana:new[]{excluded}));
+            draw(1280,720,1.5f,"recovery-mana-150.png");
+            Require((bool)Get(popup,"Visible") && (float)Get(Get(popup,"explanation"),"Right")<(float)Get(Get(popup,"close"),"X"),
+                "the explanation and close button fit on the same header");
+            var pixels=graphics.Pixels(()=>Call(popup,"Draw"),Matrix.CreateScale(1.5f),1280,720);
+            var cells=(IList)Get(popup,"cells");
+            for(int i=0;i<2;i++)
+            {
+                int x=(int)(((float)Get(cells[i],"X")+(float)Get(cells[i],"Width")/2)*1.5f);
+                int bottom=(int)((float)Get(cells[i],"Bottom")*1.5f);
+                Color ink=i==0?Color.LightGreen:Color.IndianRed;
+                Require(Enumerable.Range(bottom-12,12).Count(y=>pixels[y*1280+x]==ink)==2,"two physical rows reflect the mana permission independently of stock");
+            }
+            NativeRecoveryChecks.Save(potions,original);
             Call(ui,"Suspend");draw(960,760,1,"recovery-controls-reset.png");
             var buffPrefs=(RecoverySettings)Get(host,"Buffs");NativeRecoveryChecks.Save(buffPrefs,new RecoveryOptions(allowedBuffs:new int[]{ItemID.RegenerationPotion}));
             Main.LocalPlayer.inventory[9].SetDefaults(ItemID.IronskinPotion);

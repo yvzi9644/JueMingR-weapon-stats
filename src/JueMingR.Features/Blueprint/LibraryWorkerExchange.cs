@@ -66,7 +66,7 @@ namespace JueMingR.Features.Blueprint
                     request.Kind != BlueprintExchangeKind.PrepareExport && (request.Ticket == null || request.Ticket.RequestId != request.RequestId || String.IsNullOrEmpty(request.SupportedTargetVersion))) return false;
                 // Freeze caller-owned mutable DTO at admission; no UI selection
                 // or later request edit may replace the accepted source/ticket.
-                var frozen = new BlueprintExchangeRequest { RequestId = request.RequestId, Kind = request.Kind, TemplateKey = request.TemplateKey, Name = request.Name, SupportedTargetVersion = request.SupportedTargetVersion, Ticket = request.Ticket, Proposal = request.Proposal, CounterCandidate = request.CounterCandidate, ImportProfile = request.ImportProfile };
+                var frozen = new BlueprintExchangeRequest { RequestId = request.RequestId, Kind = request.Kind, Batch = request.Batch, TemplateKey = request.TemplateKey, Name = request.Name, SupportedTargetVersion = request.SupportedTargetVersion, Ticket = request.Ticket, Proposal = request.Proposal, CounterCandidate = request.CounterCandidate, ImportProfile = request.ImportProfile };
                 exchangeReservation = request.RequestId; exchange = new ExchangeOperation { Request = frozen };
                 exchange.Steps = ExchangeSteps(exchange).GetEnumerator(); exchangeReady = true; exchangePhase = BlueprintExchangePhase.Preparing; Monitor.Pulse(gate); return true;
             }
@@ -165,6 +165,8 @@ namespace JueMingR.Features.Blueprint
                 operation.Completion = ExchangeResult(operation, unknown ? BlueprintExchangeStatus.CommitUnconfirmed : error is OperationCanceledException ? BlueprintExchangeStatus.Cancelled : BlueprintExchangeStatus.Failed,
                     unknown ? "无法确认是否保存成功，相关文件已保留" : error is OperationCanceledException ? "文件操作已取消" : "蓝图文件格式、版本或读写校验失败，原件已保留");
                 if (!unknown && error is InvalidDataException && error.Message.StartsWith("小助手蓝图：", StringComparison.Ordinal)) operation.Completion.Message = error.Message + "，原件已保留";
+                if (!unknown && error.Message == "blueprint-exchange-library-protected") operation.Completion.Message = "请将蓝图导出到蓝图库以外的文件夹";
+                if (!unknown && error.Message == "blueprint-exchange-identity-conflict") operation.Completion.Message = "蓝图编号与现有记录冲突，原件已保留。";
                 operation.Finishing = true; operation.Steps = FinishExchange(operation).GetEnumerator(); WakeExchange();
             }
             finally { files.CloseMetadata(); }
@@ -235,7 +237,7 @@ namespace JueMingR.Features.Blueprint
             if (request.Kind == BlueprintExchangeKind.Import) foreach (bool step in ImportExchange(operation)) yield return step;
             else foreach (bool step in ExportExchange(operation)) yield return step;
         }
-        private IEnumerable<bool> ValidateExchange(ExchangeOperation operation, Guid id, bool isStage, LibraryRoot root)
+        private IEnumerable<bool> ValidateExchange(byte[] buffer, Guid id, bool isStage, LibraryRoot root)
         {
             var layout = files as IBlueprintLibraryLayoutSteps;
             if (layout == null) throw new InvalidOperationException("blueprint-exchange-incremental-layout-unavailable");
@@ -245,7 +247,7 @@ namespace JueMingR.Features.Blueprint
                 if (index.Length != checked(root.BlockCount * 32L)) throw new InvalidDataException("blueprint-index-length");
                 using (var hash = SHA256.Create())
                 {
-                    int read; while ((read = index.Read(operation.Buffer, 0, operation.Buffer.Length)) != 0) { hash.TransformBlock(operation.Buffer, 0, read, null, 0); yield return true; }
+                    int read; while ((read = index.Read(buffer, 0, buffer.Length)) != 0) { hash.TransformBlock(buffer, 0, read, null, 0); yield return true; }
                     hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0); if (!LibraryCodec.Equal(hash.Hash, root.IndexHash)) throw new InvalidDataException("blueprint-index-hash");
                 }
                 index.Position = 0;
@@ -267,12 +269,30 @@ namespace JueMingR.Features.Blueprint
             }
             using (var digest = SHA256.Create())
             {
-                foreach (bool step in ReadExchange(operation, 16, digest)) yield return step;
+                foreach (bool step in ReadExchange(operation, 12, digest)) yield return step;
                 byte[] head = operation.Read;
-                if (head[0] != 0x4A || head[1] != 0x4D || head[2] != 0x52 || head[3] != 0x4A || head[4] != 0x4D || head[5] != 0x42 || head[6] != 0x50 || head[7] != 0 || Int32At(head, 8) != 1) throw new InvalidDataException("blueprint-exchange-format-version");
-                uint nameLength = UInt32At(head, 12); if (nameLength < 1 || nameLength > 32768) throw new InvalidDataException("blueprint-exchange-name-length");
-                foreach (bool step in ReadExchange(operation, (int)nameLength, digest)) yield return step;
-                string name = new UTF8Encoding(false, true).GetString(operation.Read), nameError; if (name.Length == 0 || name[0] == '\uFEFF' || !LibraryName.TryValidate(name, out nameError)) throw new InvalidDataException("blueprint-exchange-name");
+                int version = Int32At(head, 8);
+                if (head[0] != 0x4A || head[1] != 0x4D || head[2] != 0x52 || head[3] != 0x4A || head[4] != 0x4D || head[5] != 0x42 || head[6] != 0x50 || head[7] != 0 || (version != 1 && version != 2)) throw new InvalidDataException("blueprint-exchange-format-version");
+                string name;
+                if (version == 2)
+                {
+                    foreach (bool step in ReadExchange(operation, 16, digest)) yield return step;
+                    operation.Asset = new Guid(operation.Read);
+                    if (operation.Asset == Guid.Empty) throw new InvalidDataException("blueprint-exchange-identity");
+                    name = operation.Request.Name;
+                }
+                else
+                {
+                    foreach (bool step in ReadExchange(operation, 4, digest)) yield return step;
+                    uint nameLength = UInt32At(operation.Read, 0);
+                    if (nameLength < 1 || nameLength > 32768) throw new InvalidDataException("blueprint-exchange-name-length");
+                    foreach (bool step in ReadExchange(operation, (int)nameLength, digest)) yield return step;
+                    name = new UTF8Encoding(false, true).GetString(operation.Read);
+                    string nameError;
+                    if (name.Length == 0 || name[0] == '\uFEFF' || !LibraryName.TryValidateLegacy(name, out nameError))
+                        throw new InvalidDataException("blueprint-exchange-name");
+                    operation.Asset = Guid.NewGuid();
+                }
                 foreach (bool step in ReadExchange(operation, 4, digest)) yield return step;
                 uint rootLength = UInt32At(operation.Read, 0); if (rootLength < 1 || rootLength > 65536) throw new InvalidDataException("blueprint-exchange-root-length");
                 foreach (bool step in ReadExchange(operation, (int)rootLength, digest)) yield return step;
@@ -280,7 +300,8 @@ namespace JueMingR.Features.Blueprint
                 if (!BlueprintPlacementCatalog.CanReadVersion(root.Summary.TargetVersion, operation.Request.SupportedTargetVersion) || root.Summary.UnreliableObjectCount != 0) throw new InvalidDataException("blueprint-exchange-target-version-or-unreliable");
                 foreach (bool step in ReadExchange(operation, 8, digest)) yield return step;
                 long indexLength = Int64At(operation.Read, 0), indexStart = operation.Position;
-                if (indexLength != checked(root.BlockCount * 32L) || checked(indexLength + checked(root.BlockCount * 20L) + 32L) > operation.SourceLength - operation.Position) throw new InvalidDataException("blueprint-exchange-index-or-minimum-length");
+                long tableLength = version == 2 ? checked(root.BlockCount * 8L) : 0;
+                if (indexLength != checked(root.BlockCount * 32L) || checked(indexLength + root.BlockCount * 20L + tableLength + 32L) > operation.SourceLength - operation.Position) throw new InvalidDataException("blueprint-exchange-index-or-minimum-length");
                 using (var indexHash = SHA256.Create())
                 {
                     for (long left = indexLength; left > 0;)
@@ -290,21 +311,41 @@ namespace JueMingR.Features.Blueprint
                     }
                     indexHash.TransformFinalBlock(Array.Empty<byte>(), 0, 0); if (!LibraryCodec.Equal(indexHash.Hash, root.IndexHash)) throw new InvalidDataException("blueprint-exchange-index-hash");
                 }
-                operation.Stage = Guid.NewGuid(); operation.Asset = Guid.NewGuid(); files.BeginStage(operation.Stage); yield return true;
-                for (long number = 0; number < root.BlockCount; number++)
+                operation.Stage = Guid.NewGuid(); files.BeginStage(operation.Stage); yield return true;
+                // The offsets are absolute positions of the uint length words.
+                // Compare the complete expected and supplied sequences without
+                // allocating an array proportional to an external block count.
+                using (var offsets = version == 2 ? SHA256.Create() : null)
                 {
-                    foreach (bool step in ReadExchange(operation, 4, digest)) yield return step;
-                    uint length = UInt32At(operation.Read, 0); if (length < 16 || length > 1048576 || checked((root.BlockCount - number - 1) * 20L + 32L + length) > operation.SourceLength - operation.Position) throw new InvalidDataException("blueprint-exchange-chunk-length");
-                    foreach (bool step in ReadExchange(operation, (int)length, digest)) yield return step;
-                    byte[] bytes = operation.Read; byte[] hash = LibraryCodec.Hash(bytes); LibraryCodec.DecodeChunk(bytes);
-                    foreach (bool step in ReadExchange(operation, 32, null, checked(indexStart + number * 32))) yield return step;
-                    if (!LibraryCodec.Equal(hash, operation.Read)) throw new InvalidDataException("blueprint-exchange-chunk-hash");
-                    files.WriteStageBlock(operation.Stage, operation.Blocks, bytes, hash); operation.Blocks++; yield return true;
+                    for (long number = 0; number < root.BlockCount; number++)
+                    {
+                        if (offsets != null) offsets.TransformBlock(BitConverter.GetBytes(operation.Position), 0, 8, null, 0);
+                        foreach (bool step in ReadExchange(operation, 4, digest)) yield return step;
+                        uint length = UInt32At(operation.Read, 0); if (length < 16 || length > 1048576 || checked((root.BlockCount - number - 1) * 20L + tableLength + 32L + length) > operation.SourceLength - operation.Position) throw new InvalidDataException("blueprint-exchange-chunk-length");
+                        foreach (bool step in ReadExchange(operation, (int)length, digest)) yield return step;
+                        byte[] bytes = operation.Read; byte[] hash = LibraryCodec.Hash(bytes); LibraryCodec.DecodeChunk(bytes);
+                        foreach (bool step in ReadExchange(operation, 32, null, checked(indexStart + number * 32))) yield return step;
+                        if (!LibraryCodec.Equal(hash, operation.Read)) throw new InvalidDataException("blueprint-exchange-chunk-hash");
+                        files.WriteStageBlock(operation.Stage, operation.Blocks, bytes, hash); operation.Blocks++; yield return true;
+                    }
+                    if (offsets != null)
+                    using (var supplied = SHA256.Create())
+                    {
+                        offsets.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                        for (long left = tableLength; left > 0;)
+                        {
+                            int take = (int)Math.Min(65536, left);
+                            foreach (bool step in ReadExchange(operation, take, digest)) yield return step;
+                            supplied.TransformBlock(operation.Read, 0, take, null, 0); left -= take;
+                        }
+                        supplied.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                        if (!LibraryCodec.Equal(offsets.Hash, supplied.Hash)) throw new InvalidDataException("blueprint-exchange-offsets");
+                    }
                 }
                 digest.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
                 foreach (bool step in ReadExchange(operation, 32)) yield return step;
                 if (!LibraryCodec.Equal(operation.Read, digest.Hash) || operation.Position != operation.SourceLength) throw new InvalidDataException("blueprint-exchange-footer-or-tail");
-                foreach (bool step in PublishImport(operation, root, rootBytes, name)) yield return step;
+                foreach (bool step in PublishImport(operation, root, rootBytes, LibraryName.Safe(name, ""))) yield return step;
             }
         }
         private IEnumerable<bool> PublishImport(ExchangeOperation operation, LibraryRoot root, byte[] rootBytes, string name)
@@ -313,11 +354,13 @@ namespace JueMingR.Features.Blueprint
             if (incremental == null) throw new InvalidOperationException("blueprint-exchange-incremental-stage-unavailable");
             foreach (int ignored in incremental.SealStageSteps(operation.Stage, rootBytes, 32)) yield return true;
             exchangePhase = BlueprintExchangePhase.Validating; yield return true;
-            foreach (bool step in ValidateExchange(operation, operation.Stage, true, root)) yield return step;
+            foreach (bool step in ValidateExchange(operation.Buffer, operation.Stage, true, root)) yield return step;
             operation.ImportRoot = root;
             operation.ImportHash = LibraryCodec.HashString(rootBytes);
-            foreach (Guid candidate in files.EnumerateAssets())
+            bool reserved = Catalog?.HasIdentity(operation.Asset) == true;
+            foreach (Guid candidate in Catalog?.FindByContent(operation.ImportHash) ?? files.EnumerateAssets())
             {
+                if (reserved && candidate != operation.Asset) continue;
                 LibraryMetadata metadata = null;
                 try { PreferenceReadResult read = files.OpenMetadata(candidate); if (read.Status == PreferenceReadStatus.Loaded && !protectedAssets.Contains(candidate)) metadata = LibraryCodec.DecodeMetadata(read.Contents, candidate); }
                 catch { } finally { files.CloseMetadata(); }
@@ -325,15 +368,17 @@ namespace JueMingR.Features.Blueprint
                 if (metadata == null || metadata.Deleted || metadata.ContentHash != operation.ImportHash) continue;
                 // A corrupt matching metadata claim is not a duplicate. The
                 // iterator is stepped here so failures isolate only that item.
-                IEnumerator<bool> health = HealthyExchangeCandidate(operation, metadata).GetEnumerator(); bool healthy = true;
+                bool healthy = true;
+                using (IEnumerator<bool> health = HealthyExchangeCandidate(operation, metadata).GetEnumerator())
                 while (true)
                 {
                     bool next; try { next = health.MoveNext(); } catch { healthy = false; next = false; }
                     if (!next) break; yield return true;
                 }
-                health.Dispose();
                 if (healthy) { operation.Asset = candidate; operation.Completion = ExchangeResult(operation, BlueprintExchangeStatus.AlreadyExists, "蓝图已存在，已定位到原条目"); yield break; }
             }
+            if (reserved) throw new InvalidDataException("blueprint-exchange-identity-conflict");
+            if (operation.Request.Batch) name = LibraryName.Safe(name, "");
             if (!LibraryName.TryValidate(name, out string error))
             {
                 foreach (bool step in Io(operation, new BlueprintExchangeIoCommand { Kind = BlueprintExchangeIoKind.Close })) yield return step;
@@ -347,6 +392,7 @@ namespace JueMingR.Features.Blueprint
         }
         private IEnumerable<bool> CommitImport(ExchangeOperation operation, string name)
         {
+            name = UniqueName(name, Guid.Empty);
             var incremental = (IBlueprintLibraryExchangeSteps)files;
             LibraryRoot root = operation.ImportRoot;
             // Proof scanning is still cancellable. Only the final atomic
@@ -361,12 +407,13 @@ namespace JueMingR.Features.Blueprint
             PreferenceWriteResult written = files.WriteMetadata(missing.Identity, LibraryCodec.EncodeMetadata(value)); files.CloseMetadata();
             if (written.Status != PreferenceWriteStatus.Saved)
             { operation.Publishing = written.CommitUnconfirmed; protectedAssets.Add(operation.Asset); throw new IOException("blueprint-exchange-metadata-not-saved"); }
-            operation.Completion = ExchangeResult(operation, BlueprintExchangeStatus.Completed, "蓝图已导入");
+            operation.Completion = ExchangeResult(operation, BlueprintExchangeStatus.Completed, CatalogNotice(written) ?? "蓝图已导入");
+            operation.Completion.RefreshNeeded = written.Error == "blueprint-catalog-refresh";
         }
         private IEnumerable<bool> HealthyExchangeCandidate(ExchangeOperation operation, LibraryMetadata metadata)
         {
             LibraryRoot root = ReadAssetRoot(metadata);
-            foreach (bool step in ValidateExchange(operation, metadata.AssetId, false, root)) yield return step;
+            foreach (bool step in ValidateExchange(operation.Buffer, metadata.AssetId, false, root)) yield return step;
         }
         private IEnumerable<bool> ExportExchange(ExchangeOperation operation)
         {
@@ -381,7 +428,7 @@ namespace JueMingR.Features.Blueprint
             if (LibraryCodec.HashString(rootBytes) != key.ContentHash) throw new InvalidDataException("blueprint-exchange-source-changed");
             if (!BlueprintPlacementCatalog.CanReadVersion(root.Summary.TargetVersion, request.SupportedTargetVersion)) throw new InvalidDataException("blueprint-exchange-target-version");
             exchangePhase = BlueprintExchangePhase.Validating;
-            foreach (bool step in ValidateExchange(operation, key.AssetId, false, root)) yield return step;
+            foreach (bool step in ValidateExchange(operation.Buffer, key.AssetId, false, root)) yield return step;
             foreach (bool step in Io(operation, new BlueprintExchangeIoCommand { Kind = BlueprintExchangeIoKind.BeginTarget, Ticket = request.Ticket })) yield return step;
             exchangePhase = BlueprintExchangePhase.ReadingOrWriting;
             using (var digest = SHA256.Create())

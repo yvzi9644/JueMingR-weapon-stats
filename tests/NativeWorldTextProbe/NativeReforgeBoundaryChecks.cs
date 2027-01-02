@@ -18,13 +18,22 @@ namespace NativeWorldTextProbe
             Main.playerInventory=Main.InReforgeMenu=true;p.SetTalkNPC(0);p.discountAvailable=false;p.currentShoppingSettings.PriceAdjustment=1;
             foreach(var item in p.inventory)item.TurnToAir();for(int a=0;a<4;a++)foreach(var item in NativeCoinChecks.Bank(p,a).item)item.TurnToAir();
             SharedTargets(context,host,input);
+            Reachability(owner,settings);
             Main.reforgeItem=new Item();Main.reforgeItem.SetDefaults(53);p.bank.item[0]=NativeCoinChecks.Coin(74,3);
             foreach(var names in new[]{new string[0],new[]{"not-a-prefix"},new[]{Lang.prefix[81].Value}})
             {
                 NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,names));
                 Main.reforgeItem.ResetPrefix();
                 long before=NativeReforgeChecks.Total(p),fee=(long)Main.reforgeItem.value/3;Press(owner,input);
-                Require(before-NativeReforgeChecks.Total(p)==fee && Main.reforgeItem.prefix!=0,"empty/unknown/incompatible selection still pays and rolls: "+string.Join("|",names));
+                Require(before==NativeReforgeChecks.Total(p) && Main.reforgeItem.prefix==0 && (bool)Get(owner,"manual") &&
+                    !(bool)Get(owner,"owned"),"empty/unknown/incompatible selection cannot start a paid loop: "+string.Join("|",names));
+                Require((bool)Call(owner,"NativePayment",p,fee,-1),"one fresh native click remains available");
+                typeof(Main).GetMethod("ReforgeItemInReforgeSlot",Flags).Invoke(null,null);
+                int result=Main.reforgeItem.prefix;
+                Call(owner,"Observe",true,120,310,15,(long)Main.reforgeItem.value/3);
+                NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");
+                Require(!(bool)Call(owner,"NativePayment",p,fee,-1) && before-NativeReforgeChecks.Total(p)==fee &&
+                    result>0 && Main.reforgeItem.prefix==result,"no second charge or roll on the same hold");
                 NativeReforgeChecks.Sample(input,false);Call(owner,"Update");Main.reforgeItem.ResetPrefix();
             }
             var saved=Main.rand;int chosen=0,seed=0;bool top;
@@ -158,6 +167,41 @@ namespace NativeWorldTextProbe
             NativeReforgeChecks.Sample(input,false);Call(owner,"Update");Main.InReforgeMenu=false;Main.playerInventory=false;p.SetTalkNPC(-1);NativeProcessingUiChecks.Save(settings,new ProcessingOptions());
             Console.WriteLine("PASS G08 reforge boundaries: whole compatible targets, repeated same-prefix paid rolls, bank change, insufficient money, identity revocations, legacy names and rapid ID toggles.");
         }
+        private static void Reachability(object owner,ProcessingSettings settings)
+        {
+            var random=Main.rand;
+            try
+            {
+                NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,prefixes:new[]{59,57,20,82}));
+                var gun=Main.reforgeItem=new Item(Terraria.ID.ItemID.Minishark);
+                Require(gun.Prefix(17),"known reachable rapid prefix");
+                var original=gun.Clone();
+                Main.rand=new UnifiedRandom(9387);
+                var view=Get(owner,"Availability");
+                Require(!(bool)Get(view,"HasTarget") && new[]{59,57,20,82}.All(id=>!(bool)Call(view,"Shows",id)) &&
+                    new[]{17,60}.All(id=>(bool)Call(view,"Shows",id)),"zero knockback filters individual candidates on the actual base");
+                Require(ReferenceEquals(gun,Main.reforgeItem) && gun.damage==original.damage && gun.useAnimation==original.useAnimation &&
+                    gun.prefix==17 && gun.value==original.value && Main.rand.Next()==new UnifiedRandom(9387).Next(),"preview preserves the real item and RNG stream");
+                gun.ResetPrefix();
+                Require(ReferenceEquals(view,Get(owner,"Availability")),"same native base reuses the candidate set across prefix changes");
+                gun.knockBack=1;
+                var changed=Get(owner,"Availability");
+                Require(!ReferenceEquals(view,changed) && (bool)Get(changed,"HasTarget") && (bool)Call(changed,"Shows",59),
+                    "an unprefixed item's actual base knockback controls reachability");
+                gun.damage=1;gun.useAnimation=1;
+                changed=Get(owner,"Availability");
+                Require(!(bool)Call(changed,"Shows",60) && !(bool)Call(changed,"Shows",17),"unchanged rounded damage and speed are ineligible");
+                var wand=Main.reforgeItem=new Item(112);
+                wand.mana=1;
+                Require(!(bool)Call(Get(owner,"Availability"),"Shows",27),"unchanged rounded mana is ineligible");
+                wand.mana=20;
+                var plain=Get(owner,"Availability");
+                Require((bool)Call(plain,"Shows",27),"a meaningful mana reduction is eligible");
+                wand.SetDefaults(112,Terraria.GameContent.Items.ItemVariants.StrongerVariant);
+                Require(!ReferenceEquals(plain,Get(owner,"Availability")),"an in-place variant swap invalidates the previous snapshot");
+            }
+            finally{Main.rand=random;}
+        }
         private static void SharedTargets(object context,object host,object input)
         {
             var owner=Get(host,"Reforge");var targets=Get(owner,"Targets");var settings=((ProcessingSettings[])Get(host,"Settings"))[2];var p=Main.LocalPlayer;
@@ -182,13 +226,17 @@ namespace NativeWorldTextProbe
                     long stopped=NativeReforgeChecks.Total(p);NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");
                     Require(NativeReforgeChecks.Total(p)==stopped && settings.Value.Names.SequenceEqual(names),"hit stop and switching weapons never modify the shared list");
                 }
-                NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,new[]{names[1]}));Main.reforgeItem=new Item();Main.reforgeItem.SetDefaults(types[0]);
-                long empty=NativeReforgeChecks.Total(p),singleFee=(long)Main.reforgeItem.value/3;Press(owner,input,seeds[0]);
-                Require(empty-NativeReforgeChecks.Total(p)==singleFee && Main.reforgeItem.prefix==ids[0] && settings.Value.Names.SequenceEqual(new[]{names[1]}),"unreachable target pays once at the native quote and retains the list");
-                empty=NativeReforgeChecks.Total(p);
+                NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,prefixes:new[]{ids[1]}));Main.reforgeItem=new Item();Main.reforgeItem.SetDefaults(types[0]);
+                long empty=NativeReforgeChecks.Total(p);Press(owner,input,seeds[0]);
+                Require(empty==NativeReforgeChecks.Total(p) && Main.reforgeItem.prefix==0 && settings.Value.Prefixes.Single()==ids[1],
+                    "an unreachable ID cannot start automation and remains selected");
                 Main.reforgeItem=new Item();Main.reforgeItem.SetDefaults(types[1]);
+                Call(owner,"Observe",true,120,310,15,(long)Main.reforgeItem.value/3);
+                NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");
+                Require(empty==NativeReforgeChecks.Total(p) && !(bool)Call(owner,"NativePayment",p,(long)Main.reforgeItem.value/3,-1),
+                    "switching to an eligible weapon cannot inherit the previous click");
                 long switchFee=(long)Main.reforgeItem.value*Main.reforgeItem.stack/3;Press(owner,input,seeds[1]);
-                Require(empty-NativeReforgeChecks.Total(p)==switchFee && Main.reforgeItem.prefix==ids[1] && settings.Value.Names.SequenceEqual(new[]{names[1]}),"the same saved target becomes usable after switching items and stops on a native paid hit");
+                Require(empty-NativeReforgeChecks.Total(p)==switchFee && Main.reforgeItem.prefix==ids[1] && settings.Value.Prefixes.Single()==ids[1],"the same saved target becomes usable after switching items and stops on a native paid hit");
                 // A former single-ID preference must also stop on the other
                 // Legendary, without rewriting the saved target on read.
                 foreach(int target in new[]{81,84})
@@ -211,7 +259,7 @@ namespace NativeWorldTextProbe
                     Require(before-NativeReforgeChecks.Total(p)==cost && settings.Value.Prefixes.Single()==other &&
                         !(bool)Call(owner,"NativePayment",p,cost,-1),"either singleton stops on the opposite real Legendary and keeps the original preference");
                 }
-                Console.WriteLine("PASS Reforge shared targets: mixed weapons, native debit/roll/hit stop, unreachable paid roll, both Legendary variants and unchanged list.");
+                Console.WriteLine("PASS Reforge shared targets: mixed weapons, native debit/roll/hit stop, unreachable target suppressed, both Legendary variants and unchanged list.");
             }
             finally{Main.rand=saved;NativeReforgeChecks.Sample(input,false);Call(owner,"Update");NativeProcessingUiChecks.Save(settings,new ProcessingOptions());}
         }

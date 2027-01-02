@@ -1,3 +1,4 @@
+using System;
 using Microsoft.Xna.Framework;
 
 namespace JueMingR.TerrariaHost.F5
@@ -13,6 +14,9 @@ namespace JueMingR.TerrariaHost.F5
         bool ConsumeLeft { get; }
         bool ConsumeRight { get; }
         bool ConsumeWheel { get; }
+        void AttachBindings(Action<string, F5Rect> click, Action<F5Rect> draw);
+        bool HandlesHotkey(string id);
+        void FocusQuery();
         bool RequestFinish();
         void Suspend();
         void RetireFailedPointer();

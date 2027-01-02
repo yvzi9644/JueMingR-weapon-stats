@@ -47,17 +47,20 @@ namespace JueMingR.ArchitectureTests
                     var liquidDraft = AwaitMaterials(state, liquidDraftKey);
                     Require(liquidDraft.Status == BlueprintMaterialStatus.Exact && liquidDraft.Total == 0 && liquidDraft.Rows.Count == 0,
                         "sealed pure-liquid draft derives exact zero without losing its display content");
-                    Require(Command(state, state.TryCreate(liquidHandle, "仅液体", Token(liquidId))).Status == LibraryStatus.Saved, "pure-liquid draft remains an ordinary savable v1 asset");
+                    Require(Command(state, state.TryCreate(liquidHandle, "仅液体", Token(liquidId))).Status == LibraryStatus.Saved, "pure-liquid draft remains an ordinary savable asset");
                     liquidEntry = List(state).Entries.Single(e => e.AssetId == liquidId);
                 }
-                string[] original = Directory.GetFiles(area, "*", SearchOption.AllDirectories);
-                var hashes = original.ToDictionary(p => p, p => Digest(File.ReadAllBytes(p)), StringComparer.OrdinalIgnoreCase);
+                // A rename moves only the package. Compare both complete files
+                // by stable asset identity and check the old leaf is gone.
+                string oldFile = Template(area, entry.AssetId);
+                var hashes = new[] { entry, liquidEntry }.ToDictionary(e => e.AssetId,
+                    e => Digest(File.ReadAllBytes(Template(area, e.AssetId))));
                 var files = new CountedFiles(area);
                 using (var reopened = new LibraryState(files))
                 {
                     var key = new BlueprintMaterialKey(entry.AssetId, false, Guid.Parse(entry.ContentRevision), entry.ContentHash, false, null, catalog.Revision);
                     files.BeforeBlockRead = () => { throw new IOException("controlled transient materials read failure"); };
-                    Require(reopened.RequestMaterials(key, catalog), "cold old v1 asset is an ordinary material cache miss");
+                    Require(reopened.RequestMaterials(key, catalog), "cold v1 body in a saved package is an ordinary material cache miss");
                     var unavailable = AwaitMaterials(reopened, key); long failedReads = files.BlockReads;
                     Require(unavailable.Status == BlueprintMaterialStatus.Unresolved && !String.IsNullOrEmpty(unavailable.Error),
                         "temporary file failure is unresolved rather than exact zero or an original-asset rewrite");
@@ -68,7 +71,7 @@ namespace JueMingR.ArchitectureTests
                     Require(reopened.RequestMaterials(key, catalog), "explicit reopen retries after the temporary failure is removed");
                     var result = AwaitMaterials(reopened, key);
                     Require(result.Status == BlueprintMaterialStatus.Exact && result.Total == 1 && result.Rows.Single().ItemType == 1003,
-                        "old v1 cold read obtains correct derived materials without resampling the world");
+                        "v1 body cold read obtains correct derived materials without resampling the world");
                     var renamed = Command(reopened, reopened.TryRename(entry.AssetId, entry.MetadataIdentity, "仅改名"));
                     Require(renamed.Status == LibraryStatus.Saved && renamed.CommittedName == "仅改名",
                         "reliable metadata rename publishes its actual name independently of the current page and material cache");
@@ -83,13 +86,13 @@ namespace JueMingR.ArchitectureTests
                     Require(reopened.RequestMaterials(liquidKey, catalog), "pure-liquid source can be retried after actual read failure clears");
                     var liquidResult = AwaitMaterials(reopened, liquidKey);
                     Require(liquidResult.Status == BlueprintMaterialStatus.Exact && liquidResult.Total == 0 && liquidResult.Rows.Count == 0,
-                        "reopened old-v1 pure-liquid bytes derive reliable exact zero only after successful source reading");
+                        "reopened v1 pure-liquid bytes derive reliable exact zero only after successful source reading");
                 }
+                Require(!File.Exists(oldFile) && Template(area, entry.AssetId) == Path.Combine(area, "仅改名.jmbp") &&
+                    Directory.EnumerateFiles(area, "*.jmbp").Count() == hashes.Count, "material reads and rename keep exactly two packages");
                 foreach (var pair in hashes)
-                {
-                    if (Path.GetFileName(pair.Key) == "metadata.json" || Path.GetFileName(pair.Key) == "metadata.json.bak" || Path.GetFileName(pair.Key) == ".library.lock") continue;
-                    Require(File.Exists(pair.Key) && Digest(File.ReadAllBytes(pair.Key)).SequenceEqual(pair.Value), "material query leaves original v1 content bytes intact");
-                }
+                    Require(Digest(File.ReadAllBytes(Template(area, pair.Key))).SequenceEqual(pair.Value),
+                        "material query and rename leave the entire package byte-identical");
                 Require(!Directory.GetFiles(area, "*", SearchOption.AllDirectories).Any(p => Path.GetFileName(p).IndexOf("material", StringComparison.OrdinalIgnoreCase) >= 0),
                     "material cache does not add required files or a second persistent data layout");
             }

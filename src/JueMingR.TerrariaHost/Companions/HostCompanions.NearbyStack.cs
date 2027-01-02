@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using JueMingR.Platform.Companions;
+using JueMingR.TerrariaHost.ChestFavorites;
 using JueMingR.TerrariaHost.Items;
 using Terraria;
 using Terraria.GameContent;
@@ -68,7 +69,7 @@ namespace JueMingR.TerrariaHost.Companions
                     {
                         var chest = target.chest;
                         if (!chest.bankChest && !chest.IsLockedOrInUse() && (!filter || FishChestAllowed(chest)) &&
-                            HasNearbyType(chest, types)) targets.Add(target);
+                            HasNearbyType(chest, types, FavoriteSlots.For(chest))) targets.Add(target);
                     }
                     if (targets.Count != 0)
                     {
@@ -140,10 +141,22 @@ namespace JueMingR.TerrariaHost.Companions
             return true;
         }
 
-        private static bool HasNearbyType(Chest chest, HashSet<int> types)
+        // The fish pump checks one type, an explicit stack click checks a
+        // batch. Keep the same short circuit for unmarked destinations.
+        private static bool HasNearbyType(Chest chest, HashSet<int> types, SlotLayout marks = default, int singleType = 0)
         {
+            bool match = false, room = !marks.HasMarks;
             for (int i = 0; i < chest.maxItems; i++)
-                if (!chest.item[i].IsAir && types.Contains(chest.item[i].type)) return true;
+            {
+                var item = chest.item[i];
+                if (item.IsAir) room = room || !marks.IsMarked(i);
+                else if (types == null ? item.type == singleType : types.Contains(item.type))
+                {
+                    match = true;
+                    room |= item.stack < item.maxStack;
+                }
+                if (match && room) return true;
+            }
             return false;
         }
 

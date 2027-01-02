@@ -47,6 +47,9 @@ namespace JueMingR.TerrariaHost
                     case "HostFishing": name = "钓鱼辅助"; break;
                     case "HostCombat": name = "战斗辅助"; break;
                     case "HostAfkMode": name = "挂机模式"; break;
+                    case "HostInstrumentLibrary": name = "自动演奏"; break;
+                    case "HostInstrumentGuide":
+                    case "instrument-guide": name = "乐器音区"; break;
                     case "HostCompanions": name = "AI 队友"; break;
                     case "HostCombatObservation": name = "战斗观测"; break;
                     case "MovementSession": name = "移动辅助"; break;
@@ -61,6 +64,8 @@ namespace JueMingR.TerrariaHost
                     case "zones": name = "禁区显示"; break;
                     case "guidance": name = "方向提示"; break;
                     case "combat-markers": name = "战斗标记"; break;
+                    case "explosion-range": name = "爆炸范围显示"; break;
+                    case "grapple-range": name = "抓钩射程预览"; break;
                     case "mining": name = "采矿标记"; break;
                     case "chest-locator": name = "箱子定位显示"; break;
                     case "information": name = "信息显示"; break;
@@ -136,6 +141,7 @@ namespace JueMingR.TerrariaHost
                     case "mining": return Tools?.Mining.DisplaySuspended == false;
                     case "guidance": return Guidance?.World.DisplaySuspended == false;
                     case "combat-markers": return CombatObservation?.World.Failed == false;
+                    case "explosion-range": return CombatObservation?.Explosions.Failed == false;
                     case "labels": return Labels?.World.Failure == null;
                     case "world-targets": return WorldTargets?.World.Failure == null;
                     case "world-objects": return WorldObjects?.World.Failure == null;
@@ -204,6 +210,7 @@ namespace JueMingR.TerrariaHost
                 SetupFailure(Fishing, Fishing?.SetupError);
                 SetupFailure(Combat, Combat?.SetupError);
                 SetupFailure(Afk, Afk?.SetupError);
+                Report.Report("instrument-guide", "setup", Guide?.Strikes.Failure, "strike-unavailable");
                 SetupFailure(View, View?.SetupError);
                 SetupFailure(Companions, Companions?.SetupError);
                 SetupFailure(Movement, Movement?.SetupError);
@@ -242,6 +249,8 @@ namespace JueMingR.TerrariaHost
                 Optional("fishing-settings", "poll", c => c.Fishing?.Poll(), feature: Fishing);
                 FeatureCall(Combat, "poll", f => f.Poll());
                 FeatureCall(Afk, "poll", f => f.Poll());
+                FeatureCall(Guide, "poll", f => f.Poll());
+                FeatureCall(InstrumentLibrary, "poll", f => f.Poll());
                 FeatureCall(CombatObservation, "poll", f => f.Poll());
                 Optional("combat-experiments", "poll", c => c.CombatExperiments?.Poll(), feature: CombatExperiments);
                 Optional("labels-settings", "poll", c => c.Labels?.PollPreferences(), feature: Labels);
@@ -291,6 +300,7 @@ namespace JueMingR.TerrariaHost
                 Optional("information", "prepare", c => c.Information?.PrepareHud(), (c, e) => c.Information?.DisplayFailed(e), Information);
                 Optional("guidance", "prepare", c => c.Guidance?.World.Prepare(), (c, e) => c.Guidance?.World.DisplayFailed(), Guidance);
                 Optional("combat-markers", "prepare", c => c.CombatObservation?.World.Prepare(), (c, e) => c.CombatObservation?.World.DisplayFailed(), CombatObservation);
+                Optional("explosion-range", "prepare", c => c.CombatObservation?.Explosions.Prepare(), (c, e) => c.CombatObservation?.Explosions.DisplayFailed(), CombatObservation);
             }
 
             internal void DrawInformation()
@@ -359,6 +369,10 @@ namespace JueMingR.TerrariaHost
                 Optional("combat-markers", "draw", c => c.CombatObservation?.World.Draw(), (c, e) => c.CombatObservation?.World.DisplayFailed(), CombatObservation);
                 Shell?.InvalidateZonePass();
                 if (entityLayerStatus != Rendering.WorldLayerStatus.Ready) return;
+                Optional("instrument-guide", "draw", c => c.Guide?.World.Draw(c.Guide),
+                    (c, e) => c.Guide?.SuspendDisplay(), Guide);
+                Optional("grapple-range", "draw", c => c.Movement?.DrawGrappleRange(), feature: Movement);
+                Optional("explosion-range", "draw", c => c.CombatObservation?.Explosions.Draw(), (c, e) => c.CombatObservation?.Explosions.DisplayFailed(), CombatObservation);
                 Optional("mining", "draw", c => c.Tools?.Mining.Draw(), (c, e) => c.Tools?.Mining.DisplayFailed(), Tools);
                 Optional("chest-locator", "draw", c => c.Browser?.Locator.Draw(), (c, e) => c.Browser?.Locator.SuspendDisplay());
                 // These overlays borrow the native batch without replacing its

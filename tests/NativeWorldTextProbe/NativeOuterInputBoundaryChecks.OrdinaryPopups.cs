@@ -424,10 +424,10 @@ namespace NativeWorldTextProbe
 
             Open();
             object blocked = Get(pane, "blocked");
-            var check = PopupTestCenter(Get(blocked, "Check"), 0, 0) * Main.UIScale;
-            Click(check);
+            var toggle = PopupTestCenter(Get(Get(blocked, "Toggle"), "Rect"), 0, 0) * Main.UIScale;
+            Click(toggle);
             Require(!NativeCompanionConfigurationChecks.Profile(host, id).Behavior.AutoTeleportBlockedEnabled,
-                "the real checkbox commits its setting during uninterrupted W");
+                "the condition name commits its setting during uninterrupted W");
             Click(PopupTestCenter(Get(pane, "close"), 0, 0) * Main.UIScale);
             Require(!Visible(), "native close button dismisses the automatic teleport popup");
             Click(ControlPoint("config-AutoTeleportEnabled/配置/"));
@@ -442,11 +442,11 @@ namespace NativeWorldTextProbe
             Click(ControlPoint("config-AutoTeleportEnabled/配置/"));
             Require(Visible(), "the same held W allows ordinary clicks after Escape releases");
             bindings["Jump"] = new List<string> { nameof(Keys.Space), "Mouse1" };
-            check = PopupTestCenter(Get(blocked, "Check"), 0, 0) * Main.UIScale;
-            step(check, true, held);
-            Require(Get(pane, "pressed").ToString() == "BlockedCheck" && ((int)Get(input, "uiMouseTail") & 1) != 0 &&
+            toggle = PopupTestCenter(Get(Get(blocked, "Toggle"), "Rect"), 0, 0) * Main.UIScale;
+            step(toggle, true, held);
+            Require(Get(pane, "pressed").ToString() == "BlockedToggle" && ((int)Get(input, "uiMouseTail") & 1) != 0 &&
                 !Main.LocalPlayer.controlUseItem && !Main.LocalPlayer.controlJump,
-                "the actual checkbox owns the initial Mouse1 source before any use item or jump");
+                "the condition button owns the initial Mouse1 source before any use item or jump");
             Call(shell, "CloseAndSubmitPosition");
             int before = clicks;
             step(outside, true, held); step(outside, true, held);
@@ -454,11 +454,11 @@ namespace NativeWorldTextProbe
                 "native movement resumes while the retired Mouse1 item use and jump source stays owned");
             step(outside, true, new[] { Keys.W, Keys.Space }); step(outside, true, new[] { Keys.W, Keys.Space });
             Require(!Main.LocalPlayer.controlUseItem && Main.LocalPlayer.controlUp && Main.LocalPlayer.controlJump,
-                "the retired checkbox Mouse1 cannot suppress independent W or Space even with a shared Jump binding");
+                "the retired condition button Mouse1 cannot suppress independent W or Space even with a shared Jump binding");
             UnclaimedW();
             step(outside, false, held);
             Require(clicks == before && !NativeCompanionConfigurationChecks.Profile(host, id).Behavior.AutoTeleportBlockedEnabled,
-                "the original release reaches neither the closed checkbox nor the native interface below it");
+                "the original release reaches neither the closed condition button nor the native interface below it");
             bindings["Jump"] = originalJump;
             step(outside, true, held); step(outside, false, held);
             Require(clicks == before + 1, "a truly new native mouse gesture is delivered once with W still down");

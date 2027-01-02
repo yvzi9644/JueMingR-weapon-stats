@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq.Expressions;
 using System.Reflection;
 using JueMingR.Features.CoinDeposit;
+using JueMingR.TerrariaHost.ChestFavorites;
 using Terraria;
 
 namespace JueMingR.TerrariaHost.CoinDeposit
@@ -19,6 +20,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         internal readonly Item Mouse, MouseValue;
         internal readonly long WalletTotal, TargetTotal;
         internal readonly ulong SourceMask;
+        internal readonly SlotLayout Layout;
         private readonly Chest[] accounts = new Chest[4];
         private readonly Item[][] accountArrays = new Item[4][], accountRefs = new Item[4][], accountValues = new Item[4][];
         private readonly Item[] nativeCoins = new Item[4];
@@ -26,6 +28,7 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         private CoinSnapshot(Player player, Chest bank, Item[] walletValues, Item[] targetValues, ulong mask)
         {
             Player = player; Bank = bank; Wallet = player.inventory; Target = bank.item;
+            Layout = FavoriteSlots.For(bank);
             WalletRefs = (Item[])Wallet.Clone(); TargetRefs = (Item[])Target.Clone();
             WalletValues = walletValues; TargetValues = targetValues; Mouse = Main.mouseItem; MouseValue = Mouse.Clone();
             WalletTotal = Total(Wallet, 58); TargetTotal = Total(Target, Target.Length); SourceMask = mask;
@@ -81,6 +84,8 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         }
         internal bool Identities()
         {
+            SlotLayout current = FavoriteSlots.For(Bank);
+            if (!Layout.Ready || !current.Ready || current.Revision != Layout.Revision) return false;
             if (!ReferenceEquals(Player, Main.LocalPlayer) || !ReferenceEquals(Wallet, Player.inventory) || !ReferenceEquals(Target, Bank.item) || !ReferenceEquals(Mouse, Main.mouseItem) || !SameFields(MouseValue, Mouse)) return false;
             for (int b = 0; b < 4; b++)
                 if (!ReferenceEquals(accounts[b], CoinRange.Account(Player, b)) || !ReferenceEquals(accountArrays[b], accounts[b].item)) return false;
@@ -97,6 +102,9 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         internal bool NativeEnvelope()
         {
             if (!Identities()) return false;
+            // A full protected bank can decline before the first store. This
+            // requires an exact no-op and never grants first-deposit authority.
+            if (TargetTotal > 0 && Layout.HasMarks && Unchanged()) return true;
             var seen = new HashSet<Item>();
             for (int i = 0; i < 59; i++)
             {
@@ -112,6 +120,23 @@ namespace JueMingR.TerrariaHost.CoinDeposit
                 Validate(current, seen);
                 if (!ReferenceEquals(accounts[b], Bank) || !before.IsAir && !CoinRules.IsCoin(before.type))
                 { if (!ReferenceEquals(accountRefs[b][i], current) || !SameFields(before, current)) return false; }
+                else if (TargetTotal > 0 && Layout.IsMarked(i))
+                {
+                    if (before.IsAir)
+                    {
+                        if (current.IsAir)
+                        { if (!ReferenceEquals(TargetRefs[i], current) || !SameFields(before, current)) return false; }
+                        else if (ReferenceEquals(TargetRefs[i], current) || current.type != Layout.CoinType(i) || !NativeValue(current)) return false;
+                    }
+                    else
+                    {
+                        // A marked stack may only grow in place. Match all
+                        // other fields without changing the captured evidence.
+                        if (!ReferenceEquals(TargetRefs[i], current) || current.stack < before.stack) return false;
+                        Item expected = before.Clone(); expected.stack = current.stack;
+                        if (!SameFields(expected, current)) return false;
+                    }
+                }
                 else if (ReferenceEquals(accountRefs[b][i], current) || !NativeValue(current)) return false;
             }
             return true;

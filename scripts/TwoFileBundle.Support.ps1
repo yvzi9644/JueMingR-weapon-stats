@@ -1,3 +1,5 @@
+. (Join-Path $PSScriptRoot 'workload/DevelopmentEnvironment.ps1')
+
 # One BCL-only container build, consumed by the normal package entry and the
 # isolated CLR mechanism check. InputDirectory contains complete internal bytes.
 function New-JmrTwoFileBundle {
@@ -47,7 +49,7 @@ function New-JmrTwoFileBundle {
         }}finally{$zip.Dispose()}
     }finally{$stream.Dispose()}
     $buildRoot=Join-Path $WorkDirectory 'container-build'
-    $build=@(& dotnet.exe build (Join-Path $RepositoryRoot 'src/JueMingR.Bootstrap/JueMingR.Bootstrap.csproj') --configuration $Configuration --nologo -p:Platform=x86 "-p:SourceRevisionId=$SourceCommit" "-p:JueMingRBundleDirectory=$WorkDirectory" "-p:JueMingRBuildRoot=$buildRoot" 2>&1)
+    $build=@(Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build (Join-Path $RepositoryRoot 'src/JueMingR.Bootstrap/JueMingR.Bootstrap.csproj') --configuration $Configuration --nologo -p:Platform=x86 "-p:SourceRevisionId=$SourceCommit" "-p:JueMingRBundleDirectory=$WorkDirectory" "-p:JueMingRBuildRoot=$buildRoot" 2>&1 })
     $build|ForEach-Object{Write-Host $_}
     if($LASTEXITCODE -ne 0){throw 'The final bundle container did not build.'}
     $entryOutput=Join-Path $buildRoot ('bin/JueMingR.Bootstrap/x86/'+$Configuration+'/net472/JueMingR.dll')

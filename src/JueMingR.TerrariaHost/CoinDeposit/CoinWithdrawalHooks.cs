@@ -57,6 +57,18 @@ namespace JueMingR.TerrariaHost.CoinDeposit
         internal static void Uninstall()
         { foreach (var method in harmony.GetPatchedMethods().ToArray()) harmony.Unpatch(method, HarmonyPatchType.All, harmony.Id); host = null; Retire(); }
         internal static void Retire() { active = null; }
+        // A manual companion handoff suppresses vanilla ItemSlot clicks. Its
+        // commit already traced a positive quantity to the real wallet from
+        // this exact source. Use the same identity and intent gate as vanilla.
+        internal static void RecordHeldWithdrawal(Player player, Item[] source, int type, int count)
+        {
+            if (host == null || !host.Observing || host.Intent.Protected || host.Intent.Pending ||
+                !ReferenceEquals(host.Player, player) || player.chest < -5 || player.chest == -1 ||
+                player.chest >= Main.chest.Length || !ReferenceEquals(player.GetCurrentContainer()?.item, source) ||
+                !CoinRules.TryValue(type, count, out long amount) || amount <= 0) return;
+            host.Intent.Withdrawal(host.Session, host.Intent.Generation, amount, amount);
+        }
+
         private static void BeforeLoot(out Scope __state) { __state = Begin(null, -1, -1); }
         private static void BeforeClick(Item[] __0, int __1, int __2, out Scope __state)
         { __state = Main.cursorOverride == 6 ? null : Begin(__0, __2, __1); }

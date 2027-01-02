@@ -15,6 +15,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot 'DevelopmentEnvironment.ps1')
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $actualRepositoryRoot = (& git -C $repositoryRoot rev-parse --show-toplevel).Trim()
 if ($LASTEXITCODE -ne 0 -or [IO.Path]::GetFullPath($actualRepositoryRoot).TrimEnd('\') -ine $repositoryRoot.TrimEnd('\')) { throw 'Run this check from the actual JueMingR repository.' }
@@ -468,11 +469,11 @@ $inputs = [ordered]@{ schema = 'jmr-blueprint-autobuild-recorder-check-inputs-v1
 $checkPhase = 'build'
 try {
     $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
-    $sdkVersion = (& $dotnet --version).Trim()
+    $sdkVersion = (Invoke-JmrDevelopmentCommand -Action { & $dotnet --version }).Trim()
     if ($LASTEXITCODE -ne 0 -or $sdkVersion -cne '10.0.203') { throw 'Use the repository pinned .NET SDK 10.0.203.' }
     $previousPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $buildOutput = @(& $dotnet build $projectPath --configuration Release --nologo ('-p:JueMingRBuildRoot=' + $buildRoot) -p:Platform=x86 2>&1); $buildExit = $LASTEXITCODE }
+    try { $buildOutput = @(Invoke-JmrDevelopmentCommand -Action { & $dotnet build $projectPath --configuration Release --nologo ('-p:JueMingRBuildRoot=' + $buildRoot) -p:Platform=x86 2>&1 }); $buildExit = $LASTEXITCODE }
     finally { $ErrorActionPreference = $previousPreference }
     [IO.File]::WriteAllText((Join-Path $outputRoot 'build.log'), (($buildOutput | ForEach-Object { [string] $_ }) -join [Environment]::NewLine), $utf8)
     if ($buildExit -ne 0) { throw 'Recorder-only net472 build failed; original build.log is retained.' }

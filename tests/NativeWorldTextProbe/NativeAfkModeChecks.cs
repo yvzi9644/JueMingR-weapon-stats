@@ -103,13 +103,40 @@ namespace NativeWorldTextProbe
                 Require(rejected,"invalid persisted gap rejected: "+number);
             }
         }
-        private static void Background(object context)
+        private static Harmony FocusBoundary()
         {
-            var input=Get(context,"Input");var foreground=Get(input,"foregroundWindow");
             var focusBoundary=new Harmony("JueMingR.Tests.AfkFocusOsBoundary");
             // Only OS focus/window presentation is substituted. The native
             // FocusHelper delay and wantsToPause body and product postfix run.
             focusBoundary.Patch(AccessTools.Method(typeof(FocusHelper),"UpdateFocus"),transpiler:new HarmonyMethod(typeof(NativeAfkModeChecks),nameof(FocusOsBoundary)));
+            return focusBoundary;
+        }
+        internal static void Unfocused(object input,Action check)
+        {
+            var foreground=Get(input,"foregroundWindow");
+            bool selected=FocusHelper.IsSelectedApplication,setting=Main.SettingPlayWhenUnfocused,paused=Main.gamePaused;
+            bool hover=Main.LocalPlayer.mouseInterface;
+            var boundary=FocusBoundary();
+            try
+            {
+                Set(input,"foregroundWindow",(Func<IntPtr>)(()=>new IntPtr(2)));
+                osFocused=FocusHelper.IsSelectedApplication=Main.SettingPlayWhenUnfocused=false;
+                // Main.Update's prefix observes the new foreground window
+                // before FocusHelper decides whether a world step is possible.
+                Call(input,"BeginUpdate");
+                check();
+            }
+            finally
+            {
+                osFocused=true;FocusHelper.IsSelectedApplication=selected;Main.SettingPlayWhenUnfocused=setting;Main.gamePaused=paused;
+                Main.LocalPlayer.mouseInterface=hover;
+                Set(input,"foregroundWindow",foreground);boundary.UnpatchAll(boundary.Id);
+            }
+        }
+        private static void Background(object context)
+        {
+            var input=Get(context,"Input");var foreground=Get(input,"foregroundWindow");
+            var focusBoundary=FocusBoundary();
             try
             {
                 var cursorFailures=new List<Exception>();

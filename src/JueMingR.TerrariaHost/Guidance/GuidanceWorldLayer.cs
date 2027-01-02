@@ -14,7 +14,11 @@ namespace JueMingR.TerrariaHost.Guidance
         private readonly HostGuidance host;
         internal readonly GuidanceText RareText = new GuidanceText(), MerchantText = new GuidanceText(), EquipmentText = new GuidanceText();
         internal readonly GuidanceText TreasureText = new GuidanceText();
-        private readonly Rectangle[] reserved = new Rectangle[6];
+        internal Func<bool> BrowserPicking;
+        internal readonly GuidanceText PickText = new GuidanceText { FitSingleLine = true };
+        private bool pickVisible, pickFailed;
+        private Vector2 pickLabel;
+        private readonly Rectangle[] reserved = new Rectangle[7];
         private int reservedCount;
         internal readonly NearbyTextOccupancy Occupancy = new NearbyTextOccupancy();
         private Texture2D arrow;
@@ -48,7 +52,7 @@ namespace JueMingR.TerrariaHost.Guidance
         internal void Reset(){Clear();failed=0;}
         internal void Clear()
         {
-            rareVisible = rareOutside = merchantVisible = equipmentVisible = treasureVisible = treasureTextVisible = false; Occupancy.Clear();
+            rareVisible = rareOutside = merchantVisible = equipmentVisible = treasureVisible = treasureTextVisible = pickVisible = pickFailed = false; Occupancy.Clear();
             if (arrow != null) { try { arrow.Dispose(); } catch (Exception error) { Report?.Report("guidance", "dispose", error, "cleanup-incomplete"); } arrow = null; }
         }
         internal static Vector2 Project(Vector2 world, Matrix zoom)
@@ -72,9 +76,9 @@ namespace JueMingR.TerrariaHost.Guidance
             // Resource replacement is an explicit lifetime event, even while
             // no failed display currently has observation demand.
             if(System.Threading.Interlocked.Exchange(ref resourcesChanged,0)!=0)
-            {failed=0;RareText.Invalidate();MerchantText.Invalidate();EquipmentText.Invalidate();TreasureText.Invalidate();}
+            {failed=0;pickFailed=false;PickText.Invalidate();RareText.Invalidate();MerchantText.Invalidate();EquipmentText.Invalidate();TreasureText.Invalidate();}
             if(failed==15){Clear();return;}
-            if(host.CanDraw && host.Equipment.Alpha>0)Occupancy.Capture();else Occupancy.Clear();
+            if(host.CanDraw && (host.Equipment.Alpha>0 || BrowserPicking?.Invoke()==true))Occupancy.Capture();else Occupancy.Clear();
             ProjectPresentation();
         }
         // No discovery or future calculation here. Reproject the prepared
@@ -82,10 +86,12 @@ namespace JueMingR.TerrariaHost.Guidance
         private void ProjectPresentation()
         {
             if (System.Threading.Interlocked.Exchange(ref resourcesChanged, 0) != 0)
-            { failed=0;RareText.Invalidate(); MerchantText.Invalidate(); EquipmentText.Invalidate(); TreasureText.Invalidate(); }
-            rareVisible = rareOutside = merchantVisible = equipmentVisible = treasureVisible = treasureTextVisible = false;
+            { failed=0;pickFailed=false;PickText.Invalidate();RareText.Invalidate(); MerchantText.Invalidate(); EquipmentText.Invalidate(); TreasureText.Invalidate(); }
+            rareVisible = rareOutside = merchantVisible = equipmentVisible = treasureVisible = treasureTextVisible = pickVisible = false;
             if (!host.CanDraw || !WorldPresentation.CanDraw || Main.GameViewMatrix == null) return;
-            if (!host.Rare.Visible && !host.Merchant.Visible && host.Equipment.Alpha <= 0 && !host.Treasure.HasValue) { Occupancy.Clear(); return; }
+            bool picking = BrowserPicking?.Invoke() == true;
+            if (!picking) pickFailed = false;
+            if (!picking && !host.Rare.Visible && !host.Merchant.Visible && host.Equipment.Alpha <= 0 && !host.Treasure.HasValue) { Occupancy.Clear(); return; }
             Matrix zoom = Main.GameViewMatrix.ZoomMatrix;
             if (zoom.M11 <= 0 || zoom.M22 <= 0 || float.IsNaN(zoom.M11) || float.IsNaN(zoom.M22)) return;
             // Text shares the information HUD's UI scale, while anchors and
@@ -182,15 +188,29 @@ namespace JueMingR.TerrariaHost.Guidance
                 {
                     EquipmentText.Prepare(font, EquipmentWarning.Text, uiScale, width - 16);
                     equipmentVisible = EquipmentText.Height <= height - 16;
-                    Vector2 head = Project(Main.LocalPlayer.Top, zoom);
-                    // Mirrored head anchor, upright text. The local lane is
-                    // independent of PopupText/CombatText lifetime or priority.
-                    if (Main.LocalPlayer.gravDir == -1) head = Project(Main.LocalPlayer.Bottom, zoom);
-                    equipmentLabel = Occupancy.Place(head - new Vector2(0, 26), EquipmentText.Width, EquipmentText.Height, width, height, zoom);
                 }
-                else Occupancy.Clear();
             }
             catch (Exception error) { Report?.Report("guidance-4", "prepare", error, "part-suspended"); failed |= 4; equipmentVisible = false; }
+            if (picking && !pickFailed && font != null)
+                try
+                {
+                    PickText.Prepare(font, "左键点击需要查询的物品，Esc/右键 取消", uiScale, width - 16);
+                    pickVisible = PickText.Height > 0 && PickText.Height <= height - 16;
+                }
+                catch (Exception error) { pickFailed = true; Report?.Report("browser", "pick-hint", error, "display-suspended"); }
+            if (equipmentVisible || pickVisible)
+            {
+                // Both labels share a single native occupancy pass and one
+                // mirrored head anchor. Only the equipment warning fades.
+                Vector2 head = Project(Main.LocalPlayer.gravDir == -1 ? Main.LocalPlayer.Bottom : Main.LocalPlayer.Top, zoom);
+                float w = Math.Max(equipmentVisible ? EquipmentText.Width : 0, pickVisible ? PickText.Width : 0);
+                float gap = equipmentVisible && pickVisible ? 4 : 0;
+                float h = (equipmentVisible ? EquipmentText.Height : 0) + (pickVisible ? PickText.Height : 0) + gap;
+                Vector2 top = Occupancy.Place(head - new Vector2(0, 26), w, h, width, height, zoom);
+                if (equipmentVisible) equipmentLabel = top + new Vector2((w - EquipmentText.Width) / 2, 0);
+                if (pickVisible) pickLabel = top + new Vector2((w - PickText.Width) / 2, h - PickText.Height);
+            }
+            else Occupancy.Clear();
             if (!rareOutside && !treasureTextVisible) return;
             // Reserve the final physical bounds, not the unzoomed world
             // positions. Text may move, but a bearing must never be clamped.
@@ -202,6 +222,7 @@ namespace JueMingR.TerrariaHost.Guidance
             if (treasureVisible) Reserve(treasureAnchor - new Vector2(guard), 2 * guard, 2 * guard);
             if (merchantVisible) Reserve(merchantLabel, MerchantText.Width, MerchantText.Height);
             if (equipmentVisible) Reserve(equipmentLabel, EquipmentText.Width, EquipmentText.Height);
+            if (pickVisible) Reserve(pickLabel, PickText.Width, PickText.Height);
             if (rareOutside)
             {
                 rareLabel = Place(RareText, rareAnchor, width, height);
@@ -274,6 +295,8 @@ namespace JueMingR.TerrariaHost.Guidance
             catch (Exception error) { Report?.Report("guidance-8", "draw", error, "part-suspended"); failed |= 8; treasureVisible = treasureTextVisible = false; }
             try { if (merchantVisible) MerchantText.Draw(batch, merchantLabel, inverse, merchantColor); } catch (Exception error) { Report?.Report("guidance-2", "draw", error, "part-suspended"); failed |= 2; merchantVisible = false; }
             try { if (equipmentVisible) EquipmentText.Draw(batch, equipmentLabel, inverse, gold * alpha); } catch (Exception error) { Report?.Report("guidance-4", "draw", error, "part-suspended"); failed |= 4; equipmentVisible = false; }
+            try { if (pickVisible) PickText.Draw(batch, pickLabel, inverse, Color.White); }
+            catch (Exception error) { pickVisible = false; pickFailed = true; Report?.Report("browser", "pick-hint", error, "display-suspended"); }
             return true;
         }
         private static bool Current(JueMingR.Platform.Guidance.GuidanceNpc target)

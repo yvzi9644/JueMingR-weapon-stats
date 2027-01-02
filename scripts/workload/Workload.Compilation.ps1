@@ -41,7 +41,10 @@ function Get-WorkloadCompilationEnvironmentRows {
         $path=Join-Path $Root $relative;if(![IO.File]::Exists($path)){continue}
         foreach($match in [regex]::Matches([IO.File]::ReadAllText($path),'\$\(([A-Za-z_][A-Za-z0-9_]*)\b')){[void]$names.Add($match.Groups[1].Value)}
     }
-    return @(Get-ChildItem Env:|Where-Object {$names.Contains($_.Name) -or ($_.Name -notin @((Read-WorkloadNativeDispatch).selectors) -and $_.Name -match '^(DOTNET_|MSBUILD|COMPlus_|JueMingR|Configuration$|Platform$|DefineConstants$|TargetFramework$)')}|Sort-Object Name|ForEach-Object {'environment:'+ $_.Name+':'+(Get-WorkloadHash @($_.Value))})
+    # Record the environment MSBuild actually inherits, even when this
+    # identity is queried separately from the build in a stale shell.
+    $effective = @(Invoke-JmrDevelopmentCommand -Action { Get-ChildItem Env: })
+    return @($effective|Where-Object {$names.Contains($_.Name) -or ($_.Name -notin @((Read-WorkloadNativeDispatch).selectors) -and $_.Name -match '^(DOTNET_|MSBUILD|COMPlus_|JueMingR|Configuration$|Platform$|DefineConstants$|TargetFramework$)')}|Sort-Object Name|ForEach-Object {'environment:'+ $_.Name+':'+(Get-WorkloadHash @($_.Value))})
 }
 function Get-WorkloadArchitectureCompilationInputs {
     param([string]$Root,[string[]]$InputRows)
@@ -86,7 +89,7 @@ function Get-WorkloadArchitectureCompilationInputs {
         foreach($configuration in @('Debug','Release')){
             $buildRoot=Join-Path $Root ('artifacts/build/'+$configuration+'/work')
             $script:WorkloadArchitectureEvaluations++
-            $json=@(& dotnet.exe msbuild $projectPath -nologo ('-p:Configuration='+$configuration) '-p:Platform=x86' ('-p:JueMingRBuildRoot='+$buildRoot) '-getItem:Compile,ProjectReference' '-getProperty:DefineConstants,TargetFramework,PlatformTarget,DefaultLanguageSourceExtension,MSBuildToolsPath,DirectoryBuildPropsPath,DirectoryBuildTargetsPath,CustomBeforeMicrosoftCommonTargets,CustomAfterMicrosoftCommonTargets,CustomBeforeMicrosoftCommonCrossTargetingTargets,CustomAfterMicrosoftCommonCrossTargetingTargets' 2>&1)
+            $json=@(Invoke-JmrDevelopmentCommand -Action { & dotnet.exe msbuild $projectPath -nologo ('-p:Configuration='+$configuration) '-p:Platform=x86' ('-p:JueMingRBuildRoot='+$buildRoot) '-getItem:Compile,ProjectReference' '-getProperty:DefineConstants,TargetFramework,PlatformTarget,DefaultLanguageSourceExtension,MSBuildToolsPath,DirectoryBuildPropsPath,DirectoryBuildTargetsPath,CustomBeforeMicrosoftCommonTargets,CustomAfterMicrosoftCommonTargets,CustomBeforeMicrosoftCommonCrossTargetingTargets,CustomAfterMicrosoftCommonCrossTargetingTargets' 2>&1 })
             if($LASTEXITCODE -ne 0){throw ('Actual Architecture Compile evaluation failed: '+($json -join ' '))}
             try{$value=($json -join "`n")|ConvertFrom-Json}catch{throw 'Actual Architecture Compile evaluation did not return JSON.'}
             if($value.Properties.TargetFramework -cne 'net472' -or $value.Properties.PlatformTarget -cne 'x86' -or $value.Properties.DefaultLanguageSourceExtension -cne '.cs'){throw 'Unreviewed Architecture compilation target.'}

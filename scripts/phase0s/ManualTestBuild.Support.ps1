@@ -1,3 +1,5 @@
+. (Join-Path $PSScriptRoot '../workload/DevelopmentEnvironment.ps1')
+
 # The manual package compiles the Host's runtime graph. Bootstrap and Setup
 # are built separately by the shared packager against the actual payload.
 $script:ManualTestHostProject = 'src/JueMingR.TerrariaHost/JueMingR.TerrariaHost.csproj'
@@ -35,7 +37,7 @@ function Get-ManualTestProjectInputs([string] $Root, [string] $Commit, [string] 
         $projectPath = $projectPaths.Dequeue()
         if (-not $seen.Add($projectPath)) { continue }
         [void]$paths.Add($projectPath)
-        $json = @(& dotnet.exe msbuild $projectPath -nologo @arguments ('-getItem:' + ($kinds -join ',')) ('-getProperty:' + ($properties -join ',')))
+        $json = @(Invoke-JmrDevelopmentCommand -Action { & dotnet.exe msbuild $projectPath -nologo @arguments ('-getItem:' + ($kinds -join ',')) ('-getProperty:' + ($properties -join ',')) })
         if ($LASTEXITCODE -ne 0) { throw ('Manual test MSBuild evaluation failed: ' + ($json -join ' ')) }
         $evaluation = ($json -join "`n") | ConvertFrom-Json
         if ($evaluation.Properties.TargetFramework -cne 'net472' -or $evaluation.Properties.PlatformTarget -cne 'x86') {
@@ -105,11 +107,13 @@ function Get-ManualTestProjectInputs([string] $Root, [string] $Commit, [string] 
 }
 
 function Get-ManualTestPackageInputs([string] $Root, [string] $Commit) {
-    $sdk = [string](& dotnet.exe --version)
+    $sdk = [string](Invoke-JmrDevelopmentCommand -Action { & dotnet.exe --version })
     if ($LASTEXITCODE -ne 0 -or $sdk.Trim() -cne '10.0.203') { throw 'The locked .NET SDK 10.0.203 is unavailable.' }
     $evaluationRoot = Join-Path $Root 'artifacts\build\ManualTest\evaluation'
     $runtime = Get-ManualTestProjectInputs $Root $Commit $evaluationRoot @($script:ManualTestHostProject) @()
-    $compileInputs = @('manual-runtime-1', 'sdk:10.0.203;Release;net472;x86', ('commit:' + $Commit)) + $runtime.inputs
+    $guard = 'scripts/workload/DevelopmentEnvironment.ps1'
+    $compileInputs = @('manual-runtime-1', 'sdk:10.0.203;Release;net472;x86', ('commit:' + $Commit),
+        ($guard + ':' + (Get-WorkloadFileHash -LiteralPath (Join-Path $Root $guard)).Hash)) + $runtime.inputs
     $packaging = Get-ManualTestProjectInputs $Root $Commit $evaluationRoot @(
         'src/JueMingR.Bootstrap/JueMingR.Bootstrap.csproj', 'src/JueMingR.Setup/JueMingR.Setup.csproj'
     ) @("-p:JueMingRBundleDirectory=$evaluationRoot\bundle", "-p:JueMingRSetupPayloadDirectory=$evaluationRoot\standard")
@@ -167,7 +171,7 @@ function Get-ManualTestRelease([string] $Root, [string] $Commit, $Inputs, [bool]
     $recordPath = Join-Path $workRoot 'build-record.json'
     Stop-WorkloadReadWindow
     $arguments = @(Get-ManualTestBuildArguments $Root $Commit $workRoot)
-    & dotnet.exe build (Join-Path $Root $script:ManualTestHostProject) --no-incremental --nologo @arguments | ForEach-Object { Write-Host $_ }
+    Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build (Join-Path $Root $script:ManualTestHostProject) --no-incremental --nologo @arguments } | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) { throw 'The manual test Release runtime build failed.' }
     # Publish a reusable receipt only after verifying the inputs stayed stable
     # during compilation. Failed attempts leave no reusable build record.

@@ -3,6 +3,7 @@ using JueMingR.Features.EntityLabels;
 using JueMingR.TerrariaHost.F5;
 using JueMingR.TerrariaHost.Input;
 using JueMingR.TerrariaHost.Notes;
+using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 
 namespace JueMingR.TerrariaHost.EntityLabels
@@ -51,6 +52,29 @@ namespace JueMingR.TerrariaHost.EntityLabels
         { if (worldTargets != null) Open(StyleTarget.For(worldTargets, target), currentPage); }
         internal void Click(Platform.WorldObjectText.WorldObjectKind target, F5Rect anchor, int currentPage)
         { if (worldObjects != null) Open(StyleTarget.For(worldObjects, target), currentPage); }
+        internal void OpenTint(string title, int currentPage, Color initial, Color defaults, Func<Color, bool> submit, Func<bool> canEdit)
+        {
+            // Entry toggling and world/command identity belong to the owning
+            // window. Even a read-only tint can be inspected and closed.
+            Close();
+            var target = new StyleTarget { Title = title, DefaultTint = defaults, CanConfigure = canEdit };
+            selection = target; page = currentPage; Failure = FailureKey = null;
+            Editor = new StyleEditor(initial, color => selection == target && canEdit() && submit(color));
+            Layout.Reset();
+        }
+        internal void SyncTint(Color published)
+        {
+            if (Editor?.HasOpacity == true) Editor.SyncTint(published, TextInput.Editing);
+        }
+        internal void OpenColorPage(string title, int currentPage, int initialRgb, int defaultRgb,
+            Func<int, bool> submit, Func<bool> canEdit, Action back)
+        {
+            Close();
+            var target = new StyleTarget { Title = title, CanConfigure = canEdit, DefaultRgb = defaultRgb, Back = back };
+            selection = target; page = currentPage; Failure = FailureKey = null;
+            Editor = new StyleEditor(initialRgb, rgb => selection == target && canEdit() && submit(rgb));
+            Layout.Reset();
+        }
         private void Open(StyleTarget target, int currentPage)
         {
             bool same = target.Same(selection); Close();
@@ -60,7 +84,10 @@ namespace JueMingR.TerrariaHost.EntityLabels
             Editor = new StyleEditor(target.Color(), target.SetColor); Layout.Reset();
         }
         internal int NameSize { get { return selection?.Size == null ? 0 : selection.Size(); } }
-        internal string Message { get { return Editor?.Error ?? selection?.Message(); } }
+        internal string Message { get { return Editor?.Error ?? selection?.Message?.Invoke(); } }
+        private bool Editable { get { return (Editor?.HasOpacity != true && selection?.Back == null) || selection.CanConfigure(); } }
+        internal bool Enabled(StylePopupCommand command)
+        { return command == StylePopupCommand.Close || command == StylePopupCommand.Back || Editable && StylePopupLayout.Enabled(command, NameSize); }
         internal bool ContainsPointer(float x, float y) { return Visible && Layout.Panel.Contains(x, y); }
         internal void BeforeInput(bool active) { TextInput.BeforeInput(active && Visible); }
         internal void YieldTextToEntry() { if (ActiveSlider < 0 && armed == StylePopupCommand.None) TextInput.End(true); }
@@ -80,7 +107,7 @@ namespace JueMingR.TerrariaHost.EntityLabels
                 Hovered = StylePopupCommand.None; OwnsPointer = BlockPointer = ConsumeWheel = false;
             }
         }
-        private void CancelGesture()
+        internal void CancelGesture()
         { ActiveSlider = -1; armed = StylePopupCommand.None; TextInput.End(true); Editor?.CancelDraft(); }
         internal void Prepare(float width, float height, float scale, object font, Func<string, float, F5Size> measure, int skin, F5Rect anchor)
         {
@@ -89,13 +116,17 @@ namespace JueMingR.TerrariaHost.EntityLabels
             {
                 int before = Layout.Generation;
                 bool externalChange = before > 0 && !Layout.Matches(width, height, scale, font, skin, anchor);
-                Layout.Build(width, height, scale, font, measure, skin, anchor, selection.Title, selection.Entity == EntityLabelKind.Critter, Editor, NameSize, Message);
+                // Leaving an invalid HEX field clears its message. Hold that
+                // row until mouse-up so the pressed track/button cannot move.
+                bool inPlace = selection.Back != null;
+                string message = (Editor.HasOpacity || inPlace) && (ActiveSlider >= 0 || armed != StylePopupCommand.None) ? Layout.Message : Message;
+                Layout.Build(width, height, scale, font, measure, skin, anchor, selection.Title, selection.Entity == EntityLabelKind.Critter, Editor, NameSize, message, inPlace);
                 // Error text may legitimately grow the panel while HEX owns its
                 // draft. Only external geometry invalidates that text lease.
                 if (before != Layout.Generation && (externalChange && HasCapture || ActiveSlider >= 0 || armed != StylePopupCommand.None))
                 {
                     CancelGesture();
-                    Layout.Build(width, height, scale, font, measure, skin, anchor, selection.Title, selection.Entity == EntityLabelKind.Critter, Editor, NameSize, Message);
+                    Layout.Build(width, height, scale, font, measure, skin, anchor, selection.Title, selection.Entity == EntityLabelKind.Critter, Editor, NameSize, Message, inPlace);
                 }
             }
             catch (Exception e)
@@ -114,7 +145,7 @@ namespace JueMingR.TerrariaHost.EntityLabels
             if (!Visible) { previousLeft = left; return; }
             if (!geometryCurrent && captured)
             { CancelGesture(); BlockPointer = OwnsPointer = true; if (wasEditing) input.ConsumeHotkeyActions(); previousLeft = left; return; }
-            TextInput.Process(active);
+            TextInput.Process(active, readOnly: !Editable);
             bool pressed = input.Hotkeys.IsNew(256), released = !left && previousLeft;
             Hovered = geometryCurrent ? Layout.Hit(x, y) : StylePopupCommand.None;
             bool inside = ContainsPointer(x, y);
@@ -133,35 +164,53 @@ namespace JueMingR.TerrariaHost.EntityLabels
                 {
                     // Only entering HEX takes a keyboard lease. Sliders and
                     // ordinary buttons retain their own mouse-button tails.
-                    if (TextInput.Begin(Editor)) input.Hotkeys.SuppressHeld();
+                    if (Editable && TextInput.Begin(Editor)) input.Hotkeys.SuppressHeld();
                 }
                 else
                 {
-                    for (int i = 0; i < 3; i++) if (Layout.Sliders[i].Offset(Layout.Panel.X, Layout.Panel.Y).Contains(x, y))
-                    { TextInput.End(true); ActiveSlider = i; armedGeneration = Layout.Generation; break; }
-                    if (Hovered != StylePopupCommand.None && StylePopupLayout.Enabled(Hovered, NameSize))
+                    if (Editable)
+                    {
+                        for (int i = 0; i < Layout.Sliders.Length; i++)
+                            if (Layout.Sliders[i].Offset(Layout.Panel.X, Layout.Panel.Y).Contains(x, y))
+                            { TextInput.End(true); ActiveSlider = i; armedGeneration = Layout.Generation; break; }
+                    }
+                    if (Hovered != StylePopupCommand.None && Enabled(Hovered))
                     { TextInput.End(true); armed = Hovered; armedGeneration = Layout.Generation; }
                 }
             }
             if (ActiveSlider >= 0)
             {
-                if (!geometryCurrent || armedGeneration != Layout.Generation) CancelGesture();
+                if (!geometryCurrent || armedGeneration != Layout.Generation || !Editable) CancelGesture();
                 else
                 {
                     F5Rect track = Layout.Sliders[ActiveSlider].Offset(Layout.Panel.X, Layout.Panel.Y);
-                    Editor.PreviewHsl(ActiveSlider, (x - track.X) / track.Width * (ActiveSlider == 0 ? 360 : 100));
+                    float fraction = (x - track.X) / track.Width;
+                    if (ActiveSlider == 3) Editor.PreviewOpacity(fraction);
+                    else Editor.PreviewHsl(ActiveSlider, fraction * (ActiveSlider == 0 ? 360 : 100));
                     if (released) { Editor.Commit(); ActiveSlider = -1; }
                 }
             }
             if (released && armed != StylePopupCommand.None)
             {
                 StylePopupCommand command = armed; armed = StylePopupCommand.None;
-                if (geometryCurrent && armedGeneration == Layout.Generation && command == Hovered)
+                if (geometryCurrent && armedGeneration == Layout.Generation && command == Hovered && Enabled(command))
                 {
                     if (command == StylePopupCommand.Close) Close();
+                    else if (command == StylePopupCommand.Back)
+                    {
+                        // Return only after retiring the edit and text lease.
+                        // Close/Esc never reopen the owning configuration page.
+                        Action back = selection.Back;
+                        Close(); back();
+                    }
                     else if (command == StylePopupCommand.Smaller) selection.StepSize?.Invoke(-1);
                     else if (command == StylePopupCommand.Larger) selection.StepSize?.Invoke(1);
-                    else if (command == StylePopupCommand.Reset) { selection.Reset(); Editor.Load(selection.Color()); }
+                    else if (command == StylePopupCommand.Reset)
+                    {
+                        if (selection.DefaultTint.HasValue) Editor.ResetTint(selection.DefaultTint.Value);
+                        else if (selection.Back != null) Editor.ResetRgb(selection.DefaultRgb);
+                        else { selection.Reset(); Editor.Load(selection.Color()); }
+                    }
                 }
             }
             OwnsPointer |= HasCapture; BlockPointer |= OwnsPointer;

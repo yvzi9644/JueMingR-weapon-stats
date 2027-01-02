@@ -85,7 +85,8 @@ namespace NativeWorldTextProbe
                 }
                 finally { Main.item[0] = priorDrop; }
                 Call(gesture, "Request", 1); uiPass(true); UpdateGesture(gesture, 2L);
-                Require(delivered == 1 && cancelled == 1, "fresh UI boundary vetoes world target");
+                Require(delivered == 1 && cancelled == 0 && (bool)Get(gesture,"Picking") && (int)Get(gesture,"pending")==0,
+                    "fresh UI boundary vetoes the world target without leaving pick mode");
                 Main.playerInventory = true; Main.LocalPlayer.inventory[0] = new Item();
                 object snapshot = Get(gesture, "snapshot");
                 Action<Item[], int> visibleSlot = (items, context) =>
@@ -97,7 +98,14 @@ namespace NativeWorldTextProbe
                 visibleSlot(Main.LocalPlayer.inventory, 0);
                 Call(gesture, "Request", 1); Call(gesture, "BeginPass"); Call(gesture, "Hover", Main.LocalPlayer.inventory, 0, 0);
                 Main.LocalPlayer.mouseInterface = true; Main.mouseText = false; Call(gesture, "BeforeWorldHover"); Call(gesture, "AfterResources", true); Call(gesture, "EndPass", true); UpdateGesture(gesture, 3L);
-                Require(delivered == 2 && (bool)Get(result, "UiSlot") && (int)Get(result, "ItemType") == 0, "trigger-visible empty slot wins over frozen world target");
+                Require(delivered == 1 && cancelled == 0 && (bool)Get(gesture,"Picking") && (int)Get(gesture,"pending")==0,
+                    "a visible empty slot blocks world fallback and waits without navigating");
+                Main.LocalPlayer.inventory[0].SetDefaults(Terraria.ID.ItemID.Wood);
+                visibleSlot(Main.LocalPlayer.inventory, 0);
+                Call(gesture, "Request", 1); Call(gesture, "BeginPass"); Call(gesture, "Hover", Main.LocalPlayer.inventory, 0, 0);
+                Main.LocalPlayer.mouseInterface = true; Main.mouseText = false; Call(gesture, "BeforeWorldHover"); Call(gesture, "AfterResources", true); Call(gesture, "EndPass", true); UpdateGesture(gesture, 3L);
+                Require(delivered == 2 && (bool)Get(result, "UiSlot") && (int)Get(result, "ItemType") == Terraria.ID.ItemID.Wood && !(bool)Get(gesture,"Picking"),
+                    "a later proven slot delivers once and retires the prompt");
                 foreach (int context in new[] { 22, 41, 42 })
                 {
                     var sample = new Item(); sample.SetDefaults(9); sample.stack = 123;
@@ -108,7 +116,9 @@ namespace NativeWorldTextProbe
                 }
                 Main.playerInventory = false; uiPass(false);
                 int previous = delivered; Call(gesture, "Request", 1); Call(gesture, "BeginPass"); Call(gesture, "EndPass", true); UpdateGesture(gesture, 9L);
-                Require(delivered == previous && !(bool)Get(gesture, "Busy"), "UI pass missing concrete hover boundary times out without fallback");
+                Require(delivered == previous && (bool)Get(gesture,"Picking") && (int)Get(gesture,"pending")==0,
+                    "missing UI proof expires only the click without fallback");
+                Call(gesture,"Cancel",(object)null);
                 Call(gesture, "BeginPick"); Main.tile = new Tile[64, 64]; UpdateGesture(gesture, 10L);
                 Require(!(bool)Get(gesture, "Picking"), "waiting-for-click session replacement cancels old selection");
                 Call(gesture, "Request", 1); uiPass(false); Set(gesture, "CanPick", (Func<bool>)(() => false)); UpdateGesture(gesture, 11L);
@@ -171,7 +181,8 @@ namespace NativeWorldTextProbe
                 Call(coldCatalog,"Reset");Call(gesture,"Request",1);uiPass(false);UpdateGesture(gesture,++pauseTick);
                 Require((bool)Get(gesture,"preparingPlacement"),"stall counterexample enters real cold preparation");
                 Set(gesture,"placementDeadline",0L);Call(gesture,"Update",++pauseTick);
-                Require(!(bool)Get(gesture,"Busy"),"expired monotonic cold-preparation deadline exits without new mapping or world progress");
+                Require((bool)Get(gesture,"Picking") && (int)Get(gesture,"pending")==0 && !(bool)Get(gesture,"preparingPlacement"),
+                    "expired cold preparation stops the request without abandoning selection mode");
                 Call(coldCatalog,"Reset");Call(gesture,"Request",1);uiPass(false);UpdateGesture(gesture,++pauseTick);
                 Main.keyState=new KeyboardState(Keys.W,Keys.Escape);Call(input,"BeginUpdate");Call(input,"AfterMapping");Call(input,"AfterKeyboardRefresh");
                 Call(gesture,"ProcessInput");
@@ -190,8 +201,10 @@ namespace NativeWorldTextProbe
                 Call(coldCatalog, "Reset"); Main.tile[1, 1] = goldChest;
                 Call(gesture, "Request", 1); uiPass(false); UpdateGesture(gesture, ++coldTick); goldChest.frameX = 72;
                 int beforeChanged = delivered;
-                for (int i = 0; i < 180 && (bool)Get(gesture, "Busy"); i++) UpdateGesture(gesture, ++coldTick);
-                Require(delivered == beforeChanged, "a changed furniture style cancels the frozen cold query instead of substituting another item");
+                for (int i = 0; i < 180 && (int)Get(gesture, "pending") != 0; i++) UpdateGesture(gesture, ++coldTick);
+                Require(delivered == beforeChanged && (bool)Get(gesture,"Picking") && (int)Get(gesture,"pending")==0,
+                    "changed furniture style drops the frozen click without substituting another item");
+                Call(gesture,"Cancel",(object)null);
                 var displayOrigin = new Terraria.DataStructures.Point16(1, 1);
                 var display = new Terraria.GameContent.Tile_Entities.TEItemFrame { Position = displayOrigin, item = new Item() };
                 display.item.SetDefaults(4);

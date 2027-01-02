@@ -27,6 +27,13 @@ namespace JueMingR.TerrariaHost.F5
         private readonly Func<string, float, F5Size> hintMeasure;
         internal void DrawStylePopup(EntityLabels.StylePopup popup)
         { styleRenderer.Draw(popup, Main.spriteBatch, font, background, pixel); }
+        internal GrappleRangePopup GrappleRangePopup { get; set; }
+        internal ExplosionRangePopup ExplosionRangePopup { get; set; }
+        internal void DrawGrappleRangePopup()
+        {
+            if (GrappleRangePopup?.Visible == true)
+                GrappleRangePopup.Draw(Main.spriteBatch, pixel, background, button, font, this);
+        }
         internal int SkinGeneration { get; private set; }
         internal object FontIdentity { get { return font; } }
         internal EntityLabelControls EntityControls { get; set; }
@@ -235,7 +242,9 @@ namespace JueMingR.TerrariaHost.F5
             var view = popup.View;
             smartFallSurface.Panel(popup.Panel);
             smartFallSurface.Label(popup.Title);
-            smartFallSurface.Cross(popup.CloseRect, true);
+            int hover = popup.Hovered;
+            bool closeHovered = hover == SmartFallConfigurationPopup.CloseTarget;
+            smartFallSurface.CloseButton(popup.CloseRect, closeHovered, closeHovered && popup.Pressed == hover);
             if (popup.Maximum > 0)
             {
                 int rows = (popup.EndCell - popup.FirstCell + popup.Columns - 1) / popup.Columns;
@@ -244,16 +253,15 @@ namespace JueMingR.TerrariaHost.F5
                 Decoration(batch, new F5Rect(view.Right + 2, view.Y + (view.Height - thumb) * popup.Scroll / popup.Maximum,
                     4, thumb), Color.White * .75f);
             }
-            int hover = popup.Hovered;
             bool enabled = popup.Enabled;
             for (int index = popup.FirstCell; index < popup.EndCell; index++)
             {
-                // The virtual grid uses Capture's measured button and corner
-                // check, without the ordinary F5 selected underline.
-                F5ControlRenderer.Button(batch, pixel, button, font, popup.Cell(index), hover == index, enabled, null,
+                // Keep permission separate from editability. The cell and its
+                // underline use the same scrolled origin as the hit target.
+                F5ControlRenderer.Button(batch, pixel, button, font, popup.Cell(index), hover == index, enabled,
+                    popup.IsAllowed(index) ? Color.LightGreen : Color.IndianRed,
                     view.X, popup.CellOffsetY, subduedWhenDisabled: true, pressed: popup.Pressed == index && hover == index,
                     transform: popup.Transform);
-                if (popup.IsAllowed(index)) smartFallSurface.Selection(popup.CellRect(index));
             }
         }
         private void PopupRule(SpriteBatch batch, float x, float y, float width)
@@ -526,6 +534,7 @@ namespace JueMingR.TerrariaHost.F5
             if (BlueprintReplacementPopup?.Visible == true)
                 return state.Visible && BlueprintReplacementPopup.CanHint && !blocked ? BlueprintReplacementPopup.Hint(state.PointerX, state.PointerY, out target) : null;
             var pointer = new Vector2(state.PointerX, state.PointerY);
+            if (GrappleRangePopup?.Contains(pointer) == true || ExplosionRangePopup?.Contains(pointer) == true) return null;
             if (SmartFallPopup?.Contains(pointer) == true)
                 return state.Visible && !blocked ? SmartFallPopup.Hint(pointer, out target) : null;
             if(CaptureUi!=null && CaptureUi.Visible && CaptureUi.Contains(state.PointerX,state.PointerY))
@@ -710,7 +719,17 @@ namespace JueMingR.TerrariaHost.F5
             popup.Draw(Main.spriteBatch, pixel, font, state.PointerX, state.PointerY);
         }
 
-        private void DrawChrome(SpriteBatch batch, F5Interaction state, Matrix matrix)
+        // The library replaces the ordinary page body and owns scrolling.
+        // Reuse the interface layer's open batch and the same frame geometry,
+        // including first-open atlas preparation from a direct hotkey.
+        internal void DrawInstrumentFrame(F5Interaction state)
+        {
+            var batch = Main.spriteBatch;
+            icons.Ensure(batch.GraphicsDevice);
+            DrawChrome(batch, state, Main.UIScaleMatrix, false);
+        }
+
+        private void DrawChrome(SpriteBatch batch, F5Interaction state, Matrix matrix, bool drawScrollbar = true)
         {
             F5Layout layout = state.Layout;
             Panel(batch, layout.Window.Offset(state.X, state.Y), background, new Color(235, 235, 235), true);
@@ -765,6 +784,7 @@ namespace JueMingR.TerrariaHost.F5
                 if (selected) Decoration(batch, layout.NavigationUnderline(i, matrix, state.X, state.Y), UiTheme.TopAccent);
             }
             Panel(batch, layout.ContentPanel.Offset(state.X, state.Y), row, new Color(205, 205, 205));
+            if (!drawScrollbar) return;
             RoundBar(batch, layout.ScrollTrackVisual.Offset(state.X, state.Y), UiTheme.FieldBg);
             bool hover = layout.ScrollTrack.Offset(state.X, state.Y).Contains(state.PointerX, state.PointerY);
             RoundBar(batch, layout.ScrollThumbVisual(state.Scroll).Offset(state.X, state.Y),
@@ -843,6 +863,7 @@ namespace JueMingR.TerrariaHost.F5
             if (clipped != null) { clipped.Dispose(); clipped = null; }
             if (roundCap != null) { roundCap.Dispose(); roundCap = null; }
             smartFallSurface.Dispose();
+            ExplosionRangePopup?.Dispose();
             icons.Dispose();
             sponsorImages.Dispose();
         }

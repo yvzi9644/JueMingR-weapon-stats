@@ -31,16 +31,24 @@ namespace NativeWorldTextProbe
             Require((bool)Get(popup,"Visible"),"actual Misc configuration button opens capture window");Call(popup,"Prepare",Matrix.Identity,new Vector2(960,760),true);
             var cells=(Array)Get(popup,"cells");int saved=settings.Value.Categories;
             NativeMiscPolishUiChecks.CaptureGeometry(popup);
+            int layouts=(int)Get(popup,"LayoutBuilds");
             for(int i=0;i<8;i++)
             {
                 point=Point(cells.GetValue(i));long before=settings.AcceptedCommandId;
                 foreach(bool left in new[]{false,true,false}){Mouse(point,left);Call(popup,"Process",true,new KeyboardState(),point,Matrix.Identity,new Vector2(960,760),true);}
+                if(i==0)
+                {
+                    Require(settings.Busy && !(bool)Get(popup,"Enabled"),"saving temporarily blocks the category buttons");
+                    Call(popup,"Prepare",Matrix.Identity,new Vector2(960,760),true);
+                    CheckCategoryLines(graphics,popup,cells,saved);
+                }
                 NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return !settings.Busy;});
                 Require(settings.AcceptedCommandId==before+1 && settings.Value.Categories==(saved^((1<<(i+1))-1)),"each real category button commits exactly once: "+i);
                 Call(popup,"Prepare",Matrix.Identity,new Vector2(960,760),true);
+                if(i==0)CheckCategoryLines(graphics,popup,cells,saved^1);
             }
-            int layouts=(int)Get(popup,"LayoutBuilds");for(int i=0;i<240;i++)Call(popup,"Prepare",Matrix.Identity,new Vector2(960,760),true);
-            Require((int)Get(popup,"LayoutBuilds")==layouts,"stable popup does no repeated text/layout construction");
+            for(int i=0;i<240;i++)Call(popup,"Prepare",Matrix.Identity,new Vector2(960,760),true);
+            Require((int)Get(popup,"LayoutBuilds")==layouts,"stable frames and category commits reuse the measured grid");
             point=Point(cells.GetValue(0));long fontCommand=settings.AcceptedCommandId;
             Mouse(point,true);Call(popup,"Process",true,new KeyboardState(),point,Matrix.Identity,new Vector2(960,760),true);
             graphics.SetMouseFont(Terraria.GameContent.FontAssets.ItemStack.Value);Prepare(context,1,960,760,1);
@@ -59,6 +67,13 @@ namespace NativeWorldTextProbe
             graphics.SetMouseFont(graphics.Font); // New asset wrapper only must not fake a different font identity.
             Call(popup,"Close");Mouse(point,false);Call(popup,"Process",true,new KeyboardState(),point,Matrix.Identity,new Vector2(960,760),true);
             Require(command==settings.AcceptedCommandId && (bool)Get(popup,"ConsumeLeft"),"close cancels pending category and consumes the release tail");
+            Call(popup,"Open",Get(config,"Rect"));Call(popup,"Prepare",Matrix.Identity,new Vector2(960,760),true);
+            var close=Point(Get(popup,"close"));
+            Mouse(close,true);Call(popup,"Process",true,new KeyboardState(),close,Matrix.Identity,new Vector2(960,760),true);
+            Mouse(point,false);Call(popup,"Process",true,new KeyboardState(),point,Matrix.Identity,new Vector2(960,760),true);
+            Require((bool)Get(popup,"Visible") && settings.AcceptedCommandId==command,"releasing the close press over a category cancels both actions");
+            foreach(bool down in new[]{true,false}){Mouse(close,down);Call(popup,"Process",true,new KeyboardState(),close,Matrix.Identity,new Vector2(960,760),true);}
+            Require(!(bool)Get(popup,"Visible") && (bool)Get(popup,"ConsumeLeft") && settings.AcceptedCommandId==command,"the close button consumes its release without toggling a category");
             Require(settings.Set(settings.Value.WithCategories(saved)),"restore isolated category fixture");NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return !settings.Busy;});
             Prepare(context,1,960,760,1);var mining=Get(shell,"MiningUi");
             var miningRows=(IEnumerable[])Get(Get(mining,"panel"),"rows");
@@ -73,6 +88,19 @@ namespace NativeWorldTextProbe
             Require(miningSetting.AcceptedCommandId==command,"changed native viewport cancels armed mining action before layout catches up");
             Call(shell,"CloseAndSubmitPosition");Require(!(bool)Get(popup,"Visible") && !(bool)Get(mining,"ready"),"explicit shell exit releases both G09 views");
             Console.WriteLine("PASS G09 UI: real configuration/category persistence, modal hints, close tails, distinct shared mining bindings and stale-geometry rejection.");
+        }
+        private static void CheckCategoryLines(ProbeGraphics graphics,object popup,Array cells,int mask)
+        {
+            var pixels=graphics.Pixels(()=>Call(popup,"Draw"),Matrix.Identity,960,760);
+            for(int i=0;i<cells.Length;i++)
+            {
+                var cell=cells.GetValue(i);
+                int x=(int)((float)Get(cell,"X")+(float)Get(cell,"Width")/2);
+                int bottom=(int)(float)Get(cell,"Bottom");
+                var expected=(mask&(1<<i))!=0?Color.LightGreen:Color.IndianRed;
+                Require(Enumerable.Range(bottom-8,8).Count(y=>pixels[y*960+x]==expected)==2,
+                    "real category underline follows the committed mask, including while saving: "+i);
+            }
         }
         internal static void KeyboardHints(object context)
         {
@@ -92,8 +120,15 @@ namespace NativeWorldTextProbe
                     var key=Controls(ui).Single(c=>(string)GetOptional(Get(c,"Element"),"HotkeyTarget")==id);
                     NativeQuickUiChecks.FinalHint(shell,Get(key,"Element"),id=="tools.mining.select"?"双击设置选择挖矿区域的快捷键":"双击设置功能开关快捷键");
                 }
+                if(row==2)MiningModeHints(shell,ui);
             }
             Call(state,"Close");
+        }
+        private static void MiningModeHints(object shell,object ui)
+        {
+            var modes=Controls(ui).Where(c=>Get(c,"Command").ToString()=="Tools").ToArray();
+            NativeQuickUiChecks.FinalHint(shell,Get(modes.Single(c=>(int)Get(c,"Argument")==21),"Element"),"手持镐或钻头，光标对准矿物按快捷键选中挖矿区域");
+            NativeQuickUiChecks.FinalHint(shell,Get(modes.Single(c=>(int)Get(c,"Argument")==22),"Element"),"挖下第一个矿物开始接管");
         }
         internal static object[] Controls(object ui){return ((IEnumerable)Get(ui,"controls")).Cast<object>().ToArray();}
         private static bool ExactMiningBindings(object[] controls)
@@ -147,6 +182,7 @@ namespace NativeWorldTextProbe
                 graphics.Image(Path.Combine(output,"tools-bound-misc-"+size[0]+"-"+size[1]+"-"+size[2]+".png"),()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,size[0],size[1]);
                 if(size[1]==760)
                 {
+                    MiningModeHints(shell,mining);
                     var field=Controls(mining).Single(c=>Get(Get(c,"Element"),"Kind").ToString()=="Field");
                     var point=Point(Get(field,"Rect"))*Main.UIScale;UiFrame(context,point,false);
                     graphics.Image(Path.Combine(output,"tools-binding-hint.png"),()=>Call(shell,"DrawLayer"),Main.UIScaleMatrix,size[0],size[1]);
@@ -187,11 +223,14 @@ namespace NativeWorldTextProbe
             UiFrame(context,aim,false,Keys.LeftControl,Keys.F9);UiFrame(context,aim,false);
             NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Call(host,"Controls",2);});
             Require((int)Call(host,"Mode",2)==0,"actual main key turns mode off");
+            var display=Get(context,"ShortFeedback");Call(display,"Remove","tools.mining.select");
             UiFrame(context,aim,false,Keys.LeftControl,Keys.F10);UiFrame(context,aim,false);
+            Require(!NativeShortFeedbackChecks.Entries(display).Any(e=>(string)Get(e,"Id")=="tools.mining.select"),"disabled selection does not publish a business error");
             Require(((MiningRegion)Get(mining,"Region")).Count==0 && (int)Call(host,"Mode",2)==0,"selection binding stays configured but does not act while off");
             UiFrame(context,aim,false,Keys.LeftControl,Keys.F9);UiFrame(context,aim,false);
             NativeQuickItemChecks.Until(()=>{Call(host,"Poll");return (bool)Call(host,"Controls",2);});
             Require((int)Call(host,"Mode",2)==1 && ((MiningRegion)Get(mining,"Region")).Count==0,"main key restores previous mode without selecting a vein");
+            NativeMiningChecks.SelectionFeedback(context);
             NativeToolsChecks.SetMode(host,2,0);
         }
         internal static void Nav(object context,int page)

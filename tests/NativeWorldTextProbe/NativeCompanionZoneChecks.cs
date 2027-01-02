@@ -130,9 +130,25 @@ namespace NativeWorldTextProbe
                 long revision = (long)Get(Current(), "Revision");
                 Require((bool)Invoke("SetVisible", Kind(3)), "visibility command"); Wait();
                 var custom = new Color(44, 91, 128, 61);
-                Require((bool)Invoke("SetTint", Kind(4), custom), "tint command"); Wait();
+                object beforeTint = Current();
+                Require((bool)Invoke("SetTint", Kind(4), custom) && ReferenceEquals(beforeTint, Current()) &&
+                    !(bool)Invoke("SetTint", Kind(1), Color.White),
+                    "an accepted tint waits for its receipt and rejects an overwrite while busy"); Wait();
                 Require((long)Get(Current(), "Revision") == revision && (bool)Call(Current(), "Has", 8, 2, Kind(4)),
                     "hidden zone remains effective without route revision churn");
+                var otherTint = new Color(51, 102, 153, 29);
+                Require((bool)Invoke("SetTint", Kind(2), otherTint), "accept an edit before the world retires");
+                long pending = (long)Read("AcceptedCommand");
+                Main.ActiveWorldFileData = new Terraria.IO.WorldFileData(Path.Combine(root, "other-zone.wld"), false)
+                    { UniqueId = Guid.NewGuid() };
+                Wait();
+                Require((long)Read("CompletedCommand") != pending && (int)Get(Current(), "RunCount") == 0 &&
+                    (Color)Call(Current(), "Tint", Kind(2)) == new Color(48, 190, 255, 149),
+                    "a retiring world's receipt cannot replace another world's defaults");
+                Main.ActiveWorldFileData = sample; Wait();
+                Require((Color)Call(Current(), "Tint", Kind(2)) == otherTint &&
+                    (Color)Call(Current(), "Tint", Kind(4)) == custom && Visible() == 3 && At(Current(), 22, 22) == 5,
+                    "returning reads the accepted RGBA edit and preserves the original visibility, other tint and intervals");
                 Require((bool)Invoke("SetForbidBuild", false), "single-player permission"); Wait();
 
                 Main.netMode = 1; Netplay.Connection.Socket = new CombatSocket(); Netplay.Connection.State = 10;

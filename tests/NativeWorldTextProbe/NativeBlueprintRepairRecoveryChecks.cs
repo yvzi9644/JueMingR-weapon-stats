@@ -5,7 +5,6 @@ using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using JueMingR.Features.Blueprint;
-using JueMingR.Infrastructure.Blueprint;
 using JueMingR.Platform.Blueprint;
 using JueMingR.Platform.Settings;
 using Microsoft.Xna.Framework.Input;
@@ -39,10 +38,13 @@ namespace NativeWorldTextProbe
                         var old = state.Snapshot.LastReceipt; var token = flow.Token;
                         Require(old.OperationRetired && old.OperationId == token.OperationId && flow.ContentHandle.IsEmpty && flow.Summary == null && editor.Selection.HasSelection && (bool)Get(host, "CanSave"), "Host removes retired retry qualification, preserves selection and enables fresh capture: " + fault);
                         Require(flow.Status == (fault == "unknown" ? BlueprintCaptureStatus.CommitUnconfirmed : BlueprintCaptureStatus.Failed), "Host keeps definite precommit failure distinct from unknown commit: " + fault);
-                        // The live process owns the exclusive library lease;
-                        // it is not recovery content and cannot be opened for
-                        // a byte snapshot until this state is disposed.
-                        var protectedBytes = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Where(p => p != Path.Combine(directory, ".library.lock")).ToDictionary(p => p, Hash);
+                        // The live lease is exclusive and the catalog index
+                        // grows on every publication. Snapshot all original
+                        // packages, private candidates and draft files.
+                        var protectedBytes = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                            .Where(p => p != Path.Combine(directory, ".library.lock") && p != Path.Combine(directory, ".templates-store", "catalog.bin"))
+                            .ToDictionary(p => p, Hash);
+                        Require(protectedBytes.Count > 0, "actual recovery files exist after " + fault);
                         files.Fault = null; begin(); var fresh = flow.Token;
                         Call(host, "ApplyReceipt", old);
                         Require(flow.Token.OperationId == fresh.OperationId && fresh.OperationId != token.OperationId && flow.Status == BlueprintCaptureStatus.Starting, "late old receipt cannot retire or adopt a newer Host Flow");
@@ -65,25 +67,41 @@ namespace NativeWorldTextProbe
             Console.WriteLine("PASS actual Host mechanical append/seal/precommit/unknown retirement, no stale retry, new operation Saved and old recovery bytes preserved.");
         }
         private static string Hash(string path) { using (var sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(File.ReadAllBytes(path))); }
-        private sealed class FaultFiles : IBlueprintLibraryFiles
+        private sealed class FaultFiles : NativeBlueprintCatalogProxy, IBlueprintLibraryFiles
         {
-            private readonly FileBlueprintLibrary inner; private readonly string path; internal string Fault;
+            private readonly string path; internal string Fault;
             internal Guid HoldAsset = Guid.Empty;
             internal long HoldBlock = -1;
             internal readonly System.Threading.ManualResetEvent ReadEntered = new System.Threading.ManualResetEvent(false), ReadRelease = new System.Threading.ManualResetEvent(true);
-            internal FaultFiles(string path) { this.path = path; inner = new FileBlueprintLibrary(path); }
+            internal FaultFiles(string path) : base(path) { this.path = path; }
             public void Open() { inner.Open(); }
             public IEnumerable<Guid> EnumerateAssets() { return inner.EnumerateAssets(); }
-            public PreferenceReadResult OpenMetadata(Guid id, bool ownedUnpublishedContent = false) { return inner.OpenMetadata(id, ownedUnpublishedContent); }
+            private Guid current;
+            private bool creating;
+            public PreferenceReadResult OpenMetadata(Guid id, bool ownedUnpublishedContent = false)
+            {
+                current = id;
+                creating = ownedUnpublishedContent;
+                return inner.OpenMetadata(id, ownedUnpublishedContent);
+            }
+            private FileStream HoldBeforeCommit()
+            {
+                // A create moves the private candidate. Delete moves the
+                // published package instead. Allow the adapter to re-read
+                // that original for proof, but deny the rename itself.
+                if (creating)
+                    return File.Open(Path.Combine(path, ".templates-store", current.ToString("N") + ".candidate"),
+                        FileMode.Open, FileAccess.Read, FileShare.None);
+                string source = new NativeBlueprintPackageFixture(path, current).FileName;
+                return File.Open(source, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
             public PreferenceWriteResult WriteMetadata(string identity, byte[] bytes)
             {
-                if (Fault == "precommit")
-                {
-                    var metadata = typeof(FileBlueprintLibrary).GetField("metadata", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(inner);
-                    metadata.GetType().GetProperty("DebugCandidateWriteFailure", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(metadata, true, null);
-                }
-                var result = inner.WriteMetadata(identity, bytes);
-                if (Fault == "precommit") Require(!result.CommitUnconfirmed && !result.IsProtected && result.Status != PreferenceWriteStatus.Saved, "real owned temporary write failure is known precommit at the mechanical layer");
+                PreferenceWriteResult result;
+                using (var held = Fault == "precommit" ? HoldBeforeCommit() : null)
+                    result = inner.WriteMetadata(identity, bytes);
+                if (Fault == "precommit") Require(!result.CommitUnconfirmed && !result.IsProtected && result.Status == PreferenceWriteStatus.IoFailure,
+                    "real " + (creating ? "create" : "delete") + " lock failure is known precommit at the mechanical layer");
                 if (Fault == "unknown" && result.Status == PreferenceWriteStatus.Saved) return new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, null, "isolated-receipt-lost", true, true);
                 return result;
             }
@@ -91,7 +109,12 @@ namespace NativeWorldTextProbe
             public void BeginStage(Guid id) { inner.BeginStage(id); }
             public void WriteStageBlock(Guid id, long number, byte[] bytes, byte[] hash)
             {
-                if (Fault == "append") using (File.Open(Path.Combine(path, ".staging", id.ToString("N"), "chunks", number.ToString("D20") + ".bin"), FileMode.CreateNew)) { }
+                if (Fault == "append")
+                {
+                    string chunks = Path.Combine(NativeBlueprintPackageFixture.Staging(path), id.ToString("N"), "chunks");
+                    Directory.CreateDirectory(chunks);
+                    using (File.Open(Path.Combine(chunks, number.ToString("D20") + ".bin"), FileMode.CreateNew)) { }
+                }
                 inner.WriteStageBlock(id, number, bytes, hash);
             }
             public byte[] ReadBlock(Guid id, bool stage, long number)
@@ -102,7 +125,7 @@ namespace NativeWorldTextProbe
             }
             public Stream OpenIndex(Guid id, bool stage) { return inner.OpenIndex(id, stage); }
             public void SealStage(Guid id, byte[] root)
-            { if (Fault == "seal") using (File.Open(Path.Combine(path, ".staging", id.ToString("N"), "root.bin"), FileMode.CreateNew)) { } inner.SealStage(id, root); }
+            { if (Fault == "seal") using (File.Open(Path.Combine(NativeBlueprintPackageFixture.Staging(path), id.ToString("N"), "root.bin"), FileMode.CreateNew)) { } inner.SealStage(id, root); }
             public byte[] ReadRoot(Guid id, bool stage) { return inner.ReadRoot(id, stage); }
             public void ValidateLayout(Guid id, bool stage, long blocks) { inner.ValidateLayout(id, stage, blocks); }
             public void PromoteStage(Guid stage, Guid asset) { inner.PromoteStage(stage, asset); }

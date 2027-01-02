@@ -362,6 +362,7 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeSmartFallCobwebChecks.cs'=@('native-MovementSmartFallCpu')
         'tests/NativeWorldTextProbe/NativeSmartFallBorrowChecks.cs'=@('native-MovementSmartFallCpu')
         'tests/NativeWorldTextProbe/NativeSmartFallScopeChecks.cs'=@('native-MovementSmartFallCpu')
+        'tests/NativeWorldTextProbe/NativeMovementGrappleRangeChecks.cs'=@('native-MovementSmartFallCpu')
         'tests/Phase0U/MovementConfigurationChecks.cs'=@('fixture-movement-layout')
         'tests/NativeWorldTextProbe/NativeMovementJumpWireChecks.cs'=@('native-MovementJumpCpu')
         'tests/NativeWorldTextProbe/NativeMovementDashChecks.cs'=@('native-MovementDashCpu')
@@ -380,6 +381,8 @@ function Get-WorkloadLeafChecks {
         'src/JueMingR.TerrariaHost/Combat/HostAttackWindow.cs'=$attackConsumers
         'src/JueMingR.TerrariaHost/Combat/HostYoyoNavigation.cs'=$attackConsumers
         'scripts/verify-existing-package.ps1'=@('workload-PackageVerification')
+        'scripts/Get-JmrDevelopmentInventory.ps1'=@('workload-PackageVerification')
+        'scripts/Invoke-JmrExperiment.ps1'=@('workload-PackageVerification')
         'scripts/phase0s/PackageVerification.Support.ps1'=@('workload-PackageVerification')
         'tests/Phase0S/Invoke-PackageVerificationChecks.ps1'=@('workload-PackageVerification')
         'tests/NativeWorldTextProbe/NativePageCompositionChecks.cs'=@('native-PageCompositionCpu')
@@ -394,6 +397,7 @@ function Get-WorkloadLeafChecks {
         # unchanged Flags/Npc/Until/CheckLocked helpers; widen this leaf if those
         # shared helpers change rather than silently dropping their consumers.
         'tests/NativeWorldTextProbe/NativeGuidanceChecks.cs'=@('native-GuidanceCpu')
+        'tests/NativeWorldTextProbe/NativeGuidanceCostChecks.cs'=@('native-GuidanceCpu')
         'tests/NativeWorldTextProbe/NativeBackgroundAutomationChecks.cs'=@('native-BackgroundCpu','native-F5AutomationCpu')
         'tests/NativeWorldTextProbe/NativeToolCadenceChecks.cs'=@('native-ToolsCadence')
         'tests/NativeWorldTextProbe/NativeToolsWorkloadChecks.cs'=@('native-ToolsWorkload')
@@ -408,6 +412,8 @@ function Get-WorkloadLeafChecks {
         # ordinary footprints CPU group cannot claim it executed real Draw.
         'tests/NativeWorldTextProbe/NativeCombatAimFixture.cs'=@('native-CombatAimCpu','native-CombatControlCpu','native-CombatNavigationCpu','native-CombatMechanicsCpu','native-CombatEffectsCpu','native-CombatIntegrationCpu','native-CombatInputGeometryCpu','native-CombatSkyActionCpu','native-CombatCosts','native-CombatAttackCosts','native-CombatImpactVisual','native-CombatAimUi','native-CombatVisual','native-CombatObservationCpu','native-CombatTerrainCpu','native-CombatShotFacingCpu','native-CombatShotBirthOrderCpu','native-CombatNailDetachCpu','native-NpcPlayerPolicy','native-Journey','native-JourneyCpu','native-JourneyPredictionCpu','native-FootprintsCpu','native-JourneySinglePlayerExit')
         'tests/NativeWorldTextProbe/NativeCombatVisualChecks.cs'=@('native-CombatVisual')
+        'tests/NativeWorldTextProbe/NativeExplosionRangeChecks.cs'=@('native-CombatObservationCpu','native-CombatVisual')
+        'tests/NativeWorldTextProbe/NativeExplosionRangeUiChecks.cs'=@('native-CombatVisual')
         'tests/NativeWorldTextProbe/NativeCombatAimQualificationChecks.cs'=@('native-CombatIntegrationCpu')
         'tests/NativeWorldTextProbe/NativeCombatAimUiChecks.cs'=@('native-CombatAimUi','native-CombatVisual')
         'tests/NativeWorldTextProbe/NativeCombatImpactVisualChecks.cs'=@('native-CombatImpactVisual','native-CombatVisual')
@@ -418,6 +424,9 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCombatExperimentChecks.cs'=@('native-CombatExperimentsCpu')
         'tests/NativeWorldTextProbe/NativeCombatExperimentHotkeyChecks.cs'=@('native-CombatExperimentsCpu','native-SocialEquipmentCpu')
         'tests/NativeWorldTextProbe/NativeSocialEquipmentChecks.cs'=@('native-SocialEquipmentCpu')
+        'tests/NativeWorldTextProbe/NativeArmorSetChecks.cs'=@('native-SocialEquipmentCpu')
+        'tests/NativeWorldTextProbe/NativeArmorWearChecks.cs'=@('native-SocialEquipmentCpu','native-CompanionItemsCpu')
+        'tests/NativeWorldTextProbe/NativeSocialTriggerChecks.cs'=@('native-SocialEquipmentCpu')
         'tests/NativeWorldTextProbe/NativeSocialConsumers.cs'=@('native-SocialEquipmentCpu')
         'tests/NativeWorldTextProbe/NativeDeathInputChecks.cs'=@('native-DeathCpu')
         'tests/NativeWorldTextProbe/NativeFootprintChecks.cs'=@('native-FootprintsCpu')
@@ -808,6 +817,10 @@ function Get-WorkloadLeafChecks {
     # inventory fixture. The sale and retry bodies still run only in inventory.
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.cs']=@('native-InventoryStackingCpu','native-CompanionSharedRosterCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Mining.cs']=@('native-InventoryStackingCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Favorites.cs']=@('native-InventoryStackingCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeChestFavoriteChecks.cs']=@('native-InventoryStackingCpu','native-CoinDepositCpu','native-CompanionItemsCpu','native-CompanionFishingLineCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeChestFavoriteInputChecks.cs']=@('native-InventoryStackingCpu','native-CompanionItemsCpu','native-CompanionFishingLineCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeFavoriteCoinChecks.cs']=@('native-CoinDepositCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Retry.cs']=@('native-InventoryStackingCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.Sale.cs']=@('native-InventoryStackingCpu')
     $leaves['tests/NativeWorldTextProbe/NativeInventoryStackingChecks.ReturnedFish.cs']=@('native-CompanionSharedRosterCpu')
@@ -820,6 +833,19 @@ function Get-WorkloadLeafChecks {
     $leaves['tests/NativeWorldTextProbe/NativeCoinContinuationChecks.cs']=@('native-CoinContinuationCpu','native-CoinDepositCpu')
     $leaves['tests/NativeWorldTextProbe/NativeAfkOuterBackgroundChecks.cs']=@('native-AfkOuterBackground')
     $leaves['tests/NativeWorldTextProbe/NativeAfkUiChecks.cs']=@('native-AfkModeVisual')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentPitchChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentGuideChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentGuideVisualChecks.cs']=@('native-AfkModeVisual')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentLibraryChecks.cs']=@('native-AfkModeCompletionCpu','native-AfkModeVisual')
+    # Only the CPU entry imports the directory and capacity fixtures.
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentDirectoryChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentCapacityChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentUseChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentAxeChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentBarChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentRoutingChecks.cs']=@('native-AfkModeCompletionCpu')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentPanelChecks.cs']=@('native-AfkModeCompletionCpu','native-AfkModeVisual')
+    $leaves['tests/NativeWorldTextProbe/NativeInstrumentBrowseChecks.cs']=$leaves['tests/NativeWorldTextProbe/NativeInstrumentPanelChecks.cs']
     # Actual shared native cadence helpers and composition remain inputs to
     # the new leaf; sibling assertion bodies do not become AFK obligations.
     # Reset/Sample and Tile/Frame already reach these consumers via tools-host.
@@ -867,6 +893,14 @@ function Get-WorkloadLeafChecks {
         'tests/NativeWorldTextProbe/NativeCombatWorkerAssetChecks.cs')){
         $leaves[$path]+=@('native-SocialEquipmentCpu')
     }
+    # Package bytes and paths are shared by the corruption, recovery and import
+    # cases. Bind the fixture to their consumers, including nested input scopes.
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintProjectionRecoveryChecks.cs']=$leaves['tests/NativeWorldTextProbe/NativeBlueprintPlacementChecks.cs']
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintRepairContentChecks.cs']=$leaves['tests/NativeWorldTextProbe/NativeBlueprintCaptureContentChecks.cs']
+    $packageInputs = foreach($consumer in @('BoundaryDoor','ExchangeLifecycle','HelperImport','Persistence','Placement','CaptureContent','RepairRecovery')){
+        $leaves["tests/NativeWorldTextProbe/NativeBlueprint${consumer}Checks.cs"]
+    }
+    $leaves['tests/NativeWorldTextProbe/NativeBlueprintPackageFixture.cs']=@($packageInputs | Sort-Object -Unique)
     return $leaves
 }
 function Get-WorkloadNativeScopes {
@@ -884,7 +918,7 @@ function Get-WorkloadNativeScopes {
         'CompanionNavigationCpu'=@('companion-host','shared-host');
         'CompanionResourceBarsVisual'=@('companion-host','shared-host');
         'CompanionCreationInputVisual'=@('companion-host','shared-host');
-        'CompanionConfigVisual'=@('companion-host','shared-host');
+        'CompanionConfigVisual'=@('companion-host','style-host','shared-host');
         'CompanionOrdinaryColdCpu'=@('llm-host','companion-host','shared-host');
         'CompanionLocalFishingCpu'=@('companion-host','fishing-host','items','recovery-host','shared-host');
         'CompanionFishingEchoCpu'=@('companion-host','fishing-host','shared-host');
@@ -1114,10 +1148,10 @@ function Get-WorkloadQualificationPolicy {
 $script:WorkloadBehaviorRecipeCache=@{}
 function Get-WorkloadBehaviorRecipeProjection {
     param([string] $Path,[string] $Text)
-    # Bind the complete three compile/launch owners, including control flow,
+    # Bind the complete compile/launch owners, including the SDK environment,
     # helpers and executable bookkeeping. Unknown executable changes require
     # current validation; this is a token boundary, not a script interpreter.
-    if($Path -inotin @('scripts/build.ps1','scripts/workload/Workload.Evidence.ps1','scripts/test-workload-regressions.ps1')){throw 'Unregistered behavior recipe.'}
+    if($Path -inotin @('scripts/build.ps1','scripts/workload/Workload.Evidence.ps1','scripts/test-workload-regressions.ps1','scripts/workload/DevelopmentEnvironment.ps1')){throw 'Unregistered behavior recipe.'}
     $tokens=$null;$errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseInput($Text,[ref]$tokens,[ref]$errors)
     if($errors.Count){throw ('Unparseable behavior recipe: '+$Path)}
@@ -1195,7 +1229,7 @@ function Test-WorkloadBehaviorRecipes {
     param([string] $Root,$Evidence,$InputIdentity,[string] $Name)
     if($Name.StartsWith('workload-')){return $true}
     try {
-        foreach($path in @('scripts/build.ps1','scripts/workload/Workload.Evidence.ps1','scripts/test-workload-regressions.ps1')){
+        foreach($path in @('scripts/build.ps1','scripts/workload/Workload.Evidence.ps1','scripts/test-workload-regressions.ps1','scripts/workload/DevelopmentEnvironment.ps1')){
             $prefix=$path+':'
             $old=@($Evidence.inputs|Where-Object {$_.StartsWith($prefix,[StringComparison]::Ordinal)})
             $current=@($InputIdentity.inputs|Where-Object {$_.StartsWith($prefix,[StringComparison]::Ordinal)})

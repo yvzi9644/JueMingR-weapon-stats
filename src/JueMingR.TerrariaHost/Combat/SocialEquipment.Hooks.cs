@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Terraria;
 using Terraria.DataStructures;
+using Terraria.ID;
 using Terraria.UI;
 
 namespace JueMingR.TerrariaHost.Combat
@@ -15,9 +16,11 @@ namespace JueMingR.TerrariaHost.Combat
         private readonly Harmony harmony = new Harmony("JueMingR.SocialEquipment");
         private readonly List<MethodBase> methods = new List<MethodBase>();
 
-        internal SocialEquipment(Func<bool> enabled)
+        internal SocialEquipment(Func<bool> enabled, Func<bool> armorEnabled, Func<bool> loadoutsEnabled)
         {
             this.enabled = enabled;
+            this.armorEnabled = armorEnabled;
+            this.loadoutsEnabled = loadoutsEnabled;
             try
             {
                 if (current != null) throw new InvalidOperationException("Social equipment already installed.");
@@ -30,6 +33,7 @@ namespace JueMingR.TerrariaHost.Combat
                 Patch(Native("PackGemStaffFeatures", typeof(int)), postfix: nameof(GemStaff));
                 Patch(AccessTools.DeclaredMethod(typeof(ItemSlot), nameof(ItemSlot.MouseHover),
                     new[] { typeof(Item[]), typeof(int), typeof(int) }), postfix: nameof(Hover));
+                InstallArmorWear();
                 current = this;
                 Ready = true;
             }
@@ -111,12 +115,21 @@ namespace JueMingR.TerrariaHost.Combat
         private static bool Hidden(bool[] ignored, int slot) => true;
         private static void SkipShader(Player player, int type) { }
 
+        private static void EquipmentBuff(Player player, int type, int time, bool fromNetPvP, Item item)
+        {
+            // Frozen Shield also grants knockback immunity and team protection.
+            // Gate just its shared Ice Barrier renewal, never the whole item.
+            if (type != BuffID.IceBarrier || ReferenceEquals(item, current.iceSource))
+                player.AddBuff(type, time, fromNetPvP);
+        }
+
         private static IEnumerable<CodeInstruction> FunctionalOnly(IEnumerable<CodeInstruction> source)
         {
             var code = new List<CodeInstruction>(source);
             var visibility = AccessTools.Field(typeof(Player), nameof(Player.hideVisibleAccessory));
             var shader = Native(nameof(Player.ApplyShader), typeof(int));
-            int reads = 0, shaders = 0;
+            var buff = Native(nameof(Player.AddBuff), typeof(int), typeof(int), typeof(bool));
+            int reads = 0, shaders = 0, buffs = 0;
             for (int i = 0; i < code.Count; i++)
             {
                 if (code[i].LoadsField(visibility))
@@ -133,6 +146,13 @@ namespace JueMingR.TerrariaHost.Combat
                     code[i].operand = Local(nameof(SkipShader));
                     shaders++;
                 }
+                if (code[i].Calls(buff))
+                {
+                    code[i].opcode = OpCodes.Ldarg_2;
+                    code[i].operand = null;
+                    code.Insert(++i, new CodeInstruction(OpCodes.Call, Local(nameof(EquipmentBuff))));
+                    buffs++;
+                }
             }
             // Skip exactly the local beard growth / recording / playback
             // block. Other myPlayer checks govern real gameplay. The vanilla
@@ -143,7 +163,7 @@ namespace JueMingR.TerrariaHost.Combat
             int grow = code.FindIndex(op => op.Calls(beard));
             int play = code.FindIndex(op => op.Calls(music));
             int begin = grow < 0 ? -1 : code.FindLastIndex(grow, op => op.LoadsField(local));
-            if (reads != 7 || shaders != 1 || begin < 0 || play <= grow || code[begin + 3].opcode != OpCodes.Bne_Un ||
+            if (reads != 7 || shaders != 1 || buffs != 2 || begin < 0 || play <= grow || code[begin + 3].opcode != OpCodes.Bne_Un ||
                 !code[play + 1].labels.Contains((Label)code[begin + 3].operand))
                 throw new InvalidOperationException("Unknown equipment visual or item conversion block.");
             // Keep the branch destination and every incoming label intact.

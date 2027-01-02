@@ -29,6 +29,25 @@ namespace JueMingR.Platform.Blueprint
         // Closing releases them; a later attempt must validate from disk again.
         void CloseCleanup();
     }
+    // Optional single-file library. Enumeration on the base port reads only
+    // the index. Explicit refresh is the sole directory discovery request.
+    public interface IBlueprintLibraryCatalog
+    {
+        bool RefreshNeeded { get; }
+        IEnumerable<string> Names { get; }
+        int IsolatedCount { get; }
+        string RefreshNotice { get; }
+        bool NameTaken(string name, Guid exceptId);
+        bool HasIdentity(Guid id);
+        IEnumerable<Guid> FindByContent(string contentHash);
+        // Metadata receives (UUID, filename stem, root, legacy metadata).
+        // A null stem asks Features to choose a safe legacy migration name.
+        // Validation reads an isolated, temporary ID through the base port
+        // so concurrent projection work cannot observe an unaccepted file.
+        IEnumerable<int> RefreshSteps(Func<Guid, string, byte[], byte[], byte[]> metadata,
+            Func<Guid, byte[], IEnumerable<bool>> validate);
+    }
+
     // These identities come from the reliable tombstone, not from files found
     // during cleanup. Stage proofs are authenticated by their mechanical owner.
     public sealed class BlueprintCleanupProof

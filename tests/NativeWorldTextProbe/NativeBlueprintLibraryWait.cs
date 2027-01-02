@@ -56,7 +56,7 @@ namespace NativeWorldTextProbe
             internal void Accepted()
             {
                 Require(Thread.CurrentThread.ManagedThreadId == thread, "host library commands remain on their actual game-thread owner");
-                long assets = AssetDirectories(Library);
+                long assets = PackageFiles(Library);
                 flight = new Flight { Command = Library.AcceptedCommandId, Assets = assets, Bound = checked(2 * assets) };
             }
             internal void Taken(LibraryReceipt receipt)
@@ -89,7 +89,7 @@ namespace NativeWorldTextProbe
                             Require(Library.AcceptedCommandId == current.Command, "one observed host List retains its accepted command");
                             long actual = Library.Snapshot.ProcessedItems;
                             if (command != current.Command) { command = current.Command; processed = 0; progressAt = now; completionObserved = false; }
-                            Require(actual >= processed && actual <= current.Bound, "host List progresses monotonically within two passes of independent fixed directories");
+                            Require(actual >= processed && actual <= current.Bound, "host List progresses monotonically within two passes of independent fixed template inputs");
                             if (actual != processed) { processed = actual; progressAt = now; }
                             if (now - progressAt > 8000 || now > 60000)
                                 throw new Exception("G05 host List stalled or exceeded facility guard: phase=" + phase + " command=" + command + " processed=" + processed + "/" + current.Bound + " elapsedMs=" + now);
@@ -99,7 +99,7 @@ namespace NativeWorldTextProbe
                             if (current != null && command == current.Command && !completionObserved)
                             {
                                 Completed(current); completionObserved = true; ordinaryDeadline = now + 8000;
-                                Console.WriteLine("PASS bounded host list phase=" + phase + " command=" + command + " assetDirectories=" + current.Assets + " processed=" + current.Processed + " bound=" + current.Bound + " conditionElapsedMs=" + now + " receiptOwner=Host");
+                                Console.WriteLine("PASS bounded host list phase=" + phase + " command=" + command + " packages=" + current.Assets + " processed=" + current.Processed + " bound=" + current.Bound + " conditionElapsedMs=" + now + " receiptOwner=Host");
                             }
                             // Only actual List work pauses the original
                             // ordinary condition protection. Materials, preview,
@@ -130,7 +130,7 @@ namespace NativeWorldTextProbe
         {
             long command = library.AcceptedCommandId;
             Require(command > 0 && library.Snapshot.Busy, "bounded list wait requires an already accepted command");
-            long assets = AssetDirectories(library), bound = checked(2 * assets);
+            long assets = PackageFiles(library), bound = checked(2 * assets);
             var clock = Stopwatch.StartNew(); long lastProgressAt = 0, previous = 0; bool observed = false;
             LibraryReceipt result;
             while (true)
@@ -138,12 +138,12 @@ namespace NativeWorldTextProbe
                 library.Pump();
                 long processed = library.Snapshot.ProcessedItems;
                 Require(library.AcceptedCommandId == command && processed >= previous && processed <= bound,
-                    "one accepted list stays on its command and within two passes of the independent fixed input directories");
+                    "one accepted list stays on its command and within two passes of the independent fixed template inputs");
                 if (library.TryTakeReceipt(out result))
                 {
                     Require(result.CommandId == command && result.Kind == LibraryCommandKind.List && result.Status == LibraryStatus.Completed,
                         "selected list must return its real Completed receipt; failure/cancellation is not progress: " + result.Status + " " + result.Error);
-                    Console.WriteLine("PASS bounded selected list phase=" + phase + " command=" + command + " assetDirectories=" + assets +
+                    Console.WriteLine("PASS bounded selected list phase=" + phase + " command=" + command + " packages=" + assets +
                         " processed=" + processed + " bound=" + bound + " elapsedMs=" + clock.ElapsedMilliseconds);
                     return result;
                 }
@@ -151,10 +151,10 @@ namespace NativeWorldTextProbe
                 if (!observed && clock.ElapsedMilliseconds >= 4000)
                 {
                     observed = true;
-                    Console.WriteLine("Selected list still processing phase=" + phase + " command=" + command + " assetDirectories=" + assets +
+                    Console.WriteLine("Selected list still processing phase=" + phase + " command=" + command + " packages=" + assets +
                         " processed=" + processed + " bound=" + bound + " elapsedMs=" + clock.ElapsedMilliseconds);
                 }
-                // List synchronously validates every asset's layout/index and
+                // List traverses the in-memory catalog of published templates and
                 // may repeat once to select another six-row page. Suite assets
                 // remain intact: this is a finite completion proof, not a new
                 // product response-time promise. Only actual processed entries
@@ -167,7 +167,7 @@ namespace NativeWorldTextProbe
             }
         }
 
-        private static long AssetDirectories(LibraryState library)
+        private static long PackageFiles(LibraryState library)
         {
             object worker = typeof(LibraryState).GetField("worker", Flags).GetValue(library);
             object files = worker.GetType().GetField("files", Flags).GetValue(worker);
@@ -185,15 +185,13 @@ namespace NativeWorldTextProbe
             string root = Path.GetFullPath((string)typeof(FileBlueprintLibrary).GetField("directory", Flags).GetValue(files));
             string isolated = Path.GetFullPath(Terraria.Program.SavePath).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             Require(root.StartsWith(isolated, StringComparison.OrdinalIgnoreCase), "list input directory remains within this native process's isolated SavePath");
+            // This independent probe count inspects only the isolated fixture.
+            // Ordinary lists cannot discover legacy GUID directories. Each
+            // published v2 file supplies at most one catalog entry. Counting
+            // files also keeps the two-pass bound independent of product counts.
             long count = 0;
-            // The accepted slot excludes concurrent asset mutations. Enumerate
-            // names once, without reading metadata or traversing child links;
-            // this independent input bound matches EnumerateAssets' ID domain.
-            foreach (string path in Directory.EnumerateDirectories(root))
-            {
-                string name = Path.GetFileName(path); Guid id;
-                if (Guid.TryParseExact(name, "N", out id) && id != Guid.Empty && name == id.ToString("N")) count++;
-            }
+            foreach (string path in Directory.EnumerateFiles(root, "*.jmbp"))
+                if (String.Equals(Path.GetExtension(path), ".jmbp", StringComparison.OrdinalIgnoreCase)) count++;
             return count;
         }
     }

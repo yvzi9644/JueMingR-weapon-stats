@@ -44,8 +44,25 @@ namespace NativeWorldTextProbe
             Require((Point)invoke("PreviewSize", new object[] { 522f, Matrix.Identity }) == new Point(231, 58) &&
                 (Point)invoke("PreviewSize", new object[] { 522f, Matrix.CreateScale(1.5f) }) == new Point(346, 87),
                 "preview worker budget comes from final card pixels at both real UI scales, not a fixed 256-column intermediate");
-            float[] headerX = { 272, 342, 400, 458 };
-            for (int i = 0; i < 4; i++) Require((float)Get(invoke("HeaderButton", new object[] { 522f, i }), "X") == headerX[i], "import/previous/next/back stay in their original order and positions");
+            var size = assembly.GetType("JueMingR.TerrariaHost.F5.F5Size", true);
+            Func<float, float, object> measure = (w, h) => Activator.CreateInstance(size, F, null, new object[] { w, h, 0f, 0f }, null);
+            var sizes = Array.CreateInstance(size, 6);
+            for (int i = 0; i < 6; i++) sizes.SetValue(measure(i == 0 ? 98 : 35, 18), i);
+            foreach (float width in new[] { 522f, 320f })
+            {
+                object[] args = { width, sizes, measure(105, 37), 0f };
+                var buttons = ((IEnumerable)invoke("HeaderButtons", args)).Cast<object>().ToArray();
+                float lastRight = 0, top = 0;
+                foreach (object button in buttons)
+                {
+                    float x = (float)Get(button, "X"), y = (float)Get(button, "Y");
+                    Require(x >= 10 && x + (float)Get(button, "Width") <= width - 10 && y + (float)Get(button, "Height") <= (float)args[3] &&
+                        (y > top || x >= lastRight + 6), "all six commands fit, in order, with separate hit boxes");
+                    top = y; lastRight = x + (float)Get(button, "Width");
+                }
+                Require(buttons.Length == 6 && (float)Get(buttons[0], "Width") >= 112 && (width == 522f ? top < 45 : top > 45),
+                    "folder label is measured and complete controls wrap in a narrow viewport");
+            }
 
             // Construct only this presentation over the isolated fixture Host.
             // BeginEdit does not acquire the native text lease; BeforeSample is

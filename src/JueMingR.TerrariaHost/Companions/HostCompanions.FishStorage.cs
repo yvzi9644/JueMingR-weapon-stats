@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using JueMingR.Platform.Companions;
 using JueMingR.Platform.Items;
+using JueMingR.TerrariaHost.ChestFavorites;
 using JueMingR.TerrariaHost.ChestLocator;
 using JueMingR.TerrariaHost.Fishing;
 using JueMingR.TerrariaHost.Items;
@@ -690,12 +691,8 @@ namespace JueMingR.TerrariaHost.Companions
             return FishEntrance(new Rectangle(x, y, width, 2));
         }
 
-        private static bool FishChestHas(Chest chest, int type)
-        {
-            for (int i = 0; i < chest.maxItems; i++)
-                if (!chest.item[i].IsAir && chest.item[i].type == type) return true;
-            return false;
-        }
+        private static bool FishChestHas(Chest chest, int type, SlotLayout marks = default) =>
+            HasNearbyType(chest, null, marks, type);
 
         private static bool SelectLocalFishChests(Player player, int type, out List<PositionedChest> targets)
         {
@@ -704,7 +701,11 @@ namespace JueMingR.TerrariaHost.Companions
             foreach (var target in NearbyChests.GetChestsInRangeOf(player.position))
             {
                 var chest = target.chest;
-                if (chest.bankChest || filter && !FishChestAllowed(chest) || chest.IsLockedOrInUse() || !FishChestHas(chest, type)) continue;
+                // Local preflight only. Native QuickStacking makes the final
+                // compatible append and excludes reserved empty destinations.
+                // The server's message 85 choice has no local slot override.
+                if (chest.bankChest || filter && !FishChestAllowed(chest) || chest.IsLockedOrInUse() ||
+                    !FishChestHas(chest, type, FavoriteSlots.For(chest))) continue;
                 if (!filter) return true;
                 if (targets == null) targets = new List<PositionedChest>();
                 targets.Add(target);

@@ -22,22 +22,27 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal RelationIndex Drops { get; private set; }
         internal RelationIndex Shimmer { get; private set; }
         internal readonly RelationIndex Curated = new RelationIndex(CuratedItemSources.All());
-        internal string DropStatus { get; private set; } = "NPC 来源尚未准备";
-        internal string ShimmerStatus { get; private set; } = "微光来源尚未准备";
+        private const string WaitingDrops = "NPC 来源尚未准备", WaitingShimmer = "微光来源尚未准备";
+        internal string DropStatus { get; private set; } = WaitingDrops;
+        internal string ShimmerStatus { get; private set; } = WaitingShimmer;
         internal long Revision { get; private set; }
         internal bool Done => dropsDone && shimmerDone;
         internal bool IsCurrent(NativeItemCatalog catalog) => catalog.Ready && catalogRevision == catalog.Revision;
 #if DEBUG
         internal long NpcReads, GlobalReads, ShimmerReads;
 #endif
+        internal void Invalidate()
+        {
+            if (catalogRevision < 0) return;
+            catalogRevision = -1; npc = -66; item = 1; dropsDone = shimmerDone = false;
+            drops.Clear(); shimmer.Clear(); Drops = Shimmer = null;
+            DropStatus = WaitingDrops; ShimmerStatus = WaitingShimmer; Revision++;
+        }
         internal void Step(bool requested, NativeItemCatalog catalog)
         {
+            if (catalogRevision >= 0 && !IsCurrent(catalog)) Invalidate();
             if (!requested || !catalog.Ready) return;
-            if (catalogRevision != catalog.Revision)
-            {
-                catalogRevision = catalog.Revision; npc = -66; item = 1; dropsDone = shimmerDone = false;
-                drops.Clear(); shimmer.Clear(); Drops = Shimmer = null; Revision++;
-            }
+            catalogRevision = catalog.Revision;
             if (!dropsDone)
             {
                 try
@@ -160,7 +165,9 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         internal IReadOnlyList<ItemRelation> Find(int type, bool uses, int kind, NativeItemCatalog catalog, NativeShopSnapshot shops)
         {
             var result = new List<ItemRelation>();
-            foreach (RelationIndex index in new[] { catalog.Recipes, Drops, Shimmer, Curated, shops.Index })
+            bool current = IsCurrent(catalog);
+            foreach (RelationIndex index in new[] { catalog.Ready ? catalog.Recipes : null,
+                current ? Drops : null, current ? Shimmer : null, Curated, shops.Index })
                 if (index != null) result.AddRange(index.Find(type, uses, kind));
             return result.AsReadOnly();
         }

@@ -42,6 +42,8 @@ namespace Terraria
     {
         public bool FixtureLocked, FixtureOccupied;
         public Item[] item = Enumerable.Range(0, 40).Select(_ => new Item()).ToArray();
+        // Synthetic chests have no spare backing storage beyond their slots.
+        public int maxItems => item.Length;
         public void AddItemToShop(Item source)
         {
             int remaining = Math.Max(0, source.stack - Main.shopSellbackHelper.GetAmount(source));

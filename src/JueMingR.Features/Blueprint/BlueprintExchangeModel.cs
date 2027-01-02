@@ -20,6 +20,7 @@ namespace JueMingR.Features.Blueprint
     }
     public sealed class BlueprintExchangeRequest
     {
+        public bool Batch { get; set; }
         public Guid RequestId { get; set; }
         public BlueprintExchangeKind Kind { get; set; }
         public BlueprintTemplateKey TemplateKey { get; set; }
@@ -32,6 +33,7 @@ namespace JueMingR.Features.Blueprint
     }
     public sealed class BlueprintExchangeReceipt
     {
+        public bool RefreshNeeded { get; internal set; }
         public Guid RequestId { get; internal set; }
         public BlueprintExchangeKind Kind { get; internal set; }
         public BlueprintExchangeStatus Status { get; internal set; }

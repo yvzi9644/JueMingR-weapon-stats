@@ -1,6 +1,6 @@
 namespace JueMingR.TerrariaHost.Processing
 {
-    // Display order only. The first three options are the collapsed row.
+    // Display order only. Collapse to the first three obtainable options.
     // One Legendary control covers both IDs. Short descriptions highlight differences
     // from Item's prefix modifiers and Player.GrantPrefixBenefits. Never use
     // these groups to predict what the item in the slot can roll.

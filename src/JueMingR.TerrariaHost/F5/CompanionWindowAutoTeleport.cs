@@ -20,13 +20,14 @@ namespace JueMingR.TerrariaHost.F5
 
         private sealed class AutoTeleportPopup : ITextEditSession
         {
-            private enum Hit { None, Close, BlockedCheck, BlockedValue, DistanceCheck, DistanceValue }
+            private enum Hit { None, Close, BlockedToggle, BlockedValue, DistanceToggle, DistanceValue }
 
             private sealed class Condition
             {
                 internal readonly string Name, Unit;
                 internal readonly CompanionSetting EnabledSetting, ValueSetting;
-                internal F5Rect Check, Label, Field, UnitBounds;
+                internal F5Element Toggle;
+                internal F5Rect Field, UnitBounds;
                 internal bool Enabled;
                 internal int Value;
                 internal string DisplayValue;
@@ -139,34 +140,36 @@ namespace JueMingR.TerrariaHost.F5
 
             private void Layout()
             {
-                float checkSize = 22;
+                var blockedSize = window.measure(blocked.Name, .7f);
+                var distanceSize = window.measure(distance.Name, .7f);
+                float toggleWidth = (float)Math.Ceiling(Math.Max(blockedSize.Width, distanceSize.Width)) + 32;
                 // ItemsRenderer.Text subtracts its outline before fitting. An
                 // exact floating-point fit can otherwise ellipsize a single glyph.
-                float labelWidth = (float)Math.Ceiling(Math.Max(window.measure(blocked.Name, .7f).Width,
-                    window.measure(distance.Name, .7f).Width)) + 2;
                 float unitWidth = (float)Math.Ceiling(Math.Max(window.measure(blocked.Unit, .7f).Width,
                     window.measure(distance.Unit, .7f).Width)) + 2;
                 float widestDigit = 0;
                 foreach (string digit in new[] { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" })
                     widestDigit = Math.Max(widestDigit, window.measure(digit, .7f).Width);
                 float fieldWidth = widestDigit * 10 + 14;
-                float width = Math.Max(260, 2 * Padding + checkSize + labelWidth + fieldWidth + unitWidth + 3 * Gap);
-                float row = Math.Max(30, window.rowHeight);
+                float width = Math.Max(260, 2 * Padding + toggleWidth + fieldWidth + unitWidth + 2 * Gap);
+                float row = Math.Max(window.rowHeight, Math.Max(blockedSize.Height, distanceSize.Height) + 12);
                 float errorHeight = window.measure(InvalidValue, .65f).Height + 6;
                 panel = F5PopupPlacement.Place(anchor, width, 2 * Padding + 3 * row + 2 * Gap + errorHeight,
                     screen.X / matrix.M11, screen.Y / matrix.M22);
                 float x = panel.X + Padding, y = panel.Y + Padding;
-                title = new F5Rect(x, y, width - 2 * Padding - row, row);
-                close = new F5Rect(panel.Right - Padding - row, y, row, row);
-                LayoutCondition(blocked, y + row + Gap);
-                LayoutCondition(distance, y + 2 * row + 2 * Gap);
+                close = new F5Rect(panel.Right - Padding - 32, y + (row - 32) / 2, 32, 32);
+                title = new F5Rect(x, y, close.X - Gap - x, row);
+                LayoutCondition(blocked, blockedSize, y + row + Gap);
+                LayoutCondition(distance, distanceSize, y + 2 * row + 2 * Gap);
                 errorLine = new F5Rect(x, distance.Field.Bottom + 4, width - 2 * Padding, errorHeight);
 
-                void LayoutCondition(Condition condition, float top)
+                void LayoutCondition(Condition condition, F5Size size, float top)
                 {
-                    condition.Check = new F5Rect(x, top + (row - checkSize) / 2, checkSize, checkSize);
-                    condition.Label = new F5Rect(condition.Check.Right + Gap, top, labelWidth, row);
-                    condition.Field = new F5Rect(condition.Label.Right + Gap, top, fieldWidth, row);
+                    // Only the name button toggles permission. Keep its measured
+                    // bounds for both press and release, separate from text input.
+                    condition.Toggle = new F5Element(F5ElementKind.Button, new F5Rect(x, top, toggleWidth, row),
+                        condition.Name, size, .7f, F5Command.None);
+                    condition.Field = new F5Rect(condition.Toggle.Rect.Right + Gap, top, fieldWidth, row);
                     condition.UnitBounds = new F5Rect(condition.Field.Right + Gap, top, unitWidth, row);
                 }
             }
@@ -174,9 +177,9 @@ namespace JueMingR.TerrariaHost.F5
             private Hit Target(Vector2 point)
             {
                 if (close.Contains(point.X, point.Y)) return Hit.Close;
-                if (blocked.Check.Contains(point.X, point.Y)) return Hit.BlockedCheck;
+                if (blocked.Toggle.Rect.Contains(point.X, point.Y)) return Hit.BlockedToggle;
                 if (blocked.Field.Contains(point.X, point.Y)) return Hit.BlockedValue;
-                if (distance.Check.Contains(point.X, point.Y)) return Hit.DistanceCheck;
+                if (distance.Toggle.Rect.Contains(point.X, point.Y)) return Hit.DistanceToggle;
                 if (distance.Field.Contains(point.X, point.Y)) return Hit.DistanceValue;
                 return Hit.None;
             }
@@ -213,8 +216,8 @@ namespace JueMingR.TerrariaHost.F5
                 else if (newLeft)
                 {
                     pressed = hit;
-                    if (hit == Hit.BlockedCheck) pressedValue = !blocked.Enabled;
-                    else if (hit == Hit.DistanceCheck) pressedValue = !distance.Enabled;
+                    if (hit == Hit.BlockedToggle) pressedValue = !blocked.Enabled;
+                    else if (hit == Hit.DistanceToggle) pressedValue = !distance.Enabled;
                 }
                 else if (!left)
                 {
@@ -235,8 +238,8 @@ namespace JueMingR.TerrariaHost.F5
                 switch (hit)
                 {
                     case Hit.Close: Close(); break;
-                    case Hit.BlockedCheck: Set(blocked.EnabledSetting, pressedValue ? 1 : 0); break;
-                    case Hit.DistanceCheck: Set(distance.EnabledSetting, pressedValue ? 1 : 0); break;
+                    case Hit.BlockedToggle: Set(blocked.EnabledSetting, pressedValue ? 1 : 0); break;
+                    case Hit.DistanceToggle: Set(distance.EnabledSetting, pressedValue ? 1 : 0); break;
                     case Hit.BlockedValue: StartEdit(blocked); break;
                     case Hit.DistanceValue: StartEdit(distance); break;
                 }
@@ -308,22 +311,20 @@ namespace JueMingR.TerrariaHost.F5
                 {
                     renderer.Panel(panel);
                     renderer.Text(Title, title, Color.White, .7f);
-                    renderer.Cross(close, true);
-                    DrawCondition(blocked);
-                    DrawCondition(distance);
+                    renderer.CloseButton(close, close.Contains(window.pointer.X, window.pointer.Y), pressed == Hit.Close);
+                    DrawCondition(blocked, Hit.BlockedToggle);
+                    DrawCondition(distance, Hit.DistanceToggle);
                     string error = validation ?? textInput.Error ?? Editor?.Error;
                     if (error != null) renderer.Text(error, errorLine, Color.Orange, .65f);
                 });
             }
 
-            private void DrawCondition(Condition condition)
+            private void DrawCondition(Condition condition, Hit toggle)
             {
                 var renderer = window.renderer;
                 Vector2 point = window.pointer;
-                var check = condition.Check;
-                renderer.ItemButton(check, true, check.Contains(point.X, point.Y));
-                if (condition.Enabled) renderer.Selection(check);
-                renderer.Text(condition.Name, condition.Label, Color.White, .7f);
+                renderer.Button(condition.Toggle, selected: true, enabled: true, off: !condition.Enabled,
+                    hovered: condition.Toggle.Rect.Contains(point.X, point.Y), pressed: pressed == toggle);
                 renderer.Text(condition.Unit, condition.UnitBounds, Color.White, .7f);
                 var field = condition.Field;
                 renderer.ItemButton(field, true, field.Contains(point.X, point.Y));

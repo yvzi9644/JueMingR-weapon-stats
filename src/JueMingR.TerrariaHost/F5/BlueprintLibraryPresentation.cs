@@ -83,6 +83,12 @@ namespace JueMingR.TerrariaHost.F5
         private string importSourceName, importNameReason;
         private long pendingExchangeSession, pendingExchangeGeneration;
         private bool seenExchangeBusy;
+        private bool seenFolderReady, seenCancelBatch, reloadAfterImport;
+        private HostBlueprint.ImportBatch seenBatch;
+        private int failureIndex;
+        private float libraryOffset;
+        private long refreshGeneration;
+        private string importWarning;
         internal bool Visible { get { return Submenu && shell.Visible && shell.Page == 6; } }
         internal bool WorldInteractionBlocked { get { return Visible; } }
         internal bool OwnsTextToken { get { return TextInput.OwnsTextToken; } }
@@ -114,6 +120,13 @@ namespace JueMingR.TerrariaHost.F5
             explicitOpenGeneration = listGeneration;
             Reveal();
         }
+        internal void UpdateAfterImport(string warning)
+        {
+            // Input dispatch gets first refusal on a same-frame navigation.
+            // A revoked reveal may update this page, never its selection.
+            if (mode != View.Library) return;
+            reloadAfterImport = true; importWarning = warning;
+        }
         internal void ShowCapture()
         {
             RetireExchangeIntent();
@@ -125,7 +138,20 @@ namespace JueMingR.TerrariaHost.F5
         private void Reveal() { focusSuspended = false; shell.Navigate(6); shell.RestoreVisible(); dirty = true; armed = null; }
         private long explicitOpenGeneration;
         private void RequestList(int page, Guid? asset = null)
-        { CancelRead(); pageMaterials.Clear(); requestedPage = Math.Max(0, page); selectAfterList = asset; listGeneration = ++readGeneration; wantList = true; listFailed = false; dirty = true; }
+        { CancelRead(); pageMaterials.Clear(); requestedPage = Math.Max(0, page); selectAfterList = asset; listGeneration = ++readGeneration; wantList = true; listFailed = false; reloadAfterImport = false; dirty = true; }
+        private void RefreshLibrary()
+        {
+            if (host.ExchangeBusy || host.Library.Snapshot.Busy || editor != null || pendingMutation.HasValue) return;
+            var page = host.Library.Snapshot.Page;
+            Guid? keep = selected.HasValue && Find(selected.Value) != null ? selected : null;
+            long request = ++readGeneration;
+            if (!host.Library.TryRefresh(request, page?.PageIndex ?? requestedPage, keep, host.UiSession)) return;
+            // Refresh may migrate or publish files. It is not a cancellable
+            // presentation read and must survive a focus change or Back.
+            RetireExchangeIntent(); CancelRead(); failedPreviews.Clear(); failedSummaries.Clear(); pageMaterials.Clear();
+            refreshGeneration = listGeneration = request; selectAfterList = keep; deleteConfirm = null;
+            validation = importWarning = null; wantList = listFailed = reloadAfterImport = false; dirty = true;
+        }
         internal void ShowSaved(Guid asset)
         {
             if (!Visible) { selectAfterList = asset; return; }
@@ -273,6 +299,7 @@ namespace JueMingR.TerrariaHost.F5
         internal void Suspend()
         {
             RetireExchangeIntent();
+            seenBatch = null; importWarning = null; reloadAfterImport = false;
             focusSuspended = false;
             host.CancelProjectionOpen();
             if (mode == View.Capture) host.CancelCaptureOrDraft();
@@ -401,6 +428,12 @@ namespace JueMingR.TerrariaHost.F5
             if (part.Command != BlueprintLibraryCommand.Name) lastClickName = false;
             switch (part.Command)
             {
+                case BlueprintLibraryCommand.OpenFolder: host.OpenTemplateFolder(); dirty = true; return;
+                case BlueprintLibraryCommand.Refresh: RefreshLibrary(); return;
+                case BlueprintLibraryCommand.CancelBatch: host.CancelBatch(); dirty = true; return;
+                case BlueprintLibraryCommand.PreviousFailure: failureIndex--; dirty = true; return;
+                case BlueprintLibraryCommand.NextFailure: failureIndex++; dirty = true; return;
+                case BlueprintLibraryCommand.DismissBatch: host.DismissBatch(); dirty = true; return;
                 case BlueprintLibraryCommand.Import:
                     EndEdit(); CancelRead(); host.BeginImport(); dirty = true; return;
                 case BlueprintLibraryCommand.Export:
@@ -503,6 +536,8 @@ namespace JueMingR.TerrariaHost.F5
                     if (selectAfterList.HasValue) selected = selectAfterList;
                     listFailed = receipt.Page == null;
                     if (listFailed) validation = receipt.Error ?? "蓝图库读取失败";
+                    else if (!string.IsNullOrEmpty(receipt.Error)) validation = receipt.Error;
+                    if (receipt.Refreshed) refreshGeneration = 0;
                     selectAfterList = null; requestedPage = receipt.Page?.PageIndex ?? requestedPage; dirty = true;
                 }
                 if (mode == View.Capture && receipt.Kind == LibraryCommandKind.Create && receipt.OperationId == host.Flow.Token.OperationId &&
@@ -525,13 +560,14 @@ namespace JueMingR.TerrariaHost.F5
                         if (ReferenceEquals(editor, pendingEditor) && editor != null && editor.Revision == pendingEditRevision && !TextInput.HasComposition) EndEdit();
                         if (receipt.Kind == LibraryCommandKind.Delete) { if (selected == receipt.AssetId) selected = null; deleteConfirm = null; }
                         if (mode == View.Library) RequestList(requestedPage);
+                        if (!string.IsNullOrEmpty(receipt.Error)) validation = receipt.Error;
                     }
                     else
                     {
                         validation = receipt.Status == LibraryStatus.CommitUnconfirmed ? "无法确认修改是否保存成功，原文件已保护" : receipt.Error ?? "修改未能保存";
                         if ((receipt.Status == LibraryStatus.CommitUnconfirmed || receipt.IsProtected) && ReferenceEquals(editor, pendingEditor)) editProtected = true;
                     }
-                    if (receipt.CleanupPending) validation = "蓝图已删除，文件清理尚未完成";
+                    if (receipt.CleanupPending) validation = (receipt.Error ?? "") + "蓝图已删除，文件清理尚未完成";
                     pendingMutation = null; pendingEditor = null; dirty = true;
                 }
             }
@@ -565,6 +601,7 @@ namespace JueMingR.TerrariaHost.F5
             // Stable placement eligibility is a real cache dependency. Input
             // sampling phase is intentionally absent from this dependency.
             bool shape = dirty || geometry || seenExchangeBusy != host.ExchangeBusy || seenFlow != host.Flow.Revision || seenLibrary != host.Library.Snapshot.Revision || shownMessage != Message || seenPlaceCancellation != host.OwnPlaceCancellation || seenPlaceEligibility != host.CanInvokePlace ||
+                mode == View.Library && (seenFolderReady != host.CanOpenTemplateFolder || seenCancelBatch != host.CanCancelBatch || seenBatch != host.Batch) ||
                 mode == View.Capture && editor != null && (editRevision != editor.Revision || composition != TextInput.Composition);
             if (shape)
             {
@@ -577,6 +614,7 @@ namespace JueMingR.TerrariaHost.F5
                 if (scroll != shell.Scroll) { scroll = shell.Scroll; projection++; armed = null; }
                 seenFlow = host.Flow.Revision; seenLibrary = host.Library.Snapshot.Revision; shownMessage = Message; seenPlaceCancellation = host.OwnPlaceCancellation; seenPlaceEligibility = host.CanInvokePlace;
                 seenExchangeBusy = host.ExchangeBusy;
+                seenFolderReady = host.CanOpenTemplateFolder; seenCancelBatch = host.CanCancelBatch; seenBatch = host.Batch;
                 layoutGeneration = shell.Layout.Generation; resourceGeneration = renderer.Generation; previewCacheGeneration = previews.Generation;
             }
             PrepareCaptureMaterials(shape || geometry);
@@ -645,6 +683,8 @@ namespace JueMingR.TerrariaHost.F5
             if (importNameRequest != Guid.Empty || host.Library.Snapshot.Busy || pendingMutation.HasValue || pendingPreviewKey != null || pendingImage != null) return;
             if (mode == View.Library)
             {
+                if (reloadAfterImport && pendingExchangeAsset == Guid.Empty && armed == null && editor == null)
+                    RequestList(requestedPage);
                 if (wantList)
                 {
                     if (host.Library.TryList(listGeneration, requestedPage, selectAfterList, listGeneration == explicitOpenGeneration))
@@ -654,7 +694,7 @@ namespace JueMingR.TerrariaHost.F5
                 var page = host.Library.Snapshot.Page; if (page == null || page.Generation != listGeneration) return;
                 for (int i = 0; i < page.Entries.Count; i++)
                 {
-                    var card = BlueprintLibraryLayout.CardForHeight(view.Width, i, cardHeight);
+                    var card = LibraryCard(i);
                     if (card.Bottom < scroll || card.Y > scroll + view.Height) continue;
                     var entry = page.Entries[i]; string key;
                     if (!pageKeys.TryGetValue(entry.AssetId, out key)) return;
@@ -756,18 +796,73 @@ namespace JueMingR.TerrariaHost.F5
             y += AddWrapped("原名称：" + importSourceName, 12, y, width, Color.White);
             shell.Layout.SetBlueprintContentHeight(y + 8);
         }
+        private static readonly string[] LibraryActions = { "打开蓝图文件夹", "刷新", "导入", "上一页", "下一页", "返回" };
+        private void LibraryButton(int i, F5Rect[] rects, BlueprintLibraryCommand command, string reason = null)
+        {
+            var button = Button(LibraryActions[i], rects[i], command, reason == null);
+            if (reason != null) { button.Hint = reason; button.HintSize = Measure(reason, .62f); }
+        }
+        private float BuildLibraryHeader(LibraryPage page, bool busy)
+        {
+            string count = page == null ? listFailed ? "读取失败" : refreshGeneration == listGeneration ? "正在刷新" : "正在读取" :
+                page.TotalCount == 0 && page.Error != null ? "数量待确认" : "共保存 " + page.TotalCount.ToString(CultureInfo.InvariantCulture) + " 个蓝图";
+            var title = Measure("蓝图库", .76f); var total = Measure(count, .62f);
+            var sizes = new F5Size[LibraryActions.Length];
+            for (int i = 0; i < sizes.Length; i++) sizes[i] = Measure(LibraryActions[i], .62f);
+            var caption = new F5Size(Math.Max(title.Width, total.Width), title.Height + total.Height + 1);
+            var rects = BlueprintLibraryLayout.HeaderButtons(view.Width, sizes, caption, out float height);
+            Panel(new F5Rect(0, 0, view.Width, height));
+            Label("蓝图库", new F5Rect(10, 4, title.Width, title.Height), .76f);
+            Label(count, new F5Rect(10, 5 + title.Height, total.Width, total.Height), .62f);
+            string wait = busy || host.ExchangeBusy || pendingMutation.HasValue ? "蓝图库正在处理，请稍候" : editor != null ? "请先完成改名" : null;
+            LibraryButton(0, rects, BlueprintLibraryCommand.OpenFolder, host.CanOpenTemplateFolder ? null : "蓝图文件夹暂不可用");
+            LibraryButton(1, rects, BlueprintLibraryCommand.Refresh, wait);
+            LibraryButton(2, rects, BlueprintLibraryCommand.Import, host.ExchangeDisabledReason);
+            LibraryButton(3, rects, BlueprintLibraryCommand.Previous, busy ? "蓝图库正在处理，请稍候" : page != null && page.PageIndex > 0 ? null : "没有上一页");
+            LibraryButton(4, rects, BlueprintLibraryCommand.Next, busy ? "蓝图库正在处理，请稍候" : page != null && page.PageIndex + 1 < page.PageCount ? null : "没有下一页");
+            LibraryButton(5, rects, BlueprintLibraryCommand.Back);
+            return height;
+        }
+        private float BuildBatch(float top)
+        {
+            var batch = host.Batch;
+            if (batch == null) return top;
+            if (seenBatch != batch) failureIndex = 0;
+            float width = view.Width - 20;
+            if (batch.Summary == null)
+            {
+                float h = Math.Max(24, Measure("取消导入", .62f).Height + 6);
+                float w = Math.Max(72, Measure("取消导入", .62f).Width + 14);
+                Label(host.CanCancelBatch ? "正在导入 " + batch.Selection.Count + " 个文件" : "正在取消导入", new F5Rect(10, top, width - w - 6, h), .62f);
+                Button("取消导入", new F5Rect(view.Width - 10 - w, top, w, h), BlueprintLibraryCommand.CancelBatch, host.CanCancelBatch);
+                return top + h + 6;
+            }
+            top += AddWrapped(batch.Summary, 10, top, width, Color.White) + 4;
+            // Build only the requested failure. Even Ctrl+A on thousands of
+            // broken files cannot measure or lay out the entire batch here.
+            int count = batch.Failures.Count;
+            float line = Math.Max(24, Measure("上一项", .62f).Height + 6);
+            float action = Math.Max(58, Measure("上一项", .62f).Width + 18);
+            Button("收起", new F5Rect(view.Width - 10 - action, top, action, line), BlueprintLibraryCommand.DismissBatch, true);
+            if (count > 0)
+            {
+                failureIndex = Math.Max(0, Math.Min(count - 1, failureIndex));
+                Button("上一项", new F5Rect(10, top, action, line), BlueprintLibraryCommand.PreviousFailure, failureIndex > 0);
+                Button("下一项", new F5Rect(16 + action, top, action, line), BlueprintLibraryCommand.NextFailure, failureIndex + 1 < count);
+                Label("失败 " + (failureIndex + 1) + "/" + count, new F5Rect(22 + 2 * action, top, width - 3 * action - 18, line), .62f);
+                top += AddWrapped(batch.Failures[failureIndex], 10, top + line + 4, width, Color.LightSalmon) + 4;
+            }
+            return top + line + 6;
+        }
+        private F5Rect LibraryCard(int index) => BlueprintLibraryLayout.CardForHeight(view.Width, index, cardHeight).Offset(0, libraryOffset);
         private void BuildLibrary()
         {
             var snapshot = host.Library.Snapshot; var page = snapshot.Page;
             bool current = page != null && page.Generation == listGeneration && !wantList;
-            Panel(new F5Rect(0, 0, view.Width, 42));
-            Label("蓝图库", new F5Rect(10, 5, 220, 16), .76f);
-            Label("共保存" + (current ? page.TotalCount : 0).ToString(CultureInfo.InvariantCulture) + "个蓝图", new F5Rect(10, 24, 235, 16), .62f);
-            var import = Button("导入", BlueprintLibraryLayout.HeaderButton(view.Width, 0), BlueprintLibraryCommand.Import, host.ExchangeDisabledReason == null);
-            if (!import.Enabled) { import.Hint = host.ExchangeDisabledReason; if (import.Hint != null) import.HintSize = Measure(import.Hint, .62f); }
-            Button("上一页", BlueprintLibraryLayout.HeaderButton(view.Width, 1), BlueprintLibraryCommand.Previous, current && page.PageIndex > 0 && !snapshot.Busy);
-            Button("下一页", BlueprintLibraryLayout.HeaderButton(view.Width, 2), BlueprintLibraryCommand.Next, current && page.PageIndex + 1 < page.PageCount && !snapshot.Busy);
-            Button("返回", BlueprintLibraryLayout.HeaderButton(view.Width, 3), BlueprintLibraryCommand.Back, true);
+            float top = BuildBatch(BuildLibraryHeader(current ? page : null, snapshot.Busy) + BlueprintLibraryLayout.HeaderGap);
+            string warning = importWarning ?? (current && page.TotalCount > 0 ? page.Error : null);
+            if (!string.IsNullOrEmpty(warning)) top += AddWrapped(warning, 10, top, view.Width - 20, Color.LightGoldenrodYellow) + 6;
+            libraryOffset = top - BlueprintLibraryLayout.HeaderHeight - BlueprintLibraryLayout.HeaderGap;
             int count = current ? page.Entries.Count : 0;
             cardHeight = BlueprintLibraryLayout.CardHeight;
             if (current) foreach (var entry in page.Entries)
@@ -778,21 +873,21 @@ namespace JueMingR.TerrariaHost.F5
                 cardHeight = Math.Max(cardHeight, 36 + BlueprintLibraryLayout.PreviewHeight + 30 + BlueprintMaterialsLayout.BlockHeight(lines, 2) +
                     Math.Max(36, Measure("测试Ag", .62f).Height * 2 + 6) + 8);
             }
-            float height = BlueprintLibraryLayout.HeightForCards(count, cardHeight);
+            float height = BlueprintLibraryLayout.HeightForCards(count, cardHeight) + libraryOffset;
             if (count == 0)
             {
-                Panel(new F5Rect(0, 48, view.Width, 58));
-                Label(!current ? listFailed ? "蓝图库读取失败" : "正在读取蓝图库" : page.Error != null ? "蓝图库读取失败" : "暂无蓝图", new F5Rect(12, 58, view.Width - 24, 18));
-                height = Math.Max(height, 82 + AddWrapped(current && page.Error == null ? "采集并保存后，会显示在这里。" : Message ?? "", 12, 82, view.Width - 24, Color.White) + 8);
+                Panel(new F5Rect(0, top, view.Width, 58));
+                Label(!current ? listFailed ? "蓝图库读取失败" : refreshGeneration == listGeneration ? "正在刷新蓝图库" : "正在读取蓝图库" : page.Error != null ? "蓝图库需要刷新" : "暂无蓝图", new F5Rect(12, top + 10, view.Width - 24, 18));
+                height = Math.Max(height, top + 34 + AddWrapped(current && page.Error == null ? "采集并保存后，会显示在这里。" : Message ?? "", 12, top + 34, view.Width - 24, Color.White) + 8);
             }
             else for (int i = 0; i < count; i++)
             {
-                var entry = page.Entries[i]; var card = BlueprintLibraryLayout.CardForHeight(view.Width, i, cardHeight);
+                var entry = page.Entries[i]; var card = LibraryCard(i);
                 string key = AssetKey(entry); pageKeys[entry.AssetId] = key;
                 BuildCard(card, entry.AssetId, entry.Name, entry.Width, entry.Height, entry.ContentCount, entry.IsProtected ? "这个蓝图暂不可修改，原文件已保护" : null, key,
                     !snapshot.Busy && !page.IsProtected && !entry.IsProtected, false);
             }
-            if (count > 0 && !string.IsNullOrEmpty(Message)) { height += AddWrapped(Message, 8, height, view.Width - 16, Color.LightSalmon) + 6; }
+            if (count > 0 && !string.IsNullOrEmpty(Message) && Message != warning) { height += AddWrapped(Message, 8, height, view.Width - 16, Color.LightSalmon) + 6; }
             if (current && page.IsolatedCount > 0) height += AddWrapped("有" + page.IsolatedCount + "项内容暂不可用，原文件已保留。", 8, height, view.Width - 16, Color.LightGoldenrodYellow) + 6;
             if (current || listFailed) finalLibraryHeight = height;
             shell.Layout.SetBlueprintContentHeight(current || listFailed ? height : Math.Max(height, finalLibraryHeight));

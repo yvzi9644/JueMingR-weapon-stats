@@ -8,6 +8,7 @@ using JueMingR.Features.Announcements;
 using JueMingR.Platform.Hotkeys;
 using JueMingR.Platform.Settings;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Input;
 using Terraria;
 using Terraria.Chat;
 using static NativeWorldTextProbe.NativeInformationChecks;
@@ -60,13 +61,13 @@ namespace NativeWorldTextProbe
                 Require(HotkeyChord.TryParse("LeftShift+LeftAlt+Mouse1", out var defaultSend, out _), "documented default announcement gesture");
                 Require(registry.Find("item-browser.query") == null && bindings.Get("item-browser.query") == null &&
                     !(bool)Get(Get(browser, "Targets"), "NeedsSnapshot"), "retired query cannot claim a shortcut or demand idle sampling");
-                foreach (string id in new[] { "announcement.send", "announcement.toggle", "map-search.toggle" })
+                foreach (string id in new[] { "announcement.send", "announcement.toggle", "map-search.toggle", "item-browser.search", "item-browser.pick" })
                     Require(registry.Actions.Any(a => a.Id == id && a.Context == HotkeyContext.Gameplay) &&
                         (id == "announcement.send" ? defaultSend.Equals(bindings.Get(id)) : bindings.Get(id) == null),
                         "shared action is available to both topologies with its own documented default: " + id);
                 var native = Get(Get(browser, "Knowledge"), "Native");
                 for (int i = 0; i < 120; i++) Call(context, "UpdateRuntime");
-                Require((long)Get(native, "ItemReads") == 0 && !(bool)Get(announcements, "Enabled"), "complete closed profile does no directory work and announcements default off");
+                Require((long)Get(native, "ItemReads") == 0 && !(bool)Get(announcements, "Enabled"), "empty outer updates without real mappings grant no preload batches and announcements default off");
                 Require(registry.Find("announcement.toggle").Invoke(HotkeyContext.SinglePlayer) && (bool)Get(announcements, "Enabled"), "toggle binding can enable a disabled announcement feature");
                 Require(registry.Find("announcement.toggle").Invoke(HotkeyContext.Multiplayer) && !(bool)Get(announcements, "Enabled"), "toggle binding works in ordinary client context without sending");
                 CheckSharedBindings(bindings);
@@ -75,6 +76,14 @@ namespace NativeWorldTextProbe
                     stored["announcement.toggle"] == "LeftControl+L", "inactive legacy entry survives same-chord reuse, save and reload");
                 CheckBindingPresentation(Get(context, "Shell"));
                 NativeAnnouncementInputChecks.Run(context);
+                // The input fixture left the page closed with a fresh mapping.
+                // Exercise the actual generation -> browser -> knowledge pump.
+                Call(context, "UpdateRuntime");
+                long first = (long)Get(native, "ItemReads");
+                Require(first > 0 && first <= 64 && GetOptional(native, "Catalog") == null, "closed world starts one bounded directory batch");
+                Call(context, "UpdateRuntime");
+                Require((long)Get(native, "ItemReads") == first, "repeated outer update cannot grant the same batch again");
+                CheckQueryShortcut(context, bindings);
                 NativeTargetCancellationChecks.Run(context);
 
                 // Execute production Submit and native message construction while
@@ -154,6 +163,86 @@ namespace NativeWorldTextProbe
         }
         private static bool Network(ChatMessage __0) { network++; last = __0.Text; return false; }
         private static bool Local(ChatMessage __0) { local++; last = __0.Text; return false; }
+        private static void CheckQueryShortcut(object context, HotkeyBindings bindings)
+        {
+            object shell = Get(context, "Shell"), state = Get(shell, "State"), input = Get(context, "Input");
+            object browser = Get(context, "Browser"), page = Get(browser, "page"), popup = Get(shell, "HotkeyPopup");
+            object query = Get(page, "query"), locator = Get(page, "locator"), text = Get(page, "TextInput");
+            var clock = (System.Diagnostics.Stopwatch)Get(shell, "clickClock");
+            var ime = text.GetType().GetField("ime", Flags);
+            var previousIme = ime.GetValue(text);
+            var source = Get(input, "ReadOnlyKeyboardSource");
+            bool layers = (bool)Get(shell, "LayersReady"), ready = (bool)Get(state, "Ready");
+            bool hover = Main.LocalPlayer.mouseInterface, inventory = Main.playerInventory;
+            var replay = new NativeTargetCancellationChecks.InputReplay(input);
+            void Bind(HotkeyChord chord)
+            {
+                Require(bindings.TrySet("item-browser.search", chord, null, out _, out var reason), "query binding saves: " + reason);
+                Until(() => { bindings.Poll(); return !bindings.Busy; });
+            }
+            void Frame(string queued, params Keys[] keys)
+            {
+                Call(shell, "BeforeInput");
+                replay.Sample(false, keys);
+                Main.LocalPlayer.mouseInterface = true;
+                if (queued != null) { Main.keyCount = 1; Main.keyString[0] = queued; Main.keyInt[0] = queued[0]; }
+                Call(browser, "ProcessInput"); Call(shell, "ProcessInput");
+                Require(!(bool)Get(shell, "Failed"), "query dispatch preserves the shell");
+            }
+            try
+            {
+                Set(shell, "LayersReady", true); Set(state, "Ready", true);
+                ime.SetValue(text, new NativeCompanionUiChecks.InputIme(ime.FieldType).GetTransparentProxy());
+                Call(state, "Navigate", 3); Call(state, "RestoreVisible");
+                Call(Get(shell, "renderer"), "Prepare", state, 960f, 640f, 1f);
+                Set(page, "View", Call(Get(Get(state, "Layout"), "Viewport"), "Offset", Get(state, "X"), Get(state, "Y")));
+                Set(page, "row", 30f); Set(page, "shownStatus", "准备中"); Call(page, "Build");
+                clock.Stop();
+                foreach (var id in new[] { "item-browser.search", "item-browser.pick" })
+                {
+                    var part = ((System.Collections.IEnumerable)Get(page, "Parts")).Cast<object>()
+                        .Single(p => (string)GetOptional(Get(p, "Element"), "HotkeyTarget") == id);
+                    var point = NativeToolsUiChecks.Point(Get(Get(part, "Element"), "Rect"));
+                    var hit = Call(page, "Hit", point);
+                    Require(ReferenceEquals(hit, part), "browser header has a dedicated binding hit " + id);
+                    Call(page, "Execute", hit, false);
+                    Require(!(bool)Get(popup, "Visible"), "single click waits for double click");
+                    Call(page, "Execute", hit, false);
+                    Require((bool)Get(popup, "Visible") && (string)Get(popup, "Target") == id &&
+                        !(bool)Get(Get(browser, "Targets"), "Busy") && GetOptional(page, "Editor") == null && !(bool)Get(page, "confirmed"),
+                        "binding gesture reaches only the shared popup " + id);
+                    Call(popup, "Close");
+                }
+                clock.Start(); Call(shell, "CloseAndSubmitPosition");
+                Require(HotkeyChord.TryParse("J", out var chord, out _), "query shortcut parses");
+                Bind(chord);
+                Require(bindings.Validate("item-browser.pick", chord) != null, "pick and query share conflict checks");
+                Main.playerInventory = true; Frame(null); Frame(null);
+                Call(query, "Insert", "旧词"); Call(page, "Filter", 0); Call(locator, "Insert", "箱内"); Set(page, "locatorView", 1);
+                Frame("j", Keys.J);
+                Require((bool)Get(state, "Visible") && (int)Get(state, "Page") == 3 && (bool)Get(page, "OwnsTextToken") &&
+                    (string)Get(query, "SelectedText") == "旧词" && (int)Get(page, "locatorView") == 0 &&
+                    (string)Get(locator, "Text") == "箱内" && Main.keyCount == 0,
+                    "inventory hover permits query, selects the old draft and discards only the opening key");
+                Frame("tdj");
+                Require((string)Get(Get(Get(browser, "Knowledge"), "Workspace"), "Query") == "tdj",
+                    "the first typed text replaces the selection before catalog readiness");
+                Require((bool)Call(page, "RequestFinish"), "query editor can relinquish the text token");
+                Frame(null); Frame("j", Keys.J);
+                Require((string)Get(query, "SelectedText") == "tdj" && Main.keyCount == 0, "same-page refocus clears the triggering key too");
+                Frame(null);
+            }
+            finally
+            {
+                clock.Start(); Call(popup, "Close"); Call(page, "CancelEdit"); Call(shell, "CloseAndSubmitPosition");
+                Call(query, "SelectAll"); Call(query, "DeleteSelection"); Call(page, "Filter", 0);
+                Call(locator, "SelectAll"); Call(locator, "DeleteSelection"); ime.SetValue(text, previousIme);
+                Set(input, "ReadOnlyKeyboardSource", source); Set(shell, "LayersReady", layers); Set(state, "Ready", ready);
+                Main.LocalPlayer.mouseInterface = hover; Main.playerInventory = inventory; Main.keyState = new KeyboardState();
+                Bind(null);
+            }
+        }
+
         private static void CheckSharedBindings(HotkeyBindings bindings)
         {
             HotkeyChord send, toggle; string reason; long command;

@@ -114,7 +114,12 @@ namespace JueMingR.TerrariaHost.F5
             const float left = 24;
             float right = pw - left;
             AddText("足迹", left, outerTop + (buttonHeight - textHeight) / 2, measure);
-            AddButton("关闭", 0, right - 58, outerTop, 58, true, measure);
+            // Fit the close hitbox into the existing header even at the
+            // shortest retry layout. Cancel still belongs to the clear stage.
+            float closeSize = Math.Min(32, buttonHeight);
+            var close = new F5Rect(pw - 12 - closeSize, outerTop + (buttonHeight - closeSize) / 2, closeSize, closeSize);
+            Buttons.Add(F5Layout.CloseButton(close, measure("X", 1f)));
+            Commands.Add(0); Enabled.Add(true);
             float recordTop = RecordingPanel.Y + padding, detailTop = recordTop + buttonHeight + gap;
             AddText("录制路线", left, recordTop + (buttonHeight - textHeight) / 2, measure);
             AddButton(recording ? "已开启" : "已关闭", 1, right - 80, recordTop, 80, host.ControlsEnabled && !clearing, measure);

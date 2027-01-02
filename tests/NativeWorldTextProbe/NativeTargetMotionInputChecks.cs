@@ -48,11 +48,22 @@ namespace NativeWorldTextProbe
                 Set(gesture, "AnnouncementBinding", (Func<HotkeyChord>)(() => chord));
                 int delivered = 0; object target = null;
                 Set(gesture, "Picked", Adapt(type.GetProperty("Picked", Flags).PropertyType, value => { delivered++; target = value; }));
-                Pass(gesture); Call(gesture, "Request", 1);
-                var frozen = Get(gesture, "frozen");
-                Main.screenPosition = new Vector2(16, 0); Pass(gesture); Call(gesture, "Update", 1L);
-                Console.WriteLine("MOTION-PREDICATE layer=L1 cameraDelta=16,0 delivered=" + delivered + " original=" + ReferenceEquals(target, frozen) + " full-native-motion=NOT_RUN");
-                Require(delivered == 1 && ReferenceEquals(target, frozen), "normal camera travel must preserve the already-frozen world target");
+                // Empty ground now keeps the picker waiting. The drop under
+                // the old cursor remains visible after the camera moves, but
+                // is no longer under the new cursor.
+                var priorDrop = Main.item[0];
+                using (new NativeAnnouncementObjectChecks.DropFrames())
+                try
+                {
+                    Main.item[0] = NativeAnnouncementObjectChecks.Drop(9, 1, 8, 8);
+                    Pass(gesture); Call(gesture, "Request", 1);
+                    var frozen = Get(gesture, "frozen");
+                    Main.screenPosition = new Vector2(16, 0); Pass(gesture); Call(gesture, "Update", 1L);
+                    Console.WriteLine("MOTION-PREDICATE layer=L1 cameraDelta=16,0 delivered=" + delivered + " original=" + ReferenceEquals(target, frozen) + " full-native-motion=NOT_RUN");
+                    Require(delivered == 1 && ReferenceEquals(target, frozen) && (int)Get(target, "ItemType") == 9,
+                        "normal camera travel must preserve the already-frozen world target");
+                }
+                finally { Main.item[0] = priorDrop; }
                 var observer = assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.NativeTargetObservation").GetMethod("World", Flags);
                 NPC savedNpc = Main.npc[0];
                 try
@@ -228,6 +239,7 @@ namespace NativeWorldTextProbe
             object announcements = Get(browser, "Announcements"), catalog = Get(Get(browser, "Knowledge"), "Native");
             var bindings = (HotkeyBindings)Get(Get(shell, "hotkeys"), "Bindings");
             HotkeyChord oldSend = bindings.Get("announcement.send");
+            HotkeyChord oldPick = bindings.Get("item-browser.pick");
             bool oldEnabled = (bool)Get(announcements, "Enabled"), oldLayers = (bool)Get(shell, "LayersReady"), oldReady = (bool)Get(state, "Ready"), oldInventory = Main.playerInventory;
             var oldDrops = Main.item; var oldCamera = Main.screenPosition; var oldPosition = Main.LocalPlayer.position;
             var oldDust = Main.dust;
@@ -330,22 +342,35 @@ namespace NativeWorldTextProbe
                 Pass(targets); update(); Require(outputCount() == pendingOutlets + 1, "pending repeat sends exactly the first announcement once"); neutral();
 
                 Call(shell, "CloseAndSubmitPosition");
-                Call(targets, "BeginPick"); neutral(); Pass(targets);
+                Require(HotkeyChord.TryParse("J", out var pick, out _), "keyboard pick chord");
+                bind("item-browser.pick", pick);
+                sample(new[] { Keys.J }, new[] { Keys.J }, false);
+                Require((bool)Get(targets,"Picking") && !(bool)Get(state,"Visible"),
+                    "keyboard picker starts with a trusted neutral mouse sample");
+                Pass(targets);
                 int queryOutlets = outputCount(); sample(Array.Empty<Keys>(), Array.Empty<Keys>(), true);
-                Require((int)Get(targets, "pending") == 1, "real pick enters its own pending request");
+                Require((int)Get(targets, "pending") == 1 && !PlayerInput.Triggers.Current.MouseLeft,
+                    "the very next mapping after keyboard activation freezes the displayed drop");
                 object queryTarget = Get(targets, "frozen"); long queryExpires = (long)Get(targets, "expires"); int crossLeaks = nativeMouseRequests;
                 sample(chordKeys, chordKeys, false); sample(chordKeys, chordKeys, true);
                 Require(ReferenceEquals(queryTarget, Get(targets, "frozen")) && queryExpires == (long)Get(targets, "expires") && nativeMouseRequests == crossLeaks,
                     "pending query absorbs an enabled announcement chord despite CanAnnounce's dispatch Busy gate");
                 Pass(targets); update();
                 Require(outputCount() == queryOutlets && (int)Get(Get(Get(browser, "Knowledge"), "Workspace"), "Selected") == 9 && (bool)Get(state, "Visible"),
-                    "the first query alone navigates the real browser and emits no chat"); neutral();
+                    "the first query alone navigates the real browser and emits no chat");
+                // Release the prior press and execute the page command in that
+                // same sample. No intervening neutral mapping may be required.
+                sample(Array.Empty<Keys>(), Array.Empty<Keys>(), false);
                 var page = Get(browser, "page");
                 var part = Activator.CreateInstance(page.GetType().Assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.BrowserPart"), true); Set(part, "Command", 7); Set(part, "Enabled", true);
                 Call(page, "Execute", part, false); Require((bool)Get(targets, "Picking"), "actual query-page command enters point selection");
-                neutral(); Pass(targets); sample(Array.Empty<Keys>(), Array.Empty<Keys>(), true); Pass(targets); update();
+                Pass(targets); sample(Array.Empty<Keys>(), Array.Empty<Keys>(), true);
+                Require((int)Get(targets,"pending")==1 && !PlayerInput.Triggers.Current.MouseLeft &&
+                    (int)Get(Get(targets,"frozen"),"ItemType")==9,"page release accepts the immediately adjacent first click");
+                Pass(targets); update();
                 Require(outputCount() == queryOutlets && !(bool)Get(targets, "Busy") && (int)Get(Get(Get(browser, "Knowledge"), "Workspace"), "Selected") == 9,
                     "page point selection waits for release and navigates from its new native mouse edge without chat"); neutral();
+                bind("item-browser.pick", null);
                 Call(shell, "CloseAndSubmitPosition"); neutral();
 
                 var savedColdDrop = Main.item[0]; var savedColdTile = Main.tile[1, 20];
@@ -470,6 +495,7 @@ namespace NativeWorldTextProbe
                 player.inventory[3] = oldUseSlot; player.selectedItemState.Select(oldSelected); player.selectedItemState.Update();
                 player.statLife = oldLife; player.statLifeMax2 = oldLifeMax; player.potionDelay = oldPotionDelay; player.itemAnimation = player.itemTime = 0;
                 Array.Copy(oldBuffTypes, player.buffType, oldBuffTypes.Length); Array.Copy(oldBuffTimes, player.buffTime, oldBuffTimes.Length);
+                bind("item-browser.pick", oldPick);
                 bind("announcement.send", null); bind("announcement.send", oldSend);
                 Call(announcements, "SetEnabled", oldEnabled); Set(shell, "LayersReady", oldLayers); Set(state, "Ready", oldReady);
                 Call(Get(announcements, "cooldown"), "Clear");

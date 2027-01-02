@@ -50,7 +50,8 @@ namespace Terraria
                 {
                     popup.Click(kind, anchor, 9); prepare(); long revision = targets.Preferences.Revision;
                     Check(popup.Visible && popup.NameSize == 0 && popup.Layout.Commands.SequenceEqual(new[] { StylePopupCommand.Close, StylePopupCommand.Reset }) &&
-                        !popup.Layout.Text.Any(e => e.Text == "字号"), "five real color-only targets have no size controls or placeholder");
+                        popup.Layout.Sliders.Length == 3 && !popup.Editor.HasOpacity && !popup.Layout.Text.Any(e => e.Text == "字号" || e.Text == "不透明度"),
+                        "five real color-only targets only expose HSL without size or opacity");
                     Check(targets.Preferences.Revision == revision, "opening exact RGB does not quantize or save");
                     popup.Editor.BeginHex(); popup.Editor.SelectAll(); popup.Editor.Insert("123456"); Check(popup.Editor.Commit(), "complete HEX commits through captured target");
                     Check(targets.Preferences.Value.Color(kind) == 0x123456, "current target color takes effect in memory");

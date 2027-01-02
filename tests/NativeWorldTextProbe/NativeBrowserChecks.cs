@@ -40,7 +40,11 @@ namespace NativeWorldTextProbe
             // these independent fixtures before the aggregate's catalogue owner
             // exists, rather than invalidating its already prepared sources.
             if(targetScope==null && !motionPredicate)
-            { NativeNaturalNameChecks.Run(assembly); NativePalmTargetChecks.Names(assembly); NativeAnnouncementOutcomeChecks.Run(assembly); }
+            {
+                NativeNaturalNameChecks.Run(assembly); NativePalmTargetChecks.Names(assembly); NativeAnnouncementOutcomeChecks.Run(assembly);
+                Main.ItemDropsDB = new Terraria.GameContent.ItemDropRules.ItemDropDatabase(); Main.ItemDropsDB.Populate();
+                CheckPreload(assembly);
+            }
             object subject = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.NativeItemCatalog"), true);
             if (targetScope != null)
             {
@@ -60,7 +64,7 @@ namespace NativeWorldTextProbe
             {
                 Main.rand = new UnifiedRandom(789); var reference = new UnifiedRandom(789);
                 for (int i = 0; i < 100; i++) Call(subject, "Step", false);
-                Require(subject.GetType().GetProperty("Catalog", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(subject) == null && (long)Get(subject, "ItemReads") == 0, "closed browser does no cold catalog work");
+                Require(subject.GetType().GetProperty("Catalog", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(subject) == null && (long)Get(subject, "ItemReads") == 0, "a bare catalog without any demand does no work");
                 int steps = 0;
                 while (!(bool)Get(subject, "Ready") && steps++ < 400)
                 {
@@ -86,7 +90,6 @@ namespace NativeWorldTextProbe
                 Console.WriteLine("PASS: actual .8 directory and registered recipes; bounded capture; no RNG or stable rescans.");
                 var sourceType = assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.NativeRelationSources", true);
                 object sources = Activator.CreateInstance(sourceType, true);
-                Main.ItemDropsDB = new Terraria.GameContent.ItemDropRules.ItemDropDatabase(); Main.ItemDropsDB.Populate();
                 Main.rand = new UnifiedRandom(975); reference = new UnifiedRandom(975);
                 for (int i = 0; i < 100; i++) Call(sources, "Step", false, subject);
                 Require((long)Get(sources, "NpcReads") == 0 && (long)Get(sources, "ShimmerReads") == 0, "closed sources do no declaration reads");
@@ -109,6 +112,83 @@ namespace NativeWorldTextProbe
                 NativeBrowserCompositionChecks.Run(assembly);
             }
             finally { ((IDisposable)subject).Dispose(); }
+        }
+        private static void CheckPreload(Assembly assembly)
+        {
+            long mapping = 0;
+            string culture = Language.ActiveCulture.Name;
+            bool crimson = WorldGen.crimson;
+            Func<long> clock = () => mapping;
+            var owner = Activator.CreateInstance(assembly.GetType("JueMingR.TerrariaHost.ItemBrowser.HostItemKnowledge", true),
+                BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { clock }, null);
+            try
+            {
+                var native = Get(owner,"Native"); var sources = Get(owner,"Sources"); var shops = Get(owner,"Shops");
+                Call(native,"BindPlacementClock",clock);
+                Func<long> reads = () => (long)Get(native,"ItemReads") + (long)Get(native,"PlacementReads") +
+                    (long)Get(native,"RecipeReads") + (long)Get(sources,"NpcReads") + (long)Get(sources,"ShimmerReads");
+                Call(owner,"StepWorld"); Require(reads()==0,"no world preparation before the first mapping");
+                mapping++; Call(owner,"StepWorld"); long start=reads();
+                Require(start>0 && start<=64,"world entry begins bounded capture without an open page");
+                Call(owner,"StepWorld"); Call(native,"StepPlacement"); Call(owner,"Step",true);
+                Require(reads()==start,"page, placement and repeated outer update share one opportunity");
+                Call(owner,"Step",false); mapping++; Call(owner,"StepWorld");
+                Require(reads()==start,"idle world capture skips real mappings");
+                Call(owner,"Step",true); long resumed=reads();
+                Require(resumed>start && resumed-start<=64,"opening early advances the existing cursor");
+                Call(owner,"Step",false);
+                for(int i=0;i<5000 && !(bool)Get(sources,"Done");i++)
+                { mapping++; Call(owner,"StepWorld"); }
+                Require((bool)Get(native,"Ready") && (bool)Get(sources,"Done") && (bool)Call(sources,"IsCurrent",native) &&
+                    GetOptional(sources,"Drops")!=null && GetOptional(sources,"Shimmer")!=null,"closing mid-load lets all shared families finish");
+                var catalog=Get(native,"Catalog"); long revision=(long)Get(owner,"Revision"), total=reads();
+                for(int i=0;i<120;i++)
+                { mapping++; Call(owner,"StepWorld"); Call(owner,"Step",i%2==0); }
+                Require(ReferenceEquals(catalog,Get(native,"Catalog")) && (long)Get(owner,"Revision")==revision && reads()==total &&
+                    (long)Get(shops,"ShopReads")==0,"completed world survives reopen without rescans or shop reads");
+                object[] Rows(int type, bool uses, int kind) =>
+                    ((System.Collections.IEnumerable)Call(sources,"Find",type,uses,kind,native,shops)).Cast<object>().ToArray();
+                object Gel() => Rows(ItemID.Gel,false,1).First(r => ((string)Get(r,"Id")).StartsWith("npc:1:",StringComparison.Ordinal));
+                void Retired()
+                {
+                    Require(!(bool)Get(sources,"Done") && GetOptional(sources,"Drops")==null && GetOptional(sources,"Shimmer")==null &&
+                        (string)Get(sources,"DropStatus")=="NPC 来源尚未准备" && (string)Get(sources,"ShimmerStatus")=="微光来源尚未准备" &&
+                        Rows(ItemID.Gel,false,1).Length==0 && Rows(3461,true,6).Length==0,
+                        "no previous NPC names, conditions, shimmer rows or ready status during replacement");
+                }
+                void Recover()
+                {
+                    bool gap=false;
+                    for(int i=0;i<1800 && !(bool)Get(sources,"Done");i++)
+                    {
+                        long before=reads(); mapping++; Call(owner,"StepWorld"); Call(owner,"Step",true);
+                        Require(reads()-before<=64,"replacement shares the same mapping budget with an open page");
+                        if((bool)Get(native,"CatalogCurrent") && !(bool)Get(native,"Ready")) { gap=true; Retired(); }
+                    }
+                    Require(gap && (bool)Call(sources,"IsCurrent",native) && (bool)Get(sources,"Done") &&
+                        (string)Get(Gel(),"Title")==Lang.GetNPCNameValue(1) && ((string)Get(Gel(),"Conditions")).Length>0 &&
+                        Rows(3461,true,6).Length==8,"new world and language declarations recover after recipes");
+                }
+                var oldGel=Gel(); var oldShimmer=Get(sources,"Shimmer");
+                Call(owner,"NewSession"); Call(owner,"StepWorld");
+                Require(!(bool)Get(native,"CatalogCurrent") && reads()==total,"reconnect revokes old data without minting an opportunity");
+                Retired();
+                for(int i=0;i<3;i++){ mapping++; Call(owner,"StepWorld"); }
+                Require(reads()>total && reads()-total<=64,"new session restarts bounded preparation");
+                Recover();
+                Require(!ReferenceEquals(Gel(),oldGel) && !ReferenceEquals(Get(sources,"Shimmer"),oldShimmer),
+                    "reconnect replaced both previously published families");
+                WorldGen.crimson=!crimson; Call(native,"ObserveContext"); Retired(); Recover();
+                string name=(string)Get(Gel(),"Title");
+                LanguageManager.Instance.SetLanguage(culture=="zh-Hans" ? "en-US" : "zh-Hans");
+                Retired(); Recover();
+                Require(name!=(string)Get(Gel(),"Title"),"current NPC name replaces the previous language");
+            }
+            finally
+            {
+                ((IDisposable)owner).Dispose(); WorldGen.crimson=crimson;
+                LanguageManager.Instance.SetLanguage(culture);
+            }
         }
         private static void CheckShops(Assembly assembly)
         {

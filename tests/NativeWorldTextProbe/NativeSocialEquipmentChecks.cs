@@ -13,6 +13,9 @@ namespace NativeWorldTextProbe
     {
         private static int chestReads;
         private static void CountChest(int slot) { if (slot == 11) chestReads++; }
+        private static int resolutions, grants;
+        private static void CountResolution() { resolutions++; }
+        private static void CountGrant() { grants++; }
 
         // With an empty vanity chest, ApplyArmorSoundAndDustChanges reads
         // slot 11 once per update. Subtract that native baseline below.
@@ -95,6 +98,9 @@ namespace NativeWorldTextProbe
                 Enable(context, true);
                 CheckConsumers(context);
                 Enable(context, false);
+                CheckLoadouts(context, hooks.GetType());
+                NativeArmorSetChecks.Run(context);
+                NativeArmorWearChecks.Run(context);
                 Require((bool)Get(hooks, "Ready"), "equipment still operational: " + GetOptional(hooks, "Error"));
             }
             finally
@@ -108,7 +114,7 @@ namespace NativeWorldTextProbe
                 Main.HoverItem = hover;
                 Main.hoverItemName = name;
             }
-            Console.WriteLine("PASS social equipment: native updates, two sets, native tooltip, isolated identity, toggle and effective read bounds.");
+            Console.WriteLine("PASS social equipment: native updates, eight combinations, shared and independent pieces, sets, tooltip, identity and read bounds.");
 
             void RestoreEquipment()
             {
@@ -127,6 +133,117 @@ namespace NativeWorldTextProbe
             NativeQuickItemChecks.Until(() => { Call(owner, "Poll"); return (bool)Call(owner, "CanConfigure", 3); });
             Call(owner, "Set", 3, enabled);
             NativeQuickItemChecks.Until(() => { Call(owner, "Poll"); return (bool)Get(owner, "EquipmentEnabled") == enabled; });
+        }
+
+        private static void CheckLoadouts(object context, Type hooks)
+        {
+            var owner = Get(context, "CombatExperiments");
+            var p = Main.LocalPlayer;
+            int index = p.CurrentLoadoutIndex;
+            var armor = p.armor;
+            var groups = p.Loadouts;
+            var hide = p.hideVisibleAccessory;
+            bool extra = p.extraAccessory;
+            var velocity = p.velocity;
+            bool hideMerman = p.hideMerman;
+            var probe = new Harmony("JueMingR.Tests.LoadoutSources");
+            var resolve = AccessTools.Method(hooks, "Resolve");
+            var grant = AccessTools.Method(typeof(Player), "GrantPrefixBenefits", new[] { typeof(Item) });
+            try
+            {
+                probe.Patch(resolve, prefix: new HarmonyMethod(typeof(NativeSocialEquipmentChecks), nameof(CountResolution)));
+                probe.Patch(grant, prefix: new HarmonyMethod(typeof(NativeSocialEquipmentChecks), nameof(CountGrant)));
+                SocialPlayer();
+                p.CurrentLoadoutIndex = 1;
+                foreach (var group in new[] { p.armor, p.Loadouts[0].Armor, p.Loadouts[2].Armor })
+                {
+                    group[0].SetDefaults(ItemID.CopperHelmet);
+                    group[10].SetDefaults(ItemID.CopperHelmet);
+                    group[11].SetDefaults(ItemID.IronChainmail);
+                    group[3].SetDefaults(ItemID.WarriorEmblem);
+                    group[3].Prefix(PrefixID.Warding);
+                    group[13].SetDefaults(ItemID.ManaFlower);
+                    group[13].Prefix(PrefixID.Warding);
+                }
+                for (int mask = 0; mask < 8; mask++)
+                {
+                    bool social = (mask & 1) != 0, matching = (mask & 2) != 0, all = (mask & 4) != 0;
+                    Toggle(3, social); Toggle(4, matching); Toggle(5, all);
+                    int n = all ? 3 : 1;
+                    int defense = (1 + (matching ? 1 : 0)) * p.armor[0].defense +
+                        (matching || social ? p.armor[11].defense : 0) + (social ? 8 : 4);
+                    // Count actual native prefix applications separately from
+                    // logical source resolutions and the vanilla chest reads.
+                    // Every non-primary participating column adds a set query.
+                    int columns = n * (matching || social ? 2 : 1);
+                    int slots = mask == 0 ? 0 : n * (social ? 20 : matching ? 13 : 10);
+                    resolutions = grants = 0;
+                    for (int i = 0; i < 32; i++) Apply(p);
+                    Require(p.statDefense == defense * n && Math.Abs(p.meleeDamage - 1f - 0.15f * n) < 0.0001f &&
+                        p.manaFlower == social && Math.Abs(p.manaCost - (social ? 0.92f : 1f)) < 0.0001f,
+                        "equipment mask " + mask + ": defense " + p.statDefense + "/" + defense * n +
+                        ", damage " + p.meleeDamage + ", mana " + p.manaCost);
+                    Require(resolutions == 32 * (slots + 3 * (columns - 1)) && grants == 32 * n * (social ? 2 : 1),
+                        "equipment mask " + mask + ": source resolutions " + resolutions + ", prefix grants " + grants);
+                }
+                CheckTriggers(p);
+                SocialPlayer();
+                p.velocity.Y = 1f;
+                p.armor[13].SetDefaults(ItemID.FairyWings);
+                p.Loadouts[0].Armor[3].SetDefaults(ItemID.DemonWings);
+                p.Loadouts[2].Armor[3].SetDefaults(ItemID.FrozenWings);
+                p.Loadouts[2].Armor[4].SetDefaults(ItemID.RocketBoots);
+                p.Loadouts[2].Armor[5].SetDefaults(ItemID.NeptunesShell);
+                Apply(p);
+                Require(p.wingsLogic == p.armor[13].wingSlot && p.wingTimeMax == p.GetWingStats(p.wingsLogic).FlyTime &&
+                    p.wings == p.wingsLogic && p.rocketBoots == 1 && p.vanityRocketBoots == 0 && p.hideMerman,
+                    "active social flight outranks other groups and extra boots and shells have no visuals");
+                p.armor[13].TurnToAir();
+                p.hideMerman = false;
+                p.armor[3].SetDefaults(ItemID.NeptunesShell);
+                Apply(p);
+                Require(p.wings == 0 && p.wingsLogic == p.Loadouts[0].Armor[3].wingSlot &&
+                    p.wingTimeMax == p.GetWingStats(p.wingsLogic).FlyTime && !p.hideMerman,
+                    "first alternative takes over airborne flight without leaking visuals or hiding the current shell");
+                SocialPlayer();
+                var donor = p.Loadouts[2].Armor[3];
+                donor.SetDefaults(ItemID.WarriorEmblem);
+                donor.Prefix(PrefixID.Warding);
+                donor.favorited = true;
+                grants = 0;
+                for (int i = 0; i < 32; i++) Apply(p);
+                Require(grants == 32 && p.statDefense == 4 && Math.Abs(p.meleeDamage - 1.15f) < 0.0001f &&
+                    p.armor[3].IsAir && p.Loadouts[0].Armor[3].IsAir && ReferenceEquals(p.GetEffectiveArmor(3), donor),
+                    "one favorite grants once across three views without filling either empty slot");
+                donor.favorited = false;
+                Apply(p);
+                Require(p.statDefense == 4 && p.GetEffectiveArmor(3).IsAir, "independent donor still counts after unsharing");
+                Toggle(5, false);
+                Apply(p);
+                Require(p.statDefense == 0 && Math.Abs(p.meleeDamage - 1f) < 0.0001f,
+                    "disabling loadouts withdraws the independent donor");
+                donor.favorited = true;
+                Apply(p);
+                Require(p.statDefense == 4 && ReferenceEquals(p.GetEffectiveArmor(3), donor),
+                    "native shared item remains effective with loadouts disabled");
+            }
+            finally
+            {
+                probe.Unpatch(resolve, HarmonyPatchType.All, probe.Id);
+                probe.Unpatch(grant, HarmonyPatchType.All, probe.Id);
+                p.armor = armor; p.Loadouts = groups; p.CurrentLoadoutIndex = index;
+                p.hideVisibleAccessory = hide; p.extraAccessory = extra;
+                p.velocity = velocity; p.hideMerman = hideMerman;
+                Toggle(3, false); Toggle(4, false); Toggle(5, false);
+            }
+
+            void Toggle(int field, bool on)
+            {
+                if ((bool)Call(owner, "IsEnabled", field) == on) return;
+                NativeQuickItemChecks.Until(() => { Call(owner, "Poll"); return (bool)Call(owner, "CanConfigure", field); });
+                Call(owner, "Set", field, on);
+                NativeQuickItemChecks.Until(() => { Call(owner, "Poll"); return (bool)Call(owner, "IsEnabled", field) == on; });
+            }
         }
 
         private static Player SocialPlayer()

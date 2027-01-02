@@ -23,6 +23,8 @@ namespace JueMingR.Features.Blueprint
         { return Submit(new LibraryCommand { Kind = LibraryCommandKind.Create, Id = handle.Id, Name = name, Token = token, Exclude = excludeUnreliable, Excluded = Exclusions(excludedObjectIds) }); }
         public bool TryList(long generation, int page, Guid? selectAssetId = null, bool explicitOpen = false)
         { return Submit(new LibraryCommand { Kind = LibraryCommandKind.List, Generation = generation, Page = Math.Max(0, page), SelectId = selectAssetId, ExplicitOpen = explicitOpen }); }
+        public bool TryRefresh(long generation, int page, Guid? selectAssetId = null, long sessionGeneration = 0)
+        { return Submit(new LibraryCommand { Kind = LibraryCommandKind.List, Generation = generation, Page = Math.Max(0, page), SelectId = selectAssetId, ExplicitOpen = true, Refresh = true, RefreshSession = sessionGeneration }); }
         public bool TryObjects(long generation, ContentHandle handle, int page) { return Submit(new LibraryCommand { Kind = LibraryCommandKind.Objects, Id = handle.Id, Generation = generation, Page = Math.Max(0, page) }); }
         public bool TryPreview(long generation, ContentHandle handle, int width, int height, bool excludeUnreliable = false, int[] excludedObjectIds = null)
         { return Submit(new LibraryCommand { Kind = LibraryCommandKind.Preview, Id = handle.Id, Stage = true, Generation = generation, Width = width, Height = height, Exclude = excludeUnreliable, Excluded = Exclusions(excludedObjectIds) }); }
@@ -102,7 +104,8 @@ namespace JueMingR.Features.Blueprint
     {
         internal long CommandId, Generation;
         internal LibraryCommandKind Kind;
-        internal bool ExplicitOpen;
+        internal bool ExplicitOpen, Refresh;
+        internal long RefreshSession;
         internal Guid Id;
         internal Guid? SelectId;
         internal CaptureToken Token;

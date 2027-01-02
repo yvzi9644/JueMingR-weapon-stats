@@ -85,17 +85,19 @@ namespace JueMingR.TerrariaHost.Tools
             if(!layoutDirty && buttons[0]!=null && screen==physical && matrix==transform && skin==renderer.Generation)return;
             float longest=0,tallest=0;
             for(int i=0;i<Labels.Length;i++){var size=measure(Labels[i],.7f);longest=Math.Max(longest,size.Width);tallest=Math.Max(tallest,size.Height);}
-            // Symmetric 18px text clearance keeps the shared corner check off
-            // even the longest label. Grid width follows content, not old notes.
-            float cellWidth=Math.Max(30,longest+36),row=Math.Max(34,tallest+12),header=Math.Max(40,measure(Caption,.75f).Height+12);
-            float width=Math.Max(cellWidth*2+24,measure(Caption,.75f).Width+58);
+            // Keep the two-column hit targets. Below the label allow for the
+            // two physical underline rows and rounding even at half scale.
+            var caption=measure(Caption,.75f);
+            float cellWidth=Math.Max(30,longest+36),row=Math.Max(34,tallest+14),header=Math.Max(40,caption.Height+12);
+            float width=Math.Max(cellWidth*2+24,caption.Width+58);
             float height=header+row*((Labels.Length+1)/2)+8;Vector2 logical=physical/transform.M11;
             if(width>logical.X-24 || height>logical.Y-24){Close();return;}
             float x=Math.Max(12,Math.Min(logical.X-width-12,anchor.Right+8)),y=Math.Max(12,Math.Min(logical.Y-height-12,anchor.Y));
             var panel=new F5Rect(x,y,width,height);
             if(screen!=physical || matrix!=transform || Panel.X!=x || Panel.Y!=y || Panel.Width!=width || Panel.Height!=height || revision!=Revision || skin!=renderer.Generation)armed=-1;
             Panel=panel;screen=physical;matrix=transform;revision=Revision;skin=renderer.Generation;
-            title=new F5Rect(x+8,y+4,width-50,header-8);close=new F5Rect(x+width-36,y+5,30,30);
+            close=new F5Rect(panel.Right-38,y+(header-32)/2,32,32);
+            title=new F5Rect(x+8,y+4,close.X-x-14,header-8);
             float gridX=x+(width-(cellWidth*2+8))/2;
             for(int i=0;i<Labels.Length;i++){cells[i]=new F5Rect(gridX+i%2*(cellWidth+8),y+header+i/2*row,cellWidth,row-4);buttons[i]=new F5Element(F5ElementKind.Button,cells[i],Labels[i],measure(Labels[i],.7f),.7f,F5Command.None);}LayoutBuilds++;
             layoutDirty=false;
@@ -117,12 +119,34 @@ namespace JueMingR.TerrariaHost.Tools
             CanHint=Visible && current && !left && !right && !ConsumeLeft && !ConsumeRight;
         }
         internal string Hint(float x,float y,out F5Rect rect)
-        {rect=default(F5Rect);if(!Visible)return null;for(int i=0;i<Labels.Length;i++)if(cells[i].Contains(x,y)){rect=cells[i];if(Extraction)return Processing.Error??Processing.Settings[1].Message??(i==3?"旧鞋、海草、锡罐":i==4?"熔岩苔藓、氩苔藓、氪苔藓、氙苔藓、氖苔藓、氦苔藓":"勾选后允许自动提炼"+Labels[i]);return Tools.Error??Tools.Settings[0].Message??(i==7?"保留此分类；当前原版正常捕捉观察没有独立候选。":"勾选后允许主动捕捉"+Names[i]);}return null;}
+        {
+            rect=default(F5Rect);if(!Visible)return null;
+            for(int i=0;i<Labels.Length;i++)
+            {
+                if(!cells[i].Contains(x,y))continue;
+                rect=cells[i];
+                // Operational feedback may describe a previous bag, reforge
+                // or mining attempt. Only an unavailable owner or this
+                // setting's own warning may replace the category explanation.
+                if(Extraction)return (!Processing.Available?Processing.Error:null)??Processing.Settings[1].Message??(
+                    i==3?"开启后允许自动提炼旧鞋、海草、锡罐":
+                    i==4?"开启后允许自动提炼熔岩苔藓、氩苔藓、氪苔藓、氙苔藓、氖苔藓、氦苔藓":"开启后允许自动提炼"+Labels[i]);
+                return (!Tools.Available?Tools.Error:null)??Tools.Settings[0].Message??(i==7?"保留此分类，当前原版没有单独归入此类的捕捉目标。":"开启后允许主动捕捉"+Names[i]);
+            }
+            return null;
+        }
         internal void Draw()
         {
             if(!Visible)return;
-            renderer.Pass(matrix,Panel,()=>{renderer.Panel(Panel);renderer.Text(Caption,title,Color.White,.75f);renderer.Cross(close,true);
-                for(int i=0;i<Labels.Length;i++){renderer.Button(buttons[i],false,Enabled,false,cells[i].Contains(pointer.X,pointer.Y));if((Mask&(1<<i))!=0)renderer.Selection(cells[i]);}});
+            renderer.Pass(matrix,Panel,()=>
+            {
+                renderer.Panel(Panel);renderer.Text(Caption,title,Color.White,.75f);
+                renderer.CloseButton(close,close.Contains(pointer.X,pointer.Y),armed==-2);
+                // Saving can block clicks without changing the committed mask.
+                int mask=Mask;bool enabled=Enabled;
+                for(int i=0;i<Labels.Length;i++)
+                    renderer.Button(buttons[i],true,enabled,(mask&(1<<i))==0,cells[i].Contains(pointer.X,pointer.Y),armed==i);
+            });
         }
     }
 }

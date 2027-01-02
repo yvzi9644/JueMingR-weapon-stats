@@ -5,7 +5,8 @@ using JueMingR.Features.Blueprint;
 namespace JueMingR.TerrariaHost.F5
 {
     internal enum BlueprintLibraryCommand
-    { None, Card, Name, Rename, Delete, Previous, Next, Back, ConfirmDraft, Cancel, Exclude, PreviousObjects, NextObjects, ExcludeAll, Place, Materials, PlacedMaterials, PlacedRemove, Import, Export, ConfirmImportName, CancelImportName, RetryRecovery, RemoveRecovery }
+    { None, Card, Name, Rename, Delete, Previous, Next, Back, ConfirmDraft, Cancel, Exclude, PreviousObjects, NextObjects, ExcludeAll, Place, Materials, PlacedMaterials, PlacedRemove, Import, Export, ConfirmImportName, CancelImportName, RetryRecovery, RemoveRecovery,
+        OpenFolder, Refresh, CancelBatch, PreviousFailure, NextFailure, DismissBatch }
 
     internal sealed class BlueprintLibraryPart
     {
@@ -41,17 +42,24 @@ namespace JueMingR.TerrariaHost.F5
             float cardWidth = Math.Max(1, (width - Gap) / 2);
             return new F5Rect(index % 2 * (cardWidth + Gap), HeaderHeight + HeaderGap + index / 2 * (cardHeight + Gap), cardWidth, cardHeight);
         }
-        internal static F5Rect HeaderButton(float width, int index)
+        // The count and all six buttons share a row where they fit. Narrow
+        // viewports wrap whole controls, preserving reading and hit order.
+        internal static F5Rect[] HeaderButtons(float width, F5Size[] sizes, F5Size caption, out float height)
         {
-            if (index < 0 || index > 3) throw new ArgumentOutOfRangeException(nameof(index));
-            float right = width - 10;
-            if (index == 3) return new F5Rect(right - 54, 8, 54, 24);
-            right -= 60;
-            if (index == 2) return new F5Rect(right - 52, 8, 52, 24);
-            right -= 58;
-            if (index == 1) return new F5Rect(right - 52, 8, 52, 24);
-            right -= 58;
-            return new F5Rect(right - 64, 8, 64, 24);
+            float space = Math.Max(1, width - 20), line = 24, total = -6;
+            var result = new F5Rect[sizes.Length];
+            foreach (var size in sizes) { line = Math.Max(line, size.Height + 6); total += Math.Max(40, size.Width + 14) + 6; }
+            height = Math.Max(HeaderHeight, Math.Max(line + 12, caption.Height + 8));
+            bool wrap = caption.Width + 8 + total > space;
+            float x = wrap ? 10 : width - 10 - total, y = wrap ? height : (height - line) / 2;
+            for (int i = 0; i < sizes.Length; i++)
+            {
+                float w = Math.Min(space, Math.Max(40, sizes[i].Width + 14));
+                if (wrap && x > 10 && x + w > width - 10) { x = 10; y += line + 5; }
+                result[i] = new F5Rect(x, y, w, line); x += w + 6;
+            }
+            height = Math.Max(height, y + line + 6);
+            return result;
         }
         internal static F5Rect Name(F5Rect card)
         {

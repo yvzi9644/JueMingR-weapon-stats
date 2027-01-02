@@ -37,6 +37,8 @@ namespace JueMingR.TerrariaHost.Movement
         internal readonly MovementJumpHost JumpHost = new MovementJumpHost();
         internal readonly ContinuousDashHost DashHost;
         internal readonly SmartFallHost FallHost;
+        private readonly GrappleRangeWorldLayer rangeLayer = new GrappleRangeWorldLayer();
+        private GrappleRangeOptions rangePreview;
         public event Action DashModeChanged;
         internal MovementOptions Value { get { return preferences.Snapshot.Value; } }
         internal MovementSession(string directory, SingleFeatureRuntime runtime, HostInputState input, Items.HostItems items = null, Fishing.FishingEquipment fishing = null)
@@ -68,6 +70,23 @@ namespace JueMingR.TerrariaHost.Movement
         public bool Available(int feature) { return ControlsEnabled && (feature != 1 || DashHost.Available) && (feature != 2 || TeleportHooks.Available); }
         public ContinuousDashMode DashMode { get { return Value.DashMode; } }
         public SmartFallProtectionOptions SmartFallProtection { get { return Value.SmartFallProtection; } }
+        public GrappleRangeOptions GrappleRange => Value.GrappleRange;
+        // A slider draft only changes presentation. Its original switch may
+        // already be stale if a hotkey was used while the popup was open.
+        public void PreviewGrappleRange(GrappleRangeOptions options) =>
+            rangePreview = ControlsEnabled ? options?.WithEnabled(GrappleRange.Enabled) : null;
+        public bool SetGrappleRange(GrappleRangeOptions options)
+        {
+            rangePreview = null;
+            if (!ControlsEnabled || options == null) return false;
+            var current = Value;
+            return preferences.Set(current.WithGrappleRange(options.WithEnabled(current.GrappleRange.Enabled)));
+        }
+        internal void DrawGrappleRange()
+        {
+            var current = GrappleRange;
+            if (current.Enabled && ControlsEnabled) rangeLayer.Draw(rangePreview ?? current);
+        }
         public bool SetSmartFallPermission(int capability, bool allowed)
         { return ControlsEnabled && preferences.Set(Value.WithSmartFallProtection(Value.SmartFallProtection.WithPermission(capability, allowed))); }
         public bool SetEnabled(int feature, bool value)
@@ -75,6 +94,7 @@ namespace JueMingR.TerrariaHost.Movement
             if (!Available(feature) || !preferences.Set(Value.WithEnabled(feature, value))) return false;
             if (feature == 0) CancelJumpIntent();
             else if (feature == 1) DashHost.Reset();
+            else if (feature == 4) rangePreview = null;
             return true;
         }
         public bool SetDashMode(ContinuousDashMode value)
@@ -228,6 +248,7 @@ namespace JueMingR.TerrariaHost.Movement
         }
         public void OnSessionEnded()
         {
+            rangePreview = null;
             if (player != null) EndUpdate(player);
             FallHost.ClearSession(); ResetIntent(); intentPlayer = cleanupPlayer = null;
             cleanupWorld = cleanupSocket = null; observedMapping = -1; JumpHost.ClearSession();
@@ -239,6 +260,7 @@ namespace JueMingR.TerrariaHost.Movement
         }
         public void FailClosed()
         {
+            rangePreview = null;
             failed = true;
             FallHost.WithdrawPermission();
             ResetIntent(); intentPlayer = null; observedMapping = -1;

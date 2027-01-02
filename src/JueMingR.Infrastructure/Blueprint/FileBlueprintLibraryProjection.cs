@@ -11,6 +11,16 @@ namespace JueMingR.Infrastructure.Blueprint
         {
             Ready(); if (blockCount < 0 || blockCount > Int64.MaxValue / 32L) throw new InvalidDataException("blueprint-block-count");
             if (budget < 1 || budget > 64) throw new ArgumentOutOfRangeException(nameof(budget));
+            Entry row;
+            if (!stage && TryPackage(id, out row))
+            {
+                Package package;
+                using (var file = OpenPackage(row, out package))
+                    if (package.Count != blockCount) throw new InvalidDataException("blueprint-package-count");
+                // Block reads check each adjacent pair of offsets. The
+                // complete validation pass walks all blocks in order.
+                yield break;
+            }
             string content = Content(id, stage); Guard(content); int direct = 0;
             foreach (string entry in Directory.EnumerateFileSystemEntries(content))
             {

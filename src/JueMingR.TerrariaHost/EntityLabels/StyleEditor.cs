@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using Microsoft.Xna.Framework;
 
 namespace JueMingR.TerrariaHost.EntityLabels
 {
@@ -8,9 +9,18 @@ namespace JueMingR.TerrariaHost.EntityLabels
     internal sealed class StyleEditor
     {
         private readonly Func<int, bool> submit;
-        private int committed, caret, selection;
+        private readonly Func<Color, bool> submitTint;
+        private int committed, committedOpacity = 255, caret, selection;
         private bool hslPreviewCurrent;
         internal StyleEditor(int rgb, Func<int, bool> submit) { this.submit = submit; Load(rgb); }
+        internal StyleEditor(Color tint, Func<Color, bool> submitTint)
+        {
+            this.submitTint = submitTint;
+            committedOpacity = tint.A;
+            Load(RgbOf(tint));
+        }
+        internal bool HasOpacity { get { return submitTint != null; } }
+        internal int Opacity { get; private set; }
         internal int Rgb { get; private set; }
         internal int Committed { get { return committed; } }
         internal double Hue { get; private set; }
@@ -23,7 +33,36 @@ namespace JueMingR.TerrariaHost.EntityLabels
         internal int SelectionStart { get { return Math.Min(caret, selection); } }
         internal int SelectionLength { get { return Math.Abs(caret - selection); } }
         internal void Load(int rgb)
-        { hslPreviewCurrent = false; committed = rgb; SetRgb(rgb); Hex = Format(rgb); caret = selection = Hex.Length; Error = null; Revision++; }
+        { hslPreviewCurrent = false; committed = rgb; Opacity = committedOpacity; SetRgb(rgb); Hex = Format(rgb); caret = selection = Hex.Length; Error = null; Revision++; }
+        // The host publishes the authoritative snapshot after a save. Matching
+        // receipts must leave the text selection and transient gray hue intact.
+        internal void SyncTint(Color published, bool editing)
+        {
+            int rgb = RgbOf(published);
+            if (committed == rgb && committedOpacity == published.A) return;
+            committedOpacity = published.A;
+            Load(rgb);
+            if (editing) SelectAll();
+        }
+        internal void ResetTint(Color defaults)
+        {
+            Opacity = defaults.A;
+            ResetRgb(RgbOf(defaults));
+        }
+        internal void ResetRgb(int defaults)
+        {
+            hslPreviewCurrent = false;
+            SetRgb(defaults);
+            Hex = Format(Rgb); caret = selection = Hex.Length; Error = null; Revision++;
+            Commit();
+        }
+        internal void PreviewOpacity(double fraction)
+        {
+            int value = Channel(Math.Max(0, Math.Min(1, fraction)));
+            if (Opacity == value) return;
+            Opacity = value; Error = null; Revision++;
+        }
+        private static int RgbOf(Color color) { return (color.R << 16) | (color.G << 8) | color.B; }
         internal void CancelDraft() { Load(committed); }
         internal void BeginHex() { Hex = Format(Rgb); SelectAll(); Error = null; Revision++; }
         internal void SelectAll() { hslPreviewCurrent = false; selection = 0; caret = Hex.Length; Revision++; }
@@ -70,9 +109,18 @@ namespace JueMingR.TerrariaHost.EntityLabels
         }
         internal bool Commit()
         {
-            if (Rgb == committed) { Error = null; return true; }
-            if (!submit(Rgb)) { SetError("暂时无法应用这个颜色。"); return false; }
-            committed = Rgb; Error = null; Revision++; return true;
+            if (Rgb == committed && Opacity == committedOpacity) { Error = null; return true; }
+            // Keep straight RGBA through submission. A rejected tint must not
+            // leak its other channels into the next independent slider edit.
+            bool accepted = HasOpacity
+                ? submitTint(new Color(Rgb >> 16, (Rgb >> 8) & 255, Rgb & 255, Opacity))
+                : submit(Rgb);
+            if (!accepted)
+            {
+                if (HasOpacity) { CancelDraft(); SelectAll(); }
+                SetError("暂时无法应用这个颜色。"); return false;
+            }
+            committed = Rgb; committedOpacity = Opacity; Error = null; Revision++; return true;
         }
         internal void SetError(string value) { if (Error != value) { hslPreviewCurrent = false; Error = value; Revision++; } }
         private void SetRgb(int rgb)

@@ -32,7 +32,7 @@ namespace JueMingR.Features.Blueprint
         { this.files = files ?? throw new ArgumentNullException(nameof(files)); thread = new Thread(Run) { IsBackground = true, Name = "JueMingR blueprint library" }; thread.Start(); }
         internal bool Busy { get { lock (gate) return occupied; } }
         internal long Processed { get { return Interlocked.Read(ref processed); } }
-        internal bool TrySubmit(LibraryCommand command) { lock (gate) { if (occupied || stopping || ExchangeBlocks(command.Kind)) return false; pending = command; occupied = true; Interlocked.Exchange(ref processed, 0); Monitor.Pulse(gate); return true; } }
+        internal bool TrySubmit(LibraryCommand command) { lock (gate) { if (occupied || stopping || ExchangeBlocks(command.Kind) || command.Refresh && (exchangeReservation != Guid.Empty || stage != null)) return false; pending = command; occupied = true; Interlocked.Exchange(ref processed, 0); Monitor.Pulse(gate); return true; } }
         internal bool TryTake(out LibraryReceipt value) { lock (gate) { value = result; if (value == null) return false; result = null; occupied = false; return true; } }
         internal void CancelRead(long generation) { Interlocked.Exchange(ref cancelledRead, generation); }
         internal void BeginStop() { lock (gate) { stopping = true; Monitor.Pulse(gate); } }
@@ -61,11 +61,12 @@ namespace JueMingR.Features.Blueprint
                             catch (Exception e) { rootFailure = Reason(e); }
                         }
                         if (rootFailure != null) completed = Receipt(command, LibraryStatus.Protected, rootFailure, true);
-                        else if (command.Kind == LibraryCommandKind.Preview && !command.Stage)
+                        else if (command.Refresh || command.Kind == LibraryCommandKind.Preview && !command.Stage)
                         {
                             // Keep the ordinary single occupied slot until its
                             // receipt is consumed; only execution yields.
-                            previewCommand = command; previewReading = ReadTemplatePreview(command).GetEnumerator();
+                            previewCommand = command;
+                            previewReading = (command.Refresh ? RefreshLibrary(command) : ReadTemplatePreview(command)).GetEnumerator();
                             continue;
                         }
                         else completed = Execute(command);
@@ -137,6 +138,7 @@ namespace JueMingR.Features.Blueprint
             if (protectedAssets.Contains(c.Id)) return Receipt(c, LibraryStatus.Protected, "该保存已保护，不能再次提交", true, operationRetired: true);
             RequireStage(c.Id, true);
             string error; if (!LibraryName.TryValidate(c.Name, out error)) return Receipt(c, LibraryStatus.Failed, error);
+            c.Name = UniqueName(c.Name, Guid.Empty);
             if (c.Token.OperationId != stage.Token.OperationId || c.Token.SessionGeneration != stage.Token.SessionGeneration || c.Token.ModeGeneration != stage.Token.ModeGeneration || c.Token.SelectionRevision != stage.Token.SelectionRevision) return Receipt(c, LibraryStatus.Failed, "采集身份已失效");
             CaptureSummary filtered = Measure(stage.Physical, true, stage.Root, c, true);
             if (filtered.ContentCount == 0) return Receipt(c, LibraryStatus.Failed, "排除后没有可保存的内容");
@@ -173,7 +175,7 @@ namespace JueMingR.Features.Blueprint
                 // content verification makes Saved cover its immutable payload.
                 Validate(c.Id, false, root, null, false); files.CloseMetadata();
                 bool cleanup = false; try { cleanup = !Cleanup(stage.Physical, true, stage.Blocks); } catch { cleanup = true; }
-                stage = null; return Receipt(c, LibraryStatus.Saved, cleanup: cleanup, summary: filtered, operationRetired: true);
+                stage = null; return Receipt(c, LibraryStatus.Saved, CatalogNotice(written), cleanup: cleanup, summary: filtered, operationRetired: true);
             }
             catch (Exception e)
             {
@@ -196,6 +198,7 @@ namespace JueMingR.Features.Blueprint
         private LibraryReceipt Rename(LibraryCommand c)
         {
             string error; if (!LibraryName.TryValidate(c.Name, out error)) return Receipt(c, LibraryStatus.Failed, error);
+            if (Catalog?.NameTaken(c.Name, c.Id) == true) return Receipt(c, LibraryStatus.Failed, "名称已被占用，请换一个名称");
             LibraryMetadata value; PreferenceReadResult read; LibraryRoot root;
             if (!OpenAsset(c, out value, out read, out root)) return Receipt(c, LibraryStatus.Protected, "蓝图已改变或不可写，原件已保留", true);
             if (value.Name == c.Name) return Receipt(c, LibraryStatus.Saved);
@@ -221,13 +224,20 @@ namespace JueMingR.Features.Blueprint
             catch (Exception e) { return Receipt(c, LibraryStatus.CommitUnconfirmed, "无法确认删除是否提交，相关文件已保留", true, failureCode: Code(e)); }
             if (written.Status != PreferenceWriteStatus.Saved)
             {
-                var rejected = Receipt(c, written.CommitUnconfirmed ? LibraryStatus.CommitUnconfirmed : LibraryStatus.Protected, written.CommitUnconfirmed ? "无法确认删除是否提交，相关文件已保留" : "删除未完成，恢复材料已保留", true, failureCode: written.Error);
-                rejected.DeleteProvenUncommitted = !written.CommitUnconfirmed && !written.IsProtected;
-                return rejected;
+                // A verified pre-move failure leaves the same template in
+                // place. Restore its suspended instances and permit a later
+                // explicit command without latching protection or retrying.
+                if (written.Status == PreferenceWriteStatus.IoFailure && !written.CommitUnconfirmed && !written.IsProtected)
+                {
+                    var failed = Receipt(c, LibraryStatus.Failed, "未能删除，蓝图和已放置的副本已保留", failureCode: written.Error);
+                    failed.DeleteProvenUncommitted = true;
+                    return failed;
+                }
+                return Receipt(c, written.CommitUnconfirmed ? LibraryStatus.CommitUnconfirmed : LibraryStatus.Protected, written.CommitUnconfirmed ? "无法确认删除是否提交，相关文件已保留" : "删除未完成，恢复材料已保留", true, failureCode: written.Error);
             }
             files.CloseMetadata(); bool cleanup = false;
             try { cleanup = !Cleanup(c.Id, false, value.BlockCount, CleanupProof(value, written.Identity)); } catch { cleanup = true; }
-            return Receipt(c, LibraryStatus.Deleted, cleanup ? "已删除，部分文件清理尚未完成" : null, cleanup: cleanup);
+            return Receipt(c, LibraryStatus.Deleted, CatalogNotice(written) ?? (cleanup ? "已删除，部分文件清理尚未完成" : null), cleanup: cleanup);
         }
         private bool OpenAsset(LibraryCommand c, out LibraryMetadata value, out PreferenceReadResult read, out LibraryRoot root)
         {
@@ -239,12 +249,19 @@ namespace JueMingR.Features.Blueprint
             }
             catch { protectedAssets.Add(c.Id); return false; }
         }
-        private LibraryReceipt List(LibraryCommand c)
+        private LibraryReceipt List(LibraryCommand c, Dictionary<BlueprintTemplateKey, string> refreshed = null)
         {
             var items = new List<LibraryEntry>(6); long count = 0, selectedIndex = -1; int isolated = 0; long start = (long)c.Page * 6;
             foreach (Guid id in files.EnumerateAssets())
             {
-                CheckRead(c); Interlocked.Increment(ref processed);
+                if (refreshed == null) CheckRead(c);
+                Interlocked.Increment(ref processed);
+                if (Catalog != null && refreshed == null && (count < start || items.Count >= 6))
+                {
+                    if (c.SelectId == id) selectedIndex = count;
+                    count++;
+                    continue;
+                }
                 try
                 {
                     PreferenceReadResult read = files.OpenMetadata(id); if (read.Status == PreferenceReadStatus.Missing) continue;
@@ -258,7 +275,14 @@ namespace JueMingR.Features.Blueprint
                             catch (OperationCanceledException) { throw; } catch { }
                         continue;
                     }
-                    ReadAssetRoot(metadata, true);
+                    // A catalog record was checked at publication. Ordinary
+                    // paging must not reopen every package or hash its index.
+                    if (Catalog == null) ReadAssetRoot(metadata, true);
+                    if (refreshed != null)
+                    {
+                        refreshed[new BlueprintTemplateKey(id, metadata.ContentRevision, metadata.ContentHash)] = metadata.Name;
+                        if (!projectionUncertainAssets.Contains(id)) protectedAssets.Remove(id);
+                    }
                     if (c.SelectId == id) selectedIndex = count;
                     if (count >= start && items.Count < 6) items.Add(new LibraryEntry(id, read.Identity, metadata, protectedAssets.Contains(id))); count++;
                 }
@@ -270,9 +294,11 @@ namespace JueMingR.Features.Blueprint
             if (selectedIndex >= 0) page = (int)Math.Min(Int32.MaxValue, selectedIndex / 6);
             if (page != c.Page)
             {
-                var retry = new LibraryCommand { CommandId = c.CommandId, Kind = c.Kind, Generation = c.Generation, Page = page }; return List(retry);
+                var retry = new LibraryCommand { CommandId = c.CommandId, Kind = c.Kind, Generation = c.Generation, Page = page }; return List(retry, refreshed);
             }
-            var resultPage = new LibraryPage(c.Generation, page, count, items.ToArray(), isolated, false, isolated == 0 ? null : "部分蓝图不可读取，原件已保留");
+            isolated += Catalog?.IsolatedCount ?? 0;
+            string notice = Catalog?.RefreshNotice ?? (Catalog?.RefreshNeeded == true ? "蓝图库索引不完整，请点击刷新" : null);
+            var resultPage = new LibraryPage(c.Generation, page, count, items.ToArray(), isolated, false, notice ?? (isolated == 0 ? null : "部分蓝图不可读取，原件已保留"));
             return Receipt(c, LibraryStatus.Completed, page: resultPage);
         }
         private LibraryReceipt Objects(LibraryCommand c)
@@ -526,6 +552,11 @@ namespace JueMingR.Features.Blueprint
         }
         private void VisitNames(Action<string> visitor)
         {
+            if (Catalog != null)
+            {
+                foreach (string name in Catalog.Names) visitor(name);
+                return;
+            }
             foreach (Guid id in files.EnumerateAssets())
             {
                 Interlocked.Increment(ref processed);
@@ -548,7 +579,7 @@ namespace JueMingR.Features.Blueprint
         {
             if (value.IsProtected || value.CommitUnconfirmed) protectedAssets.Add(c.Id);
             LibraryStatus status = value.Status == PreferenceWriteStatus.Saved ? LibraryStatus.Saved : value.CommitUnconfirmed ? LibraryStatus.CommitUnconfirmed : value.IsProtected ? LibraryStatus.Protected : LibraryStatus.Failed;
-            string error = status == LibraryStatus.Saved ? null : value.CommitUnconfirmed ? "无法确认是否改名成功，相关文件已保留" : value.IsProtected ? "蓝图文件被占用或已改变，原件已保留" : "改名未保存，原名称已保留";
+            string error = status == LibraryStatus.Saved ? CatalogNotice(value) : value.CommitUnconfirmed ? "无法确认是否改名成功，相关文件已保留" : value.IsProtected ? "蓝图文件被占用或已改变，原件已保留" : "改名未保存，原名称已保留";
             return Receipt(c, status, error, value.IsProtected, failureCode: value.Error);
         }
         private LibraryReceipt Receipt(LibraryCommand c, LibraryStatus status, string error = null, bool protect = false, bool cleanup = false, LibraryPage page = null, BlueprintPreviewImage preview = null, LibraryObjectPage objectPage = null, CaptureSummary summary = null, string failureCode = null, string suggestedName = null, bool operationRetired = false)

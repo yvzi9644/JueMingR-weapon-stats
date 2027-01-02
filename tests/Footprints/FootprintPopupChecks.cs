@@ -12,6 +12,12 @@ namespace Terraria
         {
             FocusHelper.IsSelectedApplication = true;
             var owner = new Owner(); var driver = new Driver(owner); driver.Popup.Open(2); driver.Prepare();
+            var close = driver.Popup.Buttons[driver.Popup.Commands.IndexOf(0)];
+            Require(close.Text == "X" && close.Rect.X >= driver.Popup.Panel.Width / 2 &&
+                close.Rect.Bottom <= driver.Popup.RecordingPanel.Y && close.Rect.Right <= driver.Popup.Panel.Width, "X occupies the top right above recording");
+            int measures = driver.Measures;
+            for (int i = 0; i < 100; i++) driver.Prepare();
+            Require(driver.Measures == measures, "stable footprint controls reuse measured glyphs");
             driver.Click(2); Require(owner.Deleted == 0 && driver.Label == "清除足迹", "unpresented control cannot confirm");
             driver.Present(); driver.Click(2); Require(driver.Label == "确定？" && owner.Deleted == 0, "first rendered click only advances stage");
             driver.Click(2); driver.Click(2); Require(driver.Label == "确定？" && owner.Deleted == 0, "multiple Update gestures without Draw cannot advance");
@@ -28,7 +34,14 @@ namespace Terraria
             driver.Present(); driver.Click(2); driver.Present(); driver.Press(2); driver.Font = new object(); driver.Release(); Require(driver.Label == "清除足迹" && owner.Deleted == 1, "font replacement cancels old press and confirmation");
             driver.Present();driver.Click(2);driver.Present();driver.Press(2);driver.Popup.Anchor=new F5Rect(160,80,80,30);driver.Release();
             Require(driver.Label=="清除足迹" && owner.Deleted==1,"moved entry anchor cancels old press and resets clear confirmation");
-            driver.Click(0); Require(!driver.Popup.Visible, "close stays reachable");
+            driver.Present(); driver.Click(2); driver.Present(); driver.Click(2); driver.Present();
+            Require(driver.Label == "不可恢复，确定？" && driver.Popup.Commands.Contains(3), "last confirmation retains the separate cancel action");
+            driver.Click(0); Require(!driver.Popup.Visible && owner.Deleted == 1, "X exits without accepting the pending clear");
+            measures = driver.Measures; driver.Prepare();
+            Require(driver.Measures == measures, "closed popup does no text preparation");
+            driver.Popup.Open(2); driver.Prepare();
+            Require(driver.Label == "清除足迹" && !driver.Popup.Commands.Contains(3), "closing discards the unsubmitted confirmation");
+            driver.Click(0);
             Console.WriteLine("PASS: footprint popup three physically released and presented stages; cancellation, archive identity, resource changes, independent recording.");
         }
         private static void Require(bool value, string why) { if (!value) throw new Exception(why); }
@@ -59,10 +72,11 @@ namespace Terraria
             private readonly HostInputState input = new HostInputState(() => new IntPtr(1), () => new IntPtr(1));
             internal readonly FootprintPopup Popup;
             internal object Font = new object();
+            internal int Measures;
             private float x, y;
             internal string Label { get { return Popup.Buttons[Popup.Commands.IndexOf(2)].Text; } }
             internal Driver(Owner owner) { Popup = new FootprintPopup(owner, input); Step(false); }
-            internal void Prepare() { Popup.Prepare(800, 600, Font, (s, scale) => new F5Size(s.Length * 12 * scale, 30 * scale), 0); }
+            internal void Prepare() { Popup.Prepare(800, 600, Font, (s, scale) => { Measures++; return new F5Size(s.Length * 12 * scale, 30 * scale); }, 0); }
             internal void Present() { Prepare(); Popup.Presented(); }
             internal void Press(int command) { var r = Popup.Buttons[Popup.Commands.IndexOf(command)].Rect.Offset(Popup.Panel.X, Popup.Panel.Y); x = r.X + 4; y = r.Y + 4; Step(true); }
             internal void Release() { Step(false); }

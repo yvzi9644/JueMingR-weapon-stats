@@ -50,6 +50,8 @@ namespace NativeWorldTextProbe
                 Terraria.UI.ItemSorting.SetupWhiteLists();
                 NativeQuickItemChecks.Until(() => { Call(items, "PollPreferences"); return (bool)Get(Get(items, "Preferences"), "IsLoaded"); });
                 settings = ((JueMingR.Platform.Settings.PreferenceSnapshot<ItemAutomationSettings>)Get(items, "Preferences")).Value;
+                NativeChestFavoriteChecks.Run(context);
+                FavoriteTransfers(context,storage);
                 InterruptedDiscard(context, tools, input, items, world, ownership);
                 InterruptedSale(context, tools, input, items, world, ownership);
                 RetryTransfers(context,tools,input,items,world);

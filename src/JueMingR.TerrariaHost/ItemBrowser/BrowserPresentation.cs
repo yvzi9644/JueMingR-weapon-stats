@@ -65,7 +65,9 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         private const int PinCommand = 29;
         internal Action<string, string, Action<string>> PinRecipe { get; set; }
         private float row;
-        internal F5Rect View, EditRect, LocatorDivider;
+        internal F5Rect View, EditRect, LocatorDivider, QueryBar, PickBar;
+        private Action<string, F5Rect> hotkeyClicked;
+        internal Action<F5Rect> DrawKeyboard { get; private set; }
         internal BrowserPart Hovered;
         public bool OwnsPointer { get; private set; }
         public bool OwnsTextToken { get { return TextInput.OwnsTextToken; } }
@@ -81,6 +83,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         private F5Rect catalogArea, detailArea, locatorArea;
         private int locatorLimit, detailLimit, groupLimit;
         private const int MapCommand = 30, ClearQuery = 31, ReturnBrowser = 32, SelectCategory = 33, SelectKind = 34, Dismiss = 35;
+        private const int BindAction = 36;
         internal Action ClearLocator { get; set; }
         internal Func<string> LocatorStatus { get; set; }
         internal Func<IReadOnlyList<string>> LocatorDetails { get; set; }
@@ -95,6 +98,22 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             TextInput = new TextEditInput(this, new NotesClipboard(() => Main.instance.Window.Handle), ime);
         }
         private static TextEditBuffer NewDraft(string text) { return new TextEditBuffer(text, true, 96, 512, "搜索文字最多 96 个字"); }
+        public void AttachBindings(Action<string, F5Rect> click, Action<F5Rect> draw)
+        {
+            hotkeyClicked = click; DrawKeyboard = draw;
+        }
+        public bool HandlesHotkey(string id) => id == HostItemBrowser.QueryActionId || id == HostItemBrowser.PickActionId;
+
+        public void FocusQuery()
+        {
+            if (!shell.Visible || shell.Page != 3 || !input.CanUseInput || TextInput.OtherTextOwner || Editor != null) return;
+            // Dispatch follows this sample's text processing. A retained draft
+            // must discard the opening key now, never the next typed character.
+            TextInput.ForgetRetiredDraft();
+            locatorView = 0; editing = 1; query.SelectAll(); dirty = true;
+            armed = Hovered = lastHint = null; HintLines.Clear();
+            TextInput.ActivateEditor(input);
+        }
         public bool RequestFinish() => TextInput.Submit(CommitSearch);
         // Only the shared editor invokes this interface on accepted Enter.
         // Page departure and sibling controls use IBrowserPage.RequestFinish.
@@ -182,6 +201,12 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         private void Execute(BrowserPart part, bool right)
         {
             if (!part.Enabled || right && part.Command != 19) return;
+            if (part.Command == BindAction)
+            {
+                if ((Editor == null || RequestFinish()) && shell.Visible && shell.Page == 3)
+                    hotkeyClicked?.Invoke(part.Element.HotkeyTarget, part.Element.Rect);
+                return;
+            }
             if (part.Command == PinCommand)
             {
                 if (right || pinPending || PinRecipe == null || !CurrentRecipe(part)) return;
@@ -365,7 +390,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
         {
             bool requested = active && shell.Visible && shell.Page == 3;
             host.Step(requested); if (!requested) { if (ready || editing != 0) Suspend(); return; }
-            if (!renderer.Refresh()) { ready = false; return; }
+            if (!renderer.Refresh()) { Suspend(); return; }
             F5Rect view = shell.Layout.Viewport.Offset(shell.X, shell.Y); matrix = transform;
             var state = host.Workspace;
             RefreshResults();
@@ -380,10 +405,22 @@ namespace JueMingR.TerrariaHost.ItemBrowser
                 skin != renderer.Generation || revision != host.Revision || shownStatus != status || shownLocatorStatus != locatorStatus || locatorRevision != nextLocatorRevision) dirty = true;
             locatorRevision = nextLocatorRevision;
             if (Choosing && (!F5PopupPlacement.SameAnchor(View, view) || generation != shell.Layout.Generation || skin != renderer.Generation)) CloseChoice();
+            bool sameGeometry = generation == shell.Layout.Generation && skin == renderer.Generation && F5PopupPlacement.SameAnchor(View, view);
             View = view; generation = shell.Layout.Generation; skin = renderer.Generation; revision = host.Revision; shownStatus = status; shownLocatorStatus = locatorStatus;
             row = Math.Max(30, shell.Layout.TextSize("查找", .7f).Height + 8); ready = true;
             bool rebuilt = dirty;
-            if (dirty) { Build(); dirty = false; armed = Hovered = lastHint = null; HintLines.Clear();
+            if (dirty)
+            {
+                // A background batch can publish between down and up. Only
+                // stationary header controls survive a results-only rebuild.
+                var held = sameGeometry && !Choosing ? armed : null;
+                Build(); dirty = false; armed = Hovered = lastHint = null; HintLines.Clear();
+                if (held != null && IsHeader(held.Command))
+                    foreach (var part in Parts)
+                        if (part.Command == held.Command && part.Enabled && part.Element.HotkeyTarget == held.Element.HotkeyTarget &&
+                            F5PopupPlacement.SameAnchor(part.Element.Rect, held.Element.Rect))
+                        { armed = part; break; }
+                if (Editor != null && EditRect.Width <= 0) CancelEdit();
 #if DEBUG
                 LayoutBuilds++;
 #endif
@@ -397,7 +434,7 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             if (matchedCatalog != host.Native.Catalog || matchedQuery != state.Query || matchedCategory != state.Category || matchedSort != state.SortByName)
             {
                 matchedCatalog = host.Native.Catalog; matchedQuery = state.Query; matchedCategory = state.Category; matchedSort = state.SortByName;
-                matches = matchedCatalog?.Search(matchedQuery, matchedCategory, matchedSort) ?? new int[0]; dirty = true;
+                matches = matchedCatalog?.SearchTop(matchedQuery, matchedCategory, matchedSort) ?? new int[0]; dirty = true;
 #if DEBUG
                 Searches++;
 #endif
@@ -439,7 +476,12 @@ namespace JueMingR.TerrariaHost.ItemBrowser
             if (Hovered == null) return;
             var lines = new List<Tuple<string, int, int>>();
             float width = Math.Min(410, View.Width);
-            if (Hovered.Command == 16)
+            if (Hovered.Command == BindAction)
+            {
+                width = Math.Min(View.Width, shell.Layout.DynamicTextSize(Hovered.FullText, .7f).Width + 32);
+                AddWrapped(lines, Hovered.FullText, width - 16);
+            }
+            else if (Hovered.Command == 16)
             {
                 const string refresh = "刷新当前游戏条件下商店资料";
                 width = Math.Min(View.Width, shell.Layout.DynamicTextSize(refresh, .7f).Width + 32);

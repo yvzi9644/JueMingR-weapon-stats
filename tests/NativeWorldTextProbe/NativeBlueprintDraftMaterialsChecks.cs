@@ -100,7 +100,15 @@ namespace NativeWorldTextProbe
                 };
                 Action step = () => { NativeQuickItemChecks.BeginWorldStep(); Call(context, "UpdateRuntime"); Call(host, "Poll"); if ((bool)Get(ui, "Visible")) prepare(); };
                 Call(host, "SetMaterialViewDemand", true);
-                wait("warm catalog", () => { step(); return GetOptional(host, "MaterialCatalog") != null; });
+                // The page is still closed, so Prepare does not feed a mapped
+                // input frame yet. A world tick alone cannot renew the shared
+                // placement budget of this simulated update.
+                wait("warm catalog", () =>
+                {
+                    NativeQuickItemChecks.Sample(input, Array.Empty<Keys>());
+                    step();
+                    return GetOptional(host, "MaterialCatalog") != null;
+                });
                 var catalog = (BlueprintPlacementCatalog)Get(host, "MaterialCatalog");
                 Call(host, "SetMaterialViewDemand", false); Call(host, "CancelStaticMaterialViews");
 

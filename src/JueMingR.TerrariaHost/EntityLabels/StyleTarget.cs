@@ -6,8 +6,8 @@ using JueMingR.TerrariaHost.WorldTargets;
 
 namespace JueMingR.TerrariaHost.EntityLabels
 {
-    // The real style families share color editing. Optional size is an
-    // explicit capability, not a fake world-target size preference.
+    // Labels can expose size, while a world tint adds opacity. Only the
+    // owning window knows the world and which tint is currently bound.
     internal sealed class StyleTarget
     {
         internal EntityLabelKind? Entity;
@@ -22,6 +22,9 @@ namespace JueMingR.TerrariaHost.EntityLabels
         internal Func<int, bool> SetColor;
         internal Func<int> Size;
         internal Func<int, bool> StepSize;
+        internal Microsoft.Xna.Framework.Color? DefaultTint;
+        internal Action Back;
+        internal int DefaultRgb;
         internal Action Reset;
         internal bool Same(StyleTarget other) { return other != null && Entity == other.Entity && World == other.World && WorldObject == other.WorldObject && Information == other.Information && Guidance == other.Guidance; }
         internal static StyleTarget For(IGuidanceControls host, Features.Guidance.GuidanceKind kind)

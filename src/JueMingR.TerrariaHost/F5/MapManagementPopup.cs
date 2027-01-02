@@ -163,18 +163,24 @@ namespace JueMingR.TerrariaHost.F5
             float top = mode == 1 ? rowHeight + 16 : 56;
             float pw = Math.Min(mode == 1 ? 480 : 320, w - 24), ph = Math.Min(top + contentRows * rowHeight + (mode == 1 ? rowHeight + 20 : 12), h - 24);
             preparedAnchor=Anchor;Panel = F5PopupPlacement.Place(Anchor,pw,ph,w,h);
-            AddText(mode == 1 ? "地图标记" : "揭示区域统计", 16, mode == 1 ? 10 : 17, pw - (mode == 1 ? 32 : 88), measure);
+            // Keep command zero on the same save-before-leaving path, including
+            // a failed rename. Only its fixed header cell owns the close gesture.
+            float closeSize = mode == 1 ? 26 : 32;
+            var close = new F5Rect(pw - 12 - closeSize, mode == 1 ? 6 : 8, closeSize, closeSize);
+            Buttons.Add(F5Layout.CloseButton(close, measure("X", 1f)));
+            Commands.Add(0); Targets.Add(null); Enabled.Add(true);
+            AddText(mode == 1 ? "地图标记" : "揭示区域统计", 16, mode == 1 ? 10 : 17, close.X - 28, measure);
             float footer = ph - rowHeight - 12;
             Body = new F5Rect(Panel.X + 16, Panel.Y + top, pw - 32, Math.Max(0, (mode == 1 ? footer - 8 : ph - 12) - top));
             int slots = Math.Max(0, (int)(Body.Height / rowHeight));
-            Button("关闭", 0, null, pw - (mode == 1 ? 84 : 60), mode == 1 ? footer : 10, mode == 1 ? 68 : 44, true, measure);
             if (mode == 1)
             {
                 int count = shown?.Records.Count ?? 0; page = Math.Min(page, Math.Max(0, (count - 1) / 10)); int rows = Math.Min(10, Math.Max(0, count - page * 10));
                 maximumScroll = Math.Max(0, contentRows - slots); scroll = Math.Min(scroll, maximumScroll);
                 string capacity = "共 " + count + " 条 · 上限 120 · 每页 10 条";
-                float capacityWidth = measure(capacity, .60f).Width;
-                AddText(capacity, Math.Max(104, pw - 16 - capacityWidth), 12, pw - 120, measure, .60f);
+                float capacityRight = close.X - 12;
+                float capacityLeft = Math.Max(Text[0].Rect.X + Text[0].TextSize.Width + 12, capacityRight - measure(capacity, .60f).Width);
+                AddText(capacity, capacityLeft, 12, capacityRight - capacityLeft, measure, .60f);
                 string message = status ?? (host.Markers.Busy ? "正在保存…" : !host.Markers.Loaded ? "正在读取…" : shown?.IsReadOnly == true ? "超出容量，现有标记只读保留。" : Editor != null ? "10 汉字 / 20 字母 · Enter 保存 · Esc 取消" : "尚无标记；开启后在大地图右键选点。");
                 if (notice && scroll == 0 && slots > 0) AddText(message, 16, top, pw - 32, measure);
                 for (int i = 0; i < rows; i++)

@@ -124,6 +124,26 @@ namespace NativeWorldTextProbe
                 };
                 Reveal(panel,state,"FavoriteOn");draw(960,760,1,"quick-items-controls.png");
                 Reveal(panel,state,"Edit");draw(1280,720,1.5f,"quick-items-long-list-150.png");
+                prepare(960,760,1);
+                object Shortcut(string command) => Controls(page).First(c=>Get(c,"Command").ToString()=="Quick" &&
+                    GetPart(panel,c,"Command")==command && GetPart(panel,c,"Id")==entries[1].Id);
+                var corner=Get(Shortcut("Delete"),"Rect");
+                var point=new Vector2((float)Get(corner,"X")+8,(float)Get(corner,"Y")+8);
+                Call(page,"ProcessInput",true,new KeyboardState(),point,true,true,false);
+                draw(960,760,1,"quick-items-remove-hover.png");
+                var hovered=graphics.Pixels(()=>Call(page,"Draw",new object[]{null}),Matrix.Identity,960,760);
+                NativePageCompositionPickerInputChecks.RemovalCross(hovered,960,corner);
+                NativePageCompositionPickerInputChecks.CandidateMark(hovered,960,Get(Shortcut("Edit"),"Rect"),1,false);
+                ClickControl(page,Shortcut("Edit"));prepare(960,760,1);
+                Require((bool)Get(panel,"Editing") && (int)Get(panel,"target")==5358,"the icon body edits the selected phone without removing it");
+                Reveal(panel,state,"Cancel");draw(1280,720,1.5f,"quick-items-selected-150.png");
+                var editing=graphics.Pixels(()=>Call(page,"Draw",new object[]{null}),Matrix.CreateScale(1.5f),1280,720);
+                foreach(int type in new[]{50,5358})
+                {
+                    var option=((IEnumerable)Get(panel,"visible")).Cast<object>().Single(p=>Get(p,"Command").ToString()=="Pick" && (int)Get(p,"Type")==type);
+                    NativePageCompositionPickerInputChecks.CandidateMark(editing,1280,Get(Get(option,"Element"),"Rect"),1.5f,type==5358);
+                }
+                Call(page,"CancelSelection");prepare(960,760,1);
                 Reveal(panel,state,"Add");prepare(960,760,1);Click(page,"Quick","添加");prepare(960,760,1);
                 Reveal(panel,state,"Cancel");draw(960,760,1,"quick-items-chooser.png");draw(960,440,1,"quick-items-small-viewport.png");
             }
@@ -164,15 +184,21 @@ namespace NativeWorldTextProbe
             var bindings=(HotkeyBindings)Get(Get(shell,"hotkeys"),"Bindings");var binding=bindings.Get(legacy.ActionId);
             try
             {
-                // The total switch, favorite switch and per-entry key share a
-                // command enum but keep distinct binding purposes.
-                foreach(string id in new[]{"items.quick-items.toggle","items.keep-favorited.toggle",legacy.ActionId})
+                // All three switches share the key glyph with the entry,
+                // but the item-use hint is reserved for a per-entry key.
+                foreach(string id in new[]{"items.quick-items.toggle","items.keep-favorited.toggle","items.chest-favorites.toggle",legacy.ActionId})
                 {
                     var part=((IEnumerable)Get(panel,"logical")).Cast<object>().First(p=>(string)GetOptional(Get(p,"Element"),"HotkeyTarget")==id);
                     Call(state,"ScrollTo",Get(Get(Get(part,"Element"),"Rect"),"Y"));prepare(960,760,1);
                     var key=Controls(page).First(c=>(string)GetOptional(Get(c,"Element"),"HotkeyTarget")==id);
                     string text=(string)GetOptional(Get(key,"Element"),"Text");
                     FinalHint(shell,Get(key,"Element"),id==legacy.ActionId?(string.IsNullOrEmpty(text)?"双击设置快捷键":text+" · 双击设置快捷键"):"双击设置功能开关快捷键");
+                    if(id=="items.chest-favorites.toggle")
+                    {
+                        var title=((IEnumerable)Get(panel,"visible")).Cast<object>().Select(p=>Get(p,"Element"))
+                            .Single(e=>(string)GetOptional(e,"Text")=="箱内收藏" && (string)Get(Get(e,"Description"),"Id")==id);
+                        FinalHint(shell,title,"允许收藏箱子内的格子，防止整理和补货破坏物品布局");
+                    }
                 }
                 long commands=settings.AcceptedCommandId;
                 Action open=()=>{Reveal(panel,state,"Edit");prepare(960,760,1);ClickControl(page,Controls(page).First(c=>Get(c,"Command").ToString()=="Quick" && GetPart(panel,c,"Command")=="Edit"));prepare(960,760,1);};
@@ -233,8 +259,9 @@ namespace NativeWorldTextProbe
                 {
                     prepare(960,760,1);var parts=((IEnumerable)Get(panel,"logical")).Cast<object>().ToArray();
                     Require(parts.Count(p=>Get(p,"Command").ToString()=="Add")==1 && !parts.Any(p=>Get(p,"Command").ToString()=="Edit" || Get(p,"Command").ToString()=="Pick"),
-                        "zero entries retain Add and both switches without phantom cards");
-                    Require(parts.Count(p=>Get(p,"Command").ToString()=="FavoriteOn" || Get(p,"Command").ToString()=="QuickOn")==2,"empty document retains both real feature rows");
+                        "zero entries retain Add and all switches without phantom cards");
+                    Require(new[]{"QuickOn","FavoriteOn","ChestOn"}.All(command=>parts.Count(p=>Get(p,"Command").ToString()==command)==1),
+                        "empty document retains all three real feature rows");
                     GroupGeometry(page,panel);
                     var compact=Get(Get(parts[0],"Element"),"Rect");float compactHeight=(float)Get(compact,"Height");
                     var ordinary=Get(Get(parts.Last(v=>Get(Get(v,"Element"),"Kind").ToString()=="Panel"),"Element"),"Rect");
@@ -257,8 +284,9 @@ namespace NativeWorldTextProbe
         {
             var parts=((IEnumerable)Get(panel,"logical")).Cast<object>().ToArray();
             var backgrounds=parts.Where(p=>Get(Get(p,"Element"),"Kind").ToString()=="Panel").ToArray();
-            Require(backgrounds.Length==2,"quick block and independent favorite each have exactly one background, including while editing");
+            Require(backgrounds.Length==3,"quick block and both favorite rows each have exactly one background, including while editing");
             object group=Get(backgrounds[0],"Element"),rect=Get(group,"Rect"),favorite=Get(Get(backgrounds[1],"Element"),"Rect");
+            object chest=Get(Get(backgrounds[2],"Element"),"Rect");
             float bottom=(float)Get(rect,"Bottom"),right=(float)Get(rect,"Right");
             Require(Get(group,"Command").ToString()=="None" && Get(backgrounds[0],"Command").ToString()=="None","quick group remains decoration");
             var children=parts.TakeWhile(p=>!ReferenceEquals(p,backgrounds[1])).Skip(1).ToArray();
@@ -281,8 +309,10 @@ namespace NativeWorldTextProbe
             }
             Require(children.All(p=>(float)Get(Get(Get(p,"Element"),"Rect"),"Bottom")<=bottom),"all quick header/editor/retry/cards remain inside their sole group");
             var rows=(float[])Get(Get(page,"layout"),"RowY");
-            Require(bottom+6==rows[0] && (float)Get(favorite,"Y")>=bottom+6 && (float)Get(panel,"Height")==(float)Get(favorite,"Bottom")+6,
-                "Build seals quick before stack/processing while AppendFavorite publishes the independent page footer");
+            object preceding=GetOptional(page,"ProcessingPanel")??Get(page,"layout");
+            Require(bottom+6==rows[0] && (float)Get(favorite,"Y")>=bottom+6 && (float)Get(favorite,"Y")== (float)Get(preceding,"Height") &&
+                (float)Get(chest,"Y")== (float)Get(favorite,"Bottom")+6 && (float)Get(panel,"Height")== (float)Get(chest,"Bottom")+6,
+                "Build seals quick before stack/processing and AppendFavorite keeps both separate footer rows and their six-pixel gaps");
             Require(!children.Where(p=>Get(p,"Command").ToString()!="None" || GetOptional(Get(p,"Element"),"HotkeyTarget")!=null).Any(p=>
                 (float)Get(Get(Get(p,"Element"),"Rect"),"Right")>right-1 && (float)Get(Get(Get(p,"Element"),"Rect"),"Bottom")>bottom-1),"group bottom/right padding has no command");
             Require(children.Where(p=>GetOptional(Get(p,"Element"),"Description")!=null).All(p=>(float)Get(Get(Get(p,"Element"),"HintRect"),"Bottom")<bottom),

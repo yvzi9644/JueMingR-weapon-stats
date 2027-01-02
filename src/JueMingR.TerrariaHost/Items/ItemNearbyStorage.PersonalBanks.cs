@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Threading;
 using JueMingR.Platform.Items;
+using JueMingR.TerrariaHost.ChestFavorites;
 using JueMingR.TerrariaHost.World;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -161,9 +162,13 @@ namespace JueMingR.TerrariaHost.Items
             private static bool HasMatchingCapacity(Chest bank, Item source)
             {
                 bool sameType = false, room = false;
-                foreach (Item item in bank.item)
+                // Use the same destination policy as the native transfer. A
+                // reserved empty cell is not capacity, a partial stack still is.
+                var layout = FavoriteSlots.For(bank);
+                for (int i = 0; i < bank.maxItems; i++)
                 {
-                    if (item.IsAir) room = true;
+                    var item = bank.item[i];
+                    if (item.IsAir) room |= !layout.IsMarked(i);
                     else if (item.type == source.type)
                     {
                         sameType = true;

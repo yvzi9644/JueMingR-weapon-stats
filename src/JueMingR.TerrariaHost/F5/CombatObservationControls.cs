@@ -17,9 +17,18 @@ namespace JueMingR.TerrariaHost.F5
     {
         internal static readonly string[] Names={"碰撞箱显示","敌怪路径预测"};
         internal static readonly string[] Actions={"combat.collision-display","combat.npc-path"};
+        internal const string ExplosionAction="combat.explosion-range", ExplosionName="爆炸范围显示";
         internal const string AimLockAction="combat.aim-lock";
         private readonly ICombatObservationControls host;
         internal ObservationOptions Options {get{return host.Options;}}
+        internal bool ExplosionExpanded {get;private set;}
+        internal void CloseExplosion() { ExplosionExpanded=false; }
+        internal void ToggleExplosionLayer(int index)
+        {
+            if(!ExplosionExpanded || !host.CanConfigure)return;
+            int field=index==0?ObservationOptions.ExplosionTerrainField:ObservationOptions.ExplosionDamageField;
+            host.Set(field,!Options.IsEnabled(field));
+        }
         internal CombatObservationControls(ICombatObservationControls host){this.host=host;}
         internal static void AddRows(List<F5Element> elements,Func<string,float,F5Size> measure,ObservationOptions options,ref float y)
         {
@@ -74,6 +83,15 @@ namespace JueMingR.TerrariaHost.F5
             }
             AddDisplayRow(elements,measure,ref y,0);
             AddDisplayRow(elements,measure,ref y,1);
+            // This row has a configuration command and a non-contiguous field.
+            // Never derive its setting from the old collision/path pair offsets.
+            aimRows.Row(ref y,0,522,ExplosionName,new[]{"配置","开启","关闭","键"},
+                label=>label=="配置"?F5Command.ObservationExplosionConfigure:label=="开启"?F5Command.ObservationExplosionOn:
+                    label=="关闭"?F5Command.ObservationExplosionOff:F5Command.None,
+                new F5RowDescription(ExplosionAction,"显示爆炸物的伤害范围和破坏范围。",F5NameStyle.Standard));
+            var explosionKey=elements[elements.Count-1];
+            elements[elements.Count-1]=new F5Element(explosionKey.Kind,explosionKey.Rect,explosionKey.Text,explosionKey.TextSize,
+                explosionKey.TextScale,explosionKey.Command,ExplosionAction);
         }
         private static void AddDisplayRow(List<F5Element> elements,Func<string,float,F5Size> measure,ref float y,int field)
         {
@@ -82,7 +100,8 @@ namespace JueMingR.TerrariaHost.F5
                 new F5RowDescription(Actions[field],field==0?"↓":"显示敌怪接下来的移动路线",F5NameStyle.Standard));
             var key=elements[elements.Count-1];elements[elements.Count-1]=new F5Element(key.Kind,key.Rect,key.Text,key.TextSize,key.TextScale,key.Command,Actions[field]);
         }
-        internal static bool Owns(F5Command c){return c>=F5Command.ObservationPolicy && c<=F5Command.ObservationAimLock;}
+        private static bool Explosion(F5Command c) => c==F5Command.ObservationExplosionConfigure || c==F5Command.ObservationExplosionOn || c==F5Command.ObservationExplosionOff;
+        internal static bool Owns(F5Command c){return c>=F5Command.ObservationPolicy && c<=F5Command.ObservationAimLock || Explosion(c);}
         private static bool Detail(F5Command c){return c>=F5Command.ObservationPolicy && c<=F5Command.ObservationRadius || c==F5Command.ObservationMarker || c==F5Command.ObservationAimLock;}
         internal bool Available(F5Command c){return Owns(c) && host.CanConfigure && (!Detail(c) || host.Options.Aim);}
         internal Color? Selected(F5Command c)
@@ -93,6 +112,9 @@ namespace JueMingR.TerrariaHost.F5
             if(c==F5Command.ObservationAimOff)return !o.Aim?Color.IndianRed:(Color?)null;
             if(c==F5Command.ObservationMarker)return o.Marker?Color.LightGreen:Color.IndianRed;
             if(c==F5Command.ObservationAimLock)return o.AimLock?Color.LightGreen:Color.IndianRed;
+            if(c==F5Command.ObservationExplosionOn && o.ExplosionRange)
+                return host.Unavailable(ObservationOptions.ExplosionRangeField)==null?Color.LightGreen:Color.Goldenrod;
+            if(c==F5Command.ObservationExplosionOff && !o.ExplosionRange)return Color.IndianRed;
             bool selected=c==F5Command.ObservationPolicy || c==F5Command.ObservationCenter || (c==F5Command.ObservationCollisionOn?o.Collision:c==F5Command.ObservationCollisionOff?!o.Collision:c==F5Command.ObservationPathOn?o.Path:c==F5Command.ObservationPathOff?!o.Path:false);
             if(c==F5Command.ObservationCollisionOn && host.Unavailable(0)!=null || c==F5Command.ObservationPathOn && host.Unavailable(1)!=null)return selected?(Color?)Color.Goldenrod:null;
             return selected?(Color?)(c==F5Command.ObservationCollisionOff || c==F5Command.ObservationPathOff?Color.IndianRed:Color.LightGreen):null;
@@ -100,6 +122,8 @@ namespace JueMingR.TerrariaHost.F5
         internal void Execute(F5Command c)
         {
             if(!Available(c))return;
+            if(c==F5Command.ObservationExplosionConfigure){ExplosionExpanded=!ExplosionExpanded;return;}
+            if(Explosion(c)){host.Set(ObservationOptions.ExplosionRangeField,c==F5Command.ObservationExplosionOn);return;}
             if(c==F5Command.ObservationAimOn || c==F5Command.ObservationAimOff){host.Set(6,c==F5Command.ObservationAimOn);return;}
             if(c==F5Command.ObservationPolicy)host.Set(2,!host.Options.ClearLine);
             else if(c==F5Command.ObservationCenter)host.Set(3,!host.Options.MouseCenter);
@@ -112,6 +136,7 @@ namespace JueMingR.TerrariaHost.F5
         internal string Hint(F5Command c)
         {
             if(!Owns(c))return null;
+            if(Explosion(c))return host.Unavailable(ObservationOptions.ExplosionRangeField);
             if(c==F5Command.ObservationAimOn || c==F5Command.ObservationAimOff)return host.Unavailable(6);
             if(c==F5Command.ObservationCritters)return "允许瞄准小动物，仍遵守小动物友谊指南的保护";
             if(c==F5Command.ObservationAimLock)return host.Unavailable(7)??"有自瞄对象时，按下快捷键锁定瞄准目标";

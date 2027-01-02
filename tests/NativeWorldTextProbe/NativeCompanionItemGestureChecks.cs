@@ -109,9 +109,9 @@ namespace NativeWorldTextProbe
             try
             {
                 NativeCompanionLootReservationChecks.Run(companion);
-                NativeCompanionInventoryChecks.Run(host, id, human, companion);
+                NativeCompanionInventoryChecks.Run(context, host, id, human, companion);
                 NativeCompanionServiceChecks.Run(context);
-                CrossWindow(host, id, actor, human, companion, false);
+                CrossWindow(host, id, actor, human, companion, false, context: context);
                 NativeCompanionWorldHandChecks.Run(context, id, companion);
                 // The relay-failure check drains and closes the actual actor.
                 NativeQuickItemChecks.Until(() => { Call(host,"Update",0UL); return Call(host,"Owned",companion)==null && (bool)Call(profiles,"IsSaved",id); });

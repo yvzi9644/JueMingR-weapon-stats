@@ -25,6 +25,43 @@ namespace NativeWorldTextProbe
     {
         private const BindingFlags Flags=BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
         private static readonly Keys[] Movement={Keys.A,Keys.W,Keys.Space,Keys.D1};
+
+        // Inspect the final card at the probe's scale, independently of the
+        // renderer's underline geometry. Use the middle of the stroke so the
+        // rounded frame and isolated sprite colours cannot stand in for a line.
+        internal static void CandidateMark(Color[] pixels, int width, object rect, float scale, bool selected)
+        {
+            int center = (int)(((float)Get(rect,"X") + (float)Get(rect,"Width") / 2) * scale);
+            int bottom = (int)((float)Get(rect,"Bottom") * scale);
+            int green = 0, red = 0;
+            for (int y = bottom - (int)Math.Ceiling(10 * scale); y < bottom; y++)
+            {
+                bool on = true, off = true;
+                for (int x = center - 2; x <= center + 2; x++)
+                {
+                    var color = pixels[y * width + x];
+                    on &= color == Color.LightGreen;
+                    off &= color == Color.IndianRed;
+                }
+                if (on) green++;
+                if (off) red++;
+            }
+            Require(green == (selected ? 2 : 0) && red == 0,
+                "candidate at " + center + "," + bottom + " scale=" + scale + " selected=" + selected + " green rows=" + green + " red rows=" + red);
+        }
+
+        internal static void RemovalCross(Color[] pixels, int width, object rect)
+        {
+            int x = (int)(float)Get(rect,"X"), y = (int)(float)Get(rect,"Y");
+            Require((float)Get(rect,"Width") == 18 && (float)Get(rect,"Height") == 18,
+                "compact removal keeps its independent 18x18 hit target");
+            int ink = 0;
+            for (int row = y; row < y + 18; row++)
+                for (int col = x; col < x + 18; col++)
+                    if (pixels[row * width + col] == new Color(255,92,92)) ink++;
+            Require(ink >= 6, "the hovered saved entry retains its small red removal cross");
+        }
+
         // Observe only these isolated documents' real storage calls. Keep the
         // worker/commit path intact, and detach even when a business check fails.
         private sealed class WriteAudit:IDisposable
@@ -349,7 +386,10 @@ namespace NativeWorldTextProbe
                     foreach(int list in new[]{0,1})
                     {
                         Open(0);Click(Control("Add",list));Require((bool)Get(page,"Selecting"),"real visual Add opens its selector");
-                        var candidate=((IEnumerable)Get(page,"controls")).Cast<object>().First(c=>Get(c,"Command").ToString()=="Select");
+                        object Candidate(int type) => ((IEnumerable)Get(page,"controls")).Cast<object>().First(c=>Get(c,"Command").ToString()=="Select" && (int)Get(c,"Type")==type);
+                        Click(Candidate(8));Click(Candidate(50));
+                        Require(Selected().SequenceEqual(new[]{8,50}),"two real clicks select both draft entries");
+                        var candidate=Candidate(8);
                         var rect=Get(candidate,"Rect");point=new Vector2(F(rect,"X")+2,F(rect,"Y")+2);Frame("visual-hover",new Keys[0]);
                         var types=((IEnumerable)Get(page,"controls")).Cast<object>().Select(c=>(int)Get(c,"Type")).Where(t=>t>0).Distinct().ToArray();
                         graphics.LoadItemTextures(types);var screen=PlayerInput.OriginalScreenSize;
@@ -362,13 +402,41 @@ namespace NativeWorldTextProbe
                         finally{observing=false;File.WriteAllLines(Path.Combine(output,"picker-first-chance.txt"),exceptions);}
                         Console.WriteLine("PICKER DRAW "+phase+" candidateTypes="+string.Join(",",types)+" ready="+Get(state,"Ready")+" failed="+Get(shell,"Failed")+" hintVisible="+Get(Get(renderer,"HintLayout"),"Visible")+" captured="+exceptions.Count);
                         Require(!(bool)Get(shell,"Failed") && (bool)Get(state,"Ready") && (bool)Get(Get(renderer,"HintLayout"),"Visible"),"real Add Prepare/Draw/DrawHints retains healthy ready shell and candidate hint");
+                        // The shell hint can cover another candidate. Sample the
+                        // actual page pass separately, before that overlay.
+                        foreach (bool both in new[]{true,false})
+                        {
+                            if (!both) Click(Candidate(50));
+                            var pixels = graphics.Pixels(()=>Call(page,"Draw",new object[]{null}),Matrix.Identity,(int)screen.X,(int)screen.Y);
+                            CandidateMark(pixels,(int)screen.X,Get(Candidate(8),"Rect"),1,true);
+                            CandidateMark(pixels,(int)screen.X,Get(Candidate(50),"Rect"),1,both);
+                            CandidateMark(pixels,(int)screen.X,Get(Candidate(3000),"Rect"),1,false);
+                        }
+                        Require(Selected().SequenceEqual(new[]{8}),"deselecting one draft entry leaves the other selected");
                         Frame("visual-F5-close",new[]{Keys.F5});Require(!(bool)Get(state,"Visible"),"F5 closes after actual Add drawing");
                         Frame("visual-F5-release",Movement);Frame("visual-F5-reopen",Movement.Concat(new[]{Keys.F5}).ToArray());
                         Require((bool)Get(state,"Visible") && (bool)Get(state,"Ready") && !(bool)Get(shell,"Failed"),"fresh F5 reopens after actual Add drawing while movement remains held");
+                        Require(!(bool)Get(page,"Selecting") && !ItemListContains(list,8),"closing the chooser via F5 discards the unconfirmed draft");
+                        if(list==1)
+                        {
+                            RevealItems(2);
+                            var remove=Control("Remove",list);var corner=Get(remove,"Rect");
+                            point=new Vector2(F(corner,"X")+8,F(corner,"Y")+8);Frame("visual-remove-hover",new Keys[0]);
+                            Call(page,"Prepare",true,Matrix.Identity,screen);
+                            var pixels=graphics.Pixels(()=>Call(page,"Draw",new object[]{null}),Matrix.Identity,(int)screen.X,(int)screen.Y);
+                            RemovalCross(pixels,(int)screen.X,corner);
+                            CandidateMark(pixels,(int)screen.X,Get(Control("Replace",list),"Rect"),1,false);
+                            point=new Vector2(-10,-10);
+                        }
                         Call(shell,"CloseAndSubmitPosition");Frame("visual-neutral",new Keys[0]);
                     }
                 }
                 finally{observing=false;AppDomain.CurrentDomain.FirstChanceException-=capture;}
+            }
+            private bool ItemListContains(int list,int type)
+            {
+                var value=(ItemAutomationSettings)Get(Get(Get(page,"host"),"Preferences"),"Value");
+                return (list==0?value.SellTypes:value.DiscardTypes).Contains(type);
             }
             private void OpenCancellationOwner(int owner)
             {

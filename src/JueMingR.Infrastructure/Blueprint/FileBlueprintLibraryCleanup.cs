@@ -11,11 +11,10 @@ namespace JueMingR.Infrastructure.Blueprint
         private sealed class CleanupOwner : IDisposable
         {
             internal Guid Id;
-            internal bool Stage, IndexVerified, NamesVerified;
+            internal bool IndexVerified, NamesVerified;
             internal long Blocks, VerifiedRecords, NextBlock;
             internal StageOwner Private;
-            internal BlueprintCleanupProof Proof;
-            internal byte[] RootHash, IntentHash, IndexHash, Chain = new byte[32];
+            internal byte[] RootHash, IndexHash, Chain = new byte[32];
             internal FileStream Index;
             internal SHA256 Digest;
             internal IEnumerator<string> Names;
@@ -43,11 +42,20 @@ namespace JueMingR.Infrastructure.Blueprint
         public bool CleanupStep(Guid id, bool stage, long blockCount, int budget, BlueprintCleanupProof proof = null)
         {
             Ready(); if (budget < 1 || budget > 64 || blockCount < 0 || blockCount > Int64.MaxValue / 32L) throw new ArgumentOutOfRangeException(nameof(budget));
+            // Retirement moved the exact package out of the visible library.
+            // Its presence is the durable tombstone, not disposable debris.
+            if (!stage)
+            {
+                if (File.Exists(DeletedPath(id))) return true;
+                // Never fall back to destructive directory cleanup, including
+                // when a private retirement file was moved externally.
+                throw new InvalidDataException("blueprint-retired-package-missing");
+            }
             try
             {
-                if (cleanupOwner == null) cleanupOwner = OpenCleanup(id, stage, blockCount, proof);
+                if (cleanupOwner == null) cleanupOwner = OpenCleanup(id, blockCount);
                 CleanupOwner owner = cleanupOwner;
-                if (owner.Id != id || owner.Stage != stage || owner.Blocks != blockCount || !stage && !SameProof(owner.Proof, proof)) throw new InvalidOperationException("blueprint-cleanup-owner-busy");
+                if (owner.Id != id || owner.Blocks != blockCount) throw new InvalidOperationException("blueprint-cleanup-owner-busy");
                 // Proof validation is incremental as well as deletion. A large
                 // index cannot hide an uncancellable full scan inside one batch.
                 if (!owner.IndexVerified) { VerifyCleanupIndex(owner, budget); return false; }
@@ -73,31 +81,19 @@ namespace JueMingR.Infrastructure.Blueprint
             }
             catch { CloseCleanup(); throw; }
         }
-        private CleanupOwner OpenCleanup(Guid id, bool stage, long blocks, BlueprintCleanupProof proof)
+        private CleanupOwner OpenCleanup(Guid id, long blocks)
         {
-            var owner = new CleanupOwner { Id = id, Stage = stage, Blocks = blocks, Proof = proof };
+            var owner = new CleanupOwner { Id = id, Blocks = blocks };
             try
             {
                 if (stageWriter == id) CloseStageWriter();
-                owner.Private = stage ? ReadOwner(id) : null;
-                if (stage && owner.Private.Blocks != blocks || !stage && proof == null) throw new InvalidDataException("blueprint-cleanup-proof-required");
-                if (!stage)
-                {
-                    BlueprintCleanupProof intent = ReadCleanupIntent(id);
-                    if (!SameProof(intent, proof)) throw new InvalidDataException("blueprint-cleanup-intent-changed");
-                    owner.IntentHash = Hash(CleanupIntentBytes(id, intent));
-                }
-                ValidateCleanupNames(id, stage);
-                string content = Content(id, stage), asset = Asset(id);
-                owner.RootHash = stage ? owner.Private.Root : IdentityBytes(proof.RootIdentity);
+                owner.Private = ReadOwner(id);
+                if (owner.Private.Blocks != blocks) throw new InvalidDataException("blueprint-cleanup-proof-required");
+                ValidateCleanupNames(id, true);
+                string content = Content(id, true);
+                owner.RootHash = owner.Private.Root;
                 PinCleanupFile(owner, Path.Combine(content, "root.bin"), owner.RootHash, true);
-                if (stage) PinCleanupFile(owner, Path.Combine(content, ".owner.bin"), owner.Private.OwnerIdentity, false);
-                else
-                {
-                    PinCleanupFile(owner, Path.Combine(asset, ".delete.bin"), owner.IntentHash, false);
-                    PinCleanupFile(owner, Path.Combine(asset, "metadata.json"), IdentityBytes(proof.MetadataIdentity), false);
-                    PinCleanupFile(owner, Path.Combine(asset, "metadata.json.bak"), IdentityBytes(proof.SourceMetadataIdentity), true);
-                }
+                PinCleanupFile(owner, Path.Combine(content, ".owner.bin"), owner.Private.OwnerIdentity, false);
                 string indexPath = Path.Combine(content, "index.bin"); Guard(indexPath);
                 if (Directory.Exists(indexPath)) throw new InvalidDataException("blueprint-cleanup-index-directory");
                 if (File.Exists(indexPath))
@@ -132,16 +128,16 @@ namespace JueMingR.Infrastructure.Blueprint
             while (owner.VerifiedRecords < owner.Blocks && read++ < budget)
             {
                 ReadExactly(owner.Index, record); owner.Digest.TransformBlock(record, 0, record.Length, record, 0);
-                if (owner.Stage) owner.Chain = Chain(owner.Chain, record);
+                owner.Chain = Chain(owner.Chain, record);
                 owner.VerifiedRecords++;
 #if DEBUG
                 DebugCleanupIndexBytes += 32;
-                if (owner.Stage) DebugCleanupChainRecords++;
+                DebugCleanupChainRecords++;
 #endif
             }
             if (owner.VerifiedRecords != owner.Blocks) return;
             owner.Digest.TransformFinalBlock(Array.Empty<byte>(), 0, 0); owner.IndexHash = owner.Digest.Hash;
-            if (owner.Stage ? !Equal(owner.Chain, owner.Private.Chain) : !Equal(owner.IndexHash, IdentityBytes(owner.Proof.IndexIdentity))) throw new InvalidDataException("blueprint-cleanup-index-identity");
+            if (!Equal(owner.Chain, owner.Private.Chain)) throw new InvalidDataException("blueprint-cleanup-index-identity");
             owner.Digest.Dispose(); owner.Digest = null; owner.IndexVerified = true;
         }
         private void VerifyCleanupNames(CleanupOwner owner, int budget)
@@ -159,9 +155,9 @@ namespace JueMingR.Infrastructure.Blueprint
         }
         private void FinishCleanup(CleanupOwner owner)
         {
-            string content = Content(owner.Id, owner.Stage), asset = Asset(owner.Id), chunks = Path.Combine(content, "chunks");
+            string content = Content(owner.Id, true), chunks = Path.Combine(content, "chunks");
             Guard(chunks); if (Directory.Exists(chunks)) Directory.Delete(chunks, false);
-            ValidateCleanupNames(owner.Id, owner.Stage);
+            ValidateCleanupNames(owner.Id, true);
             // The final small-file boundary cannot retain no-delete pins while
             // removing them. Recheck exact identities after release; the index
             // receives one final linear digest, never a full scan per batch.
@@ -177,18 +173,8 @@ namespace JueMingR.Infrastructure.Blueprint
                 DeleteVerified(index, owner.IndexHash, false, Int64.MaxValue);
             }
             DeleteVerified(Path.Combine(content, "root.bin"), owner.RootHash, true);
-            if (owner.Stage) DeleteVerified(Path.Combine(content, ".owner.bin"), owner.Private.OwnerIdentity, false);
+            DeleteVerified(Path.Combine(content, ".owner.bin"), owner.Private.OwnerIdentity, false);
             if (Directory.Exists(content)) Directory.Delete(content, false);
-            if (owner.Stage) return;
-            CloseMetadata(); ValidateCleanupNames(owner.Id, false);
-            DeleteVerified(Path.Combine(asset, "metadata.json.bak"), IdentityBytes(owner.Proof.SourceMetadataIdentity), true);
-            DeleteVerified(Path.Combine(asset, "metadata.json"), IdentityBytes(owner.Proof.MetadataIdentity), false);
-            string lockPath = Path.Combine(asset, "metadata.json.lock"); Guard(lockPath);
-            if (File.Exists(lockPath))
-                using (var stream = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-                { if (stream.Length != 0) throw new InvalidDataException("blueprint-cleanup-external-lock"); File.Delete(lockPath); }
-            DeleteVerified(Path.Combine(asset, ".delete.bin"), owner.IntentHash, false);
-            Directory.Delete(asset, false);
         }
     }
 }

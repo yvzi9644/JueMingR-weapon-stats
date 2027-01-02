@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using JueMingR.Features.CoinDeposit;
 using JueMingR.Platform.Companions;
 using Terraria;
 using Terraria.GameInput;
@@ -11,7 +12,8 @@ namespace NativeWorldTextProbe
 {
     internal static partial class NativeCompanionItemGestureChecks
     {
-        private static void CrossWindow(object host, Guid id, object actor, Player human, Player ai, bool network, object window = null)
+        private static void CrossWindow(object host, Guid id, object actor, Player human, Player ai, bool network,
+            object window = null, object context = null)
         {
             var inv = CompanionInventoryArea.Inventory;
             var native = Main.mouseItem;
@@ -85,6 +87,17 @@ namespace NativeWorldTextProbe
                 Call(host, "CancelItemGesture");
                 Require(chest.item[3].stack == 9999 && ai.inventory[18].stack == 50,
                     "cancel keeps both real partial placements");
+                NativeChestFavoriteInputChecks.SetMarks(context, chest, true, 54);
+                try
+                {
+                    Require(Take(18), "carry the remaining real stock to a protected blank");
+                    ItemSlot.Handle(chest.item, 3, 54);
+                    Require(chest.item[54].type == ItemID.Wood && chest.item[54].stack == 50 &&
+                        ai.inventory[18].IsAir && !(bool)Get(host, "HasItemGesture"),
+                        "the human's deliberate AI handoff still fills an empty protected slot");
+                }
+                finally { NativeChestFavoriteInputChecks.SetMarks(context, chest, false, 54); }
+                DeferredCoinSwap(context, host, id, human, ai, chest);
                 Put(ai.inventory, 18, ItemID.Wood, 100);
                 Put(human.inventory, 23, ItemID.Wood, 9996);
                 Require((bool)Call(host, "RepeatItemPickup", id, false, inv, 18, 8), "eight-unit split");
@@ -164,6 +177,109 @@ namespace NativeWorldTextProbe
                 Array.Copy(oldBag, human.inventory, oldBag.Length);
                 Array.Copy(oldAi, ai.inventory, oldAi.Length);
                 human.bank2.item[2] = personal;
+            }
+        }
+
+        private static void DeferredCoinSwap(object context, object host, Guid id, Player human, Player ai, Chest chest)
+        {
+            var coins = Get(context, "CoinDeposit");
+            var settings = (CoinSettings)Get(coins, "Settings");
+            var intent = (CoinIntent)Get(coins, "Intent");
+            NativeQuickItemChecks.Until(() => { Call(coins, "Poll"); return settings.Loaded && !settings.Busy; });
+            bool wasEnabled = settings.Enabled;
+            void Enable(bool value)
+            {
+                if (settings.Enabled != value) Require(settings.Set(value), "isolated coin preference accepted");
+                NativeQuickItemChecks.Until(() => { Call(coins, "Poll"); return !settings.Busy; });
+                Require(settings.Enabled == value, "isolated coin preference published");
+            }
+            var lookup = host.GetType().Assembly.GetType("JueMingR.TerrariaHost.ChestFavorites.FavoriteSlots", true)
+                .GetMethod("For", Flags, null, new[] { typeof(Chest) }, null);
+            object Layout() => lookup.Invoke(null, new object[] { human.bank });
+            int Remembered() => (int)Call(Layout(), "CoinType", 36);
+            var piggy = human.bank.item;
+            var prior = piggy[36];
+            var priorAi = ai.bank.item[36];
+            Projectile provider = null;
+            int open = human.chest;
+            void Split()
+            {
+                Put(ai.inventory, 18, ItemID.Wood, 4);
+                human.inventory[24] = new Item();
+                Require(Gesture(host, id, false, CompanionInventoryArea.Inventory, 18, "Right"), "split one real AI wood");
+            }
+            try
+            {
+                Enable(true);
+                Require((bool)Get(coins, "Observing"), "coin intent bound to the actual human");
+                human.chest = -2;
+                Put(piggy, 36, ItemID.GoldCoin, 3);
+                NativeChestFavoriteChecks.Enabled(context, true);
+                NativeChestFavoriteChecks.Ready(context, human.bank);
+                NativeChestFavoriteChecks.Toggle(context, piggy, 36);
+                Split();
+                ItemSlot.Handle(piggy, 4, 36);
+                Require(((Item)Get(host, "CursorItem")).type == ItemID.GoldCoin && piggy[36].type == ItemID.GoldCoin &&
+                    ai.inventory[18].stack == 4 && Remembered() == ItemID.GoldCoin && !intent.Protected && !intent.Pending,
+                    "the swap is only projected until another slot accepts the gold");
+                Call(host, "CancelItemGesture");
+                Require(Remembered() == ItemID.GoldCoin && !intent.Protected && !intent.Pending &&
+                    piggy[36].stack == 3 && human.inventory[24].IsAir, "cancel changes neither preference nor withdrawal intent");
+                Split();
+                ItemSlot.Handle(piggy, 4, 36);
+                ItemSlot.Handle(human.inventory, 0, 24);
+                Require(ai.inventory[18].stack == 3 && piggy[36].type == ItemID.Wood && piggy[36].stack == 1 &&
+                    human.inventory[24].type == ItemID.GoldCoin && human.inventory[24].stack == 3 && intent.Protected &&
+                    (bool)Call(Layout(), "IsMarked", 36) && Remembered() == 0,
+                    "the third click commits all slots, forgets the denomination and protects the actual withdrawal");
+                intent.ObserveRange(true, false);
+
+                // Same slot number in the AI's independent bank. Its own
+                // contents can reach the human without proving a withdrawal
+                // from any of the local player's five container contexts.
+                int projectile = Projectile.NewProjectile(human.GetProjectileSource_Item(human.HeldItem),
+                    ai.Center, Microsoft.Xna.Framework.Vector2.Zero, ProjectileID.FlyingPiggyBank, 0, 0, human.whoAmI);
+                provider = Main.projectile[projectile];
+                var bankArea = CompanionInventoryArea.PiggyBank;
+                Require((bool)Call(host, "OpenStorage", id, bankArea), "real provider opens the companion's piggy bank");
+                Put(ai.bank.item, 36, ItemID.GoldCoin, 3);
+                Split();
+                Require(Gesture(host, id, false, bankArea, 36, "Left"), "swap with the companion's bank");
+                ItemSlot.Handle(human.inventory, 0, 24);
+                Require(ai.bank.item[36].type == ItemID.Wood && human.inventory[24].type == ItemID.GoldCoin &&
+                    human.inventory[24].stack == 3 && Remembered() == 0 && !intent.Protected && !intent.Pending,
+                    "the AI's bank never supplies the player's withdrawal evidence");
+                Call(host, "SetItemStorage", id, CompanionInventoryArea.Inventory);
+
+                // Automatic-deposit protection is independent of favorite marks.
+                NativeChestFavoriteChecks.Toggle(context, piggy, 36);
+                NativeChestFavoriteChecks.Enabled(context, false);
+                foreach (int index in new[] { -3, -4, -5, chest.index })
+                {
+                    human.chest = index;
+                    var items = human.GetCurrentContainer().item;
+                    var previous = items[36];
+                    try
+                    {
+                        Put(items, 36, ItemID.SilverCoin, 5);
+                        Split();
+                        ItemSlot.Handle(items, index >= 0 ? 3 : index == -5 ? 32 : 4, 36);
+                        ItemSlot.Handle(human.inventory, 0, 24);
+                        Require(items[36].type == ItemID.Wood && human.inventory[24].type == ItemID.SilverCoin &&
+                            human.inventory[24].stack == 5 && intent.Protected, "real deferred withdrawal from context " + index);
+                        intent.ObserveRange(true, false);
+                    }
+                    finally { items[36] = previous; }
+                }
+            }
+            finally
+            {
+                Call(host, "CancelItemGesture");
+                if (provider != null) provider.Kill();
+                human.chest = open;
+                piggy[36] = prior;
+                ai.bank.item[36] = priorAi;
+                Enable(wasEnabled);
             }
         }
     }

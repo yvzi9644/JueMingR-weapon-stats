@@ -84,7 +84,7 @@ namespace NativeWorldTextProbe
                 for(int i=0;i<12;i++){NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Observe",true,120,310,15,(long)Main.reforgeItem.value/3);Call(owner,"Update");}
                 NativeProcessingUiChecks.Save(settings[2],new ProcessingOptions(false));NativeProcessingUiChecks.Save(settings[2],new ProcessingOptions(true,new[]{Lang.prefix[62].Value}));
                 NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");Require(before==NativeReforgeChecks.Total(p) && prefix==Main.reforgeItem.prefix && !ownership.AnyProtected && !ownership.SaleBlocked,"feedback fault neither replays nor blocks later sales");
-                NativeProcessingUiChecks.Save(settings[2],new ProcessingOptions(true));
+                NativeProcessingUiChecks.Save(settings[2],new ProcessingOptions(true,prefixes:new[]{prefix==62?63:62}));
                 NativeReforgeChecks.SampleWorld(input,false);Call(owner,"Update");
                 fee=(long)Main.reforgeItem.value/3;Call(owner,"Observe",true,120,310,15,fee);
                 NativeReforgeChecks.SampleWorld(input,true);Call(owner,"Update");

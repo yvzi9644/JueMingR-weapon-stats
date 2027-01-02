@@ -10,6 +10,15 @@ namespace JueMingR.Platform.Blueprint
     // pass this ticket, but cannot manufacture a path or an overwrite consent.
     public interface IBlueprintExchangeTicket : IDisposable { Guid RequestId { get; } }
 
+    // A batch retains paths only inside Infrastructure. The host takes one
+    // capability after each terminal receipt. A null ticket is a rejected
+    // selection, not the end of the batch. Dispose drops all remaining paths.
+    public interface IBlueprintImportSelection : IDisposable
+    {
+        int Count { get; }
+        IBlueprintExchangeTicket TakeNext(out string leaf);
+    }
+
     public sealed class BlueprintFileDialogRequest
     {
         public readonly Guid RequestId;
@@ -36,13 +45,16 @@ namespace JueMingR.Platform.Blueprint
         public readonly long SessionGeneration;
         public readonly BlueprintFileDialogOutcome Outcome;
         public readonly IBlueprintExchangeTicket Ticket;
+        public readonly string Leaf;
+        public readonly IBlueprintImportSelection Batch;
         public readonly long CounterCandidate;
         public readonly string ErrorCode;
         public BlueprintFileDialogResult(BlueprintFileDialogRequest request, BlueprintFileDialogOutcome outcome,
-            IBlueprintExchangeTicket ticket, long counterCandidate, string errorCode)
+            IBlueprintExchangeTicket ticket, long counterCandidate, string errorCode,
+            string leaf = null, IBlueprintImportSelection batch = null)
         {
             RequestId = request.RequestId; SessionGeneration = request.SessionGeneration; Outcome = outcome;
-            Ticket = ticket; CounterCandidate = counterCandidate; ErrorCode = errorCode;
+            Ticket = ticket; CounterCandidate = counterCandidate; ErrorCode = errorCode; Leaf = leaf; Batch = batch;
         }
     }
 

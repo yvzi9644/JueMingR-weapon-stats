@@ -327,7 +327,7 @@ namespace JueMingR.TerrariaHost.F5
             bool headerCurrent = headerWidth == width && headerResource == renderer.Generation;
             if (!headerCurrent)
             {
-                lineHeight = Math.Max(28, measureHeader("测试Ag", .70f).Height + 8); closeSize = measureHeader("关闭", .70f);
+                lineHeight = Math.Max(28, measureHeader("测试Ag", .70f).Height + 8); closeSize = measureHeader("X", .70f);
                 // Include complete, partial and calculating summary vocabulary
                 // in the cached native line bounds as well as decimal digits:
                 // 70 -> 69 must not end a drag because those digits are taller.
@@ -337,11 +337,12 @@ namespace JueMingR.TerrariaHost.F5
             // the complete height is clamped, then one origin is projected for
             // drawing, hits and the final scroll clamp.
             panel = new F5Rect(0, 0, width, maximumHeight);
-            float closeWidth = Math.Max(58, closeSize.Width + 18);
-            float closeHeight = Math.Max(28, closeSize.Height + 8);
-            var title = HeaderBlock(ref titleText, ref titleLines, WorldMode ? "施工材料" : "蓝图材料：" + asset.Name, width - closeWidth - 36, .76f, headerCurrent);
+            // The top-right square is both buttons[0] and the title's wrap
+            // boundary. Only the rest of the title bar can start dragging.
+            float closeSide = Math.Max(28, Math.Max(closeSize.Width + 12, closeSize.Height + 8));
+            var title = HeaderBlock(ref titleText, ref titleLines, WorldMode ? "施工材料" : "蓝图材料：" + asset.Name, width - closeSide - 36, .76f, headerCurrent);
             var summary = HeaderBlock(ref summaryText, ref summaryLines, BlueprintMaterialsLayout.Summary(snapshot, WorldMode), width - 24, .70f, headerCurrent);
-            float measuredTitle = Math.Max(42, Math.Max(BlueprintMaterialsLayout.BlockHeight(title, 2) + 18, closeHeight + 14));
+            float measuredTitle = Math.Max(42, Math.Max(BlueprintMaterialsLayout.BlockHeight(title, 2) + 18, closeSide + 14));
             float measuredSummary = Math.Max(BlueprintMaterialsLayout.BlockHeight(summary, 2),
                 summary.Count * summaryLineHeight + Math.Max(0, summary.Count - 1) * 2);
             List<F5Element> range = null; float measuredSelector = 0;
@@ -359,7 +360,7 @@ namespace JueMingR.TerrariaHost.F5
             summaryHeight = dragging ? frozenSummaryHeight : snapshot?.Status == BlueprintMaterialStatus.Pending && snapshot.Rows.Count == 0 && content.Count > 0 ? Math.Max(summaryHeight, measuredSummary) : measuredSummary;
             selectorHeight = dragging ? frozenSelectorHeight : measuredSelector;
             titleBar = new F5Rect(0, 0, width, titleHeight);
-            buttons.Add(new F5Element(F5ElementKind.Button, new F5Rect(width - closeWidth - 10, 7, closeWidth, closeHeight), "关闭", closeSize, .70f, F5Command.None));
+            buttons.Add(new F5Element(F5ElementKind.Button, new F5Rect(width - closeSide - 10, 7, closeSide, closeSide), "X", closeSize, .70f, F5Command.None));
             foreach (var line in title) labels.Add(new F5Element(F5ElementKind.Text, line.Rect.Offset(12, 10), line.Text, line.TextSize, line.TextScale, line.Command));
             float y = titleHeight;
             foreach (var line in summary) labels.Add(new F5Element(F5ElementKind.Text, line.Rect.Offset(12, y), line.Text, line.TextSize, line.TextScale, line.Command));

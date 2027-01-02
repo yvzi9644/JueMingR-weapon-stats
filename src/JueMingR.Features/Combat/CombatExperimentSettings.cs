@@ -80,19 +80,60 @@ namespace JueMingR.Features.Combat
         }
     }
 
-    public sealed class SocialEquipmentSettings : HiddenCombatSettings<bool>
+    // All three switches commit together. These indices are local to the
+    // equipment document and never participate in the attack modifier mask.
+    public sealed class SocialEquipmentOptions
+    {
+        public bool Accessories { get; }
+        public bool Armor { get; }
+        public bool Loadouts { get; }
+        public SocialEquipmentOptions(bool accessories = false, bool armor = false, bool loadouts = false)
+        { Accessories = accessories; Armor = armor; Loadouts = loadouts; }
+
+        public bool Enabled(int index)
+        {
+            switch (index)
+            {
+                case 0: return Accessories;
+                case 1: return Armor;
+                case 2: return Loadouts;
+                default: throw new ArgumentOutOfRangeException(nameof(index));
+            }
+        }
+
+        public SocialEquipmentOptions WithEnabled(int index, bool value)
+        {
+            if (Enabled(index) == value) return this;
+            return new SocialEquipmentOptions(index == 0 ? value : Accessories,
+                index == 1 ? value : Armor, index == 2 ? value : Loadouts);
+        }
+    }
+
+    public sealed class SocialEquipmentSettings : HiddenCombatSettings<SocialEquipmentOptions>
     {
         public SocialEquipmentSettings(IPreferenceStorage storage, Func<IPreferenceStorage> reopen = null)
-            :base(storage,"饰品解锁设置",false,Decode,Encode,reopen) { }
-        private static bool Decode(byte[] bytes)
+            :base(storage,"装备解锁设置",new SocialEquipmentOptions(),Decode,Encode,reopen) { }
+        private static SocialEquipmentOptions Decode(byte[] bytes)
         {
-            var root=PreferenceJson.Read(bytes,"JueMingR.SocialEquipment","format","version","enabled");
-            var field=PreferenceJson.Required(root,"enabled","boolean");
-            if(field.HasElements || field.Value!="true" && field.Value!="false")throw PreferenceJson.Invalid();
-            return field.Value=="true";
+            var root = PreferenceJson.ReadOptionals(bytes, "JueMingR.SocialEquipment",
+                new[] { "armor", "loadouts" }, new[] { "format", "version", "enabled" });
+            bool Flag(string name)
+            {
+                var field = PreferenceJson.Required(root, name, "boolean");
+                if (field.HasElements || field.Value != "true" && field.Value != "false") throw PreferenceJson.Invalid();
+                return field.Value == "true";
+            }
+            return new SocialEquipmentOptions(Flag("enabled"), root.Element("armor") != null && Flag("armor"),
+                root.Element("loadouts") != null && Flag("loadouts"));
         }
-        private static byte[] Encode(bool enabled)
-        {return new UTF8Encoding(false,true).GetBytes("{\"format\":\"JueMingR.SocialEquipment\",\"version\":1,\"enabled\":"+(enabled?"true":"false")+"}\n");}
+        private static byte[] Encode(SocialEquipmentOptions value)
+        {
+            // With the new switches off, keep the legacy v1 representation.
+            string armor = value.Armor ? ",\"armor\":true" : "";
+            string loadouts = value.Loadouts ? ",\"loadouts\":true" : "";
+            return new UTF8Encoding(false,true).GetBytes("{\"format\":\"JueMingR.SocialEquipment\",\"version\":1,\"enabled\":"+
+                (value.Accessories ? "true" : "false") + armor + loadouts + "}\n");
+        }
     }
 
     public sealed class CombatExperimentSettings : HiddenCombatSettings<CombatExperimentOptions>

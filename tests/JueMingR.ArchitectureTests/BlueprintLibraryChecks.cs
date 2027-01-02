@@ -40,6 +40,12 @@ namespace JueMingR.ArchitectureTests
             Run(failures, "normalize index source reuse", () => NormalizeWork(Path.Combine(area, "normalize-work")));
             Run(failures, "safe list cancellation and stop", () => CleanupCancellation(Path.Combine(area, "cleanup-cancel")));
             Run(failures, "legacy v1 literal asset", () => LegacyLiteralAsset(Path.Combine(area, "legacy-v1")));
+            Run(failures, "legacy identities and names", () => LegacyNames(Path.Combine(area, "legacy-names")));
+            Run(failures, "in-flight migration and rename reads", () => LiveMigration(Path.Combine(area, "live")));
+            Run(failures, "delete denial", () => DeleteDenial(Path.Combine(area, "denied")));
+            Run(failures, "catalog recovery and workload", () => CatalogRecovery(Path.Combine(area, "catalog")));
+            Run(failures, "UUID conflicts", () => Conflicts(Path.Combine(area, "conflicts")));
+            Run(failures, "cancelled pack", () => CancelledPack(Path.Combine(area, "pack")));
             Run(failures, "historical missing compatibility", () => HistoricalMissing(Path.Combine(area, "historical-missing")));
             // Failure originals remain in this printed, exclusively generated
             // root. Success cleanup cannot target installation/user data.
@@ -79,15 +85,16 @@ namespace JueMingR.ArchitectureTests
                 var obj = new CaptureObject { Id = 1, X = 4, Y = 5, Width = 1, Height = 1, Type = 1, Reliable = true, MissingPayload = "箱内物品未采集" };
                 var handle = Draft(state, id, new[] { cell }, new[] { obj });
                 Require(Command(state, state.TryCreate(handle, "旧含Missing图", Token(id))).Status == LibraryStatus.Saved, "legacy semantic field survives reliable v1 creation");
-                var entry = List(state).Entries.Single(); var before = SnapshotFiles(Path.Combine(path, id.ToString("N")));
+                var entry = List(state).Entries.Single(); var before = Body(path, id);
                 Require(entry.MissingSummary == obj.MissingPayload && Command(state, state.TryPreview(77, id, entry.ContentHash, 16, 16)).Summary.MissingPayloads.Single() == obj.MissingPayload, "v1 root/metadata/object historical Missing remains readable");
-                var after = SnapshotFiles(Path.Combine(path, id.ToString("N"))); foreach (var file in before) Require(after[file.Key].SequenceEqual(file.Value), "quiet UI policy never rewrites old content");
+                SameBody(before, Body(path, id));
             }
+            path = Path.Combine(path, "mismatch"); WriteLiteralAsset(path, id, 1);
             string metadata = Path.Combine(path, id.ToString("N"), "metadata.json");
-            File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("箱内物品未采集", "展示物品未采集"), new UTF8Encoding(false));
+            File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("\"missingSummary\":\"\"", "\"missingSummary\":\"展示物品未采集\""), new UTF8Encoding(false));
             using (var state = new LibraryState(new FileBlueprintLibrary(path)))
             {
-                var page = List(state);
+                var page = Refresh(state);
                 Require(page.TotalCount == 0 && page.IsolatedCount == 1, "real metadata/root Missing mismatch still isolates the bad asset");
             }
         }
@@ -98,9 +105,28 @@ namespace JueMingR.ArchitectureTests
         }
         private static LibraryPage List(LibraryState state, int page = 0, Guid? select = null)
         { LibraryReceipt receipt = Command(state, state.TryList(200 + page, page, select)); Require(receipt.Status == LibraryStatus.Completed && receipt.Page != null, "real list completes"); return receipt.Page; }
-        private static string Metadata(string path, Guid id) { return Path.Combine(path, id.ToString("N"), "metadata.json"); }
+        private static LibraryPage Refresh(LibraryState state)
+        {
+            LibraryReceipt result = Command(state, state.TryRefresh(700, 0));
+            Require(result.Status == LibraryStatus.Completed && result.Refreshed && result.Page != null, "refresh completes: " + result.Error);
+            return result.Page;
+        }
+        private static string Template(string path, Guid id)
+        {
+            foreach (string file in Directory.EnumerateFiles(path, "*.jmbp"))
+                using (var reader = new BinaryReader(File.OpenRead(file)))
+                {
+                    reader.BaseStream.Position = 12;
+                    if (new Guid(reader.ReadBytes(16)) == id) return file;
+                }
+            return Path.Combine(path, id.ToString("N") + ".jmbp");
+        }
+        private static string PrivateFile(string path, Guid id, string extension) => Path.Combine(path, ".templates-store", id.ToString("N") + extension);
         private static Dictionary<string, byte[]> Body(string path, Guid id)
-        { string root = Path.Combine(path, id.ToString("N"), "content"); return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(p => p.Substring(root.Length), File.ReadAllBytes); }
+        {
+            string file = Template(path, id);
+            return new Dictionary<string, byte[]> { { "jmbp", File.ReadAllBytes(File.Exists(file) ? file : PrivateFile(path, id, ".candidate")) } };
+        }
         private static void SameBody(Dictionary<string, byte[]> expected, Dictionary<string, byte[]> actual)
         { Require(expected.Count == actual.Count && expected.All(pair => actual.ContainsKey(pair.Key) && pair.Value.SequenceEqual(actual[pair.Key])), "rename never changes any body/index/root bytes"); }
         private static void Names()
@@ -109,7 +135,7 @@ namespace JueMingR.ArchitectureTests
             Require(!LibraryName.TryValidate(new string('中', 49), out error), "49 Chinese text elements rejected");
             string joined = String.Concat(Enumerable.Repeat("👩‍💻", 48)); Require(LibraryName.TryValidate(joined, out error), "joined emoji is one existing-project text element");
             foreach (string bad in new[] { "", "  ", " 名", "名 ", "名\n字", "名\t字", "名\u2028字", "\ud800" }) Require(!LibraryName.TryValidate(bad, out error), "illegal name rejected without truncation");
-            Require(LibraryName.TryValidate("A/\\:*?<>| 中文", out error), "display names are independent of filenames");
+            foreach (string bad in new[] { "A/\\:*?<>| 中文", "A.", "aux", "com1.data", "NUL" }) Require(!LibraryName.TryValidate(bad, out error), "unsafe filename rejected");
         }
         private static void Lifecycle(string path)
         {
@@ -119,7 +145,7 @@ namespace JueMingR.ArchitectureTests
             {
                 LibraryEntry entry = List(state).Entries.Single(); Require(entry.AssetId == id && entry.Width == 397 && entry.Height == 496 && entry.ContentCount == 2, "restart reads independent literal bounds/count");
                 long reads = counted.BlockReads, writes = counted.BlockWrites;
-                Require(!Directory.EnumerateFiles(Path.Combine(path, id.ToString("N"), "content"), ".owner.bin", SearchOption.AllDirectories).Any(), "published body has no private stage ownership marker");
+                Require(!Directory.Exists(Path.Combine(path, id.ToString("N"))) && Template(path, id) == Path.Combine(path, "中文 👩‍💻.jmbp"), "one named immutable package, no public UUID directory");
                 for (int i = 0; i < 100; i++) state.Pump(); Require(counted.BlockReads == reads && counted.BlockWrites == writes, "idle owner does not scan/write");
                 Require(Command(state, state.TryRename(id, entry.MetadataIdentity, "重启改名")).Status == LibraryStatus.Saved, "real rename committed");
                 Require(counted.BlockReads == reads && counted.BlockWrites == writes, "rename only touches small metadata"); SameBody(bytes, Body(path, id));
@@ -149,31 +175,37 @@ namespace JueMingR.ArchitectureTests
         }
         private static void Isolation(string path)
         {
-            Guid bad, healthy; using (var state = new LibraryState(new FileBlueprintLibrary(path))) { bad = SaveOne(state, "same"); healthy = SaveOne(state, "same"); Require(bad != healthy, "duplicate names retain distinct IDs"); }
-            string file = Metadata(path, bad); string original = File.ReadAllText(file, Encoding.UTF8);
-            foreach (string corrupt in new[] { original.Replace("\"version\":1", "\"version\":9"), original.TrimEnd().TrimEnd('}') + ",\"future\":1}", original.Substring(0, original.Length / 2), original.Replace("\"width\":397", "\"width\":2147483648") })
+            Guid bad, healthy; using (var state = new LibraryState(new FileBlueprintLibrary(path))) { bad = SaveOne(state, "same"); healthy = SaveOne(state, "same"); Require(bad != healthy && List(state).Entries.Any(e => e.Name == "same (2)"), "duplicate names disambiguated"); }
+            string file = Template(path, bad); byte[] original = File.ReadAllBytes(file);
+            byte[] future = original.ToArray(), invalid = original.ToArray(), offset = original.ToArray();
+            future[8] = 9; invalid[invalid.Length - 41] ^= 1; offset[offset.Length - 40] ^= 1;
+            Array.Copy(Digest(offset.Take(offset.Length - 32).ToArray()), 0, offset, offset.Length - 32, 32);
+            foreach (byte[] corrupt in new[] { future, invalid, offset, original.Take(original.Length / 2).ToArray() })
             {
-                File.WriteAllText(file, corrupt, new UTF8Encoding(false)); byte[] before = File.ReadAllBytes(file);
-                using (var state = new LibraryState(new FileBlueprintLibrary(path))) { LibraryPage page = List(state); Require(page.TotalCount == 1 && page.Entries[0].AssetId == healthy && page.IsolatedCount == 1, "bad/future asset isolated, healthy asset remains usable"); }
-                Require(before.SequenceEqual(File.ReadAllBytes(file)), "bad/unknown original remains byte-for-byte");
+                File.WriteAllBytes(file, corrupt);
+                using (var state = new LibraryState(new FileBlueprintLibrary(path))) { LibraryPage page = Refresh(state); Require(page.TotalCount == 1 && page.Entries[0].AssetId == healthy && page.IsolatedCount == 1, "bad/future asset isolated, healthy asset remains usable"); }
+                Require(corrupt.SequenceEqual(File.ReadAllBytes(file)), "bad/unknown original remains byte-for-byte");
             }
-            File.WriteAllText(file, original, new UTF8Encoding(false)); string chunk = Directory.EnumerateFiles(Path.Combine(path, bad.ToString("N"), "content", "chunks")).First(); byte[] body = File.ReadAllBytes(chunk); File.WriteAllBytes(chunk, body.Take(8).ToArray());
+            File.WriteAllBytes(file, original);
             using (var state = new LibraryState(new FileBlueprintLibrary(path)))
-            { LibraryEntry entry = List(state).Entries.First(e => e.AssetId == bad); Require(Command(state, state.TryPreview(500, bad, entry.ContentHash, 256, 58)).Status != LibraryStatus.Completed, "truncated chunk cannot generate preview or masquerade as air"); }
+            {
+                LibraryEntry entry = Refresh(state).Entries.First(e => e.AssetId == bad); File.WriteAllBytes(file, original.Take(8).ToArray());
+                Require(Command(state, state.TryPreview(500, bad, entry.ContentHash, 256, 58)).Status != LibraryStatus.Completed, "truncated file cannot generate preview or masquerade as air");
+            }
         }
         private static void External(string path)
         {
             Guid id; using (var state = new LibraryState(new FileBlueprintLibrary(path))) id = SaveOne(state);
             using (var state = new LibraryState(new FileBlueprintLibrary(path)))
             {
-                LibraryEntry entry = List(state).Entries.Single(); File.AppendAllText(Metadata(path, id), "\n"); byte[] changed = File.ReadAllBytes(Metadata(path, id));
+                LibraryEntry entry = List(state).Entries.Single(); File.AppendAllText(Template(path, id), "\n"); byte[] changed = File.ReadAllBytes(Template(path, id));
                 Require(Command(state, state.TryRename(id, entry.MetadataIdentity, "不应覆盖")).Status == LibraryStatus.Protected, "expected identity catches real external edit");
                 Require(state.Snapshot.Page.Entries.Single().IsProtected && List(state).Entries.Single().IsProtected, "protection is published by domain for UI and remains across list refresh");
-                Require(changed.SequenceEqual(File.ReadAllBytes(Metadata(path, id))), "external original kept");
+                Require(changed.SequenceEqual(File.ReadAllBytes(Template(path, id))), "external original kept");
                 Require(Command(state, state.TryDelete(id, entry.MetadataIdentity)).Status == LibraryStatus.Protected, "protection latched across commands");
             }
-            string primary = Metadata(path, id); File.Move(primary, primary + ".bak"); byte[] recovery = File.ReadAllBytes(primary + ".bak");
-            using (var state = new LibraryState(new FileBlueprintLibrary(path))) { var page = List(state); Require(page.TotalCount == 0 && page.IsolatedCount == 1, "missing metadata with recovery material is not empty/default asset"); }
+            string primary = Template(path, id); File.Move(primary, primary + ".bak"); byte[] recovery = File.ReadAllBytes(primary + ".bak");
+            using (var state = new LibraryState(new FileBlueprintLibrary(path))) Require(Refresh(state).TotalCount == 0, "refresh does not adopt .bak files");
             Require(!File.Exists(primary) && recovery.SequenceEqual(File.ReadAllBytes(primary + ".bak")), "recovery bytes are not restored/overwritten");
         }
         private static void Locks(string path)
@@ -200,7 +232,7 @@ namespace JueMingR.ArchitectureTests
             {
                 Guid id = Guid.NewGuid(); Require(Command(state, state.TryBeginStage(Token(id))).Status == LibraryStatus.Completed, "stage created before actual disk failure");
                 Require(Command(state, state.TryAppendChunk(new ContentHandle(id), new CaptureChunk(new[] { Cell(1, 1) }, 1))).Status == LibraryStatus.Failed, "occupied chunk path is actual filesystem failure");
-                Require(!File.Exists(Metadata(failing, id)), "failed body write cannot publish metadata");
+                Require(!File.Exists(Template(failing, id)), "failed body write cannot publish metadata");
             }
         }
         private static void Unconfirmed(string path)
@@ -209,20 +241,21 @@ namespace JueMingR.ArchitectureTests
             using (var files = new CountedFiles(path) { UnknownMetadata = true }) using (var state = new LibraryState(files))
             {
                 ContentHandle handle = Draft(state, id, new[] { Cell(1, 2) }); LibraryReceipt result = Command(state, state.TryCreate(handle, "未知提交", Token(id)));
-                Require(result.Status == LibraryStatus.CommitUnconfirmed && result.IsProtected && File.Exists(Metadata(path, id)), "actual committed file plus lost acknowledgement reports unknown"); byte[] bytes = File.ReadAllBytes(Metadata(path, id));
+                Require(result.Status == LibraryStatus.CommitUnconfirmed && result.IsProtected && File.Exists(Template(path, id)), "actual committed file plus lost acknowledgement reports unknown"); byte[] bytes = File.ReadAllBytes(Template(path, id));
                 Require(Command(state, state.TryCreate(handle, "重试不能复制", Token(id))).Status == LibraryStatus.Protected, "unknown command stays protected instead of returning to retryable draft");
-                Require(bytes.SequenceEqual(File.ReadAllBytes(Metadata(path, id))) && Directory.EnumerateDirectories(path).Count(p => Guid.TryParseExact(Path.GetFileName(p), "N", out _)) == 1, "one stable published identity and unchanged recovery bytes");
+                Require(bytes.SequenceEqual(File.ReadAllBytes(Template(path, id))) && Directory.EnumerateFiles(path, "*.jmbp").Count() == 1, "one stable published identity and unchanged recovery bytes");
             }
             using (var state = new LibraryState(new FileBlueprintLibrary(path))) Require(List(state).Entries.Single().AssetId == id, "restart may discover actual commit without retroactively claiming prior certainty");
         }
         private static void CleanupPending(string path)
         {
             Guid id; using (var state = new LibraryState(new FileBlueprintLibrary(path))) id = SaveOne(state);
-            string unknown = Path.Combine(path, id.ToString("N"), "future.keep"); File.WriteAllText(unknown, "owner bytes");
+            string unknown = Path.Combine(path, "future.keep"); File.WriteAllText(unknown, "owner bytes");
+            byte[] before = File.ReadAllBytes(Template(path, id));
             using (var state = new LibraryState(new FileBlueprintLibrary(path)))
-            { var entry = List(state).Entries.Single(); LibraryReceipt result = Command(state, state.TryDelete(id, entry.MetadataIdentity)); Require(result.Status == LibraryStatus.Deleted && result.CleanupPending, "durable logical deletion independent of later cleanup failure"); }
+            { var entry = List(state).Entries.Single(); Require(Command(state, state.TryDelete(id, entry.MetadataIdentity)).Status == LibraryStatus.Deleted, "durable logical deletion"); }
             using (var state = new LibraryState(new FileBlueprintLibrary(path))) Require(List(state).TotalCount == 0, "tombstone prevents restart resurrection");
-            Require(File.ReadAllText(unknown) == "owner bytes" && File.Exists(Metadata(path, id)), "unknown file and necessary tombstone preserved");
+            Require(File.ReadAllText(unknown) == "owner bytes" && File.ReadAllBytes(PrivateFile(path, id, ".deleted")).SequenceEqual(before), "foreign file and retired package preserved");
         }
         private static void Normalization(string path)
         {
@@ -241,7 +274,7 @@ namespace JueMingR.ArchitectureTests
                 Guid id = Guid.NewGuid(); var handle = new ContentHandle(id); Command(state, state.TryBeginStage(Token(id)));
                 Command(state, state.TryAppendChunk(handle, new CaptureChunk(new[] { Cell(1, 1) }, 1))); Command(state, state.TryAppendChunk(handle, new CaptureChunk(new[] { Cell(1, 1) }, 1)));
                 var result = Command(state, state.TrySealDraft(handle, new CaptureSummary { Left = 1, Top = 1, Width = 2, Height = 1, ContentCount = 2 })); Require(result.Status != LibraryStatus.Completed, "cross-chunk duplicate is rejected by external merge");
-                Require(!File.Exists(Metadata(Path.Combine(path, "duplicates"), id)), "invalid stage never published");
+                Require(!File.Exists(Template(Path.Combine(path, "duplicates"), id)), "invalid stage never published");
             }
             using (var state = new LibraryState(new FileBlueprintLibrary(Path.Combine(path, "incomplete-object"))))
             {
@@ -304,25 +337,21 @@ namespace JueMingR.ArchitectureTests
         }
         private static void CleanupReplacements(string area)
         {
-            foreach (string kind in new[] { "root", "index", "backup", "metadata-temp", "content-recovery", "future-tombstone", "primary-bytes", "intent" })
+            Guid id;
+            using (var state = new LibraryState(new FileBlueprintLibrary(area))) id = SaveOne(state);
+            string original = Template(area, id); byte[] bytes = File.ReadAllBytes(original);
+            using (var state = new LibraryState(new FileBlueprintLibrary(area)))
             {
-                string path = Path.Combine(area, kind); Guid id;
-                using (var state = new LibraryState(new FileBlueprintLibrary(path))) id = SaveOne(state);
-                string asset = Path.Combine(path, id.ToString("N")), hold = Path.Combine(asset, "hold.keep"); File.WriteAllText(hold, "prevent first cleanup");
-                using (var state = new LibraryState(new FileBlueprintLibrary(path))) { LibraryEntry entry = List(state).Entries.Single(); LibraryReceipt deleted = Command(state, state.TryDelete(id, entry.MetadataIdentity)); Require(deleted.Status == LibraryStatus.Deleted && deleted.CleanupPending, "durable tombstone precedes deliberately paused cleanup"); }
-                File.Delete(hold);
-                if (kind == "root") File.WriteAllText(Path.Combine(asset, "content", "root.bin"), "future root replacement");
-                else if (kind == "index") { string chunk = Directory.EnumerateFiles(Path.Combine(asset, "content", "chunks")).First(); byte[] bytes = File.ReadAllBytes(chunk); bytes[0] ^= 1; File.WriteAllBytes(chunk, bytes); File.WriteAllBytes(Path.Combine(asset, "content", "index.bin"), Digest(bytes)); }
-                else if (kind == "backup") File.WriteAllText(Path.Combine(asset, "metadata.json.bak"), "{\"format\":\"future owner backup\"}");
-                else if (kind == "metadata-temp") File.WriteAllText(Path.Combine(asset, "metadata.json.tmp"), "recovery candidate");
-                else if (kind == "content-recovery") File.WriteAllText(Path.Combine(asset, "content", "root.bin.bak"), "private recovery bytes");
-                else if (kind == "primary-bytes") File.AppendAllText(Metadata(path, id), "\n");
-                else if (kind == "intent") File.WriteAllText(Path.Combine(asset, ".delete.bin"), "future cleanup format");
-                else File.WriteAllText(Metadata(path, id), File.ReadAllText(Metadata(path, id)).Replace("\"version\":1", "\"version\":9"), new UTF8Encoding(false));
-                Dictionary<string, byte[]> before = SnapshotFiles(asset);
-                using (var state = new LibraryState(new FileBlueprintLibrary(path))) Require(List(state).TotalCount == 0, "logical deletion never resurrects when cleanup proof is invalid");
-                SameFiles(before, SnapshotFiles(asset), "restart preserves all foreign root/index/backup/recovery bytes");
+                LibraryEntry entry = List(state).Entries.Single();
+                Require(Command(state, state.TryDelete(id, entry.MetadataIdentity)).Status == LibraryStatus.Deleted, "delete by exact package");
             }
+            File.WriteAllBytes(original, bytes);
+            using (var state = new LibraryState(new FileBlueprintLibrary(area)))
+            {
+                Require(Refresh(state).TotalCount == 0, "external copy cannot resurrect retired UUID");
+                Require(SaveOne(state) != id && List(state).Entries.Single().Name != "蓝图", "replacement reserves its name without taking over old identity");
+            }
+            Require(bytes.SequenceEqual(File.ReadAllBytes(original)) && bytes.SequenceEqual(File.ReadAllBytes(PrivateFile(area, id, ".deleted"))), "foreign copy and retired file remain unchanged");
         }
         private static void StageOwnership(string area)
         {
@@ -331,7 +360,7 @@ namespace JueMingR.ArchitectureTests
                 string path = Path.Combine(area, kind);
                 using (var state = new LibraryState(new FileBlueprintLibrary(path)))
                 {
-                    Guid id = Guid.NewGuid(); ContentHandle handle = Draft(state, id, new[] { Cell(1, 2) }); string folder = Directory.EnumerateDirectories(Path.Combine(path, ".staging")).Single();
+                    Guid id = Guid.NewGuid(); ContentHandle handle = Draft(state, id, new[] { Cell(1, 2) }); string folder = Directory.EnumerateDirectories(Path.Combine(path, ".templates-store", "staging")).Single();
                     if (kind == "root") File.WriteAllText(Path.Combine(folder, "root.bin"), "future stage root");
                     else if (kind == "index") File.WriteAllBytes(Path.Combine(folder, "index.bin"), new byte[32]);
                     else if (kind == "owner") { string file = Path.Combine(folder, ".owner.bin"); byte[] bytes = File.ReadAllBytes(file); bytes[0] ^= 1; File.WriteAllBytes(file, bytes); }
@@ -342,11 +371,11 @@ namespace JueMingR.ArchitectureTests
             string oldPath = Path.Combine(area, "old-process"); Guid physical;
             using (var state = new LibraryState(new FileBlueprintLibrary(oldPath)))
             {
-                Guid id = Guid.NewGuid(); Draft(state, id, new[] { Cell(1, 2) }); string folder = Directory.EnumerateDirectories(Path.Combine(oldPath, ".staging")).Single(); physical = Guid.ParseExact(Path.GetFileName(folder), "N");
+                Guid id = Guid.NewGuid(); Draft(state, id, new[] { Cell(1, 2) }); string folder = Directory.EnumerateDirectories(Path.Combine(oldPath, ".templates-store", "staging")).Single(); physical = Guid.ParseExact(Path.GetFileName(folder), "N");
                 // Simulate a protected exit, so disposal cannot clean this stage.
                 File.WriteAllText(Path.Combine(folder, "root.bin.tmp"), "protected recovery");
             }
-            string oldFolder = Path.Combine(oldPath, ".staging", physical.ToString("N")); File.Delete(Path.Combine(oldFolder, "root.bin.tmp")); var oldBytes = SnapshotFiles(oldFolder); bool rejected = false;
+            string oldFolder = Path.Combine(oldPath, ".templates-store", "staging", physical.ToString("N")); File.Delete(Path.Combine(oldFolder, "root.bin.tmp")); var oldBytes = SnapshotFiles(oldFolder); bool rejected = false;
             using (var files = new FileBlueprintLibrary(oldPath)) { files.Open(); try { files.CleanupStep(physical, true, 1, 32); } catch (InvalidDataException) { rejected = true; } }
             Require(rejected, "a restarted worker cannot adopt an old stage owner proof"); SameFiles(oldBytes, SnapshotFiles(oldFolder), "old private stage retained byte for byte");
         }
@@ -359,9 +388,9 @@ namespace JueMingR.ArchitectureTests
                 for (int y = 0; y < 65; y++) { var cells = new CaptureCell[1024]; for (int x = 0; x < cells.Length; x++) cells[x] = Cell(x, y); Command(state, state.TryAppendChunk(handle, new CaptureChunk(cells, cells.Length))); }
                 Require(Command(state, state.TrySealDraft(handle, new CaptureSummary { Left = 0, Top = 0, Width = 1024, Height = 65, ContentCount = 66560 })).Status == LibraryStatus.Completed, "large cleanup fixture seals");
                 Require(Command(state, state.TryCreate(handle, "中断清理", Token(id))).Status == LibraryStatus.Saved, "large cleanup fixture saves"); LibraryEntry entry = List(state).Entries.Single(); files.InterruptCleanup = true;
-                string chunks = Path.Combine(path, id.ToString("N"), "content", "chunks"); int before = Directory.EnumerateFiles(chunks).Count();
-                LibraryReceipt deleted = Command(state, state.TryDelete(id, entry.MetadataIdentity)); Require(deleted.Status == LibraryStatus.Deleted && deleted.CleanupPending, "interruption after a real bounded cleanup batch keeps logical delete");
-                int remaining = Directory.EnumerateFiles(chunks).Count(); Require(remaining > 0 && remaining < before, "interruption follows actual deletion and leaves some exact owned blocks for restart");
+                byte[] original = File.ReadAllBytes(Template(path, id));
+                LibraryReceipt deleted = Command(state, state.TryDelete(id, entry.MetadataIdentity)); Require(deleted.Status == LibraryStatus.Deleted && deleted.CleanupPending, "interruption after actual package retirement keeps logical delete");
+                Require(!File.Exists(Template(path, id)) && original.SequenceEqual(File.ReadAllBytes(PrivateFile(path, id, ".deleted"))), "all retired bytes survive interruption");
             }
             using (var state = new LibraryState(new FileBlueprintLibrary(path))) Require(List(state).TotalCount == 0, "restart finishes remaining trusted cleanup without resurrection");
             Require(!Directory.Exists(Path.Combine(path, id.ToString("N"))), "safe interrupted cleanup removes remaining exact known files");
@@ -397,27 +426,23 @@ namespace JueMingR.ArchitectureTests
             internal long BlockReads, BlockWrites;
             internal bool UnknownMetadata, FailBlock, FailSeal, InterruptCleanup;
             internal bool PrecommitMetadata = false;
-            internal Action BeforeBlockRead, BeforeEnumerate, AfterCleanupStep;
+            internal Action BeforeBlockRead, BeforeEnumerate, AfterCleanupStep, BeforeMetadataWrite;
             internal readonly Dictionary<Guid, long> IndexBytes = new Dictionary<Guid, long>(), IndexOpens = new Dictionary<Guid, long>();
             internal PreferenceWriteResult LastMetadataResult;
             internal int Enumerated;
             internal CountedFiles(string path) { this.path = path; inner = new FileBlueprintLibrary(path); }
             public void Open() { inner.Open(); }
             public IEnumerable<Guid> EnumerateAssets() { foreach (Guid id in inner.EnumerateAssets()) { Enumerated++; BeforeEnumerate?.Invoke(); yield return id; } }
-            public PreferenceReadResult OpenMetadata(Guid id, bool ownedUnpublishedContent = false) { return inner.OpenMetadata(id, ownedUnpublishedContent); }
+            private Guid current;
+            public PreferenceReadResult OpenMetadata(Guid id, bool ownedUnpublishedContent = false) { current = id; return inner.OpenMetadata(id, ownedUnpublishedContent); }
             public PreferenceWriteResult WriteMetadata(string expectedIdentity, byte[] contents)
             {
-                // Debug-only mechanical injection writes a partial owned .tmp
-                // then takes the original I/O catch and cleanup path. It does
-                // not fabricate a result or change the release write protocol.
-                if (PrecommitMetadata)
-                {
-                    object document = typeof(FileBlueprintLibrary).GetField("metadata", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(inner);
-                    var failure = document.GetType().GetProperty("DebugCandidateWriteFailure", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                    if (failure == null) throw new InvalidOperationException("Debug candidate write injection unavailable");
-                    failure.SetValue(document, true, null);
-                }
-                var result = inner.WriteMetadata(expectedIdentity, contents); LastMetadataResult = result;
+                BeforeMetadataWrite?.Invoke();
+                // Block the actual candidate handle before publication.
+                PreferenceWriteResult result;
+                using (var occupied = PrecommitMetadata ? new FileStream(PrivateFile(path, current, ".candidate"), FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                    result = inner.WriteMetadata(expectedIdentity, contents);
+                LastMetadataResult = result;
                 return UnknownMetadata && result.Status == PreferenceWriteStatus.Saved ? new PreferenceWriteResult(PreferenceWriteStatus.IoFailure, null, "lost-readback-after-real-commit", true, true) : result;
             }
             public void CloseMetadata() { inner.CloseMetadata(); }
@@ -428,7 +453,7 @@ namespace JueMingR.ArchitectureTests
                 BlockWrites++;
                 if (FailBlock)
                 {
-                    string name = Path.Combine(path, ".staging", id.ToString("N"), "chunks", number.ToString("D20") + ".bin"); Directory.CreateDirectory(Path.GetDirectoryName(name));
+                    string name = Path.Combine(path, ".templates-store", "staging", id.ToString("N"), "chunks", number.ToString("D20") + ".bin"); Directory.CreateDirectory(Path.GetDirectoryName(name));
                     using (var occupied = new FileStream(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) inner.WriteStageBlock(id, number, bytes, hash);
                 }
                 else inner.WriteStageBlock(id, number, bytes, hash);
@@ -439,7 +464,7 @@ namespace JueMingR.ArchitectureTests
             {
                 if (FailSeal)
                 {
-                    string name = Path.Combine(path, ".staging", id.ToString("N"), "root.bin");
+                    string name = Path.Combine(path, ".templates-store", "staging", id.ToString("N"), "root.bin");
                     using (var occupied = new FileStream(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)) inner.SealStage(id, root);
                 }
                 else inner.SealStage(id, root);
@@ -450,10 +475,8 @@ namespace JueMingR.ArchitectureTests
             public void PrepareCleanup(Guid id, BlueprintCleanupProof proof) { inner.PrepareCleanup(id, proof); }
             public bool CleanupStep(Guid id, bool stage, long count, int budget, BlueprintCleanupProof proof = null)
             {
-                string chunks = Path.Combine(path, id.ToString("N"), "content", "chunks");
-                int before = !stage && InterruptCleanup ? Directory.EnumerateFiles(chunks).Count() : 0;
                 bool completed = inner.CleanupStep(id, stage, count, budget, proof); AfterCleanupStep?.Invoke();
-                if (!stage && InterruptCleanup && !completed && Directory.EnumerateFiles(chunks).Count() < before) throw new IOException("test interruption after actual safe deletion batch");
+                if (!stage && InterruptCleanup) throw new IOException("test interruption after package retirement");
                 return completed;
             }
             public void CloseCleanup() { inner.CloseCleanup(); }

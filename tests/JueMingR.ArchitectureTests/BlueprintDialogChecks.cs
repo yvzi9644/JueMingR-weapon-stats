@@ -4,8 +4,11 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using JueMingR.Features.Instruments;
 using JueMingR.Infrastructure.Blueprint;
+using JueMingR.Infrastructure.Instruments;
 using JueMingR.Platform.Blueprint;
+using JueMingR.Platform.Instruments;
 
 namespace JueMingR.ArchitectureTests
 {
@@ -14,7 +17,7 @@ namespace JueMingR.ArchitectureTests
         private const BindingFlags F = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
         internal static void Check(IList<string> failures)
         {
-            try { Names(); Tickets(); Abi(); }
+            try { Names(); Tickets(); Abi(); MultiSelect(); ScoreSelection(); ExportBoundary(); }
             catch (Exception error) { failures.Add("BlueprintDialog: " + error); }
         }
         internal static void NativeSmoke(IList<string> failures)
@@ -113,8 +116,94 @@ namespace JueMingR.ArchitectureTests
             Require(dialog.GUID == new Guid("42f85136-db7e-439c-85f1-e4075d135fc8") && methods.Length == expected.Length, "official base IID and full flattened vtable length");
             for (int i = 0; i < expected.Length; i++) Require(methods[i].Name == expected[i], "SDK slot " + i + " is " + expected[i]);
             Require((methods[0].MethodImplementationFlags & MethodImplAttributes.PreserveSig) != 0 && methods[0].ReturnType == typeof(int), "Show preserves HRESULT cancellation");
+            var open = assembly.GetType("JueMingR.Infrastructure.Blueprint.WindowsBlueprintDialogInterop+IFileOpenDialog", true);
+            var slots = open.GetMethods(); Array.Sort(slots, (a, b) => a.MetadataToken.CompareTo(b.MetadataToken));
+            Require(open.GUID == new Guid("d57c7288-d4ad-4768-be02-9d969532d960") && slots.Length == expected.Length + 2 &&
+                slots[24].Name == "GetResults" && slots[25].Name == "GetSelectedItems", "SDK Open vtable includes both derived slots");
+            for (int i = 0; i < expected.Length; i++) Require(slots[i].ToString() == methods[i].ToString(), "Open inherits the complete SDK slot " + i);
+            var items = slots[24].GetParameters()[0].ParameterType.GetElementType();
+            var array = items.GetMethods(); Array.Sort(array, (a, b) => a.MetadataToken.CompareTo(b.MetadataToken));
+            Require(items.GUID == new Guid("b63ea76d-1f85-456f-a19c-48159efa858b") && array.Length == 7 &&
+                array[4].Name == "GetCount" && array[5].Name == "GetItemAt", "SDK IShellItemArray count and item slots");
             var adapter = new WindowsBlueprintFileDialog(); adapter.BeginStop();
             Require(!adapter.TryShow(new BlueprintFileDialogRequest(Guid.NewGuid(), BlueprintFileDialogKind.Import, new IntPtr(1), 1, default(DateTime), 0, null)), "stop refuses new windows without allocating a thread");
+        }
+        private static void MultiSelect()
+        {
+            var dialog = new WindowsBlueprintFileDialog();
+            Require(((uint)Call(dialog, "DialogOptions", 0u, BlueprintFileDialogKind.Import) & 0x200u) != 0 &&
+                ((uint)Call(dialog, "DialogOptions", 0x200u, BlueprintFileDialogKind.Export) & 0x200u) == 0,
+                "blueprint imports admit a multi-selection while exports remain single-target");
+            var id = Guid.NewGuid();
+            string[] paths = { Path.Combine(Path.GetTempPath(), "屋.JMBP"), null, Path.Combine(Path.GetTempPath(), "错.txt"), Path.Combine(Path.GetTempPath(), "旧.json") };
+            var type = dialog.GetType().GetNestedType("Selection", F);
+            using (var selection = (IBlueprintImportSelection)Activator.CreateInstance(type, F, null, new object[] { id, paths }, null))
+            {
+                Require(selection.Count == 4, "selection preserves every ordinal");
+                string leaf;
+                using (var ticket = selection.TakeNext(out leaf))
+                    Require(leaf == "屋.JMBP" && ticket.RequestId == id && paths[0] == null && paths[3] != null, "only one path transferred without opening any source");
+                Require(selection.TakeNext(out leaf) == null && leaf == null && selection.TakeNext(out leaf) == null && leaf == "错.txt", "vanished items and non-blueprint files are separate failures");
+                using (var ticket = selection.TakeNext(out leaf))
+                    Require(leaf == "旧.json" && ticket.RequestId == id, "valid later helper file retains the same request");
+            }
+        }
+        private static void ScoreSelection()
+        {
+            // The picker limits one request independently of library capacity.
+            IInstrumentFileDialog scores = new WindowsInstrumentFileDialog(InstrumentLibraryWorker.MaximumSelection);
+            var dialog = (WindowsBlueprintFileDialog)scores.GetType().GetField("dialog", F).GetValue(scores);
+            var type = dialog.GetType();
+            Require(((uint)Call(dialog, "DialogOptions", 0u, BlueprintFileDialogKind.Import) & 0x200u) != 0 &&
+                (string)type.GetField("sourcePattern", F).GetValue(dialog) == "*.txt" &&
+                (int)type.GetField("sourceLimit", F).GetValue(dialog) == 128,
+                "TXT selection uses bounded multi-select on the shared native slot");
+
+            // Drive the actual adapter at the STA publication boundary. This
+            // isolates request matching and never opens a Windows picker.
+            var request = new BlueprintFileDialogRequest(Guid.NewGuid(), BlueprintFileDialogKind.Import,
+                new IntPtr(1), 37, default(DateTime), 0, null);
+            var publish = (Action<string[]>)type.GetField("sourceSelected", F).GetValue(dialog);
+            var receipt = type.GetField("result", F);
+            var paths = new string[128];
+            for (int i = 0; i < paths.Length; i++) paths[i] = "score" + i + ".txt";
+            paths[64] = null;
+            publish(paths);
+            receipt.SetValue(dialog, new BlueprintFileDialogResult(request, BlueprintFileDialogOutcome.Selected, null, 0, null));
+            var path = typeof(WindowsInstrumentFile).GetField("path", F);
+            Require(scores.TryTake(out var id, out var generation, out var files, out var error) &&
+                id == request.RequestId && generation == 37 && error == null && files.Count == 128 &&
+                path.GetValue(files[64]) == null && (string)path.GetValue(files[127]) == "score127.txt",
+                "the full score receipt survives a missing middle path without creating a blueprint ticket");
+            receipt.SetValue(dialog, new BlueprintFileDialogResult(request, BlueprintFileDialogOutcome.Failed, null, 0, "dialog-selection-limit"));
+            Require(scores.TryTake(out id, out generation, out files, out error) && files == null && error.Contains("128"),
+                "an over-limit selection gives a split-batch hint and cannot replay an earlier batch");
+            publish(new[] { "cancelled.txt" });
+            receipt.SetValue(dialog, new BlueprintFileDialogResult(request, BlueprintFileDialogOutcome.Cancelled, null, 0, null));
+            Require(scores.TryTake(out id, out generation, out files, out error) && files == null && error == null,
+                "a cancellation racing publication discards the selection without a spurious failure");
+            scores.BeginStop();
+        }
+
+        private static void ExportBoundary()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "JMR-target-" + Guid.NewGuid().ToString("N"));
+            string templates = Path.Combine(root, "templates"), store = Path.Combine(root, ".templates-store");
+            string child = Path.Combine(store, "backup"), external = Path.Combine(root, "templates-out");
+            Directory.CreateDirectory(templates); Directory.CreateDirectory(child); Directory.CreateDirectory(external);
+            try
+            {
+                var io = new FileBlueprintExchange(templates);
+                Call(io, "GuardExportDirectory", external);
+                foreach (string dir in new[] { templates, store, child })
+                {
+                    bool rejected = false;
+                    try { Call(io, "GuardExportDirectory", dir); }
+                    catch (TargetInvocationException e) { rejected = e.InnerException?.Message == "blueprint-exchange-library-protected"; }
+                    Require(rejected, "native save consent cannot replace an internal template, private index or backup");
+                }
+            }
+            finally { Directory.Delete(external); Directory.Delete(child); Directory.Delete(store); Directory.Delete(templates); Directory.Delete(root); }
         }
         [StructLayout(LayoutKind.Sequential)]
         private struct NativeMessage

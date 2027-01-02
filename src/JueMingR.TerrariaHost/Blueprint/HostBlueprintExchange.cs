@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using JueMingR.Features.Blueprint;
 using JueMingR.Infrastructure.Blueprint;
 using JueMingR.Infrastructure.Storage;
@@ -11,6 +13,40 @@ namespace JueMingR.TerrariaHost.Blueprint
     internal sealed partial class HostBlueprint
     {
         private IBlueprintFileDialog exchangeDialog;
+        private FileBlueprintExchange externalFiles;
+        private Task openFolder;
+        private long folderSession;
+        internal bool CanOpenTemplateFolder => externalFiles != null && openFolder == null && ControlsEnabled;
+        internal void OpenTemplateFolder()
+        {
+            if (!CanOpenTemplateFolder || !Input.CanStartActions) return;
+            folderSession = generation;
+            openFolder = Task.Run(externalFiles.OpenTemplateFolder);
+        }
+        internal sealed class ImportBatch
+        {
+            internal readonly IBlueprintImportSelection Selection;
+            internal readonly List<string> Failures = new List<string>();
+            internal string Current, Summary, Warning;
+            internal bool Waiting, Cancelled;
+            internal Guid LastAsset;
+            internal int Imported, Duplicates;
+            internal int Processed => Imported + Duplicates + Failures.Count;
+            internal ImportBatch(IBlueprintImportSelection selection) { Selection = selection; }
+            internal void Fail(string reason)
+            {
+                Failures.Add((Current ?? "第 " + (Processed + 1) + " 项") + "　" + (reason ?? "未能读取蓝图文件"));
+            }
+        }
+        private ImportBatch batch;
+        internal ImportBatch Batch { get; private set; }
+        internal bool CanCancelBatch => batch != null && !batch.Cancelled && exchangeSession == generation && HasSession;
+        internal void CancelBatch()
+        {
+            if (!CanCancelBatch) return;
+            batch.Cancelled = true; Library.CancelExchange(exchangeRequest);
+        }
+        internal void DismissBatch() { if (batch == null) Batch = null; }
         private Guid exchangeRequest;
         private long exchangeSession, exchangeUi;
         private BlueprintTemplateKey exchangeTemplate;
@@ -33,7 +69,9 @@ namespace JueMingR.TerrariaHost.Blueprint
         private void InitializeExchange(string directory)
         {
             if (Library == null) return;
-            Library.ConfigureExchange(new FileBlueprintExchange(), new AtomicFileDocument(Path.Combine(directory, "JueMingRData", "blueprints", "exchange-state.json"), 65536, true));
+            string root = Path.Combine(directory, "JueMingRData", "blueprints");
+            externalFiles = new FileBlueprintExchange(Path.Combine(root, "templates"));
+            Library.ConfigureExchange(externalFiles, new AtomicFileDocument(Path.Combine(root, "exchange-state.json"), 65536, true));
             exchangeDialog = new WindowsBlueprintFileDialog();
         }
         internal void BeginImport() { BeginExchange(null, null); }
@@ -64,6 +102,13 @@ namespace JueMingR.TerrariaHost.Blueprint
         }
         private void PumpExchange()
         {
+            if (openFolder != null && openFolder.IsCompleted)
+            {
+                if (openFolder.Exception != null && folderSession == generation && HasSession)
+                    projectionFeedback = "未能打开蓝图文件夹，请确认目录和访问权限";
+                openFolder = null;
+            }
+            if (batch != null && !batch.Waiting) AdvanceBatch();
             BlueprintFileDialogResult selected;
             if (exchangeDialog != null && exchangeDialog.TryTake(out selected))
             {
@@ -71,20 +116,40 @@ namespace JueMingR.TerrariaHost.Blueprint
                 bool current = selected.RequestId == exchangeRequest && selected.SessionGeneration == exchangeSession && HasSession && generation == exchangeSession;
                 if (!current || selected.Outcome != BlueprintFileDialogOutcome.Selected)
                 {
-                    selected.Ticket?.Dispose(); Library?.CancelExchange(selected.RequestId);
+                    selected.Batch?.Dispose(); selected.Ticket?.Dispose(); Library?.CancelExchange(selected.RequestId);
                     if (current && selected.Outcome == BlueprintFileDialogOutcome.Failed) projectionFeedback = "未能打开或选择蓝图文件，原件已保留";
                     if (selected.RequestId == exchangeRequest) RetireExchange();
                 }
+                else if (selected.Batch != null)
+                {
+                    Batch = batch = new ImportBatch(selected.Batch);
+                    AdvanceBatch();
+                }
                 else
                 {
-                    var request = new BlueprintExchangeRequest { RequestId = exchangeRequest, Kind = exchangeTemplate == null ? BlueprintExchangeKind.Import : BlueprintExchangeKind.Export,
-                        TemplateKey = exchangeTemplate, Name = exchangeName, SupportedTargetVersion = exchangeVersion, Ticket = selected.Ticket, Proposal = exchangeProposal, CounterCandidate = selected.CounterCandidate, ImportProfile = exchangeImportProfile };
-                    if (!Library.TryBeginExchange(request)) { selected.Ticket.Dispose(); Library.CancelExchange(exchangeRequest); projectionFeedback = "未能开始文件操作，请重新尝试"; RetireExchange(); }
+                    Batch = null;
+                    if (!SubmitExchange(selected.Ticket, selected.Leaf, selected.CounterCandidate))
+                    { Library.CancelExchange(exchangeRequest); projectionFeedback = "未能开始文件操作，请重新尝试"; RetireExchange(); }
                 }
             }
             BlueprintExchangeReceipt receipt;
             if (Library == null || !Library.TryTakeExchangeReceipt(out receipt)) return;
             bool owns = receipt.RequestId == exchangeRequest;
+            if (owns && batch != null)
+            {
+                if (receipt.Status == BlueprintExchangeStatus.NeedsName)
+                { Library.CancelExchange(exchangeRequest); return; }
+                batch.Waiting = false;
+                if (receipt.Status == BlueprintExchangeStatus.Completed || receipt.Status == BlueprintExchangeStatus.AlreadyExists)
+                {
+                    if (receipt.Status == BlueprintExchangeStatus.Completed) batch.Imported++; else batch.Duplicates++;
+                    batch.LastAsset = receipt.AssetId;
+                    if (receipt.RefreshNeeded) batch.Warning = receipt.Message;
+                }
+                else if (receipt.Status != BlueprintExchangeStatus.Cancelled || !batch.Cancelled) batch.Fail(receipt.Message);
+                AdvanceBatch();
+                return;
+            }
             if (receipt.Kind == BlueprintExchangeKind.PrepareExport && receipt.Status == BlueprintExchangeStatus.Completed)
             {
                 if (owns && HasSession && exchangeSession == generation) { exchangeProposal = receipt.Proposal; ShowExchangeDialog(); }
@@ -104,9 +169,49 @@ namespace JueMingR.TerrariaHost.Blueprint
             if (!String.IsNullOrEmpty(receipt.Message)) projectionFeedback = receipt.Message;
             if (owns && exchangeSession == generation && HasSession && receipt.Kind == BlueprintExchangeKind.Import &&
                 (receipt.Status == BlueprintExchangeStatus.Completed || receipt.Status == BlueprintExchangeStatus.AlreadyExists))
+            {
                 Shell?.BlueprintUi?.AcceptExchangeAsset(receipt.AssetId, exchangeUi);
+                Shell?.BlueprintUi?.UpdateAfterImport(receipt.RefreshNeeded ? receipt.Message : null);
+            }
             if (owns) Shell?.BlueprintUi?.EndImportName(receipt.RequestId);
             if (owns) RetireExchange();
+        }
+        private bool SubmitExchange(IBlueprintExchangeTicket ticket, string leaf, long counter)
+        {
+            if (ticket == null) return false;
+            var request = new BlueprintExchangeRequest { RequestId = exchangeRequest,
+                Kind = exchangeTemplate == null ? BlueprintExchangeKind.Import : BlueprintExchangeKind.Export,
+                TemplateKey = exchangeTemplate, Name = exchangeName ?? Path.GetFileNameWithoutExtension(leaf), Batch = batch != null,
+                SupportedTargetVersion = exchangeVersion, Ticket = ticket, Proposal = exchangeProposal, CounterCandidate = counter, ImportProfile = exchangeImportProfile };
+            if (Library.TryBeginExchange(request)) return true;
+            ticket.Dispose(); return false;
+        }
+        // One operation owns the worker and external stream until its terminal
+        // receipt. Even invalid selections advance at most one per pump. A
+        // concurrent page/preview read delays admission instead of losing a file.
+        private void AdvanceBatch()
+        {
+            bool current = exchangeSession == generation && HasSession;
+            if (current && !batch.Cancelled && batch.Processed < batch.Selection.Count)
+            {
+                if (Library.Snapshot.Busy) return;
+                var ticket = batch.Selection.TakeNext(out batch.Current);
+                batch.Waiting = SubmitExchange(ticket, batch.Current, 0);
+                if (!batch.Waiting) batch.Fail(ticket == null ? "无法读取所选路径或文件类型不支持" : "未能开始导入");
+                return;
+            }
+            if (current)
+            {
+                batch.Summary = (batch.Cancelled ? "已取消导入" : "导入结束") + "　成功 " + batch.Imported +
+                    "　重复 " + batch.Duplicates + "　失败 " + batch.Failures.Count +
+                    (batch.Cancelled ? "　未处理 " + (batch.Selection.Count - batch.Processed) : "");
+                if (batch.Warning != null) batch.Summary += "　" + batch.Warning;
+                if (Shell?.BlueprintUi?.Visible != true) projectionFeedback = batch.Summary;
+                if (!batch.Cancelled && batch.LastAsset != Guid.Empty) Shell?.BlueprintUi?.AcceptExchangeAsset(batch.LastAsset, exchangeUi);
+                if (batch.Imported > 0) Shell?.BlueprintUi?.UpdateAfterImport(null);
+            }
+            Library.CancelExchange(exchangeRequest);
+            batch.Selection.Dispose(); batch = null; RetireExchange();
         }
         internal bool ResumeImportName(Guid request, long presentation, string name)
         {
@@ -119,6 +224,12 @@ namespace JueMingR.TerrariaHost.Blueprint
         { if (exchangeRequest == request && !exchangeResumedName) Library?.CancelExchange(request); }
         private void CancelSessionExchange()
         {
+            Batch = null;
+            if (batch != null)
+            {
+                batch.Cancelled = true; batch.Selection.Dispose();
+                if (!batch.Waiting) { Library?.CancelExchange(exchangeRequest); batch = null; RetireExchange(); }
+            }
             if (exchangeRequest == Guid.Empty) return;
             Library?.CancelExchange(exchangeRequest);
             if (exchangeShowing) exchangeDialog?.RequestClose(exchangeRequest);

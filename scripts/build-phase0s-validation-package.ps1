@@ -268,7 +268,7 @@ $zipFileName=$packageDirectoryName+'.zip'
 $zipPath=Join-Path $stagingRoot $zipFileName
 New-JmrTwoFileZip $standard $zipPath
 $setupBuildRoot=Join-Path $stagingRoot '.build/setup'
-$setupOutput=@(& dotnet.exe build (Join-Path $repositoryRoot 'src/JueMingR.Setup/JueMingR.Setup.csproj') --configuration Release --nologo -p:Platform=x86 "-p:SourceRevisionId=$sourceCommit" "-p:JueMingRSetupPayloadDirectory=$standard" "-p:JueMingRBuildRoot=$setupBuildRoot" 2>&1)
+$setupOutput=@(Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build (Join-Path $repositoryRoot 'src/JueMingR.Setup/JueMingR.Setup.csproj') --configuration Release --nologo -p:Platform=x86 "-p:SourceRevisionId=$sourceCommit" "-p:JueMingRSetupPayloadDirectory=$standard" "-p:JueMingRBuildRoot=$setupBuildRoot" 2>&1 })
 $setupOutput|ForEach-Object{Write-Host $_}
 if($LASTEXITCODE -ne 0){throw 'The final single-file Setup did not build.'}
 $setupFileName=$packageDirectoryName+'-Setup.exe'

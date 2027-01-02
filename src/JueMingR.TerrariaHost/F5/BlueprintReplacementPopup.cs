@@ -22,7 +22,8 @@ namespace JueMingR.TerrariaHost.F5
         private readonly List<F5Element> cells = new List<F5Element>();
         private readonly F5Size[] sizes = new F5Size[12];
         private F5Size titleSize;
-        private F5Rect anchor, body, close, title;
+        private F5Rect anchor, body, close;
+        private F5Element title;
         private Matrix matrix;
         private Vector2 screen, pointer;
         private object font;
@@ -107,8 +108,12 @@ namespace JueMingR.TerrariaHost.F5
             float y = (float)Math.Floor(Math.Max(12, Math.Min(logical.Y - height - 12, button.Y)));
             Panel = new F5Rect(x, y, width, height);
             body = new F5Rect(x + 4, y + header, width - 8, height - header - 4);
-            close = new F5Rect(x + width - 38, y + (header - 30) / 2, 30, 30);
-            title = Build ? new F5Rect(x, y, width, header) : new F5Rect(x + 8, y + 4, titleSize.Width + 4, header - 8);
+            float closeSide = Build ? 26 : 32;
+            close = new F5Rect(Panel.Right - 8 - closeSide, y + (header - closeSide) / 2, closeSide, closeSide);
+            // Center the compact title across the whole panel. requiredHeader
+            // reserves equal space on both sides, including the close target.
+            title = new F5Element(F5ElementKind.Text, new F5Rect(x + (Build ? (width - titleSize.Width) / 2 : 8),
+                y + (header - titleSize.Height) / 2, titleSize.Width, titleSize.Height), Title, titleSize, TextScale, F5Command.None);
             anchor = button; screen = physical; matrix = transform; font = fontIdentity; skin = skinGeneration; sourceGeneration = layoutGeneration;
             if (resources) { resourcesPrepared = true; rendererGeneration = renderer.Generation; }
             ready = true; Generation++; ProjectCells();
@@ -181,24 +186,23 @@ namespace JueMingR.TerrariaHost.F5
             { rect = cells[i].Rect; return Build ? "拆除确实需要替换的部分，缺少补建材料时也会拆除。" : BlueprintControls.ReplacementHint(FirstRow * Columns + i); }
             return null;
         }
-        // The close cross and corner tick never shift the ink center.
-        private void Center(string text, F5Rect frame, F5Size size)
-        {
-            var rect = new F5Rect(frame.X + (frame.Width - size.Width) / 2, frame.Y + (frame.Height - size.Height) / 2, size.Width, size.Height);
-            renderer.Label(new F5Element(F5ElementKind.Text, rect, text, size, TextScale, F5Command.None));
-        }
         internal void Draw()
         {
             if (!Visible || !ready) return;
-            renderer.Pass(matrix, Panel, () => { renderer.Panel(Panel); if (Build) Center(Title, title, titleSize); else renderer.Text(Title, title, Microsoft.Xna.Framework.Color.White, TextScale); renderer.Cross(close, true); });
+            renderer.Pass(matrix, Panel, () => {
+                renderer.Panel(Panel);
+                renderer.Label(title);
+                bool hover = close.Contains(pointer.X, pointer.Y);
+                renderer.CloseButton(close, hover, hover && armed == -2);
+            });
             renderer.Pass(matrix, body, () => {
                 for (int i = 0; i < cells.Count; i++)
                 {
-                    var cell = cells[i]; var rect = cell.Rect;
-                    renderer.ItemButton(rect, host.ControlsEnabled, rect.Contains(pointer.X, pointer.Y));
-                    if (Build) Center(cell.Text, rect, cell.TextSize);
-                    else renderer.Text(cell.Text, new F5Rect(rect.X + 6, rect.Y, rect.Width - 26, rect.Height), Microsoft.Xna.Framework.Color.White, TextScale);
-                    if (Build ? host.RemoveConflictsEnabled : (host.ReplacementCategories & 1 << (FirstRow * Columns + i)) != 0) renderer.Selection(rect);
+                    var cell = cells[i];
+                    int index = FirstRow * Columns + i;
+                    bool allowed = Build ? host.RemoveConflictsEnabled : (host.ReplacementCategories & 1 << index) != 0;
+                    bool hover = cell.Rect.Contains(pointer.X, pointer.Y);
+                    renderer.Button(cell, true, host.ControlsEnabled, !allowed, hover, hover && armed == index);
                 }
             });
         }

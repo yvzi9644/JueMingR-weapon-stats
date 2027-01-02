@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
+& powershell -NoProfile -File (Join-Path $PSScriptRoot 'Invoke-DevelopmentEnvironmentChecks.ps1')
+if($LASTEXITCODE -ne 0){throw 'Development environment checks failed.'}
 & powershell -NoProfile -File (Join-Path $PSScriptRoot 'Invoke-WorkloadContentChecks.ps1')
 if($LASTEXITCODE -ne 0){throw 'Native Content dispatch/input checks failed.'}
 & powershell -NoProfile -File (Join-Path $PSScriptRoot 'Invoke-WorkloadCompilationChecks.ps1')
@@ -809,12 +811,12 @@ throw 'Incorrectly returned from a failed process.'
                 $compileCall=@($fixtureOwner.FindAll({param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -ceq 'dotnet.exe'},$true))[0]
                 $Root=$recipeRoot;$Project='Tiny';$checks=$workRoot
                 foreach($assignment in $fixtureOwner.FindAll({param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -ieq '$Project'},$true)){. ([scriptblock]::Create($assignment.Extent.Text))}
-                . ([scriptblock]::Create($compileCall.Extent.Text+' -p:OutputPath="'+[IO.Path]::GetDirectoryName($recipeExe)+'\" | Out-Host'))
+                Invoke-JmrDevelopmentCommand -Action ([scriptblock]::Create($compileCall.Extent.Text+' -p:OutputPath="'+[IO.Path]::GetDirectoryName($recipeExe)+'\" | Out-Host'))
             }elseif($case -ceq 'release-debug-option'){
                 $debugWork=$workRoot;$dotnetCommand=Get-Command dotnet.exe
                 $compileCall=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.CommandElements[0].Extent.Text -ieq '$dotnetCommand.Source' -and $node.CommandElements[1].Extent.Text -ieq 'build'},$true))[0]
-                . ([scriptblock]::Create($compileCall.Extent.Text+' -p:OutputPath="'+[IO.Path]::GetDirectoryName($recipeExe)+'\" | Out-Host'))
-            }else{& dotnet.exe @buildArguments ('-p:OutputPath='+[IO.Path]::GetDirectoryName($recipeExe)+'\') | Out-Host}
+                Invoke-JmrDevelopmentCommand -Action ([scriptblock]::Create($compileCall.Extent.Text+' -p:OutputPath="'+[IO.Path]::GetDirectoryName($recipeExe)+'\" | Out-Host'))
+            }else{Invoke-JmrDevelopmentCommand -Action { & dotnet.exe @buildArguments ('-p:OutputPath='+[IO.Path]::GetDirectoryName($recipeExe)+'\') } | Out-Host}
             if($LASTEXITCODE -ne 0){throw 'Actual small recipe compilation failed.'}
             return @(& $recipeExe)[0]
         }

@@ -117,6 +117,7 @@ namespace NativeWorldTextProbe
             NativeProcessingChecks.EmptyOuterUpdate(host,input);NativeProcessingChecks.EmptyOuterUpdate(host,input);Draw(graphics);Draw(graphics);
             Require(before-NativeReforgeChecks.Total(p)==fee,"already-matched fresh press pays exactly once through complete original DrawInventory; delta="+(before-NativeReforgeChecks.Total(p))+" fee="+fee+" cooldown="+typeof(Main).GetField("reforgeCooldown",Flags).GetValue(null)+" quote="+Get(owner,"quoteReady")+" manual="+Get(owner,"manual"));
             graphics.Image(Path.Combine(output,"processing-native-reforge.png"),()=>Call(Main.instance,"DrawInventory"),Main.UIScaleMatrix,960,760);
+            SingleClicks(owner,input,p,settings,graphics);
             ContinuousTopTier(host,owner,input,p,settings,graphics);
             NativeReforgeChecks.Sample(input,false,200,600);Call(owner,"Update");Draw(graphics);Draw(graphics);
             Main.reforgeItem.ResetPrefix();Main.screenWidth=1920;Main.screenHeight=1080;PlayerInput.CacheOriginalScreenDimensions();Main.UIScale=1.5f;
@@ -126,6 +127,34 @@ namespace NativeWorldTextProbe
             Require(before-NativeReforgeChecks.Total(p)==fee,"150% first automatic payment happens in Update, before ordinary Draw fallback");Draw(graphics);
             Require(before-NativeReforgeChecks.Total(p)==fee && Main.reforgeItem.prefix!=0,"physical pointer and native UI quote remain valid across 150% Draw to unscaled Update");
             NativeReforgeChecks.Sample(input,false);Call(owner,"Update");Main.InReforgeMenu=false;p.SetTalkNPC(-1);Main.playerInventory=false;
+        }
+        private static void SingleClicks(object owner,object input,Player p,ProcessingSettings settings,ProbeGraphics graphics)
+        {
+            // Use the original DrawInventory release/cooldown gate, not a
+            // direct call to the payment adapter. Each case gets a fresh click.
+            foreach(var ids in new[]{Array.Empty<int>(),new[]{81,84}})
+            {
+                NativeReforgeChecks.Sample(input,false,200,600);Call(owner,"Update");Draw(graphics);
+                NativeProcessingUiChecks.Save(settings,new ProcessingOptions(true,prefixes:ids));
+                Main.reforgeItem.ResetPrefix();
+                NativeReforgeChecks.Sample(input,false);Call(owner,"Update");Draw(graphics);
+                long before=NativeReforgeChecks.Total(p),fee=(long)Get(owner,"quote");
+                bool savedPaused=Main.gamePaused;
+                try
+                {
+                    Main.gamePaused=ids.Length!=0;
+                    if(Main.gamePaused)NativeReforgeChecks.Sample(input,true);
+                    else NativeReforgeChecks.SampleWorld(input,true);
+                    Call(owner,"Update");
+                    Require(before==NativeReforgeChecks.Total(p) && Main.reforgeItem.prefix==0,"empty intersection never auto-pays before Draw");
+                    Draw(graphics);
+                    int prefix=Main.reforgeItem.prefix;
+                    Require(prefix!=0 && before-NativeReforgeChecks.Total(p)==fee,"the native hammer still rolls once at the displayed quote");
+                    Draw(graphics);Main.gamePaused=false;NativeReforgeChecks.SampleWorld(input,true);Main.mouseLeftRelease=false;Call(owner,"Update");Draw(graphics);
+                    Require(before-NativeReforgeChecks.Total(p)==fee && Main.reforgeItem.prefix==prefix,"repeated Draw and held Update cannot repeat a manual roll");
+                }
+                finally {Main.gamePaused=savedPaused;}
+            }
         }
         private static void ContinuousTopTier(object host,object owner,object input,Player p,ProcessingSettings settings,ProbeGraphics graphics)
         {

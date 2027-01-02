@@ -139,12 +139,8 @@ namespace JueMingR.TerrariaHost.Movement
             return ReferenceEquals(array,p.armor) && slot>=10 && slot<20 && p.IsItemSlotUnlockedAndUsable(slot) &&
                 SocialEquipment.ActiveItem(p,slot)==null && !(items?.Ownership.IsFallEquipmentSlot(false,slot)??true);
         }
-        // Already active social gear is a capability, never a loan. Eligibility
-        // still consumes only native remaining jumps, fuel or carpet time.
-        private static int WearEnd(Player p)
-        {return SocialEquipment.Enabled(p)?20:10;}
-        private static Item Worn(Player p,int slot,out int? shared)
-        {return slot<10?p.GetEffectiveArmor(slot,out shared):SocialEquipment.ActiveItem(p,slot,out shared);}
+        // Active gear is never a loan. Eligibility still consumes only native
+        // remaining jumps, fuel or carpet time, regardless of physical source.
         internal Item GetCandidate(Player p,SmartFallFamily family)
         {return GetCandidate(p,family,null);}
         internal Item GetCandidate(Player p,SmartFallFamily family,Func<Item,bool> eligible)
@@ -156,10 +152,9 @@ namespace JueMingR.TerrariaHost.Movement
             {
                 int ms=MiscSlot(family);
                 if(ms>=0){if(Match(p.miscEquips[ms],family) && (eligible?.Invoke(p.miscEquips[ms])??true))return p.miscEquips[ms];}
-                else for(int i=0,end=WearEnd(p);i<end;i++)
+                else foreach(var entry in SocialEquipment.Enumerate(p))
                 {
-                    if(!p.IsItemSlotUnlockedAndUsable(i))continue;
-                    Item item=Worn(p,i,out _);
+                    Item item=entry.Item;
                     if(Match(item,family) && (eligible?.Invoke(item)??true))return item;
                 }
             }
@@ -199,7 +194,7 @@ namespace JueMingR.TerrariaHost.Movement
             Flag(ManualUse(p),9);Flag(Main.gameMenu,10);Flag(Main.gamePaused,11);Flag(Main.ServerSideCharacter || (Main.ActivePlayerFileData?.ServerSideCharacter??false),12);
             Flag(HasPending,13);Flag(restoreRequested,14);Flag(items?.Ownership.HasUse??false,15);Flag(items?.Ownership.HasFallEquipment??false,16);
             Flag(Main.LocalPlayerHasPendingInventoryActions(),17);Flag(SaveAvailable(),18);Flag(ReferenceEquals(p,Main.LocalPlayer),19);Flag(Main.mouseItem.IsAir,20);
-            Flag(SocialEquipment.Enabled(p),21);
+            Flag(SocialEquipment.Enabled(p),21);Flag(SocialEquipment.ArmorEnabled(p),22);Flag(SocialEquipment.LoadoutsEnabled(p),23);
             long epoch=currentGeneration?.Invoke()??0,session=items?.Ownership.Session??0;ulong protection=items?.Ownership.ProtectedSlots??0;
             Item cursor=Main.mouseItem.IsAir?null:Main.mouseItem;
             if(!ReferenceEquals(blockerPlayer,p) || !ReferenceEquals(blockerCursor,cursor) || blockerFlags!=flags || blockerProtected!=protection ||
@@ -225,8 +220,15 @@ namespace JueMingR.TerrariaHost.Movement
             // particular native cursed/noItems does not forbid JumpMovement.
             int ms=MiscSlot(family);
             if(ms>=0 && ReferenceEquals(p.miscEquips[ms],item))return new SmartFallPreparation{Availability=SmartFallAvailability.InPlace,AvailableNow=true,AlreadyInPlace=true,Source=p.miscEquips,Target=p.miscEquips,SourceSlot=ms,TargetSlot=ms,Misc=true};
-            if(!Held(family) && ms<0)for(int i=0,end=WearEnd(p);i<end;i++)if(p.IsItemSlotUnlockedAndUsable(i) && ReferenceEquals(Worn(p,i,out var shared),item))
-                return new SmartFallPreparation{Availability=SmartFallAvailability.InPlace,AvailableNow=true,AlreadyInPlace=true,Source=shared.HasValue?p.Loadouts[shared.Value].Armor:p.armor,Target=p.armor,SourceSlot=i,TargetSlot=i};
+            if(!Held(family) && ms<0)foreach(var entry in SocialEquipment.Enumerate(p))
+            {
+                if(!ReferenceEquals(entry.Item,item))continue;
+                // A borrowed display slot can be empty. Neither endpoint of an
+                // in-place action may point a future return at that empty slot.
+                var physical=entry.SourceLoadout==p.CurrentLoadoutIndex?p.armor:p.Loadouts[entry.SourceLoadout].Armor;
+                return new SmartFallPreparation{Availability=SmartFallAvailability.InPlace,AvailableNow=true,AlreadyInPlace=true,
+                    Source=physical,Target=physical,SourceSlot=entry.Slot,TargetSlot=entry.Slot};
+            }
             if(items==null)return Block(SmartFallAvailability.NoSource);
             // noItems is an item-use limit, not a native armor/selection limit.
             // Umbrella is held passively; the rod must actually start an item.

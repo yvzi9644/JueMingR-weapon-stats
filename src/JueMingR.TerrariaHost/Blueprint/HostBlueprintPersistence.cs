@@ -28,12 +28,13 @@ namespace JueMingR.TerrariaHost.Blueprint
         private FailedSceneRecord repairingSceneRecord;
         private BlueprintSceneRecord sceneRetryRecord;
         private BlueprintProjectionPlacement sceneRetryPlacement;
+        private readonly Queue<long> refreshedSceneRetries = new Queue<long>();
         internal bool ProjectionPersistenceReady { get { return projectionRestoreComplete; } }
         private void BeginProjectionSession()
         {
             redMap.Replace(Array.Empty<BlueprintSpan>());
             projectionScopeBound = projectionRestoreComplete = false; projectionBoundScope = null;
-            failedSceneRecords.Clear(); failedSceneRevision++; projectionSceneDirty = projectionSaveAfterReentry = false;
+            failedSceneRecords.Clear(); refreshedSceneRetries.Clear(); failedSceneRevision++; projectionSceneDirty = projectionSaveAfterReentry = false;
             repairingSceneRecord = null; sceneRetryRecord = null; sceneRetryPlacement = null;
             projectionHistory.BeginSession(generation, Main.maxTilesX, Main.maxTilesY);
         }
@@ -187,8 +188,44 @@ namespace JueMingR.TerrariaHost.Blueprint
             repairingSceneRecord = row; failedSceneRevision++;
             return true;
         }
+        // A manual refresh can discover a renamed file anywhere in the
+        // catalog. Match the complete template key, not a page, name or UUID
+        // alone. Never invalidate placement/order, masks or task identity for
+        // a name change; only the displayed material/instance names expire.
+        private void ApplyRefreshedTemplates(LibraryReceipt receipt)
+        {
+            if (!HasSession || receipt.RefreshSession != generation || receipt.RefreshedTemplates == null) return;
+            var names = receipt.RefreshedTemplates;
+            void UpdateName(BlueprintProjectionPlacement item)
+            {
+                if (item?.Identity == null || !names.TryGetValue(item.Identity.TemplateKey, out string name) || item.Name == name) return;
+                item.Name = name;
+                materialSceneIdentity = -1;
+            }
+            foreach (var item in projectionScene) UpdateName(item);
+            foreach (var item in persistedProjectionRestore) UpdateName(item);
+            foreach (var item in deletedProjections) UpdateName(item);
+            UpdateName(pendingProjection); UpdateName(candidateProjection); UpdateName(restoreProjection);
+            UpdateName(sceneRetryPlacement);
+            refreshedSceneRetries.Clear();
+            foreach (var row in failedSceneRecords.Values)
+            {
+                if (!names.TryGetValue(row.Record.Template, out string name)) continue;
+                row.Name = name; failedSceneRevision++;
+                if (row.FailureScope == BlueprintProjectionFailureScope.SharedAsset && row != repairingSceneRecord)
+                    refreshedSceneRetries.Enqueue(row.Instance);
+            }
+        }
         private void PumpSceneRecordRecovery()
         {
+            // A recovered file is only a reason to retry. The original scene
+            // owner must still reread and prove the saved record and scope.
+            if (repairingSceneRecord == null && refreshedSceneRetries.Count != 0 && CanOpenPlacedList && Input.CanStartActions)
+            {
+                if (projectionHistory.CanRecoverRecord)
+                    RequestSceneRecordRecovery(generation, refreshedSceneRetries.Dequeue(), false);
+                else if (!projectionHistory.RecordRecoveryBusy) refreshedSceneRetries.Clear();
+            }
             if (repairingSceneRecord == null) return;
             if (projectionHistory.TryTakeRecordRecovery(out var record, out bool removed))
             {
@@ -289,9 +326,16 @@ namespace JueMingR.TerrariaHost.Blueprint
                 error == PreferenceStatus.UnsupportedVersion.ToString() ? "世界蓝图的存档版本暂不支持，请使用匹配的程序；原文件已保留。" :
                 error == PreferenceStatus.Invalid.ToString() ? "世界蓝图存档已损坏；本次修改仅本次有效，原文件已保留。" :
                 error == PreferenceStatus.Conflict.ToString() ? "世界蓝图存档与当前角色或世界不符；本次修改仅本次有效，原文件已保留。" :
+                HasMissingTemplate() ? "有蓝图模板无法读取。请确认文件后刷新蓝图库。本次修改仅本次有效，原存档已保留。" :
                 "世界蓝图未能可靠读取或保存；本次修改仅本次有效，原文件已保留。";
             display(message);
             projectionPersistenceReported = identity;
+        }
+        private bool HasMissingTemplate()
+        {
+            foreach (var row in failedSceneRecords.Values)
+                if (row.FailureScope == BlueprintProjectionFailureScope.SharedAsset) return true;
+            return false;
         }
     }
 }

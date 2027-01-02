@@ -11,24 +11,22 @@ namespace JueMingR.TerrariaHost.Guidance
         internal readonly int[] Types = new int[EquipmentWarning.MaximumEquipment];
         internal int Count { get; private set; }
 #if DEBUG
-        internal int EffectiveSlotReads { get; private set; }
+        internal int EffectiveItemReads { get; private set; }
 #endif
         internal bool Read(Player player)
         {
             Count = 0;
-            int end = SocialEquipment.Enabled(player) ? 20 : 10;
+            int end = SocialEquipment.Enabled(player) || SocialEquipment.ArmorEnabled(player) ? 20 : 10;
             if (player.armor == null || player.armor.Length < end || player.miscEquips == null || player.miscEquips.Length < 5) return false;
-            // Use the effective shared item and the equip owner's conflict
-            // policy. Never call UpdateEquips or mutate returned Item.
-            for (int slot = 0; slot < end; slot++)
+            // This reader counts effective entries inspected by the warning.
+            // The equipment owner resolves favorites and excludes conflicts
+            // before yielding an item. It owns the separate slot-scan cost.
+            foreach (var entry in SocialEquipment.Enumerate(player))
             {
-                if (!player.IsItemSlotUnlockedAndUsable(slot)) continue;
-                Item item = slot < 10 ? player.GetEffectiveArmor(slot) : SocialEquipment.ActiveItem(player, slot);
 #if DEBUG
-                EffectiveSlotReads++;
+                EffectiveItemReads++;
 #endif
-                if (Valid(item) && (slot >= 10 || (!item.expertOnly || Main.expertMode) &&
-                    (slot == 0 ? item.headSlot >= 0 : slot == 1 ? item.bodySlot >= 0 : slot == 2 ? item.legSlot >= 0 : item.accessory))) Types[Count++] = item.type;
+                if (Valid(entry.Item)) Types[Count++] = entry.Item.type;
             }
             for (int slot = 0; slot < 5; slot++)
             {

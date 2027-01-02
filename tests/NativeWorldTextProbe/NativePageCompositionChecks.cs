@@ -77,6 +77,7 @@ namespace NativeWorldTextProbe
             var controls=NativeToolsUiChecks.Controls(misc);
             var expectedBindings=new System.Collections.Generic.List<string>{"tools.capture","tools.herbs","items.coin-deposit.toggle"};
             if(GetOptional(misc,"AfkRow")!=null)expectedBindings.Add("afk.toggle");
+            expectedBindings.Add("instruments.guide"); expectedBindings.Add("instruments.library");
             if(GetOptional(shell,"Companions")!=null)expectedBindings.Add("companions.manage");
             Require(controls.Where(c=>Get(c,"Command").ToString()=="Hotkey").Select(c=>(string)Get(Get(c,"Element"),"HotkeyTarget"))
                 .OrderBy(x=>x).SequenceEqual(expectedBindings.OrderBy(x=>x)),"migrated bindings retain exact original identities and the attached AFK action");
@@ -125,6 +126,8 @@ namespace NativeWorldTextProbe
                 .Select(e=>(string)Get(e,"Text")).ToArray();
             var expected=new System.Collections.Generic.List<string>{"自动重铸","自动挖矿","自动捕捉","自动收获","自动存钱"};
             if(GetOptional(Get(shell,"MiscUi"),"AfkRow")!=null)expected.Add("挂机模式");
+            if(GetOptional(Get(shell,"MiscUi"),"Guide")!=null)expected.Add("乐器音区");
+            if(GetOptional(Get(shell,"MiscUi"),"library")!=null)expected.Add("自动演奏");
             if(GetOptional(shell,"Companions")!=null)expected.Add("AI 队友");
             expected.Add("自动收税");
             Require(labels.SequenceEqual(expected),
@@ -144,14 +147,20 @@ namespace NativeWorldTextProbe
                 .Where(e=>GetOptional(e,"Description")!=null)
                 .OrderBy(e=>(float)Get(Get(e,"Rect"),"Y"))
                 .Select(e=>(string)Get(e,"Text")).ToArray();
-            Require(labels.SequenceEqual(new[]{"快捷物品","自动堆叠","自动出售","自动丢弃","持续开袋","自动提炼","保持收藏"}),
+            Require(labels.SequenceEqual(new[]{"快捷物品","自动堆叠","自动出售","自动丢弃","持续开袋","自动提炼","保持收藏","箱内收藏"}),
                 "actual Items feature order and no migrated rows: "+string.Join(" > ",labels));
             var quick=Get(page,"QuickPanel");var logical=((IEnumerable)Get(quick,"logical")).Cast<object>().ToArray();
             var backgrounds=logical.Where(p=>Get(Get(p,"Element"),"Kind").ToString()=="Panel").ToArray();
-            var first=Get(Get(backgrounds[0],"Element"),"Rect");var last=Get(Get(backgrounds[1],"Element"),"Rect");
+            Require(backgrounds.Length==3,"quick items, inventory favorites and chest favorites each own a background");
+            var first=Get(Get(backgrounds[0],"Element"),"Rect");var favorite=Get(Get(backgrounds[1],"Element"),"Rect");
+            var chest=Get(Get(backgrounds[2],"Element"),"Rect");
             var rowStarts=(float[])Get(Get(page,"layout"),"RowY");
-            Require(backgrounds.Length==2 && (float)Get(first,"Bottom")+6==rowStarts[0] && (float)Get(last,"Y")>(float)Get(first,"Bottom") &&
-                (float)Get(quick,"Height")== (float)Get(last,"Bottom")+6,"complete page keeps quick group sealed before stack and favorite as its independent footer");
+            var processing=(IEnumerable[])Get(Get(page,"ProcessingPanel"),"rows");
+            var last=processing.Last().Cast<object>().Single(e=>Get(e,"Kind").ToString()=="Panel");
+            Require((float)Get(first,"Bottom")+6==rowStarts[0] && (float)Get(favorite,"Y")>(float)Get(first,"Bottom") &&
+                (float)Get(Get(last,"Rect"),"Bottom")+6==(float)Get(favorite,"Y") &&
+                (float)Get(favorite,"Bottom")+6==(float)Get(chest,"Y") && (float)Get(chest,"Bottom")+6==(float)Get(quick,"Height"),
+                "quick ends before stack and each independent favorite row follows the preceding panel with its six-pixel gap");
         }
     }
 }

@@ -33,7 +33,7 @@ namespace NativeWorldTextProbe
         {
             // Setup only: an independently encoded immutable template avoids
             // invoking the unrelated capture Normalize pipeline for a million
-            // cells. The real library List/Preview performs all normal checks.
+            // cells. Explicit refresh first migrates this legacy test fixture.
             var id = Guid.NewGuid(); var revision = Guid.NewGuid();
             string rootDirectory = (string)Get(Get(Get(library, "worker"), "files"), "directory");
             string asset = Path.Combine(rootDirectory, id.ToString("N")), content = Path.Combine(asset, "content");
@@ -69,6 +69,9 @@ namespace NativeWorldTextProbe
                 string metadata = "{\"format\":\"JueMingR.BlueprintAsset\",\"version\":1,\"assetId\":\"" + id.ToString("N") + "\",\"name\":\"大模板预览准备并行样本\",\"contentRevision\":\"" + revision.ToString("N") + "\",\"contentHash\":\"" + digest + "\",\"width\":" + width + ",\"height\":" + height + ",\"contentCount\":" + ((long)width * height) + ",\"blockCount\":" + height + ",\"missingSummary\":\"\",\"createdTicks\":0,\"updatedTicks\":0,\"deleted\":false}";
                 File.WriteAllText(Path.Combine(asset, "metadata.json"), metadata, new UTF8Encoding(false));
             }
+            var refresh = PreviewSetup(library, library.TryRefresh(87000, 0, id));
+            Require(refresh.Refreshed && refresh.Page.Entries.Any(e => e.AssetId == id),
+                "manual refresh admits the independently encoded large legacy fixture");
             return PreviewSetup(library, library.TryList(87001, 0, id)).Page.Entries.Single(e => e.AssetId == id);
         }
         private static void ConstructionPreviewCooperation(object context, object host, object tools, object input)

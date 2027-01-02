@@ -1,5 +1,9 @@
 using System;
 using System.IO;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 using System.Threading;
 using JueMingR.Platform.Blueprint;
@@ -20,12 +24,29 @@ namespace JueMingR.Infrastructure.Blueprint
         private Stream stream;
         private readonly Func<string, FileMode, FileAccess, FileShare, Stream> open;
         private readonly Action<string> fault;
+        private readonly string templateDirectory;
         private BlueprintExchangeOwnedFile ownedCandidate;
         private WindowsBlueprintFileTicket ticket;
         private string candidate, backup;
         private byte[] expectedTarget;
         private bool attempted, committed;
         public FileBlueprintExchange() : this((path, mode, access, share) => new FileStream(path, mode, access, share, 65536, FileOptions.SequentialScan)) { }
+        public FileBlueprintExchange(string templates) : this()
+        {
+            if (!Path.IsPathRooted(templates)) throw new ArgumentException("blueprint-explicit-root");
+            templateDirectory = Path.GetFullPath(templates);
+        }
+
+        // Opening Explorer is an explicit UI action. No directory discovery,
+        // file associations or caller-supplied executable participate.
+        public void OpenTemplateFolder()
+        {
+            Guard(templateDirectory);
+            if (!Directory.Exists(templateDirectory)) throw new DirectoryNotFoundException();
+            string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            if (!Path.IsPathRooted(explorer)) throw new IOException("blueprint-shell-path");
+            using (Process.Start(new ProcessStartInfo(explorer, "\"" + templateDirectory + "\"") { UseShellExecute = false })) { }
+        }
         // Isolated tests wrap the actual external stream to hold a single OS
         // boundary; the production queue/worker/scheduler remain unchanged.
         internal FileBlueprintExchange(Func<string, FileMode, FileAccess, FileShare, Stream> open) : this(open, null) { }
@@ -75,7 +96,7 @@ namespace JueMingR.Infrastructure.Blueprint
                     while (at < command.Count) { int count = stream.Read(command.Buffer, at, command.Count - at); if (count == 0) throw new EndOfStreamException(); at += count; }
                     return new BlueprintExchangeIoReceipt { Success = true, Count = at, Length = stream.Length };
                 case BlueprintExchangeIoKind.BeginTarget:
-                    RequireFresh(command.Ticket); Guard(ticket.NormalizedPath); Guard(Path.GetDirectoryName(ticket.NormalizedPath));
+                    RequireFresh(command.Ticket); Guard(ticket.NormalizedPath); GuardExportDirectory(Path.GetDirectoryName(ticket.NormalizedPath));
                     if (ticket.Disposition == BlueprintTargetDisposition.ConfirmedReplace)
                         using (FileStream target = ticket.OpenConfirmedTarget()) expectedTarget = Hash(target);
                     else if (File.Exists(ticket.NormalizedPath) || Directory.Exists(ticket.NormalizedPath)) throw new InvalidDataException("blueprint-exchange-target-changed");
@@ -96,7 +117,7 @@ namespace JueMingR.Infrastructure.Blueprint
                     ownedCandidate.Capture(stream); stream.Dispose(); stream = null;
                     using (var readback = new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.Read))
                         if (readback.Length != length || !Equal(expectedCandidate, Hash(readback))) throw new InvalidDataException("blueprint-exchange-candidate-readback");
-                    Guard(ticket.NormalizedPath); Guard(candidate);
+                    Guard(ticket.NormalizedPath); Guard(candidate); GuardExportDirectory(Path.GetDirectoryName(ticket.NormalizedPath));
                     if (ticket.Disposition == BlueprintTargetDisposition.ConfirmedReplace)
                     {
                         // The native permission belongs to the object it showed.
@@ -152,6 +173,34 @@ namespace JueMingR.Infrastructure.Blueprint
             // objects remain recovery material. Never adopt an existing tmp.
             candidate = backup = null; ownedCandidate = null; expectedTarget = null; ticket?.Dispose(); ticket = null; attempted = committed = false; return retained;
         }
+        // Native overwrite consent applies only to external files. Resolve
+        // directory handles on the IO lane so 8.3 / drive aliases cannot turn
+        // an export into a second writer for the library or its recovery data.
+        private void GuardExportDirectory(string directory)
+        {
+            Guard(directory);
+            if (templateDirectory == null) return;
+            string target = FinalDirectory(directory) + Path.DirectorySeparatorChar;
+            string parent = FinalDirectory(Path.GetDirectoryName(templateDirectory)) + Path.DirectorySeparatorChar;
+            if (target.StartsWith(parent + Path.GetFileName(templateDirectory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                target.StartsWith(parent + ".templates-store" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("blueprint-exchange-library-protected");
+        }
+        private static string FinalDirectory(string path)
+        {
+            using (var handle = CreateFile(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, 0x02000000, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) throw new IOException("blueprint-directory-unavailable");
+                var name = new StringBuilder(512);
+                uint length = GetFinalPathNameByHandle(handle, name, (uint)name.Capacity, 2); // VOLUME_NAME_NT
+                if (length == 0 || length >= name.Capacity) throw new IOException("blueprint-directory-unresolved");
+                return name.ToString().TrimEnd(Path.DirectorySeparatorChar);
+            }
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(string name, uint access, FileShare share, IntPtr security, FileMode mode, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder name, uint capacity, uint flags);
         private static void Guard(string path)
         {
             string current = Path.GetFullPath(path);

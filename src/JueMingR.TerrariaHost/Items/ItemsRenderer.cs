@@ -19,6 +19,8 @@ namespace JueMingR.TerrariaHost.Items
         private SpriteBatch batch;
         private Matrix passMatrix;
         private Rectangle passClip;
+        private F5Element closeButton;
+        private bool closeScaledOutline;
         internal float RowHeight { get; set; }
         internal bool ScaledTextOutline { get; set; }
         internal int Generation { get; private set; }
@@ -36,7 +38,7 @@ namespace JueMingR.TerrariaHost.Items
         {
             var nextFont = FontAssets.MouseText?.Value; var nextPixel = TextureAssets.MagicPixel?.Value; var nextSurface = TextureAssets.InventoryBack?.Value;
             if (!ReferenceEquals(font, nextFont) || !ReferenceEquals(pixel, nextPixel) || !ReferenceEquals(surface, nextSurface))
-            { Generation++; sizes.Clear(); }
+            { Generation++; sizes.Clear(); closeButton = null; }
             font = nextFont; pixel = nextPixel; surface = nextSurface;
             if (font == null || pixel == null || pixel.IsDisposed) return false;
             return true;
@@ -120,6 +122,25 @@ namespace JueMingR.TerrariaHost.Items
         internal void Label(F5Element element, Color ink) { F5ControlRenderer.Text(batch, font, element, ink, ScaledTextOutline); }
         internal void Button(F5Element element, bool selected, bool enabled, bool off, bool hovered, bool pressed = false)
         { F5ControlRenderer.Button(batch, pixel, surface, font, element, hovered, enabled, selected ? (Color?)(off ? Color.IndianRed : Color.LightGreen) : null, subduedWhenDisabled: true, pressed: pressed, transform: passMatrix, scaledOutline: ScaledTextOutline); }
+        internal void CloseButton(F5Rect rect, bool hovered, bool pressed = false, bool enabled = true)
+        {
+            // Keep one local glyph per renderer. Dragging and hovering only
+            // change the draw offset/tint, never the measured control.
+            if (closeButton == null || closeButton.Rect.Width != rect.Width || closeButton.Rect.Height != rect.Height ||
+                closeScaledOutline != ScaledTextOutline)
+            {
+                closeScaledOutline = ScaledTextOutline;
+                closeButton = F5Layout.CloseButton(new F5Rect(0, 0, rect.Width, rect.Height), Measure("X"), closeScaledOutline);
+            }
+            F5ControlRenderer.Button(batch, pixel, surface, font, closeButton, hovered, enabled, null, rect.X, rect.Y,
+                subduedWhenDisabled: true, pressed: pressed, transform: passMatrix, scaledOutline: ScaledTextOutline);
+        }
+        // Permissions always project their stored value. Candidate callers
+        // draw only selected entries, after icons, and never supply a red state.
+        internal void ItemUnderline(F5Rect rect, bool allowed = true)
+        { Fill(F5Layout.ItemUnderline(rect, passMatrix), allowed ? Color.LightGreen : Color.IndianRed); }
+        internal void LabelUnderline(F5Element label)
+        { Fill(F5Layout.LabelUnderline(label.Rect, passMatrix), Color.LightGreen); }
         internal void ItemButton(F5Rect rect, bool enabled, bool hovered)
         { DrawItemButton(rect, enabled, hovered, 2); }
         internal void CompactItemButton(F5Rect rect, bool enabled, bool hovered)
@@ -186,7 +207,7 @@ namespace JueMingR.TerrariaHost.Items
         }
         internal void Cross(F5Rect r, bool enabled)
         {
-            // Shared pure-stroke symbol for close controls and missing stock.
+            // Compact removal controls and missing stock keep the red symbol.
             // Drawing is inset; the caller retains the complete hit area.
             var color = enabled ? new Color(255, 92, 92) : new Color(146, 68, 68);
             Stroke(new Vector2(r.X + 6, r.Y + 5.5f), new Vector2(r.Right - 6.5f, r.Bottom - 6), color, 1.6f);

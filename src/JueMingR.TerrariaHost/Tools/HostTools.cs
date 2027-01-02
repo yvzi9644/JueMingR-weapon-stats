@@ -150,9 +150,26 @@ namespace JueMingR.TerrariaHost.Tools
             // Selection only records a region during HandleInput, before the
             // world step. Its later swings still require automatic admission.
             Input.ClaimUseGesture(chord);var p=Player;if(!Input.CanStartActions || !CanRetainUse(p,false))return;
-            var point=Main.MouseWorld;int x=(int)(point.X/16),y=(int)(point.Y/16);var tile=World.WorldTileObservation.ReadCurrent(x,y);
-            bool ok=tile.Readable && tile.Active && Mining.Select(p,x,y,tile.Type,false);
-            string message=ok?(Mining.Region.Truncated?"已选中 512 格，超出部分未加入":"已选中 "+Mining.Region.Count+" 格挖矿区域"):"光标处没有可选矿物，保留原区域";
+            bool ok=false;
+            string message;
+            if(!AutoMining.HasPick(p))message="请先手持镐或钻头";
+            else
+            {
+                var point=Main.MouseWorld;int x=(int)(point.X/16),y=(int)(point.Y/16);
+                var tile=World.WorldTileObservation.ReadCurrent(x,y);
+                if(!tile.Readable)message="暂时无法识别目标方块";
+                else if(!tile.Active)message="请将光标对准矿物";
+                else if(!MiningRegion.Supported(tile.Type))message="该方块不支持自动挖矿";
+                // Selection rechecks the seed before publishing the candidate.
+                // Losing it here is different from observing air initially.
+                else if(!Mining.Select(p,x,y,tile.Type,false))message="暂时无法识别目标方块";
+                else
+                {
+                    ok=true;
+                    message="已选中 "+Mining.Region.Count+(Mining.Region.Truncated?" 格，超出部分未加入":" 格挖矿区域");
+                }
+            }
+            if(!ok && Mining.HasLiveRegion(p))message+="，保留原区域";
             Feedback?.Show(SelectAction,message,ok,()=>Runtime.IsSessionActive,Feedback.Capture());
         }
         internal bool Admit(Player p,bool heldInventory)
@@ -184,6 +201,10 @@ namespace JueMingR.TerrariaHost.Tools
         // Existing fishing owners retain selection through focus quarantine
         // and network locks; Admit still requires a real usable world step.
         internal bool CanRetainFishingUse(Player p,bool heldInventory)
+        {return CanRetainBackgroundUse(p,heldInventory);}
+        // Focus asks before the current pause decision. Retention alone
+        // cannot authorize use through a pause or an inventory lock.
+        internal bool CanRetainBackgroundUse(Player p,bool heldInventory)
         {return CanInterface?.Invoke()==true && CanRetainPlayer(p,heldInventory,false,true);}
         internal Func<bool> FishingBackgroundDemand;
         // Only capture and the return owed by its own rod loan share this

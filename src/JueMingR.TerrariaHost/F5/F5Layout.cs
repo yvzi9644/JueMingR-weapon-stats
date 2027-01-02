@@ -41,13 +41,19 @@ namespace JueMingR.TerrariaHost.F5
         CombatReportOn, CombatReportOff, CombatGoblinOn, CombatGoblinOff, CombatWhipAutoSwitchOn, CombatWhipAutoSwitchOff, CombatInterval, CombatWhipTagSlots,
         ObservationPolicy,ObservationCenter,ObservationDummy,ObservationCritters,ObservationRadius,
         ObservationCollisionOn,ObservationCollisionOff,ObservationPathOn,ObservationPathOff,ObservationMarker,ObservationAimOn,ObservationAimOff,ObservationAimLock,
+        ObservationExplosionConfigure, ObservationExplosionOn, ObservationExplosionOff,
         EnableViewUnlock, DisableViewUnlock, ViewZoomMinus, ViewZoomTrack, ViewZoomPlus, ViewZoomValue,
         MovementJumpOn, MovementJumpOff, MovementDashOn, MovementDashOff, MovementTeleportOn, MovementTeleportOff, MovementDashMode,
         MovementFallOn, MovementFallOff, MovementFallConfigure,
+        MovementGrappleOn, MovementGrappleOff, MovementGrappleConfigure,
         BlueprintCapture, BlueprintSave, BlueprintToolbarOn, BlueprintToolbarOff, BlueprintLibrary, BlueprintMove, BlueprintRemove,
         BlueprintMirror, BlueprintTrim, BlueprintConfirmTrim, BlueprintAutoBuildOn, BlueprintAutoBuildOff, BlueprintMaterials,
         BlueprintSubstitutionConfigure, BlueprintSubstitutionOn, BlueprintSubstitutionOff, BlueprintConfigureBuild, BlueprintCreateRed, BlueprintConfirmRed,
-        BlueprintAutoDemolishOn, BlueprintAutoDemolishOff, BlueprintRedList, BlueprintPlacedList, ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff, SocialEquipmentOn, SocialEquipmentOff, WeaponStatsOn, WeaponStatsOff, WhipSwitchConfigure, WhipSwitchOn, WhipSwitchOff, BossDebuffConfigure, BossDebuffOn, BossDebuffOff, HoverDpsPreviewOn, HoverDpsPreviewOff, BossRefDamageOn, BossRefDamageOff, SpawnZoneOn, SpawnZoneOff, PlayerMicroBarsOn, PlayerMicroBarsOff, FarmStatsOn, FarmStatsOff, BossTacticalOn, BossTacticalOff, HoikOverlayOn, HoikOverlayOff, HoikOverlayOpacity, CraftTreeOpenExplorer, CraftTreeOn, CraftTreeOff, ChestSearchOn, ChestSearchOff, PartyStatusPreview, PartyStatusOn, PartyStatusOff, RareDropRadarOn, RareDropRadarOff, TravelingMerchantOn, TravelingMerchantOff, MapWorldHintsOn, MapWorldHintsOff, NpcDiscountHudOn, NpcDiscountHudOff, WorldTimingCapsuleOn, WorldTimingCapsuleOff, WorldTimingCapsuleLock, TravelingMerchantLock, PartyStatusLock, PixelArtOpen, VanityWardrobeOpen, VfxAtmosphereOpen, VfxAtmosphereOn, VfxAtmosphereOff, MusicPlayerOpen, MusicPlayerLock, MusicPlayerOn, MusicPlayerOff, BaseTimelapseOpen, BaseTimelapseSnap, ArcadeHallOpen, BuildLabOpen, BestiaryTrackerOpen }
+        BlueprintAutoDemolishOn, BlueprintAutoDemolishOff, BlueprintRedList, BlueprintPlacedList,
+        // CombatExperimentControls maps its rows onto these ordered pairs.
+        ExperimentLockOn, ExperimentLockOff, ExperimentRateOn, ExperimentRateOff, ExperimentWallOn, ExperimentWallOff,
+        SocialEquipmentOn, SocialEquipmentOff, ArmorUnlockOn, ArmorUnlockOff, LoadoutUnlockOn, LoadoutUnlockOff,
+        WeaponStatsOn, WeaponStatsOff, WhipSwitchConfigure, WhipSwitchOn, WhipSwitchOff, BossDebuffConfigure, BossDebuffOn, BossDebuffOff, HoverDpsPreviewOn, HoverDpsPreviewOff, BossRefDamageOn, BossRefDamageOff, SpawnZoneOn, SpawnZoneOff, PlayerMicroBarsOn, PlayerMicroBarsOff, FarmStatsOn, FarmStatsOff, BossTacticalOn, BossTacticalOff, HoikOverlayOn, HoikOverlayOff, HoikOverlayOpacity, CraftTreeOpenExplorer, CraftTreeOn, CraftTreeOff, ChestSearchOn, ChestSearchOff, PartyStatusPreview, PartyStatusOn, PartyStatusOff, RareDropRadarOn, RareDropRadarOff, TravelingMerchantOn, TravelingMerchantOff, MapWorldHintsOn, MapWorldHintsOff, NpcDiscountHudOn, NpcDiscountHudOff, WorldTimingCapsuleOn, WorldTimingCapsuleOff, WorldTimingCapsuleLock, TravelingMerchantLock, PartyStatusLock, PixelArtOpen, VanityWardrobeOpen, VfxAtmosphereOpen, VfxAtmosphereOn, VfxAtmosphereOff, MusicPlayerOpen, MusicPlayerLock, MusicPlayerOn, MusicPlayerOff, BaseTimelapseOpen, BaseTimelapseSnap, ArcadeHallOpen, BuildLabOpen, BestiaryTrackerOpen }
 
     internal sealed class F5Element
     {
@@ -312,6 +318,19 @@ namespace JueMingR.TerrariaHost.F5
             // selected control still validates its real remaining line space.
             return Math.Max(surface.Y + 1, y);
         }
+        // The caller owns the entire hit box. Scale the solitary X with a
+        // compact skin, using raw unscaled glyph bounds and this pass's outline.
+        internal static F5Element CloseButton(F5Rect rect, F5Size glyph, bool scaledOutline = false)
+        {
+            float side = Math.Min(rect.Width, rect.Height);
+            float scale = .7f * Math.Min(1, side / 32);
+            float room = side - 8 - (scaledOutline ? 0 : 4);
+            scale = Math.Min(scale, room / Math.Max(1, Math.Max(glyph.Width, glyph.Height) + (scaledOutline ? 2 : 0)));
+            float edge = scaledOutline ? scale : 2;
+            var size = new F5Size(glyph.Width * scale + 2 * edge, glyph.Height * scale + 2 * edge,
+                glyph.OffsetX * scale - edge, glyph.OffsetY * scale - edge);
+            return new F5Element(F5ElementKind.Button, rect, "X", size, scale, F5Command.None);
+        }
         internal static F5Rect ButtonSurface(F5Element element)
         {
             // The lock skin and its underline span both adjacent hit regions.
@@ -334,6 +353,23 @@ namespace JueMingR.TerrariaHost.F5
             var surface = ButtonSurface(element).Offset(x, y);
             float contentWidth = element.Command == F5Command.ObservationAimLock ? surface.Width : element.TextSize.Width;
             return ShortUnderline(surface, contentWidth, ButtonLabel(element, matrix.M22).Bottom + y, matrix);
+        }
+        internal static F5Rect ItemUnderline(F5Rect rect, Microsoft.Xna.Framework.Matrix matrix)
+        {
+            // ItemButton insets the borrowed skin by two units. Use the same
+            // bottom edge even for compact cards so icon animation cannot move it.
+            var surface = new F5Rect(rect.X, rect.Y, rect.Width, rect.Height - 2);
+            return ShortUnderline(surface, rect.Width, rect.Y, matrix);
+        }
+        internal static F5Rect LabelUnderline(F5Rect label, Microsoft.Xna.Framework.Matrix matrix)
+        {
+            // A fish name follows its icon. Its outlined text, not the entire
+            // card, owns the selection line and the half-unit gap above it.
+            double left = Math.Ceiling(label.X * (double)matrix.M11 + matrix.M41);
+            double right = Math.Floor(label.Right * (double)matrix.M11 + matrix.M41);
+            double top = Math.Ceiling((label.Bottom + .5) * matrix.M22 + matrix.M42);
+            return new F5Rect((float)((left - matrix.M41) / matrix.M11), (float)((top - matrix.M42) / matrix.M22),
+                (float)(Math.Max(0, right - left) / matrix.M11), 2 / matrix.M22);
         }
         private static F5Rect ShortUnderline(F5Rect surface, float contentWidth, float textBottom, Microsoft.Xna.Framework.Matrix matrix)
         {

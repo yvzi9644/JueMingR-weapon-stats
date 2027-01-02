@@ -96,7 +96,7 @@ namespace NativeWorldTextProbe
                 Call(Get(secondActor,"Behavior"), "PositionChanged", second);
                 first.inventory[0] = new Item(ItemID.WoodFishingPole);
                 NativeCompanionServiceTaskChecks.Run(host,human,first,tick);
-                NativeCompanionResourceTaskChecks.Run(host,human,first,tick);
+                NativeCompanionResourceTaskChecks.Run(context,host,human,first,tick);
                 NativeCompanionWorldMemoryChecks.Run(host,human,first,second,tick);
                 var frozen = Capture(human);
                 var nearest = human.Bottom;

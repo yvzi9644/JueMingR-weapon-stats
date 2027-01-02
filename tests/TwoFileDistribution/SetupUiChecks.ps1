@@ -17,12 +17,13 @@ $repositoryRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $OutputRoot=[IO.Path]::GetFullPath($OutputRoot)
 if(-not $OutputRoot.StartsWith((Join-Path $repositoryRoot '.local')+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $OutputRoot)){throw 'Use a new isolated .local output root.'}
 [void][IO.Directory]::CreateDirectory($OutputRoot)
+. (Join-Path $PSScriptRoot '../../scripts/workload/DevelopmentEnvironment.ps1')
 . (Join-Path $PSScriptRoot '../../scripts/phase0s/TransientBuildCleanup.ps1')
 # Keep result files in the requested location even if a consumer fails. The
 # separate, short sandbox is never registered until every check has passed.
 $build = New-JmrTransientBuildRoot -RepositoryRoot $repositoryRoot -SetupChecks
 [IO.File]::WriteAllText((Join-Path $OutputRoot 'transient-root.txt'), $build)
-& dotnet.exe build (Join-Path $PSScriptRoot 'SetupServiceChecks.csproj') -c Release --nologo "-p:JueMingRBuildRoot=$build"
+Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build (Join-Path $PSScriptRoot 'SetupServiceChecks.csproj') -c Release --nologo "-p:JueMingRBuildRoot=$build" }
 if($LASTEXITCODE -ne 0){throw 'Setup checks did not compile.'}
 $checks=Join-Path $build 'bin/SetupServiceChecks/Release/net472/SetupServiceChecks.exe'
 & $checks --extract ([IO.Path]::GetFullPath($SetupExecutable)) $OutputRoot

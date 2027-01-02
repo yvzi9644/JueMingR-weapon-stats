@@ -77,7 +77,7 @@ try{
         $hidden=Join-Path $directory 'HiddenDefault.cs'
         try{
             [IO.File]::WriteAllText($hidden,'class HiddenDefault {}');[IO.File]::SetAttributes($hidden,[IO.FileAttributes]::Hidden)
-            $hiddenJson=@(& dotnet.exe msbuild $path -nologo -p:Configuration=Debug -p:Platform=x86 -getItem:Compile)
+            $hiddenJson=@(Invoke-JmrDevelopmentCommand -Action { & dotnet.exe msbuild $path -nologo -p:Configuration=Debug -p:Platform=x86 -getItem:Compile })
             if($LASTEXITCODE -ne 0){throw 'Actual SDK hidden-source premise failed.'}
             $hiddenItems=($hiddenJson -join "`n")|ConvertFrom-Json
             Assert-Compilation (@($hiddenItems.Items.Compile|Where-Object {$_.FullPath -ceq $hidden}).Count -eq 1) 'actual SDK default Compile includes a real Windows Hidden .cs'
@@ -101,7 +101,7 @@ try{
         $namespaced=Join-Path $fixture 'Directory.Build.props'
         $glob=(Join-Path ([IO.Path]::GetFullPath((Join-Path $fixture 'extras'))) '*.cs').Replace('&','&amp;')
         [IO.File]::WriteAllText($namespaced,('<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><ItemGroup><Compile Include="'+$glob+'" /></ItemGroup></Project>'))
-        $namespaceJson=@(& dotnet.exe msbuild $path -nologo -p:Configuration=Debug -p:Platform=x86 -getItem:Compile)
+        $namespaceJson=@(Invoke-JmrDevelopmentCommand -Action { & dotnet.exe msbuild $path -nologo -p:Configuration=Debug -p:Platform=x86 -getItem:Compile })
         if($LASTEXITCODE -ne 0){throw 'Actual locked SDK did not accept the standard namespaced imported project fixture.'}
         $namespaceItems=($namespaceJson -join "`n")|ConvertFrom-Json
         Assert-Compilation (@($namespaceItems.Items.Compile|Where-Object {$_.FullPath -ceq $extra}).Count -eq 1) 'actual SDK accepts standard XML namespace with external glob Compile'
@@ -129,7 +129,7 @@ try{
     [IO.File]::WriteAllText((Join-Path $childDirectory 'Child.csproj'),'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net472</TargetFramework><PlatformTarget>x86</PlatformTarget></PropertyGroup><ItemGroup><Compile Include="../extras/Linked.cs" Condition="''$(UseExtraAssertions)'' == ''true''" /></ItemGroup></Project>')
     [IO.File]::WriteAllText($path,'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net472</TargetFramework><PlatformTarget>x86</PlatformTarget><OutputType>Exe</OutputType></PropertyGroup><ItemGroup><ProjectReference Include="../../child/Child.csproj" AdditionalProperties="UseExtraAssertions=true" /></ItemGroup></Project>')
     [IO.File]::WriteAllText($program,'class Program { static void Main() { System.Console.WriteLine(Linked.Value); } }')
-    & dotnet.exe build $path --configuration Debug --nologo -p:Platform=x86|Out-Host
+    Invoke-JmrDevelopmentCommand -Action { & dotnet.exe build $path --configuration Debug --nologo -p:Platform=x86 }|Out-Host
     if($LASTEXITCODE -ne 0){throw 'Actual property-bearing ProjectReference fixture did not compile its linked assertion source.'}
     $exe=Join-Path $directory 'bin/x86/Debug/net472/JueMingR.ArchitectureTests.exe'
     $actual=@(& $exe)

@@ -1014,13 +1014,27 @@ namespace JueMingR.TerrariaHost.Combat
             // accMerman is cleared by Player.Update before the completed
             // observation. Read the finite owning accessories without running
             // equipment updates or using another player's static scratch.
-            for(int slot=3,end=SocialEquipment.Enabled(p)?20:10;slot<end;slot++)
-            {int type=AccessoryType(p,slot);if(type==497 || type==861 || type==3110)return true;}
+            return HasSwimGear(p,true);
+        }
+        internal static bool GrantsMerfolk(int type) => type==497 || type==861 || type==3110;
+        internal static bool GrantsFlipper(int type) => type==187 || type==394 || type==1860 || type==1861 || type==3994 || type==3995;
+        private static bool HasSwimGear(Player p,bool merfolk)
+        {
+            if(SocialEquipment.Enabled(p) || SocialEquipment.LoadoutsEnabled(p))
+            {
+                foreach(var entry in SocialEquipment.Enumerate(p))
+                    if(entry.Slot%10>=3 && (merfolk?GrantsMerfolk(entry.Item.type):GrantsFlipper(entry.Item.type)))return true;
+                return false;
+            }
+            for(int slot=3;slot<10;slot++)
+            {
+                int type=AccessoryType(p,slot);
+                if(merfolk?GrantsMerfolk(type):GrantsFlipper(type))return true;
+            }
             return false;
         }
         private static int AccessoryType(Player p,int slot)
         {
-            if(slot>=10)return slot<13?0:SocialEquipment.ActiveItem(p,slot)?.type??0;
             if(!p.IsItemSlotUnlockedAndUsable(slot))return 0;
             var item=p.GetEffectiveArmor(slot);
             return item.expertOnly && !Main.expertMode?0:item.type;
@@ -1032,11 +1046,7 @@ namespace JueMingR.TerrariaHost.Combat
             // them even when the completed aggregate also includes merfolk.
             for(int i=0;i<p.buffType.Length;i++)if(p.buffTime[i]>0)
             {int b=p.buffType[i];if(b==109 || b==131 || b==168 || b==265 || b==279 || b==305)return true;}
-            for(int slot=3,end=SocialEquipment.Enabled(p)?20:10;slot<end;slot++)
-            {
-                int t=AccessoryType(p,slot);if(t==187 || t==394 || t==1860 || t==1861 || t==3994 || t==3995)return true;
-            }
-            return false;
+            return HasSwimGear(p,false);
         }
         internal static NpcMotionState Read(NPC n,long session)
         {

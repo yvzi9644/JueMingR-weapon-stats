@@ -9,9 +9,16 @@ function Assert-PackageCheck([bool] $Condition, [string] $Message) {
 }
 $root = Join-Path ([IO.Path]::GetTempPath()) ('JueMingR-package-check-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($root) | Out-Null
+$keepDevelopmentFixture = $false
 try {
     & (Join-Path $PSScriptRoot 'Invoke-PackageCleanupChecks.ps1') -TemporaryParent $root
     & (Join-Path $repository 'tests/TwoFileDistribution/TransientBuildCleanupChecks.ps1') -TemporaryParent $root
+    # The new checks detach their own junctions in finally. Leave a failed
+    # sandbox intact for inspection instead of recursively discarding it.
+    $keepDevelopmentFixture = $true
+    & (Join-Path $repository 'tests/TwoFileDistribution/ExperimentRunnerChecks.ps1') -TemporaryParent $root
+    & (Join-Path $repository 'tests/TwoFileDistribution/DevelopmentInventoryChecks.ps1') -TemporaryParent $root
+    $keepDevelopmentFixture = $false
     # Tiny inert files test archive identity, not a fake Terraria or product DLL.
     $zipPath = Join-Path $root 'fixture.zip'
     $archive = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
@@ -164,7 +171,10 @@ function global:git {$global:LASTEXITCODE=0}
     $buildRecorder=Join-Path $buildMini 'build-recorder.exe'
     Add-Type -TypeDefinition @'
 using System;using System.IO;class BuildDispatchRecorder{
- static void Main(string[] args){if(args[0]=="--version"){Console.WriteLine("10.0.203");return;}
+ static void Main(string[] args){
+ if((args[0]=="--version" || args[0]=="build") && Environment.GetEnvironmentVariable("DOTNET_ADD_GLOBAL_TOOLS_TO_PATH")!="false")
+     throw new InvalidOperationException("Unguarded SDK invocation");
+ if(args[0]=="--version"){Console.WriteLine("10.0.203");return;}
  if(args[0]=="build"){string root=null;foreach(string a in args)if(a.StartsWith("-p:JueMingRBuildRoot="))root=a.Substring(21);
  string dir=Path.Combine(root,"bin/JueMingR.ArchitectureTests/x86/Debug/net472");Directory.CreateDirectory(dir);
  File.Copy(System.Reflection.Assembly.GetExecutingAssembly().Location,Path.Combine(dir,"JueMingR.ArchitectureTests.exe"));}
@@ -207,5 +217,6 @@ function global:Get-Command { [CmdletBinding()]param([string]$Name)
             [IO.Directory]::Delete($link,$false)
         }
     }
-    Remove-Item -LiteralPath $absolute -Recurse -Force
+    if ($keepDevelopmentFixture) { Write-Warning ("Failed development fixture retained at " + $absolute) }
+    else { Remove-Item -LiteralPath $absolute -Recurse -Force }
 }

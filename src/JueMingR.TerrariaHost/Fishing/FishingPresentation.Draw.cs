@@ -45,8 +45,8 @@ namespace JueMingR.TerrariaHost.Fishing
             // target lights on hover; icons do not imply separate commands.
             if(p.Command==Command.ApplyPreset){if(hover && p.Enabled)renderer.ItemButton(e.Rect,true,true);return;}
             if(p.Command==Command.DeletePreset){if(hover)renderer.ItemButton(e.Rect,p.Enabled,true);renderer.Cross(new F5Rect(e.Rect.X+(e.Rect.Width-22)/2,e.Rect.Y+(e.Rect.Height-22)/2,22,22),p.Enabled);return;}
-            if(p.Command==Command.Close && overlay==Overlay.Presets)
-            {if(hover)renderer.ItemButton(e.Rect,p.Enabled,true);F5ControlRenderer.Text(Main.spriteBatch,FontAssets.MouseText.Value,p.Label,hover?Color.White:Color.LightSteelBlue);return;}
+            if(p.Command==Command.Close && (overlay==Overlay.Presets || overlay==Overlay.Keyword))
+            {renderer.CloseButton(e.Rect,hover,hover && ReferenceEquals(armed,p),p.Enabled);return;}
             // Keep the forgiving hit target; the glyph itself is a small square
             // rather than two diagonals stretched to the full card height.
             if(p.Command==Command.Remove){renderer.Cross(new F5Rect(e.Rect.X+(e.Rect.Width-22)/2,e.Rect.Y+(e.Rect.Height-22)/2,22,22),p.Enabled);return;}
@@ -81,7 +81,11 @@ namespace JueMingR.TerrariaHost.Fishing
                         Main.spriteBatch.Draw(icon,new Vector2(rect.X+rect.Width/2,rect.Y+rect.Height/2),frame,Color.White,0,new Vector2(frame.Width/2f,frame.Height/2f),scale,SpriteEffects.None,0);
                     }
                 }
-                if(p.Label!=null)renderer.Label(p.Label);if(p.Selected)renderer.Selection(e.Rect);
+                if(p.Label!=null)
+                {
+                    renderer.Label(p.Label);
+                    if(p.Command==Command.Select && p.Selected)renderer.LabelUnderline(p.Label);
+                }
             }
             else renderer.Button(e,p.Selected,p.Enabled,p.Command==Command.Feature && p.Value==0,hover);
         }

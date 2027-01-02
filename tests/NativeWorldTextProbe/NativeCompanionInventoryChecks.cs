@@ -16,7 +16,7 @@ namespace NativeWorldTextProbe
 {
     internal static class NativeCompanionInventoryChecks
     {
-        internal static void Run(object host, Guid id, Player owner, Player ai)
+        internal static void Run(object context, object host, Guid id, Player owner, Player ai)
         {
             var assembly = host.GetType().Assembly;
             var operation = assembly.GetType("JueMingR.TerrariaHost.Companions.CompanionBulkOperation", true);
@@ -74,10 +74,16 @@ namespace NativeWorldTextProbe
                 ai.inventory[12] = new Item(ItemID.CopperCoin) { stack = 4 };
                 zones.SetValue(null, AccessTools.Method(previousZones.GetType(), "Empty").Invoke(null,
                     new object[] { Main.maxTilesX, Main.maxTilesY }));
-                Require((bool)Call(host, "NearbyStack", id) && ai.inventory[10].stack == 45 &&
-                    ai.inventory[1].stack == 8 && ai.inventory[11].stack == 4 && ai.inventory[12].stack == 4 &&
-                    ai.bank2.item[0].stack == 1 && ai.bank2.item[1].stack == 9999 && chest.item[0].stack == 9999,
-                    "nearby stack uses only ordinary AI stock, then 25 safe + 30 local chest + 45 remainder: " + Get(host, "Feedback"));
+                chest.item[1] = new Item();
+                NativeChestFavoriteInputChecks.SetMarks(context, chest, true, 0, 1);
+                try
+                {
+                    Require((bool)Call(host, "NearbyStack", id) && ai.inventory[10].stack == 45 &&
+                        ai.inventory[1].stack == 8 && ai.inventory[11].stack == 4 && ai.inventory[12].stack == 4 &&
+                        ai.bank2.item[0].stack == 1 && ai.bank2.item[1].stack == 9999 && chest.item[0].stack == 9999 &&
+                        chest.item[1].IsAir, "nearby stack: 25 safe + 30 marked stack + 45 remainder, reserved blank untouched: " + Get(host, "Feedback"));
+                }
+                finally { NativeChestFavoriteInputChecks.SetMarks(context, chest, false, 0, 1); }
                 FishingSharing(host, owner, ai);
                 Research(host, id, owner, ai);
                 int Amount(int held, bool completeOnly) => (int)AccessTools.Method(host.GetType(), "ResearchAmount")

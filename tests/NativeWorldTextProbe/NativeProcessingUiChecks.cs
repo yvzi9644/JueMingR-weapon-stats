@@ -73,6 +73,16 @@ namespace NativeWorldTextProbe
                 var labels=((Array)Get(grid,"buttons")).Cast<object>().Select(e=>(string)Get(e,"Text"));
                 Require((bool)Get(grid,"Visible") && (bool)Get(grid,"Extraction") && labels.SequenceEqual(new[]{"泥沙块","雪泥块","沙漠化石","钓鱼垃圾","发光苔藓","臭臭","蜂巢","贝壳堆","黑曜石"}),
                     "extraction popup contains exactly nine material actions");
+                var cells=(Array)Get(grid,"cells");
+                Require((float)Get(Get(grid,"close"),"Bottom")<(float)Get(cells.GetValue(0),"Y") && (int)Get(grid,"Mask")==settings[1].Value.Materials,
+                    "extraction has an independent close surface and reads the material mask even with the feature off");
+                foreach(int index in new[]{0,3,4})
+                {
+                    var point=NativeToolsUiChecks.Point(cells.GetValue(index));
+                    var hint=(string)Call(grid,"Hint",point.X,point.Y,null);
+                    Require(hint.Contains("自动提炼") && hint.Contains(index==3?"旧鞋、海草、锡罐":index==4?"氦苔藓":"泥沙块"),
+                        "material hover names the permitted action and the real inputs");
+                }
                 int builds=(int)Get(grid,"LayoutBuilds");
                 for(int i=0;i<120;i++)Call(shell,"PrepareExtractionWindow",Matrix.Identity,new Vector2(960,760),false);
                 Require((int)Get(grid,"LayoutBuilds")==builds,"stable extraction popup reuses layout");

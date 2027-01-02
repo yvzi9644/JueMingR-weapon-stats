@@ -1,3 +1,4 @@
+. (Join-Path $PSScriptRoot 'DevelopmentEnvironment.ps1')
 . (Join-Path $PSScriptRoot 'Workload.Definitions.ps1')
 . (Join-Path $PSScriptRoot 'Workload.NativeContent.ps1')
 . (Join-Path $PSScriptRoot 'Workload.ReadWindow.ps1')
@@ -68,6 +69,14 @@ function Get-WorkloadRoute {
     foreach ($path in $Paths) {
         $path=$path.Replace('\','/')
         if (Test-WorkloadNonExecutableInput $path) { continue }
+        # TXT selection uses the worker's batch limit and the file adapters.
+        # Keep their instrument routes as well as the shared picker checks.
+        if($path -cin @('src/JueMingR.Features/Instruments/InstrumentLibraryWorker.cs',
+                        'src/JueMingR.Infrastructure/Instruments/WindowsInstrumentFileDialog.cs',
+                        'src/JueMingR.Infrastructure/Instruments/InstrumentLibraryStorage.cs',
+                        'src/JueMingR.Platform/Instruments/IInstrumentFileDialog.cs')){
+            [void]$groups.Add('check:BlueprintDialogChecks')
+        }
         # The companion's real-order native creator also uses Mouse/Point from
         # this grouped helper. Add that consumer without replacing its existing
         # UI/tool routes or the conservative explicit-graphics fallback.
@@ -133,7 +142,7 @@ function Get-WorkloadRoute {
             '^tests/NativeWorldTextProbe/ProbeGraphics\.cs$' { [void]$groups.Add('shared-host'); continue }
             # The stage reader is loaded by build, package and original-ZIP
             # verification; retain both tool consumer groups when it changes.
-            '^scripts/workload/(AimStage\.Development|DevelopmentCandidate|Workload\.Cleanup)\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
+            '^scripts/workload/(AimStage\.Development|DevelopmentCandidate|DevelopmentEnvironment|Workload\.Cleanup)\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
             '^scripts/(build-phase0s-validation-package|test-phase0s)\.ps1$|^scripts/phase0s/(ManualTestBuild\.Support|PackageCleanup\.Support|TransientBuildCleanup)\.ps1$|^tests/Phase0S/Invoke-PackageCleanupChecks\.ps1$' { [void]$groups.Add('workload-tools');[void]$groups.Add('package-tools');continue }
             '^scripts/workload/|^scripts/(build|test-workload-regressions|test-world-object-text)\.ps1$|^tests/Workload/' { [void]$groups.Add('workload-tools'); continue }
             # These capture/alignment/effect owners and their real Probe driver
@@ -162,6 +171,7 @@ function Get-WorkloadRoute {
             # Consuming shared input/storage does not make a feature-local edit
             # a change to those providers. Keep reverse dependencies below.
             '^src/[^/]+/(About|Onboarding)/|^tests/(About|Onboarding)/|^tests/Phase0U/AboutChecks\.cs$|^tests/JueMingR.ArchitectureTests/Onboarding|^tests/NativeWorldTextProbe/NativeAbout' { [void]$groups.Add('about-host'); continue }
+            '^src/[^/]+/ChestFavorites/' { [void]$groups.Add('shared-host'); [void]$groups.Add('coin-deposit-host'); [void]$groups.Add('companion-host'); continue }
             '^src/[^/]+/CoinDeposit/|^tests/JueMingR.ArchitectureTests/CoinDeposit/|^tests/CoinDeposit/|^tests/NativeWorldTextProbe/NativeCoin' { [void]$groups.Add('coin-deposit-host'); continue }
             # The exact shared composition fixture belongs to the existing
             # shared/storage rule below; other Quick/Favorite leaves stay local.
@@ -199,6 +209,8 @@ function Get-WorkloadRoute {
             '^src/JueMingR.TerrariaHost/World/WorldTileKnowledge\.cs$' { [void]$groups.Add('tools-host'); [void]$groups.Add('world-host'); [void]$groups.Add('recovery-host'); [void]$groups.Add('processing-host'); [void]$groups.Add('combat-host'); [void]$groups.Add('legacy-worker'); continue }
             # Furniture consumes this shared raw tile source and its value DTO.
             '^src/JueMingR.TerrariaHost/World/WorldTileObservation\.cs$|^src/JueMingR.Platform/WorldTargets/WorldTargetObservation\.cs$' { [void]$groups.Add('tools-host'); [void]$groups.Add('world-host'); [void]$groups.Add('recovery-host'); [void]$groups.Add('processing-host'); continue }
+            '^src/[^/]+/Instruments/' { [void]$groups.Add('afk-host'); [void]$groups.Add('tools-host'); continue }
+            '^src/JueMingR.TerrariaHost/Rendering/WorldRangeView\.cs$' { [void]$groups.Add('movement-host'); [void]$groups.Add('combat-host'); [void]$groups.Add('afk-host'); continue }
             '^src/[^/]+/(WorldObjectText|WorldTargets|World|Rendering)/|^tests/(WorldObjectText|WorldTargets)/' { [void]$groups.Add('world-host'); continue }
             '^src/[^/]+/(EntityLabels|Hotkeys|Items|Settings|Biomes)/|^tests/(EntityLabels|Hotkeys|Items|Phase0U|Phase0V)/|^tests/NativeWorldTextProbe/NativeInventoryStackingChecks\.cs$' { [void]$groups.Add('shared-host'); continue }
             '^tests/NativeWorldTextProbe/(NativeChecks|NativeInformationChecks|NativeQuickItemChecks|Program|CheckCatalog|NativeStrategyScopes|NativeScopeDispatch)\.cs$|^tests/NativeWorldTextProbe/.*\.csproj$|^scripts/phase0s/|^scripts/prepare-|^scripts/build-phase0|^scripts/test-phase0|^tests/Phase0|^tests/JueMingR.ArchitectureTests/|^eng/|^src/.*\.(csproj|props|targets)$|^Directory\.Build\.|^global\.json$|^JueMingR\.sln$|^NuGet\.Config$|^\.github/' { [void]$groups.Add('shared-host'); [void]$groups.Add('storage-host'); continue }

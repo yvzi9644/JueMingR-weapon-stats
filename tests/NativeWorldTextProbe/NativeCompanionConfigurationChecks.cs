@@ -307,6 +307,7 @@ namespace NativeWorldTextProbe
                 scrollTo("zone-None/开始/");
                 image("companion-config-action-world");
                 NativeCompanionZoneUiChecks.FromConfiguration(context, window, graphics, output, click, rest);
+                CheckTintEdits(context, window, id, other, click, rest, scrollTo, image, prepare, graphics);
                 click("configuration-general/");
                 click("profile:" + other + "/");
                 var renameInput = Get(Get(window, "rename"), "Input");
@@ -408,11 +409,12 @@ namespace NativeWorldTextProbe
                     "seven actual fishing bindings render inside the same companion envelope");
                 image("companion-config-fishing");
                 click("configuration-general/");
-                CheckNursePaymentUnderline(window, graphics, click, frame, matrix, screen);
+                CheckNursePaymentUnderline(window, graphics, click, frame);
+                CheckSupplyPermission(window, host, id, graphics, click, frame, prepare);
                 var supplyMenus = new NativeCompanionSupplyMenuChecks(window, host, id, frame, click, prepare, capture);
                 supplyMenus.CheckBuff(body);
                 click("configuration-action/");
-                CheckAutoTeleportPopup(window, host, input, id, other, click, frame, image);
+                CheckAutoTeleportPopup(window, host, input, id, other, click, frame, image, graphics, prepare);
                 click("configuration-general/");
                 int builds=(int)Get(window,"LayoutBuilds");for(int i=0;i<100;i++)prepare();Require((int)Get(window,"LayoutBuilds")==builds,"stable configuration prepares rebuild no controls");
                 CheckHotkeyOwnership(context, window, host, shell, id, other, click, rest,
@@ -480,18 +482,22 @@ namespace NativeWorldTextProbe
                 Require(!(bool)Get(Control(window,"rename/"),"Enabled") && ((string)Get(Control(window,"rename/"),"Hint")).Contains("需要AI退出世界"),
                     "management explains why a live actor cannot be renamed");
                 click("configuration-action/");
+                scrollTo("config-AutoTeleportEnabled/配置/");
+                click("config-AutoTeleportEnabled/配置/"); prepare();
+                var narrowTeleport = Get(window, "autoTeleportPopup");
+                var narrowToggle = Get(Get(Get(narrowTeleport, "blocked"), "Toggle"), "Rect");
+                Require(PopupLine(window, graphics, narrowToggle, Color.LightGreen),
+                    "the restored condition paints its two physical green rows at the narrow 1.5 matrix");
+                image("companion-config-narrow-teleport");
+                var closePoint = NativeToolsUiChecks.Point(Get(narrowTeleport, "close"));
+                frame(closePoint, true, neutral, 0); frame(closePoint, false, neutral, 0);
+                Require(!(bool)Get(narrowTeleport, "Visible") && (bool)Get(window, "Visible"),
+                    "narrow close consumes the gesture without closing the manager");
                 scrollTo("zone-None/开始/");
                 image("companion-config-narrow-action");
                 CheckZoneColumns(window, scrollTo);
                 image("companion-config-narrow-zones");
-                click("zone-Move/配置/"); rest();
-                Require(Get(window, "tintEditor").ToString() == "Move" &&
-                    (bool)Get(Control(window, "zone-slider-0/"), "Enabled"), "the last narrow row opens its sliders");
-                scrollTo("zone-discard/");
-                image("companion-config-narrow-zone-tint");
-                click("zone-discard/"); rest();
-                Require(Get(window, "tintEditor").ToString() == "None" && (int)Get(window, "bodyOffset") <= (int)Get(window, "bodyMaximum"),
-                    "closing the bottom tint editor clamps the narrow scroll position");
+                CheckNarrowTint(window, input, click, rest, image, matrix, screen);
                 click("configuration-general/");
                 scrollTo("config-Buff/配置/");click("config-Buff/配置/");prepare();
                 var narrowPanel=Get(window,"panel");
@@ -561,25 +567,63 @@ namespace NativeWorldTextProbe
             finally {Call(window,"Close");imeField.SetValue(text,originalIme);owner.name=ownerName;NativeToolsUiChecks.Mouse(Vector2.Zero,false);}
         }
 
+        private static bool PopupLine(object window, ProbeGraphics graphics, object rect, Color color)
+        {
+            var matrix = (Matrix)Get(window, "matrix");
+            var screen = (Vector2)Get(window, "screen");
+            int width = (int)screen.X, height = (int)screen.Y;
+            int x = (int)Math.Round(((float)Get(rect, "X") + (float)Get(rect, "Width") / 2) * matrix.M11 + matrix.M41);
+            int bottom = (int)Math.Round((float)Get(rect, "Bottom") * matrix.M22 + matrix.M42);
+            var pixels = graphics.Pixels(() => Call(window, "Draw"), matrix, width, height);
+            for (int y = Math.Max(1, bottom - 12); y < Math.Min(bottom, height); y++)
+                if (pixels[y * width + x] == color && pixels[(y - 1) * width + x] == color) return true;
+            return false;
+        }
+
+        private static void CheckSupplyPermission(object window, object host, Guid id, ProbeGraphics graphics, Action<string> click,
+            Action<Vector2, bool, Keys[], int> frame, Action prepare)
+        {
+            click("config-Life/配置/"); prepare();
+            var icons = Get(window, "supplyIcons");
+            bool debug = host.GetType().Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration == "Debug";
+            long loads = debug ? (long)Get(icons, "IconLoads") : 0;
+            long builds = debug ? (long)Get(icons, "VisibleSetBuilds") : 0;
+            object Potion() => ((IEnumerable)Get(window, "supplyCells")).Cast<object>()
+                .Single(card => ((Item)Get(Get(card, "Option"), "Icon")).type == ItemID.HealingPotion);
+            void ClickAt(object rect)
+            {
+                var p = NativeToolsUiChecks.Point(rect);
+                frame(p, false, Array.Empty<Keys>(), 0);
+                frame(p, true, Array.Empty<Keys>(), 0);
+                frame(p, false, Array.Empty<Keys>(), 0);
+            }
+            var potion = Potion();
+            var bounds = Get(potion, "Rect");
+            Require((int)Get(potion, "Stock") == 0 && PopupLine(window, graphics, bounds, Color.LightGreen),
+                "an allowed but absent potion has a green permission line");
+            ClickAt(bounds); prepare();
+            Require(Profile(host, id).Behavior.ExcludedHealingTypes.Contains(ItemID.HealingPotion) &&
+                PopupLine(window, graphics, bounds, Color.IndianRed), "a real exclusion turns the same line red");
+            ClickAt(bounds); prepare();
+            Require(!Profile(host, id).Behavior.ExcludedHealingTypes.Contains(ItemID.HealingPotion) &&
+                ReferenceEquals(Potion(), potion) && PopupLine(window, graphics, bounds, Color.LightGreen),
+                "re-enabling the potion keeps its fixed grid cell and restores the green line");
+            ClickAt(Get(window, "supplyClose"));
+            for (int i = 0; i < 20; i++) prepare();
+            Require(!(bool)Get(window, "SupplyPopupVisible") && ((IList)Get(window, "supplyCells")).Count == 0,
+                "the closed menu retires visible cards");
+            if (debug) Require((long)Get(icons, "IconLoads") == loads && (long)Get(icons, "VisibleSetBuilds") == builds,
+                "permission-only changes and closed prepares do not rebuild the visible icon set or borrow new textures");
+        }
+
         private static void CheckNursePaymentUnderline(object window, ProbeGraphics graphics, Action<string> click,
-            Action<Vector2, bool, Keys[], int> frame, Matrix matrix, Vector2 screen)
+            Action<Vector2, bool, Keys[], int> frame)
         {
             click("config-Nurse/配置/");
             var popup = Get(window, "nursePaymentPopup");
             var toggle = Get(popup, "toggle");
             var point = NativeToolsUiChecks.Point(toggle);
-            int width = (int)screen.X, height = (int)screen.Y;
-            // The click helper uses the left inset; the shared underline is centered.
-            float center = (float)Get(toggle, "X") + (float)Get(toggle, "Width") / 2;
-            int x = (int)Math.Round(center * matrix.M11 + matrix.M41);
-            int bottom = (int)Math.Round((float)Get(toggle, "Bottom") * matrix.M22 + matrix.M42);
-            bool Underline(Color color)
-            {
-                var pixels = graphics.Pixels(() => Call(window, "Draw"), matrix, width, height);
-                for (int y = Math.Max(0, bottom - 10); y < Math.Min(bottom, height); y++)
-                    if (pixels[y * width + x] == color) return true;
-                return false;
-            }
+            bool Underline(Color color) => PopupLine(window, graphics, toggle, color);
             void ClickAt(Vector2 target)
             {
                 frame(target, false, Array.Empty<Keys>(), 0);
@@ -768,7 +812,7 @@ namespace NativeWorldTextProbe
         }
 
         private static void CheckAutoTeleportPopup(object window, object host, object input, Guid id, Guid other,
-            Action<string> click, Action<Vector2, bool, Keys[], int> frame, Action<string> image)
+            Action<string> click, Action<Vector2, bool, Keys[], int> frame, Action<string> image, ProbeGraphics graphics, Action prepare)
         {
             const string entry = "config-AutoTeleportEnabled/配置/";
             object pane = Get(window, "autoTeleportPopup");
@@ -782,6 +826,23 @@ namespace NativeWorldTextProbe
             {
                 Vector2 point = NativeToolsUiChecks.Point(Get(target, rect));
                 Step(point, false, held); Step(point, true, held); Step(point, false, held);
+            }
+            object NameButton(object condition) => Get(Get(condition, "Toggle"), "Rect");
+            Vector2 NamePoint(object condition, bool right)
+            {
+                var rect = NameButton(condition);
+                return new Vector2(right ? (float)Get(rect, "Right") - 5 : (float)Get(rect, "X") + 5,
+                    (float)Get(rect, "Y") + (float)Get(rect, "Height") / 2);
+            }
+            void ToggleName(object condition, bool right)
+            {
+                var p = NamePoint(condition, right);
+                bool before = (bool)Get(condition, "Enabled");
+                Step(p, false, held); Step(p, true, held); Step(p, true, held);
+                Require((bool)Get(condition, "Enabled") == before, "a held name has not committed before release");
+                Step(p, false, held); Step(p, false, held);
+                Require((bool)Get(condition, "Enabled") != before && !(bool)Get(window, "OwnsTextToken"),
+                    "one release on the name toggles once and takes no text lease");
             }
             void UnclaimedW() => Require(!(bool)Call(Get(input, "Hotkeys"), "IsSuppressed", (int)Keys.W),
                 "ordinary automatic teleport clicks cannot suppress a continuously held W");
@@ -799,10 +860,38 @@ namespace NativeWorldTextProbe
                 HeldClick(Control(window, entry), "Rect"); UnclaimedW();
                 Require(Visible() && !(bool)Get(window, "SupplyPopupVisible") && !Saved(id).AutoTeleportEnabled &&
                     Saved(id).AutoTeleportBlockedEnabled && Saved(id).AutoTeleportDistanceEnabled,
-                    "disabled automatic teleport opens its own two-condition editor with both conditions checked");
-                HeldClick(blocked, "Check"); HeldClick(distance, "Check"); UnclaimedW();
+                    "disabled automatic teleport opens its own two-condition editor with both conditions enabled");
+                var layout = Get(Get(Get(window, "CreationShell"), "State"), "Layout");
+                var originalButton = Get(blocked, "Toggle");
+                int measures = (int)Get(layout, "MeasurementCount");
+                for (int i = 0; i < 40; i++) prepare();
+                Require((int)Get(layout, "MeasurementCount") == measures && ReferenceEquals(originalButton, Get(blocked, "Toggle")),
+                    "stable popup prepares do not measure text or replace the name button");
+                foreach (object condition in new[] { blocked, distance })
+                {
+                    var name = NameButton(condition);
+                    Require((float)Get(name, "Width") > (float)Get(Get(Get(condition, "Toggle"), "TextSize"), "Width") &&
+                        (float)Get(name, "Right") < (float)Get(Get(condition, "Field"), "X") &&
+                        (float)Get(Get(condition, "Field"), "Right") < (float)Get(Get(condition, "UnitBounds"), "X"),
+                        "the full name, editable number and unit have separate ordered bounds");
+                    HeldClick(condition, "UnitBounds");
+                    Require(GetOptional(window, "Editor") == null && !(bool)Get(window, "OwnsTextToken"),
+                        "the unit is not an editable field");
+                }
+                Step(NamePoint(blocked, false), true, held);
+                Step(NativeToolsUiChecks.Point(Get(blocked, "Field")), false, held);
+                Require(Saved(id).AutoTeleportBlockedEnabled && Saved(id).AutoTeleportDistanceEnabled &&
+                    Saved(id).AutoTeleportBlockedSeconds == 5 && Saved(id).AutoTeleportDistanceTiles == 150 &&
+                    GetOptional(window, "Editor") == null, "units and a release over another control change neither values nor switches");
+                ToggleName(blocked, false);
+                Require(!Saved(id).AutoTeleportBlockedEnabled && Saved(id).AutoTeleportDistanceEnabled &&
+                    PopupLine(window, graphics, NameButton(blocked), Color.IndianRed) &&
+                    PopupLine(window, graphics, NameButton(distance), Color.LightGreen),
+                    "the left end toggles only the blocked condition and the buttons show independent states");
+                image("companion-config-teleport-switches");
+                ToggleName(distance, false); ToggleName(distance, true); ToggleName(distance, true); UnclaimedW();
                 Require(!Saved(id).AutoTeleportBlockedEnabled && !Saved(id).AutoTeleportDistanceEnabled && !Saved(id).AutoTeleportEnabled,
-                    "the two actual checkboxes can both be off while the main switch is unchanged");
+                    "both name buttons can be off while the main switch is unchanged");
                 HeldClick(pane, "close"); UnclaimedW();
                 Require(!Visible() && GetOptional(window, "Editor") == null, "ordinary close has no numeric lease");
                 HeldClick(Control(window, entry), "Rect"); UnclaimedW();
@@ -812,16 +901,16 @@ namespace NativeWorldTextProbe
                     "numeric click acquires its own shared native text lease independently of password");
                 Queue("12"); Step(Vector2.Zero, false); image("companion-config-auto-teleport");
                 Require((string)Get(Get(pane, "editView"), "Text") == "12" && !Saved(id).AutoTeleportBlockedEnabled,
-                    "committed native characters are drawn as digits while the adjacent checkbox is untouched");
+                    "committed native characters are drawn as digits while the adjacent switch is untouched");
                 var current = Profile(host, id);
                 Require((bool)Call(host, "SetAutoTeleportSetting", current.OwnerId, id, Get(host, "CreationSessionToken"),
                     current.DataEpoch, CompanionSetting.AutoTeleportDistanceTiles, 250), "another control can update the latest archive during a draft");
                 Queue("\r"); Step(Vector2.Zero, false, Keys.Enter);
                 Require(Saved(id).AutoTeleportBlockedSeconds == 12 && Saved(id).AutoTeleportDistanceTiles == 250 && !(bool)Get(window, "OwnsTextToken"),
                     "Enter merges only the edited numeric field and releases the native lease");
-                HeldClick(blocked, "Check");
+                ToggleName(blocked, true);
                 Require(Saved(id).AutoTeleportBlockedEnabled && Saved(id).AutoTeleportBlockedSeconds == 12,
-                    "rechecking the condition keeps its independently saved threshold");
+                    "the right end of the name re-enables its condition without changing the edited threshold");
 
                 foreach (string invalid in new[] { "", "0", "-1", "2147483648" })
                 {

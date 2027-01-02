@@ -83,7 +83,7 @@ namespace JueMingR.TerrariaHost.F5
                 screen = window.screen;
                 skin = window.skin;
                 var size = window.measure(ToggleLabel, .7f);
-                float row = Math.Max(30, (float)Math.Ceiling(size.Height) + 10);
+                float row = Math.Max(32, (float)Math.Ceiling(size.Height) + 10);
                 float width = (float)Math.Ceiling(size.Width) + 32;
                 panel = F5PopupPlacement.Place(anchorRect, width + row + 22, row + 16,
                     screen.X / matrix.M11, screen.Y / matrix.M22);
@@ -160,7 +160,7 @@ namespace JueMingR.TerrariaHost.F5
                 renderer.Pass(matrix, panel, () =>
                 {
                     renderer.Panel(panel);
-                    renderer.Cross(close, true);
+                    renderer.CloseButton(close, close.Contains(window.pointer.X, window.pointer.Y), pressed == Hit.Close);
                     renderer.Button(toggleElement, selected: current.HasValue, enabled: current.HasValue, off: current == false,
                         hovered: toggle.Contains(window.pointer.X, window.pointer.Y), pressed: pressed == Hit.Toggle);
                 });

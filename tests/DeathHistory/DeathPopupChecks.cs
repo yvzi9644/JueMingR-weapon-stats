@@ -30,6 +30,16 @@ namespace Terraria
         private static void Check(List<string> failures, string name, Action test) { try { test(); } catch (Exception e) { failures.Add(name + ": " + e.Message); } }
         private static void Require(bool condition, string message) { if (!condition) throw new Exception(message); }
         private static F5Size Measure(string value, float scale) { return new F5Size(value.Length * 12 * scale, 30 * scale); }
+        private static void CheckHeader(DeathHistoryPopup popup)
+        {
+            int index = popup.Commands.IndexOf(0);
+            var close = popup.Buttons[index];
+            Require(index == popup.Commands.LastIndexOf(0) && popup.Enabled[index] && close.Text == "X" &&
+                close.Rect.X > popup.Panel.Width / 2 && close.Rect.Right <= popup.Panel.Width &&
+                close.Rect.Bottom <= popup.Body.Y - popup.Panel.Y, "one active X above the body replaces the former close command");
+            foreach (var text in popup.Text)
+                Require(text.Rect.Y >= close.Rect.Bottom || text.Rect.Right <= close.Rect.X, "heading and scroll hint leave the close cell free");
+        }
         private static void Quantity()
         {
             var h = new Owner(); var d = new Driver(h); d.Popup.Open(true, 2); d.Prepare(); d.Click(128);
@@ -76,7 +86,7 @@ namespace Terraria
             var h = new Owner(); var d = new Driver(h) { Height = 220, MeasureText = (value, scale) => new F5Size(value.Length * 12 * scale, 40 * scale) };
             foreach (bool quantity in new[] { true, false })
             {
-                d.Popup.Open(quantity, 2); d.Prepare();
+                d.Popup.Open(quantity, 2); d.Prepare(); CheckHeader(d.Popup);
                 foreach (var text in d.Popup.Text) Require(text.Rect.Bottom <= d.Popup.Panel.Height && text.Rect.Right <= d.Popup.Panel.Width, "text inside viewport");
                 for (int i = 0; i < d.Popup.Buttons.Count; i++)
                 {
@@ -94,7 +104,8 @@ namespace Terraria
             var d = new Driver(h); d.Popup.Open(false, 2); d.Prepare(); d.Click(10);
             Require(d.Popup.Mode == 3, "reason click enters full state");
             h.Snapshot = new DeathHistorySnapshot(true, 1, 1, 0, 0, h.Snapshot.Rows, h.Snapshot.Markers, fact, null, false, new DeathReadText(fact.Reason));
-            d.Prepare(); d.Click(0); Require(!d.Popup.Visible, "incremental layout does not cancel close release");
+            d.Prepare(); CheckHeader(d.Popup);
+            d.Click(0); Require(!d.Popup.Visible && h.SelectionRequest == null && h.PageRequest == -1, "incremental layout does not cancel close release");
         }
         private static void Lines()
         {
@@ -112,6 +123,7 @@ namespace Terraria
             h.Snapshot = new DeathHistorySnapshot(true, 12, 2, 2, 0, new[] { second }, new DeathMarker[0], null, null, false); h.QueryReady = true; d.Prepare(); d.Click(10);
             Require(h.SelectionRequest == second.EventId && d.Popup.SelectedId == second.EventId, "full view selects event identity on second page");
             d.Click(1); Require(d.Popup.Mode == 2 && d.Popup.Offset == 6 && h.SelectionRequest == null, "back preserves list page and clears selected request");
+            d.Click(10); d.Escape(); Require(d.Popup.Mode == 2 && d.Popup.Offset == 6 && h.SelectionRequest == null, "Escape in full text also returns to the same page");
             d.Press(10); h.Snapshot = new DeathHistorySnapshot(true, 12, 3, 3, 0, new[] { first }, new DeathMarker[0], null, null, false); d.Prepare(); d.Release();
             Require(d.Popup.Mode == 2 && h.SelectionRequest == null, "row replacement cannot redirect a held click to another event");
             h.Session++; d.Prepare(); Require(!d.Popup.Visible && h.PageRequest == -1, "new session closes old popup and request");
@@ -173,10 +185,10 @@ namespace Terraria
             internal Func<string, float, F5Size> MeasureText = Measure;
             internal Driver(Owner owner) { Popup = new DeathHistoryPopup(owner, input); Step(false, 0, 0); }
             internal void Prepare() { Popup.Prepare(800, Height, Font, MeasureText, 0); }
-            private void Step(bool down, float x, float y, int wheel = 0)
+            private void Step(bool down, float x, float y, int wheel = 0, bool escape = false)
             {
                 input.BeginUpdate(); PlayerInput.MouseInfo = new MouseState((int)x, (int)y, 0, down ? ButtonState.Pressed : ButtonState.Released, ButtonState.Released, ButtonState.Released, ButtonState.Released, ButtonState.Released);
-                input.AfterMapping(); Main.keyState = new KeyboardState(); input.AfterKeyboardRefresh();
+                input.AfterMapping(); Main.keyState = escape ? new KeyboardState(Keys.Escape) : new KeyboardState(); input.AfterKeyboardRefresh();
                 Popup.Process(true, 2, x, y, Popup.Matches(800, Height, Font, 0), wheel); Prepare();
             }
             internal void Click(int command)
@@ -184,6 +196,7 @@ namespace Terraria
             internal void Press(int command)
             { int index = Popup.Commands.IndexOf(command); Require(index >= 0, "requested command exists"); var rect = Popup.Buttons[index].Rect.Offset(Popup.Panel.X, Popup.Panel.Y); heldX = rect.X + 4; heldY = rect.Y + 4; Step(true, heldX, heldY); }
             internal void Release() { Step(false, heldX, heldY); }
+            internal void Escape() { Step(false, 0, 0, escape: true); Step(false, 0, 0); }
             internal void Wheel(int value) { Step(false, Popup.Body.X + 4, Popup.Body.Y + 4, value); }
         }
     }

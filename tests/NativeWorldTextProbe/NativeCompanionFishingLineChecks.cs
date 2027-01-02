@@ -118,7 +118,7 @@ namespace NativeWorldTextProbe
                         Environment.GetEnvironmentVariable("JUEMINGR_WORKLOAD_SCOPE_CONTEXT") == null,
                         "the isolated diagnostic cannot qualify the formal whole task scope");
                     if (worldComparison == "chest-death")
-                        NativeCompanionResourceTaskChecks.Run(host, human, first, () => Step(context, input, first, second), chestRevival: true);
+                        NativeCompanionResourceTaskChecks.Run(context, host, human, first, () => Step(context, input, first, second), chestRevival: true);
                     else
                         NativeCompanionWorldRepairChecks.Run(context, host, human, first, second,
                             () => Step(context, input, first, second), worldComparison);
@@ -245,6 +245,7 @@ namespace NativeWorldTextProbe
                 int secondKey = (int)secondBobber.key;
                 for (consumeSeed = 0; new UnifiedRandom(consumeSeed).NextFloat() * (1f + first.inventory[55].bait / 6f) >= 1f; consumeSeed++) { }
                 isolateBiteRandom = true;
+                NativeChestFavoriteInputChecks.SetMarks(context, chest, true, 0, 1);
                 try
                 {
                     skippedPulls = 0;
@@ -256,7 +257,13 @@ namespace NativeWorldTextProbe
                     for (int i = 0; i < 280 && chest.item.Where(x => x.type == ItemID.Bass).Sum(x => x.stack) != 5; i++)
                         Step(context, input, first, second);
                 }
-                finally { isolateBiteRandom = false; skipPullOnce = null; }
+                finally
+                {
+                    isolateBiteRandom = false; skipPullOnce = null;
+                    NativeChestFavoriteInputChecks.SetMarks(context, chest, false, 0, 1);
+                }
+                Require(chest.item[0].stack == 5 && chest.item[1].IsAir,
+                    "automatic storage appended the real catch to a marked stack without occupying the adjacent blank");
                 Require(chest.item.Where(x => x.type == ItemID.Bass).Sum(x => x.stack) == 5 &&
                     first.inventory[15].stack == 1 && first.inventory[14].IsAir,
                     "actual native pull grants one Bass and nearby native chest stack moves it and old unprotected stock: " +
@@ -326,7 +333,7 @@ namespace NativeWorldTextProbe
                 NativeCompanionWorldRepairChecks.Run(context, host, human, first, second, () => Step(context, input, first, second));
                 // Real death changes native body controls. Keep that scenario after the other original first-body checks.
                 NativeCompanionGoalChecks.Run(host, a, first, () => Step(context, input, first, second), revivalOnly: true);
-                NativeCompanionResourceTaskChecks.Run(host, human, first, () => Step(context, input, first, second), chestRevival: true);
+                NativeCompanionResourceTaskChecks.Run(context, host, human, first, () => Step(context, input, first, second), chestRevival: true);
             }
             finally
             {
